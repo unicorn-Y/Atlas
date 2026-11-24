@@ -137,6 +137,8 @@ export interface AtlasDesktopApi {
   openPath(path: string): Promise<'opened' | 'revealed' | string>;
   /** Open allow-listed browser/settings URLs outside the embedded renderer. */
   openExternal?(url: string): Promise<boolean>;
+  /** Attach Chromium DevTools to the calling window; false when the window is gone. */
+  openDevTools?(): Promise<boolean>;
   /** Produce local WAV bytes using the installed Windows SAPI voice for routable playback. */
   synthesizeSpeech?(text: string, voice: string, rate: number): Promise<string>;
   openMessageEditor?(text: string): Promise<string | null>;

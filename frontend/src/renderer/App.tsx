@@ -2,7 +2,7 @@ import { lazy, startTransition, Suspense, useCallback, useEffect, useMemo, useRe
 import { useShallow } from 'zustand/react/shallow';
 import {
   AudioLines, Bell, BookMarked, Brain, CalendarClock, Copy, Cpu, Keyboard, Monitor, Radio, Smartphone, Wrench, Sparkles, Laptop, Webhook, Server, ShieldCheck, ShieldAlert as ShieldAsk, Lock, Download, FolderOpen, GitBranch, GitBranchPlus, MessagesSquare, UserCog, Image as ImageIcon, ListChecks, MessageCircle, MessageSquareX, Undo2, Minus, Moon, Columns3, PanelLeft, PanelRight, PanelsTopLeft, PanelTop, Pause, Pencil, Play, Plus, Puzzle, RotateCcw, Settings,
-  SlidersHorizontal, Square, Sun, Zap, FileCog, Volume2, X, Gauge, Search, Pin, HardDrive, File as FileIcon, ScanSearch,
+  SlidersHorizontal, Square, Sun, Zap, FileCog, Volume2, X, Gauge, Search, Pin, HardDrive, File as FileIcon, ScanSearch, Code2,
 } from 'lucide-react';
 import { backend, useAtlasStore } from './store/useAtlasStore';
 import type { ConversationMessage as HistoryMessage, RunFile } from '@atlas/backend-adapter';
@@ -94,6 +94,7 @@ const ImportPanel = lazy(() => import('./components/ImportPanel'));
 const McpServersPanel = lazy(() => import('./components/settings/McpServersPanel'));
 const ConfigTransferPanel = lazy(() => import('./components/settings/ConfigTransferPanel'));
 const DiagnosticsPanel = lazy(() => import('./components/settings/DiagnosticsPanel'));
+const DeveloperToolsPanel = lazy(() => import('./components/settings/DeveloperToolsPanel'));
 const IntrospectionPanel = lazy(() => import('./components/settings/IntrospectionPanel'));
 const RecipeManagerPanel = lazy(() => import('./components/settings/RecipeManagerPanel'));
 const ExtensionPackagesPanel = lazy(() => import('./components/settings/ExtensionPackagesPanel'));
@@ -163,7 +164,7 @@ import BlockLoading from './components/BlockLoading';
 import Toaster, { useToastQueue, type ToastLevel } from './components/Toaster';
 const ScreenRecorderDialog = lazy(() => import('./components/ScreenRecorderDialog'));
 
-type SheetPane = 'models' | 'advanced' | 'usage' | 'limits' | 'profiles' | 'hooks' | 'tools' | 'telegram' | 'mobile' | 'channels' | 'devices' | 'localModels' | 'shortcuts' | 'appearance' | 'u4' | 'plugins' | 'mcp' | 'skills' | 'recipes' | 'extensions' | 'transfer' | 'diagnostics' | 'introspection' | 'security' | 'commands' | 'platform' | 'integrations' | 'network' | 'webSearch' | 'expert' | 'mainConfig' | 'storage' | 'memories' | 'teach' | 'secrets' | 'pets';
+type SheetPane = 'models' | 'advanced' | 'usage' | 'limits' | 'profiles' | 'hooks' | 'tools' | 'telegram' | 'mobile' | 'channels' | 'devices' | 'localModels' | 'shortcuts' | 'appearance' | 'u4' | 'plugins' | 'mcp' | 'skills' | 'recipes' | 'extensions' | 'transfer' | 'diagnostics' | 'developer' | 'introspection' | 'security' | 'commands' | 'platform' | 'integrations' | 'network' | 'webSearch' | 'expert' | 'mainConfig' | 'storage' | 'memories' | 'teach' | 'secrets' | 'pets';
 type MemoryMarkerDraft = { text: string; path: string; session?: string; ref?: string };
 
 const SETTINGS_NAV: Array<[SheetPane, string, typeof Bell, string]> = [
@@ -197,6 +198,7 @@ const SETTINGS_NAV: Array<[SheetPane, string, typeof Bell, string]> = [
   ['extensions', '扩展目录与来源', Puzzle, 'extension package registry catalog 扩展 包 目录 来源'],
   ['transfer', '配置导入导出', Download, 'settings config export import backup 配置 导入 导出 备份'],
   ['diagnostics', '诊断', ShieldCheck, 'diagnostics health config errors 诊断 健康 配置 错误'],
+  ['developer', '开发者工具', Code2, 'developer tools devtools debug heap trace 开发者工具 调试 堆快照 性能追踪'],
   ['introspection', '运行时自省', ScanSearch, 'introspect inspect provider 自省 内省 服务图谱 接口面 工具面 事件契约 上下文压力 就绪度 运行时 只读查询 遮挡路由 shadowed'],
   ['storage', '存储与保留', HardDrive, 'storage disk cache retention data clear 存储 占用 保留期限 清理'],
   ['platform', '平台集成', Laptop, 'desktop platform global shortcut hotkey always on top VS Code JetBrains deep link'],
@@ -209,7 +211,7 @@ const SETTINGS_GROUPS: Array<[string, SheetPane[]]> = [
   ['模型与能力', ['models', 'localModels', 'secrets', 'network', 'advanced', 'u4', 'usage', 'limits', 'profiles']],
   ['外观与交互', ['appearance', 'shortcuts', 'pets', 'teach']],
   ['工具与扩展', ['mcp', 'skills', 'plugins', 'hooks', 'tools', 'commands', 'recipes', 'extensions', 'expert', 'integrations', 'channels', 'telegram', 'devices']],
-  ['安全与系统', ['security', 'diagnostics', 'introspection', 'storage', 'transfer', 'mainConfig', 'platform']],
+  ['安全与系统', ['security', 'diagnostics', 'developer', 'introspection', 'storage', 'transfer', 'mainConfig', 'platform']],
 ];
 
 const TERMINAL = ['completed', 'failed', 'cancelled'];
@@ -4243,6 +4245,7 @@ function AppContent() {
         {sheet === 'extensions' && <div className="grid gap-8"><ExtensionCatalogPanel apiBaseUrl={store.apiBaseUrl} /><ExtensionPackagesPanel apiBaseUrl={store.apiBaseUrl} /></div>}
         {sheet === 'transfer' && <section><header className="settings-pane-heading"><h1>配置导入导出</h1><p>转移允许携带的本地偏好；密钥、地址和路径不会进入导出文件。</p></header><ConfigTransferPanel apiBaseUrl={store.apiBaseUrl} /></section>}
         {sheet === 'diagnostics' && <section><header className="settings-pane-heading"><h1>本机诊断</h1><p>查看配置来源、告警历史、运行时调试和后台任务。密钥值会隐藏。</p></header><DiagnosticsPanel apiBaseUrl={store.apiBaseUrl} workspacePath={typeof activeConversation?.workspace === 'string' ? activeConversation.workspace : ''} /></section>}
+        {sheet === 'developer' && <section><header className="settings-pane-heading"><h1>开发者工具</h1><p>本机调试入口：实时浮层、DevTools、堆快照与性能追踪。默认关闭，偏好只存在这台机器上。</p></header><ErrorBoundary label="开发者工具" compact><Suspense fallback={<BlockLoading label="开发者工具" />}><DeveloperToolsPanel /></Suspense></ErrorBoundary></section>}
         {sheet === 'introspection' && <section><header className="settings-pane-heading"><h1>运行时自省</h1><p>向正在运行的 Atlas 提只读问题：服务接线、接口遮挡、工具与事件的真实形状、上下文压力、模型与办公组件就绪度。</p></header><ErrorBoundary label="运行时自省" compact><Suspense fallback={<div className="text-[11px] text-fg-3">正在加载自省面板…</div>}><IntrospectionPanel apiBaseUrl={store.apiBaseUrl} /></Suspense></ErrorBoundary></section>}
         {sheet === 'security' && <section><header className="settings-pane-heading"><h1>工作区安全与会话设置</h1><p>管理当前对话后续运行的权限、Docker 隔离、模型和凭据。</p></header>{activeConversation ? <><WorkspaceSecurityPanel apiBaseUrl={store.apiBaseUrl} conversation={activeConversation} onChange={(patch) => store.setConversationSettings(activeConversation.id, patch)} /><ErrorBoundary label="会话模型" compact><Suspense fallback={<div className="text-[11px] text-fg-3">正在加载会话模型设置…</div>}><ConversationModelSettings apiBaseUrl={store.apiBaseUrl} conversationId={activeConversation.id} onToast={notify} /></Suspense></ErrorBoundary></> : <div className="rounded-xl bg-sunken p-4 text-[13px] text-fg-3">先打开一个对话，再配置其工作区权限、模型与凭据。</div>}</section>}
         {sheet === 'memories' && (activeConversation ? <ConversationMemoryPanel apiBaseUrl={store.apiBaseUrl} conversationId={activeConversation.id} /> : <p className="m-0 rounded-xl bg-sunken p-4 text-[13px] text-fg-3">先打开一个对话，再设置该对话的记忆读取与生成。</p>)}
