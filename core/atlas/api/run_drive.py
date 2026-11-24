@@ -3387,6 +3387,52 @@ async def _execute_run(
             "resumed": plan_state is not None,
         })
 
+    # DSH working-directory parity: a session's committed directory is a durable
+    # property of the conversation, not of one run. ``working_directory`` starts
+    # from the last committed value (or the workspace root), and every accepted
+    # change commits to ``sessions.cwd`` so the next run resumes there. The
+    # workspace remains the permission/sandbox root; only the logical cwd moves.
+    from atlas.engine.working_directory import (
+        persist_session_cwd,
+        read_session_cwd,
+        resume_directory,
+    )
+
+    workspace_root = str(Path(workspace).expanduser().resolve()) if workspace else ""
+    persisted_cwd = (
+        await asyncio.to_thread(read_session_cwd, run.conversation_id)
+        if workspace_root and not workspace_root.startswith("ssh://") else ""
+    )
+    working_directory = resume_directory(workspace_root, persisted_cwd)
+    recovered_working_directory = bool(persisted_cwd) and working_directory is None
+
+    async def persist_working_directory(requested: str | None) -> str:
+        """Validate, commit and announce one per-session directory change.
+
+        The change is announced through the tool's own ``tool_call`` /
+        ``tool_result`` frames (the model and UI both see the returned cwd), so
+        no new desktop event name is needed while the event contract is frozen.
+        """
+        nonlocal working_directory
+        from atlas.agent.tool_node import _resolve_local_working_directory
+
+        if not workspace_root or workspace_root.startswith("ssh://"):
+            raise ValueError("working_directory requires a local workspace")
+        previous = working_directory or workspace_root
+        selected = await asyncio.to_thread(
+            _resolve_local_working_directory, workspace_root, working_directory, requested,
+        )
+        if selected == previous:
+            return selected
+        try:
+            await asyncio.to_thread(
+                persist_session_cwd, run.conversation_id, selected,
+            )
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError):
+            log.warning("session.working_directory_persist_failed", run_id=run.run_id)
+        working_directory = selected
+        return selected
+
     remote_sandbox_runner: dict[str, str] | None = None
     record_api_timing("run_callback_setup_complete")
     try:
@@ -3405,6 +3451,23 @@ async def _execute_run(
                 "status": "running", "phase": "planning", "content": content,
             }
             await emit("run.started", started_data)
+            if recovered_working_directory:
+                # The committed directory disappeared (or left the workspace).
+                # DSH recovers to the original project directory; Atlas recovers
+                # to the workspace root and announces it on the existing
+                # recovery-notice channel instead of silently changing context.
+                # The recovery is committed so it is announced once, not on
+                # every following run.
+                try:
+                    await asyncio.to_thread(
+                        persist_session_cwd, run.conversation_id, workspace_root,
+                    )
+                except (OSError, RuntimeError, ValueError, TypeError, KeyError):
+                    log.warning("session.working_directory_recover_failed", run_id=run.run_id)
+                await emit("run.recovery.notice", {
+                    "message": "会话上次的工作目录已不可用，本轮从工作区根目录开始。",
+                    "detail": f"working-directory: previous {persisted_cwd!r} is unavailable",
+                })
             record_api_timing("run_start_setup_complete")
             mcp_client = getattr(services, "mcp_client", None) or getattr(_server(), "mcp_client", None)
             if mcp_client is not None:
@@ -4160,6 +4223,8 @@ async def _execute_run(
             input_callback=input_callback,
             runtime_event_callback=publish_runtime_event,
             workspace=workspace,
+            working_directory=working_directory,
+            working_directory_callback=persist_working_directory,
             workspace_trusted=bool(workspace and _server()._workspace_trust().get(
                 str(Path(workspace).expanduser().resolve()), False,
             )),
