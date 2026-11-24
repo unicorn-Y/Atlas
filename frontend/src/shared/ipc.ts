@@ -127,6 +127,8 @@ export interface AtlasDesktopApi {
   acknowledgeVoiceHotkeyStop?(): void;
   onVoiceHudResult?(callback: (transcript: string) => void): () => void;
   submitVoiceHudResult?(transcript: string): void;
+  readyVoiceHud?(): void;
+  hideVoiceHud?(): void;
   onVoiceHudStart?(callback: () => void): () => void;
   onVoiceHudStop?(callback: () => void): () => void;
   switchDataRoot?(target: string): Promise<{ restarting: boolean }>;
@@ -142,13 +144,19 @@ export interface AtlasDesktopApi {
   toggleTaskHud?(): Promise<boolean>;
   updateTaskHud?(data: { state: 'running' | 'waiting' | 'idle'; summary: string; conversationId?: string }): void;
   setTaskHudClickThrough?(enabled: boolean): void;
-  onTaskHudData?(callback: (data: { state: 'running' | 'waiting' | 'idle'; summary: string }) => void): () => void;
+  readyTaskHud?(): void;
+  onTaskHudData?(callback: (data: { state: 'running' | 'waiting' | 'idle'; summary: string; conversationId?: string }) => void): () => void;
   onTaskHudReturn?(callback: (conversationId: string) => void): () => void;
   onTaskHudClickThroughState?(callback: (enabled: boolean) => void): () => void;
   taskHudReturn?(): void;
   hideTaskHud?(): void;
   closeTaskHud?(): void;
   togglePetOverlay?(): Promise<boolean>;
+  showPetOverlay?(): Promise<boolean>;
+  hidePetOverlay?(): void;
+  refreshPetOverlay?(): Promise<void>;
+  readyPetOverlay?(): void;
+  onPetOverlayRefresh?(callback: () => void): () => void;
   onPetOverlayStateChange?(callback: (state: 'running' | 'waiting' | 'idle') => void): () => void;
   /** Open an existing local workspace with a fixed allowlisted IDE CLI (never through a shell). */
   openWorkspaceInEditor?(editor: PlatformEditorId, workspacePath: string): Promise<void>;

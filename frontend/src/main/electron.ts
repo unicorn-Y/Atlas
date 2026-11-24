@@ -189,8 +189,15 @@ let windowRef: BrowserWindow | null = null;
 let petOverlayWindow: BrowserWindow | null = null;
 let floatingComposerWindow: BrowserWindow | null = null;
 let voiceHudWindow: BrowserWindow | null = null;
+let voiceHudRequested = false;
+let voiceHudReady = false;
+let voiceHudHandoff = 0;
+let voiceHudHandoffSequence = 0;
 let taskHudWindow: BrowserWindow | null = null;
-let taskHudData = { state: 'idle' as 'running' | 'waiting' | 'idle', summary: '空闲', conversationId: '' };
+let taskHudClickThrough = false;
+type TaskHudData = { state: 'running' | 'waiting' | 'idle'; summary: string; conversationId: string };
+let taskHudData: TaskHudData = { state: 'idle', summary: '', conversationId: '' };
+const taskHudDataByWindow = new Map<number, TaskHudData>();
 const pendingVoiceHudResults: string[] = [];
 const conversationWindows = new Map<string, BrowserWindow>();
 type WindowBounds = { x: number; y: number; width: number; height: number };
@@ -447,13 +454,23 @@ function syncKeepAwake(): void {
   }
 }
 
+function syncTaskHudData(): void {
+  const reports = [...taskHudDataByWindow.values()].reverse();
+  const running = reports.find((report) => report.state === 'running');
+  const waiting = reports.find((report) => report.state === 'waiting');
+  const state = running || runtimeState === 'running' ? 'running' : waiting || runtimeState === 'waiting' ? 'waiting' : 'idle';
+  const next = reports.find((report) => report.state === state) ?? { state, summary: '', conversationId: '' };
+  if (next.state === taskHudData.state && next.summary === taskHudData.summary && next.conversationId === taskHudData.conversationId) return;
+  taskHudData = next;
+  if (taskHudWindow && !taskHudWindow.isDestroyed()) taskHudWindow.webContents.send('task-hud:data', next);
+}
+
 /** 离散状态应用；相同状态重复上报直接短路（渲染进程可能在每次 delta 后上报）。 */
 function updateRuntimeState(state: 'running' | 'waiting' | 'idle'): void {
   const changed = runtimeState !== state;
   runtimeState = state;
   if (changed) {
-    taskHudData = { ...taskHudData, state, summary: state === 'running' ? (taskHudData.summary || '任务运行中') : state === 'waiting' ? '等待输入' : '空闲' };
-    if (taskHudWindow && !taskHudWindow.isDestroyed()) taskHudWindow.webContents.send('task-hud:data', taskHudData);
+    syncTaskHudData();
     if (petOverlayWindow && !petOverlayWindow.isDestroyed()) petOverlayWindow.webContents.send('pet-overlay:state', state);
   }
   syncKeepAwake();
@@ -477,30 +494,45 @@ function scheduleRuntimeStateUpdate(): void {
   }, 150);
 }
 
+function setTaskHudClickThrough(win: BrowserWindow, enabled: boolean): void {
+  taskHudClickThrough = enabled;
+  win.setIgnoreMouseEvents(enabled, { forward: true });
+  win.webContents.send('task-hud:click-through-state', enabled);
+}
+
 function toggleTaskHud(): boolean {
   if (taskHudWindow && !taskHudWindow.isDestroyed()) {
-    taskHudWindow.setIgnoreMouseEvents(false);
-    taskHudWindow.webContents.send('task-hud:click-through-state', false);
-    if (taskHudWindow.isVisible()) taskHudWindow.hide(); else taskHudWindow.showInactive();
+    if (!taskHudWindow.isVisible() && taskHudWindow.webContents.isLoading()) {
+      taskHudWindow.close();
+      return false;
+    }
+    const wasClickThrough = taskHudClickThrough;
+    setTaskHudClickThrough(taskHudWindow, false);
+    if (taskHudWindow.isVisible()) {
+      if (!wasClickThrough) taskHudWindow.hide();
+    } else if (!taskHudWindow.webContents.isLoading()) taskHudWindow.showInactive();
     return taskHudWindow.isVisible();
   }
   const { workArea } = screen.getPrimaryDisplay();
+  const width = Math.min(440, workArea.width);
   const win = new BrowserWindow({
-    x: Math.max(workArea.x, workArea.x + workArea.width - 500), y: workArea.y + 24,
-    width: 460, height: 92, show: false, frame: false, transparent: true,
+    x: Math.max(workArea.x, workArea.x + workArea.width - width - 24),
+    y: workArea.y + Math.min(132, Math.max(0, workArea.height - 82)),
+    width, height: 82, show: false, frame: false, transparent: true,
     resizable: false, movable: true, focusable: true, skipTaskbar: true,
-    alwaysOnTop: true, hasShadow: true,
+    alwaysOnTop: true, hasShadow: false,
     webPreferences: { preload: path.join(here, '../preload/index.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   taskHudWindow = win;
   win.setAlwaysOnTop(true, 'floating');
   guardAuxiliaryPage(win, 'task-hud.html');
-  win.on('closed', () => { if (taskHudWindow === win) taskHudWindow = null; });
-  win.webContents.on('did-finish-load', () => win.webContents.send('task-hud:data', taskHudData));
+  win.on('closed', () => {
+    if (taskHudWindow === win) { taskHudWindow = null; taskHudClickThrough = false; }
+  });
+  win.once('ready-to-show', () => win.showInactive());
   const devUrl = process.env.VITE_DEV_SERVER_URL;
   if (devUrl) void win.loadURL(new URL('/task-hud.html', devUrl).href);
   else void win.loadFile(path.join(here, '../../dist/task-hud.html'));
-  win.showInactive();
   return true;
 }
 
@@ -669,18 +701,15 @@ function focusAtlasWindow(): void {
   windowRef.focus();
 }
 
-function togglePetOverlay(): boolean {
-  if (petOverlayWindow && !petOverlayWindow.isDestroyed()) {
-    petOverlayWindow.close();
-    return false;
-  }
+function showPetOverlay(): boolean {
+  if (petOverlayWindow && !petOverlayWindow.isDestroyed()) return true;
   const area = screen.getPrimaryDisplay().workArea;
-  const devUrl = process.env.VITE_DEV_SERVER_URL;
+  const width = 166;
+  const height = 174;
   const win = new BrowserWindow({
-    x: area.x + area.width - 164,
-    y: area.y + area.height - 190,
-    width: 148,
-    height: 180,
+    x: Math.max(area.x, area.x + area.width - width - 16),
+    y: Math.max(area.y, area.y + area.height - height - 12),
+    width, height,
     show: false,
     frame: false,
     transparent: true,
@@ -697,19 +726,19 @@ function togglePetOverlay(): boolean {
     },
   });
   petOverlayWindow = win;
-  const overlayUrl = devUrl
-    ? new URL('pet-overlay.html', devUrl.endsWith('/') ? devUrl : `${devUrl}/`).href
-    : pathToFileURL(path.resolve(here, '../../dist/pet-overlay.html')).href;
-  const allowed = (target: string) => devUrl
-    ? (() => { try { const url = new URL(target); return url.origin === new URL(devUrl).origin && url.pathname.endsWith('/pet-overlay.html'); } catch { return false; } })()
-    : target.split('#')[0] === overlayUrl;
-  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  win.webContents.on('will-navigate', (event, target) => { if (!allowed(target)) event.preventDefault(); });
-  win.webContents.on('did-finish-load', () => win.webContents.send('pet-overlay:state', runtimeState));
-  win.once('ready-to-show', () => win.show());
+  guardAuxiliaryPage(win, 'pet-overlay.html');
+  win.once('ready-to-show', () => win.showInactive());
   win.on('closed', () => { if (petOverlayWindow === win) petOverlayWindow = null; });
-  void win.loadURL(overlayUrl);
+  const devUrl = process.env.VITE_DEV_SERVER_URL;
+  if (devUrl) void win.loadURL(new URL('/pet-overlay.html', devUrl).href);
+  else void win.loadFile(path.join(here, '../../dist/pet-overlay.html'));
   return true;
+}
+
+function togglePetOverlay(): boolean {
+  if (!petOverlayWindow || petOverlayWindow.isDestroyed()) return showPetOverlay();
+  petOverlayWindow.close();
+  return false;
 }
 
 function showFloatingComposer(context?: { selectedText?: string; conversationId?: string }): void {
@@ -722,10 +751,10 @@ function showFloatingComposer(context?: { selectedText?: string; conversationId?
   if (!floatingComposerWindow || floatingComposerWindow.isDestroyed()) {
     const devUrl = process.env.VITE_DEV_SERVER_URL;
     const win = new BrowserWindow({
-      width: 720,
-      height: 640,
-      minWidth: 420,
-      minHeight: 320,
+      width: 580,
+      height: 440,
+      minWidth: 360,
+      minHeight: 296,
       maxWidth: 900,
       maxHeight: 900,
       show: false,
@@ -745,15 +774,7 @@ function showFloatingComposer(context?: { selectedText?: string; conversationId?
     win.webContents.on('did-finish-load', () => {
       if (!win.isDestroyed()) win.webContents.send('floating-composer:context', floatingComposerContext);
     });
-    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-    win.webContents.on('will-navigate', (event, url) => {
-      const allowed = devUrl ? (() => { try {
-        const target = new URL(url);
-        return target.origin === new URL(devUrl).origin && target.pathname.endsWith('/floating-composer.html');
-      } catch { return false; } })()
-        : url.split('#')[0] === pathToFileURL(path.resolve(here, '../../dist/floating-composer.html')).href;
-      if (!allowed) event.preventDefault();
-    });
+    guardAuxiliaryPage(win, 'floating-composer.html');
     win.on('closed', () => { if (floatingComposerWindow === win) floatingComposerWindow = null; });
     if (devUrl) void win.loadURL(`${devUrl.replace(/\/$/, '')}/floating-composer.html`);
     else void win.loadFile(path.join(here, '../../dist/floating-composer.html'));
@@ -912,53 +933,76 @@ function tryRegisterVoiceShortcut(accelerator: string | null): GlobalShortcutSta
   } catch { return { accelerator, registered: false, error: '系统未能注册语音快捷键。' }; }
 }
 
+function showVoiceHudWhenReady(win: BrowserWindow): void {
+  if (win.isDestroyed() || !voiceHudRequested || !voiceHudReady || voiceHudHandoff || win.isVisible()) return;
+  win.showInactive();
+  win.webContents.send('voice-hud:start');
+}
+
 async function triggerVoiceShortcut(): Promise<void> {
-  if (voiceHudWindow && !voiceHudWindow.isDestroyed() && voiceHudWindow.isVisible()) {
-    voiceHudWindow.webContents.send('voice-hud:stop');
-    voiceHudWindow.hide();
+  if (voiceHudRequested) {
+    voiceHudRequested = false;
+    if (voiceHudWindow && !voiceHudWindow.isDestroyed()) {
+      if (voiceHudReady) voiceHudWindow.webContents.send('voice-hud:stop');
+      voiceHudWindow.hide();
+    }
     return;
   }
+  voiceHudRequested = true;
+  // The shortcut can be toggled while the Composer is releasing its microphone.
+  // Each handoff may only open the window if it is still the newest request.
+  const handoff = ++voiceHudHandoffSequence;
+  voiceHudHandoff = handoff;
   if (!voiceHudWindow || voiceHudWindow.isDestroyed()) {
     const { workArea } = screen.getPrimaryDisplay();
+    const width = Math.min(440, workArea.width);
     const win = new BrowserWindow({
-      x: Math.max(workArea.x, workArea.x + workArea.width - 484), y: workArea.y + 24,
-      width: 460, height: 80, show: false, frame: false, transparent: true,
-      resizable: false, movable: true, focusable: false, skipTaskbar: true,
+      x: Math.max(workArea.x, workArea.x + workArea.width - width - 24), y: workArea.y + 24,
+      width, height: 94, show: false, frame: false, transparent: true,
+      resizable: false, movable: true, focusable: true, skipTaskbar: true,
       alwaysOnTop: true, hasShadow: false,
-      webPreferences: { preload: path.join(here, '../preload/index.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
+      webPreferences: { preload: path.join(here, '../preload/index.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false },
     });
     voiceHudWindow = win;
+    voiceHudReady = false;
     win.setAlwaysOnTop(true, 'floating');
     guardAuxiliaryPage(win, 'voice-hud.html');
-    win.on('closed', () => { voiceHudWindow = null; });
+    win.webContents.on('did-start-loading', () => { voiceHudReady = false; });
+    win.on('closed', () => {
+      if (voiceHudWindow === win) {
+        voiceHudWindow = null;
+        voiceHudRequested = voiceHudReady = false;
+        voiceHudHandoff = 0;
+      }
+    });
     const devUrl = process.env.VITE_DEV_SERVER_URL;
     if (devUrl) void win.loadURL(new URL('/voice-hud.html', devUrl).href);
     else void win.loadFile(path.join(here, '../../dist/voice-hud.html'));
   }
-  // The HUD owns the one ASR stream for a global shortcut. Stop any Composer
-  // dictation first so the shortcut can never open two microphones at once.
-  if (windowRef && !windowRef.isDestroyed()) {
-    const main = windowRef;
+  const win = voiceHudWindow;
+  const main = windowRef;
+  if (main && !main.isDestroyed()) {
     await new Promise<void>((resolve) => {
       const finish = () => {
         clearTimeout(timer);
-        ipcMain.removeListener('app:voice-hotkey-stopped', finish);
+        ipcMain.removeListener('app:voice-hotkey-stopped', onStopped);
         resolve();
       };
+      const onStopped = (event: Electron.IpcMainEvent) => {
+        if (isAuxiliarySender(event, main)) finish();
+      };
       const timer = setTimeout(finish, 1800);
-      ipcMain.once('app:voice-hotkey-stopped', finish);
-      if (!main.isDestroyed()) main.webContents.send('app:voice-hotkey-stop');
-      else finish();
+      ipcMain.on('app:voice-hotkey-stopped', onStopped);
+      main.webContents.send('app:voice-hotkey-stop');
     });
   }
-  const win = voiceHudWindow;
-  if (win.webContents.isLoading()) win.webContents.once('did-finish-load', () => { if (!win.isDestroyed()) { win.showInactive(); win.webContents.send('voice-hud:start'); } });
-  else { win.showInactive(); win.webContents.send('voice-hud:start'); }
+  if (voiceHudHandoff !== handoff) return;
+  voiceHudHandoff = 0;
+  showVoiceHudWhenReady(win);
 }
 
 function disposeVoiceHud(): void {
   if (voiceHudWindow && !voiceHudWindow.isDestroyed()) voiceHudWindow.destroy();
-  voiceHudWindow = null;
 }
 
 function tryRegisterScreenshotShortcut(accelerator: string | null): GlobalShortcutState {
@@ -1096,22 +1140,23 @@ function isTrustedAtlasPageUrl(raw: string): boolean {
   return raw.split('?')[0].split('#')[0] === pathToFileURL(path.resolve(here, '../../dist/index.html')).href;
 }
 
-/**
- * HUD-style helper windows (task HUD, voice HUD) show exactly one bundled page:
- * they deny every new window and refuse navigation anywhere else.
- */
-function guardAuxiliaryPage(win: BrowserWindow, pageFile: string): void {
+function isAuxiliarySender(event: Electron.IpcMainEvent, win: BrowserWindow | null): boolean {
+  return Boolean(win && !win.isDestroyed() && event.sender === win.webContents && event.senderFrame === event.sender.mainFrame);
+}
+
+function isAuxiliaryPageUrl(raw: string, pageFile: string): boolean {
   const devUrl = process.env.VITE_DEV_SERVER_URL;
-  const pageUrl = devUrl ? null : pathToFileURL(path.resolve(here, '../../dist', pageFile)).href;
-  const allowed = (target: string) => {
-    if (!devUrl) return target.split('?')[0].split('#')[0] === pageUrl;
-    try {
-      const url = new URL(target);
-      return url.origin === new URL(devUrl).origin && url.pathname.endsWith(`/${pageFile}`);
-    } catch { return false; }
-  };
+  if (!devUrl) return raw.split('?')[0].split('#')[0] === pathToFileURL(path.resolve(here, '../../dist', pageFile)).href;
+  try {
+    const url = new URL(raw);
+    return url.origin === new URL(devUrl).origin && url.pathname === '/' + pageFile;
+  } catch { return false; }
+}
+
+/** Helper windows can only navigate to their own bundled page. */
+function guardAuxiliaryPage(win: BrowserWindow, pageFile: string): void {
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  win.webContents.on('will-navigate', (event, target) => { if (!allowed(target)) event.preventDefault(); });
+  win.webContents.on('will-navigate', (event, target) => { if (!isAuxiliaryPageUrl(target, pageFile)) event.preventDefault(); });
 }
 
 /**
@@ -1266,8 +1311,10 @@ function lockDownWebviews() {
   app.on('web-contents-created', (_event, contents) => {
     contents.once('destroyed', () => {
       const runtimeChanged = runtimeStateByWindow.delete(contents.id);
+      const taskChanged = taskHudDataByWindow.delete(contents.id);
       const activityChanged = quitActivityByWindow.delete(contents.id);
       if (runtimeChanged) updateRuntimeState(aggregateRuntimeState());
+      if (taskChanged) syncTaskHudData();
       if (activityChanged) quitActivitySummary = aggregateQuitActivity();
     });
     contents.on('will-attach-webview', (event, preferences, params) => {
@@ -1320,13 +1367,32 @@ function lockDownWebviews() {
   });
 }
 
+function allowsBackendRequest(contents: Electron.WebContents, request: Electron.OnBeforeSendHeadersListenerDetails): boolean {
+  if (contents.getType() === 'webview') return false;
+  const pageUrl = contents.getURL();
+  const owner = BrowserWindow.fromWebContents(contents);
+  const url = new URL(request.url);
+  const method = request.method;
+  if (owner && owner === floatingComposerWindow) {
+    return isAuxiliaryPageUrl(pageUrl, 'floating-composer.html') && url.protocol === 'http:' && method === 'POST' && url.pathname === '/api/quick-write';
+  }
+  if (owner && owner === petOverlayWindow) {
+    return isAuxiliaryPageUrl(pageUrl, 'pet-overlay.html') && url.protocol === 'http:' && method === 'GET'
+      && (url.pathname === '/api/pets' || /^\/api\/pets\/[a-z0-9][a-z0-9_-]{0,47}\/avatar$/.test(url.pathname));
+  }
+  if (owner && owner === voiceHudWindow) {
+    return isAuxiliaryPageUrl(pageUrl, 'voice-hud.html') && url.protocol === 'ws:' && method === 'GET' && url.pathname === '/ws/asr';
+  }
+  if (owner && owner === taskHudWindow) return false;
+  return isTrustedAtlasPageUrl(pageUrl);
+}
+
 function attachBackendToken() {
   const port = process.env.ATLAS_PORT ?? '8765';
   const urls = ['127.0.0.1', 'localhost'].flatMap((host) => [`http://${host}:${port}/*`, `ws://${host}:${port}/*`]);
   session.defaultSession.webRequest.onBeforeSendHeaders({ urls }, (details, callback) => {
-    // Only Atlas's own page gets the token. Frames inside it (file previews) show workspace content,
-    // which is untrusted: anything they load or fetch goes out without it. A webview is likewise
-    // ordinary web content and must never receive the backend credential.
+    // The app uses the full API. Each auxiliary window gets credentials only for its own
+    // endpoints, and workspace previews and webviews never receive a backend credential.
     const fromSubframe = details.resourceType === 'subFrame' || Boolean(details.frame?.parent);
     if (fromSubframe) { callback({ requestHeaders: details.requestHeaders }); return; }
     let trustedContents = false;
@@ -1334,7 +1400,7 @@ function attachBackendToken() {
     if (typeof id === 'number') {
       const contents = webContents?.fromId?.(id);
       trustedContents = Boolean(contents && !contents.isDestroyed()
-        && contents.getType() !== 'webview' && isTrustedAtlasPageUrl(contents.getURL()));
+        && allowsBackendRequest(contents, details));
     }
     if (!trustedContents) { callback({ requestHeaders: details.requestHeaders }); return; }
     callback({ requestHeaders: { ...details.requestHeaders, 'X-Atlas-Api-Token': process.env.ATLAS_API_TOKEN ?? '' } });
@@ -1560,6 +1626,20 @@ ipcMain.handle('pet-overlay:toggle', (event) => {
   assertTrustedAppSender(event);
   return togglePetOverlay();
 });
+ipcMain.handle('pet-overlay:show', (event) => {
+  assertTrustedAppSender(event);
+  return showPetOverlay();
+});
+ipcMain.handle('pet-overlay:refresh', (event) => {
+  assertTrustedAppSender(event);
+  if (petOverlayWindow && !petOverlayWindow.isDestroyed()) petOverlayWindow.webContents.send('pet-overlay:refresh');
+});
+ipcMain.on('pet-overlay:ready', (event) => {
+  if (isAuxiliarySender(event, petOverlayWindow)) event.sender.send('pet-overlay:state', runtimeState);
+});
+ipcMain.on('pet-overlay:hide', (event) => {
+  if (isAuxiliarySender(event, petOverlayWindow)) petOverlayWindow?.close();
+});
 ipcMain.handle('side-chat:open-window', (event, conversationId: unknown, initialQuestion?: unknown) => {
   assertTrustedAppSender(event);
   if (typeof conversationId !== 'string') throw new Error('无效的会话 ID。');
@@ -1643,8 +1723,18 @@ ipcMain.handle('platform:set-keep-awake', (event, enabled: unknown) => {
   keepAwakeEnabled = enabled;
   updateRuntimeState(runtimeState);
 });
+ipcMain.on('voice-hud:ready', (event) => {
+  if (!voiceHudWindow || !isAuxiliarySender(event, voiceHudWindow)) return;
+  voiceHudReady = true;
+  showVoiceHudWhenReady(voiceHudWindow);
+});
+ipcMain.on('voice-hud:hide', (event) => {
+  if (!voiceHudWindow || !isAuxiliarySender(event, voiceHudWindow)) return;
+  voiceHudRequested = false;
+  voiceHudWindow.hide();
+});
 ipcMain.on('voice-hud:result', (event, value: unknown) => {
-  if (typeof value !== 'string') return;
+  if (!isAuxiliarySender(event, voiceHudWindow) || typeof value !== 'string') return;
   const transcript = value.trim().slice(0, 12000);
   if (!transcript) return;
   const deliver = () => {
@@ -1691,21 +1781,39 @@ ipcMain.on('task-hud:update', (event, raw: unknown) => {
   if (!raw || typeof raw !== 'object') return;
   const data = raw as Record<string, unknown>;
   if (data.state !== 'running' && data.state !== 'waiting' && data.state !== 'idle') return;
-  const next: typeof taskHudData = { state: data.state, summary: typeof data.summary === 'string' ? data.summary.slice(0, 180) : '任务状态', conversationId: typeof data.conversationId === 'string' ? data.conversationId.slice(0, 128) : '' };
-  if (next.state === taskHudData.state && next.summary === taskHudData.summary && next.conversationId === taskHudData.conversationId) return;
-  taskHudData = next;
-  if (taskHudWindow && !taskHudWindow.isDestroyed()) taskHudWindow.webContents.send('task-hud:data', taskHudData);
+  const next: TaskHudData = {
+    state: data.state,
+    summary: typeof data.summary === 'string' ? data.summary.slice(0, 180) : '',
+    conversationId: typeof data.conversationId === 'string' ? data.conversationId.slice(0, 128) : '',
+  };
+  const previous = taskHudDataByWindow.get(event.sender.id);
+  if (next.state === previous?.state && next.summary === previous.summary && next.conversationId === previous.conversationId) return;
+  taskHudDataByWindow.delete(event.sender.id);
+  taskHudDataByWindow.set(event.sender.id, next);
+  syncTaskHudData();
+});
+ipcMain.on('task-hud:ready', (event) => {
+  if (!isAuxiliarySender(event, taskHudWindow)) return;
+  event.sender.send('task-hud:data', taskHudData);
+  event.sender.send('task-hud:click-through-state', taskHudClickThrough);
 });
 ipcMain.on('task-hud:click-through', (event, enabled: unknown) => {
-  if (event.sender !== taskHudWindow?.webContents || event.senderFrame !== event.sender.mainFrame) return;
-  taskHudWindow.setIgnoreMouseEvents(enabled === true, { forward: true });
+  if (!taskHudWindow || !isAuxiliarySender(event, taskHudWindow) || typeof enabled !== 'boolean') return;
+  setTaskHudClickThrough(taskHudWindow, enabled);
 });
 ipcMain.on('task-hud:return', (event) => {
-  if (event.sender !== taskHudWindow?.webContents || event.senderFrame !== event.sender.mainFrame) return;
-  if (windowRef && !windowRef.isDestroyed()) { windowRef.show(); windowRef.focus(); windowRef.webContents.send('task-hud:return', taskHudData.conversationId); }
+  if (!isAuxiliarySender(event, taskHudWindow)) return;
+  focusAtlasWindow();
+  if (taskHudData.conversationId && windowRef && !windowRef.isDestroyed()) {
+    windowRef.webContents.send('task-hud:return', taskHudData.conversationId);
+  }
 });
-ipcMain.on('task-hud:hide', (event) => { if (event.sender === taskHudWindow?.webContents) taskHudWindow.hide(); });
-ipcMain.on('task-hud:close', (event) => { if (event.sender === taskHudWindow?.webContents) taskHudWindow.close(); });
+ipcMain.on('task-hud:hide', (event) => {
+  if (isAuxiliarySender(event, taskHudWindow)) taskHudWindow?.hide();
+});
+ipcMain.on('task-hud:close', (event) => {
+  if (isAuxiliarySender(event, taskHudWindow)) taskHudWindow?.close();
+});
 ipcMain.on('app:set-quit-activity', (event, summary: unknown) => {
   assertTrustedAppSender(event);
   if (!summary || typeof summary !== 'object') return;

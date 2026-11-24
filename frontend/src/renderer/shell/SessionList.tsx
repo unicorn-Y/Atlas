@@ -8,7 +8,7 @@
  * sits above the list.
  */
 import { useEffect, useMemo, useState } from 'react';
-import { Activity, Bot, CalendarClock, ListChecks, MessageSquare, ShieldQuestion } from 'lucide-react';
+import { Bot, CalendarClock, ListChecks, MessageSquare, ShieldQuestion } from 'lucide-react';
 import type { ConversationSummary } from '@atlas/backend-adapter';
 import { api } from '../services/api';
 import { cn } from '../ui/cn';
@@ -30,6 +30,23 @@ export const conversationWorkspace = (conversation: ConversationSummary): string
 };
 
 export const normalizeSessionQuery = (value?: string | null): string => (value ?? '').trim().toLocaleLowerCase();
+
+/** Compact relative timestamp for a session row; empty when the backend gave no usable time. */
+export function relativeSessionTime(value?: string | null, now: number = Date.now()): string {
+  if (!value) return '';
+  const normalized = /[zZ]|[+-]\d\d:?\d\d$/.test(value) ? value : `${value}Z`;
+  const time = new Date(normalized).getTime();
+  if (!Number.isFinite(time)) return '';
+  const diff = Math.max(0, now - time);
+  const minute = 60_000;
+  if (diff < minute) return '刚刚';
+  if (diff < 60 * minute) return `${Math.floor(diff / minute)} 分钟前`;
+  if (diff < 24 * 60 * minute) return `${Math.floor(diff / (60 * minute))} 小时前`;
+  if (diff < 7 * 24 * 60 * minute) return `${Math.floor(diff / (24 * 60 * minute))} 天前`;
+  if (diff < 30 * 24 * 60 * minute) return `${Math.floor(diff / (7 * 24 * 60 * minute))} 周前`;
+  if (diff < 365 * 24 * 60 * minute) return `${Math.floor(diff / (30 * 24 * 60 * minute))} 个月前`;
+  return `${Math.floor(diff / (365 * 24 * 60 * minute))} 年前`;
+}
 
 export interface SessionFilterContext {
   archived?: boolean;
@@ -298,10 +315,10 @@ interface TaskChipProps {
 function TaskChip({ icon: Icon, label, count, tone = 'neutral', onClick, title }: TaskChipProps) {
   return <button type="button" disabled={!onClick} onClick={onClick} title={title ?? `${label} ${count}`}
     aria-label={`${label} ${count}${onClick ? '，点击查看' : ''}`}
-    className={cn('inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[10.5px] font-medium transition-colors',
+    className={cn('inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium tabular-nums pressable',
       tone === 'brand' ? 'bg-brand-soft text-brand hover:bg-brand/20' : tone === 'danger' ? 'bg-danger-soft text-danger hover:bg-danger/20' : 'bg-sunken text-fg-2 hover:bg-hover',
       !onClick && 'cursor-default')}>
-    <Icon size={11} />{count > 99 ? '99+' : count}<span className="hidden xl:inline">{label}</span>
+    <Icon size={11} strokeWidth={1.75} aria-hidden="true" />{count > 99 ? '99+' : count}<span className="hidden xl:inline">{label}</span>
   </button>;
 }
 
@@ -314,7 +331,7 @@ export interface ActiveTasksBarProps {
 }
 
 /**
- * Always-visible aggregate of what Atlas is doing right now. Polling is
+ * Aggregate shown while there is work to surface or a source needs attention. Polling is
  * deliberately boring (10s, no overlapping ticks) and every source degrades
  * independently: one failing endpoint leaves the other counts untouched.
  */
@@ -348,19 +365,21 @@ export function ActiveTasksBar({ apiBaseUrl, connected = true, onNavigate, pollM
 
   const counts = useMemo(() => summary, [summary]);
   const degraded = unavailable.length > 0;
+  const quiet = counts.total === 0 && !counts.failedSchedules && !degraded;
   return <section aria-label="全局活跃任务" title={degraded ? `部分任务状态不可用：${unavailable.join('、')}` : '运行中的子代理、后台任务、待决审批与定时任务'}
-    className={cn('mx-1 mt-1 flex items-center gap-1 overflow-x-auto rounded-lg border border-line/70 bg-surface/60 px-1.5 py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden', className)}>
-    <span className="flex shrink-0 items-center gap-1 px-0.5 text-[10.5px] text-fg-3" aria-live="polite">
-      <Activity size={12} className={refreshing ? 'animate-pulse text-brand' : undefined} />
-      {counts.total === 0 && !degraded ? '空闲' : counts.total === 0 ? '状态未知' : '活跃'}
+    className={cn(quiet ? 'sr-only' : 'scroll-contain mx-1 mb-1.5 flex h-7 items-center gap-1.5 overflow-x-auto rounded-lg bg-sunken px-2.5 text-[12px] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden', className)}>
+    <span className="flex shrink-0 items-center gap-1.5" aria-live="polite">
+      <i aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full',
+        degraded ? 'bg-warn' : counts.total === 0 ? 'bg-fg-3' : 'bg-brand', refreshing && 'motion-safe:animate-pulse')} />
+      <span className="text-fg-2">{counts.total === 0 && !degraded ? '空闲' : counts.total === 0 ? '状态未知' : '活跃'}</span>
     </span>
     {counts.runningSubagents > 0 && <TaskChip icon={Bot} label="子代理" count={counts.runningSubagents} tone="brand" onClick={onNavigate ? () => onNavigate('subagents') : undefined} title={`${counts.runningSubagents} 个子代理运行中`} />}
     {counts.backgroundJobs > 0 && <TaskChip icon={ListChecks} label="后台任务" count={counts.backgroundJobs} onClick={onNavigate ? () => onNavigate('jobs') : undefined} title={`${counts.backgroundJobs} 个后台任务运行中`} />}
     {counts.pendingApprovals > 0 && <TaskChip icon={ShieldQuestion} label="待审批" count={counts.pendingApprovals} tone="danger" onClick={onNavigate ? () => onNavigate('approvals') : undefined} title={`${counts.pendingApprovals} 个审批等待决定`} />}
     {counts.activeSchedules > 0 && <TaskChip icon={CalendarClock} label="计划任务" count={counts.activeSchedules} tone={counts.failedSchedules > 0 ? 'danger' : 'neutral'} onClick={onNavigate ? () => onNavigate('schedules') : undefined} title={`${counts.activeSchedules} 个计划任务启用${counts.failedSchedules ? `，${counts.failedSchedules} 个最近失败` : ''}`} />}
-    {counts.failedSchedules > 0 && <span className="shrink-0 rounded bg-danger-soft px-1.5 text-[10px] text-danger">{counts.failedSchedules} 失败</span>}
+    {counts.failedSchedules > 0 && <span className="shrink-0 rounded bg-danger-soft px-1.5 text-[11px] tabular-nums text-danger">{counts.failedSchedules} 失败</span>}
     {degraded && <button type="button" onClick={() => { setRefreshing(true); setAttempt((value) => value + 1); }} title={`以下来源不可用：${unavailable.join('、')}；点击立即重试`}
-      className="ml-auto shrink-0 rounded px-1 text-[10px] text-fg-3 hover:text-fg" aria-label={`部分任务状态不可用（${unavailable.join('、')}）`}>降级</button>}
+      className="pressable ml-auto shrink-0 rounded px-1 text-[11px] text-fg-3 hover:text-fg" aria-label={`部分任务状态不可用（${unavailable.join('、')}）`}>降级</button>}
   </section>;
 }
 
@@ -383,7 +402,7 @@ export function SessionList({ conversations, activeId, running = [], unread = []
   if (!conversations.length) {
     return <p className="m-0 px-2 py-3 text-[12px] text-fg-3">{loading ? '正在加载…' : emptyText}</p>;
   }
-  return <div className="overflow-auto" style={{ maxHeight }}>
+  return <div className="scroll-contain overflow-auto" style={{ maxHeight }}>
     {conversations.map((conversation) => {
       const context: SessionFilterContext = {
         archived: Boolean(conversation.archived),
@@ -393,12 +412,16 @@ export function SessionList({ conversations, activeId, running = [], unread = []
         activityStatus: activityStatus[conversation.id],
       };
       const badges = showBadges ? sessionBadges(context) : [];
+      const title = conversation.title || '新对话';
+      const stamp = conversation.updated_at;
+      const relative = relativeSessionTime(stamp);
       return <button key={conversation.id} type="button" onClick={() => onOpen(conversation)}
         aria-current={conversation.id === activeId ? 'page' : undefined}
-        className={cn('flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-[13px] text-fg-2 hover:bg-hover hover:text-fg', conversation.id === activeId && 'bg-selected text-fg')}>
-        <MessageSquare size={14} className="shrink-0 text-fg-3" />
-        <span className="min-w-0 flex-1 truncate">{conversation.title || '新对话'}</span>
-        {badges.map((badge) => <span key={badge.kind} className={cn('shrink-0 rounded px-1 text-[10px]',
+        className={cn('flex h-8 w-full min-w-0 items-center gap-2 rounded-lg px-2.5 text-left text-[13px] text-fg-2 hover:bg-hover hover:text-fg', conversation.id === activeId && 'bg-selected text-fg')}>
+        <MessageSquare size={14} strokeWidth={1.75} className="shrink-0 text-fg-3" aria-hidden="true" />
+        <span className="min-w-0 flex-1 truncate text-[13px]" title={title}>{title}</span>
+        {relative && <time className="shrink-0 tabular-nums text-[11.5px] text-fg-3" dateTime={stamp}>{relative}</time>}
+        {badges.map((badge) => <span key={badge.kind} className={cn('shrink-0 whitespace-nowrap rounded px-1 text-[10px] tabular-nums',
           badge.tone === 'brand' ? 'bg-brand-soft text-brand' : badge.tone === 'danger' ? 'bg-danger-soft text-danger' : 'bg-ok-soft text-ok')}>{badge.short}</span>)}
       </button>;
     })}

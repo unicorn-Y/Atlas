@@ -19,19 +19,22 @@ class HatchRequest(BaseModel):
     color: str = Field(default="#8277f4", max_length=7)
 
 
+def _with_avatar_url(pet: dict) -> dict:
+    if pet.get("avatar"):
+        return {**pet, "avatar_url": f"/api/pets/{pet['id']}/avatar"}
+    return pet
+
+
 @router.get("")
 def list_pets() -> dict:
     result = _store.list()
-    for pet in result["pets"]:
-        if pet.get("avatar"):
-            pet["avatar_url"] = f"/api/pets/{pet['id']}/avatar"
-    return result
+    return {**result, "pets": [_with_avatar_url(pet) for pet in result["pets"]]}
 
 
 @router.post("/hatch")
 def hatch_pet(body: HatchRequest) -> dict:
     try:
-        return {"pet": _store.hatch(body.name, body.emoji, body.color), **_store.list()}
+        return {"pet": _store.hatch(body.name, body.emoji, body.color), **list_pets()}
     except PetPackageError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -45,7 +48,7 @@ async def install_pet(file: Annotated[UploadFile, File()]) -> dict:
         pet = _store.install_archive(raw)
     except PetPackageError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return {"pet": pet, **_store.list()}
+    return {"pet": _with_avatar_url(pet), **list_pets()}
 
 
 @router.put("/{pet_id}/active")
@@ -54,7 +57,7 @@ def activate_pet(pet_id: str) -> dict:
         pet = _store.activate(pet_id)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    return {"pet": pet, **_store.list()}
+    return {"pet": _with_avatar_url(pet), **list_pets()}
 
 
 @router.delete("/{pet_id}")
@@ -65,7 +68,7 @@ def remove_pet(pet_id: str) -> dict:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except PetPackageError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    return _store.list()
+    return list_pets()
 
 
 @router.get("/{pet_id}/avatar")

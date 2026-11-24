@@ -18,9 +18,31 @@ export default function AgentTerminal({ url, label, active }: { url: string; lab
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
+    // 终端配色跟随主题 token：浅色/晨光/夜航三套主题都能保住正文对比度。
     const term = new Terminal({
       fontFamily: '"Cascadia Mono", Consolas, "Microsoft YaHei Mono", monospace', fontSize: 12.5, cursorBlink: true, scrollback: 8000,
-      theme: { background: '#1c1c1e', foreground: '#e4e4e7', cursor: cssVar('--brand') || '#c8a060', selectionBackground: '#ffffff33' },
+      theme: {
+        background: cssVar('--code-bg') || undefined,
+        foreground: cssVar('--fg') || undefined,
+        cursor: cssVar('--brand') || undefined,
+        selectionBackground: cssVar('--line-strong') || undefined,
+        black: cssVar('--fg') || undefined,
+        red: cssVar('--danger') || undefined,
+        green: cssVar('--ok') || undefined,
+        yellow: cssVar('--warn') || undefined,
+        blue: cssVar('--info') || undefined,
+        magenta: cssVar('--brand') || undefined,
+        cyan: cssVar('--info') || undefined,
+        white: cssVar('--fg-2') || undefined,
+        brightBlack: cssVar('--fg-3') || undefined,
+        brightRed: cssVar('--danger') || undefined,
+        brightGreen: cssVar('--ok') || undefined,
+        brightYellow: cssVar('--warn') || undefined,
+        brightBlue: cssVar('--info') || undefined,
+        brightMagenta: cssVar('--brand') || undefined,
+        brightCyan: cssVar('--info') || undefined,
+        brightWhite: cssVar('--heading') || undefined,
+      },
     });
     let disposed = false;
     const fit = new FitAddon();
@@ -51,12 +73,12 @@ export default function AgentTerminal({ url, label, active }: { url: string; lab
   useEffect(() => { if (active) fitRef.current?.(); }, [active]);
 
   return <div className="flex h-full min-h-0 flex-col gap-2">
-    <div className="flex items-center gap-2 text-[12px] text-fg-3">
-      <span className={cn('size-1.5 rounded-full', status === 'open' ? 'bg-ok' : status === 'connecting' ? 'bg-brand' : 'bg-fg-3')} />
-      <span className="min-w-0 flex-1 truncate">{label}</span>
-      <button onClick={() => setRound((value) => value + 1)} className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-hover hover:text-fg"><RotateCcw size={12} />{status === 'closed' ? '重新打开' : '重开'}</button>
+    <div className="flex min-w-0 items-center gap-2 text-[12px] text-fg-3">
+      <span className={cn('size-1.5 shrink-0 rounded-full', status === 'open' ? 'bg-ok' : status === 'connecting' ? 'bg-brand' : 'bg-fg-3')} />
+      <span className="min-w-0 flex-1 truncate" title={label}>{label}</span>
+      <button type="button" onClick={() => setRound((value) => value + 1)} className="inline-flex shrink-0 items-center gap-1 rounded-lg px-1.5 py-0.5 pressable hover:bg-hover hover:text-fg"><RotateCcw size={12} />{status === 'closed' ? '重新打开' : '重开'}</button>
     </div>
-    {notice && <p role="status" className="m-0 rounded-lg bg-sunken px-3 py-2 text-[12.5px] text-fg-2">{notice}</p>}
-    <div ref={hostRef} className="min-h-[260px] flex-1 overflow-hidden rounded-xl bg-[#1c1c1e] p-2" aria-label={label} />
+    {notice && <p role="status" className="m-0 rounded-lg bg-sunken px-3 py-2 text-[12.5px] text-fg-2 ring-1 ring-line [overflow-wrap:anywhere]">{notice}</p>}
+    <div ref={hostRef} className="min-h-[260px] flex-1 overflow-hidden rounded-xl bg-code p-2 ring-1 ring-line" aria-label={label} />
   </div>;
 }

@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
-import { Download, FileText, FolderOpen, GitBranch, GitMerge, LayoutGrid, Minimize2, Trash2, X } from 'lucide-react';
+import { useEffect, useId, useMemo, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import { Columns2, Download, FileText, FolderOpen, GitBranch, GitMerge, LayoutGrid, Minimize2, PanelRight, Trash2, X } from 'lucide-react';
 import type { ConversationMessage, WorktreeInfo } from '@atlas/backend-adapter';
 import type { AgentEvent, AgentRun } from '../../types/runtime';
 import type { Artifact } from '../../types/artifact';
@@ -203,6 +203,11 @@ export default function Inspector({ tab, onTab, onClose, fullScreenDiff = false,
   const tabs: Array<[InspectorTab, string]> = composeInspectorTabs([
     ['overview', '任务概览'], ['artifacts', `产物${artifacts.length ? ` ${artifacts.length}` : ''}`], ['activity', '步骤'], ['trajectory', '轨迹'], ['stats', '统计'], ['goals', '计划目标'], ['approvals', '审批审计'], ['changes', '改动'], ['rollout', '运行记录'], ['android', 'Android'], ['files', '文件'], ['treemap', '树图'], ['preview', '预览'], ['canvas', '画布'], ['specs', '规格'], ['terminal', '终端'], ['browser', '浏览器'], ['context', '上下文'], ['processes', '进程'], ['dashboard', '看板'],
   ], listInspectorTabs());
+  const primaryTabs = tabs.filter(([id], index) => index < 4 || id === 'goals');
+  const selectedPrimary = primaryTabs.some(([id]) => id === tab);
+  const panelId = useId();
+  const extraTab = selectedPrimary ? undefined : tabs.find(([id]) => id === tab);
+  const headerButton = 'pressable grid size-7 shrink-0 place-items-center rounded-md text-fg-2 hover:bg-hover hover:text-fg aria-pressed:bg-selected aria-pressed:text-heading';
   const extensionTab = getInspectorTab(tab);
   const splitExtension = splitTab ? getInspectorTab(splitTab) : undefined;
   const wide = WIDE.includes(tab) || Boolean(extensionTab?.wide) || Boolean(getInspectorTabSlot(tab)?.wide);
@@ -212,42 +217,58 @@ export default function Inspector({ tab, onTab, onClose, fullScreenDiff = false,
     ...(floating && floatPosition ? { left: floatPosition.left, top: floatPosition.top, right: 'auto', bottom: 'auto' } : {}),
   } as CSSProperties;
   return <aside {...inspectorSlotAttributes(tab)} data-atlas-inspector="" aria-label={fullScreenDiff ? '全屏差异查看器' : '任务面板'} style={frameStyle}
-    className={cn('anim-fade relative flex shrink-0 flex-col bg-canvas shadow-[inset_1px_0_0_var(--line)]', fullScreenDiff ? 'fixed inset-3 z-40 min-w-0' : floating ? 'fixed bottom-4 right-4 top-14 z-40 min-w-0 w-[min(620px,82vw)] shadow-xl' : 'min-w-0', !resize.dragging && 'transition-[width] duration-200', !fullScreenDiff && !floating && !resize.width && (wide ? 'w-[min(480px,62vw)]' : 'w-[min(340px,62vw)]'))}>
+    className={cn('glass-panel relative flex shrink-0 flex-col overflow-hidden rounded-2xl', fullScreenDiff ? 'fixed inset-3 z-40 min-w-0' : floating ? 'fixed bottom-4 right-4 top-14 z-40 min-w-0 w-[min(620px,82vw)]' : 'min-w-0', !fullScreenDiff && !floating && !resize.width && (wide ? 'w-[min(480px,62vw)]' : 'w-[min(340px,62vw)]'))}>
     {!fullScreenDiff && <div role="separator" aria-orientation="vertical" aria-label="拖动或使用方向键调整任务面板宽度，双击恢复自动" aria-valuemin={widthLimits().min} aria-valuemax={widthLimits().max} aria-valuenow={Math.min(widthLimits().max, Math.max(widthLimits().min, resize.width ?? (wide ? 480 : 340)))} tabIndex={0} title="拖动或用方向键调整宽度，双击恢复自动"
       onPointerDown={resize.start} onDoubleClick={resize.reset} onKeyDown={resize.resizeByKeyboard}
-      className={cn('absolute inset-y-0 -left-1 z-10 w-2 cursor-col-resize after:absolute after:inset-y-0 after:left-[3px] after:w-0.5 after:rounded-full after:transition-colors hover:after:bg-brand/50', resize.dragging && 'after:bg-brand')} />}
+      className={cn('absolute inset-y-0 left-0 z-10 w-2 cursor-col-resize after:absolute after:inset-y-0 after:left-[3px] after:w-0.5 after:rounded-full after:transition-colors hover:after:bg-brand/50', resize.dragging && 'after:bg-brand')} />}
     {/* While dragging, keep the embedded browser from swallowing the pointer. */}
     {resize.dragging && <div className="fixed inset-0 z-50 cursor-col-resize" />}
-    <div onPointerDown={dragFloat} className={cn('flex items-center gap-2 pr-2 shadow-[inset_0_-1px_0_var(--line)]', floating && 'cursor-move', fullScreenDiff ? 'min-h-12 px-4' : 'pl-4 pt-3')}>
-      {fullScreenDiff && <div className="flex min-w-0 flex-1 items-center gap-2"><FileText size={16} className="shrink-0 text-brand" /><strong className="truncate text-[14px] text-fg">全屏差异查看器</strong><span className="hidden text-[11.5px] text-fg-3 sm:inline">Ctrl+Alt+[ / Ctrl+Alt+] 折叠或展开 · Ctrl+Alt+↑/↓ 跳转差异块</span></div>}
-      {!fullScreenDiff && <button type="button" aria-label="查看任务面板标签概览" title="查看所有任务面板标签" onClick={() => onTab('tabs' as InspectorTab)} className="grid size-7 shrink-0 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg"><LayoutGrid size={15} /></button>}
-      <div className="flex min-w-0 flex-1 items-center gap-3.5 overflow-x-auto [scrollbar-width:none]" role="tablist">
-      {!fullScreenDiff && tabs.map(([id, label]) =>
-        <button key={id} role="tab" aria-selected={tab === id} onClick={() => onTab(id)}
-          className={cn('shrink-0 pb-2.5 text-[13px] transition-colors', tab === id ? 'font-medium text-fg shadow-[inset_0_-2px_0_var(--brand)]' : 'text-fg-3 hover:text-fg')}>{label}</button>)}
+    <div className="shrink-0 border-b border-line">
+      <div onPointerDown={dragFloat} className={cn('inspector-header flex min-w-0 items-center gap-1 px-3', floating && 'cursor-move')}>
+        {fullScreenDiff ? <>
+          <FileText size={16} aria-hidden="true" className="shrink-0 text-brand" />
+          <strong className="min-w-0 flex-1 truncate text-[13px] font-semibold text-heading">全屏差异查看器</strong>
+          <span className="hidden text-[11.5px] text-fg-2 md:inline">Ctrl+Alt+[ / Ctrl+Alt+] 折叠或展开 · Ctrl+Alt+↑/↓ 跳转差异块</span>
+          <button type="button" aria-label="返回任务面板" title="返回任务面板" onClick={() => onFullScreenDiffChange?.(false)} className={headerButton}><Minimize2 size={15} aria-hidden="true" /></button>
+        </> : <>
+          <div className="flex min-w-0 flex-1 items-baseline gap-1.5">
+            <strong className="shrink-0 text-[13px] font-semibold text-heading">任务面板</strong>
+            {extraTab && <span className="min-w-0 truncate text-[11.5px] text-fg-2" title={extraTab[1]}>{extraTab[1]}</span>}
+          </div>
+          <button type="button" aria-label="查看任务面板标签概览" title="所有标签" aria-pressed={tab === 'tabs'} onClick={() => onTab('tabs')} className={headerButton}><LayoutGrid size={15} aria-hidden="true" /></button>
+          <button type="button" aria-label={splitTab ? '关闭分屏' : '拆分任务面板'} title={splitTab ? '关闭分屏' : '拆分任务面板'} aria-pressed={Boolean(splitTab)} onClick={() => setSplitTab((current) => current ? null : 'overview')} className={headerButton}><Columns2 size={15} aria-hidden="true" /></button>
+          <button type="button" aria-label={floating ? '停靠任务面板' : '浮动任务面板'} title={floating ? '停靠任务面板' : '浮动任务面板'} aria-pressed={floating} onClick={() => setFloating((value) => !value)} className={headerButton}><PanelRight size={15} aria-hidden="true" /></button>
+        </>}
+        <button type="button" aria-label={fullScreenDiff ? '关闭差异查看器' : '收起任务面板'} title={fullScreenDiff ? '关闭差异查看器' : '收起任务面板'} onClick={onClose} className={headerButton}><X size={15} aria-hidden="true" /></button>
       </div>
-      {fullScreenDiff && <button type="button" aria-label="返回任务面板" title="返回任务面板" onClick={() => onFullScreenDiffChange?.(false)} className="grid size-8 shrink-0 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg"><Minimize2 size={15} /></button>}
-      {!fullScreenDiff && <>
-        <button type="button" aria-label={splitTab ? '关闭分屏' : '拆分任务面板'} title={splitTab ? '关闭分屏' : '拆分任务面板'} onClick={() => setSplitTab((current) => current ? null : 'overview')} className="grid size-7 shrink-0 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg">{splitTab ? '▣' : '◫'}</button>
-        <button type="button" aria-label={floating ? '停靠任务面板' : '浮动任务面板'} title={floating ? '停靠任务面板' : '浮动任务面板'} onClick={() => setFloating((value) => !value)} className="grid size-7 shrink-0 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg">{floating ? '⇥' : '↗'}</button>
-      </>}
-      <button aria-label={fullScreenDiff ? '关闭差异查看器' : '收起任务面板'} onClick={onClose} className="grid size-7 shrink-0 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg"><X size={15} /></button>
+      {!fullScreenDiff && <div className="grid grid-cols-5 gap-0.5 px-2 pb-2" role="tablist" aria-label="任务面板常用标签">
+        {primaryTabs.map(([id, label], index) => <button key={id} type="button" role="tab" aria-label={label} aria-selected={tab === id} aria-controls={panelId} title={label} tabIndex={tab === id || (index === 0 && !selectedPrimary) ? 0 : -1} onClick={() => onTab(id)}
+          onKeyDown={(event) => {
+            const last = primaryTabs.length - 1;
+            const next = event.key === 'ArrowRight' ? (index + 1) % primaryTabs.length : event.key === 'ArrowLeft' ? (index + last) % primaryTabs.length : event.key === 'Home' ? 0 : event.key === 'End' ? last : null;
+            if (next === null) return;
+            event.preventDefault();
+            onTab(primaryTabs[next][0]);
+            event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('button')[next]?.focus();
+          }}
+          className={cn('pressable min-h-8 min-w-0 rounded-md px-0.5 text-[11.5px] [overflow-wrap:anywhere]', tab === id ? 'bg-selected font-semibold text-heading' : 'text-fg-2 hover:bg-hover hover:text-fg')}>{label}</button>)}
+      </div>}
     </div>
 
-    <div className={cn('min-h-0 flex-1', splitTab ? 'grid grid-cols-2 divide-x divide-line' : '')}>
-    <div className="min-h-0 overflow-auto p-5">
-      {tab === 'tabs' && <section aria-label="任务面板标签概览" className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-3">
-        {tabs.map(([id, label]) => <button key={id} type="button" onClick={() => onTab(id)} className="card-surface flex min-h-24 flex-col items-start justify-between rounded-xl p-3 text-left hover:shadow-[inset_0_0_0_1px_var(--brand)]">
-          <span className="text-[13px] font-medium text-fg">{label}</span><span className="text-[11.5px] text-fg-3">{id === tab ? '当前标签' : id === 'artifacts' ? `${artifacts.length} 个产物` : id === 'activity' ? `${steps.length} 个当前步骤` : id === 'changes' ? (run ? RUN_LABEL[run.status] ?? run.status : '暂无运行') : '点击打开此标签'}</span>
+    <div className={cn('grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)]', splitTab && 'grid-cols-[minmax(0,1fr)_minmax(0,1fr)] divide-x divide-line')}>
+    <div id={panelId} role="tabpanel" aria-label={tabs.find(([id]) => id === tab)?.[1] ?? '任务面板内容'} className="inspector-scroll min-h-0 scroll-contain overflow-auto p-4">
+      {tab === 'tabs' && <section aria-label="任务面板标签概览" className="grid grid-cols-[repeat(auto-fit,minmax(min(122px,100%),1fr))] gap-2">
+        {tabs.map(([id, label]) => <button key={id} type="button" onClick={() => onTab(id)} className="pressable flex min-h-12 flex-col items-start justify-center gap-0.5 rounded-lg bg-sunken/60 p-2.5 text-left hover:bg-hover">
+          <span className="text-[13px] font-medium text-fg">{label}</span><span className="text-[11.5px] tabular-nums text-fg-3">{id === 'artifacts' ? `${artifacts.length} 个产物` : id === 'activity' ? `${steps.length} 个当前步骤` : id === 'changes' && run ? RUN_LABEL[run.status] ?? run.status : null}</span>
         </button>)}
       </section>}
       {tab === 'overview' && <TaskOverviewPanel events={events} artifacts={artifacts} messages={messages} onTab={onTab} />}
       {tab === 'artifacts' && <div className="grid gap-2">
         {artifacts.length ? <>
-          {artifacts.map((artifact) => <button key={artifact.id} onClick={() => setSelected(artifact.id === selected ? '' : artifact.id)}
-            className={cn('card-surface flex items-start gap-3 rounded-xl p-3 text-left', selected === artifact.id && 'shadow-[inset_0_0_0_1px_var(--brand)]')}>
-            <FileText size={16} className="mt-0.5 shrink-0 text-brand" />
-            <span className="min-w-0"><b className="block truncate text-[13.5px] font-medium text-fg">{artifact.name}</b><small className="block truncate text-[12px] text-fg-3">{artifact.path ?? artifact.type}</small></span>
+          {artifacts.map((artifact) => <button key={artifact.id} type="button" onClick={() => setSelected(artifact.id === selected ? '' : artifact.id)}
+            className={cn('pressable card-surface flex items-start gap-3 rounded-xl p-3 text-left', selected === artifact.id && 'shadow-[inset_0_0_0_1px_var(--brand)]')}>
+            <FileText size={16} aria-hidden="true" className="mt-0.5 shrink-0 text-brand" />
+            <span className="min-w-0"><b className="block truncate text-[13.5px] font-medium text-fg" title={artifact.name}>{artifact.name}</b><small className="block truncate text-[12px] text-fg-3" title={artifact.path ?? artifact.type}>{artifact.path ?? artifact.type}</small></span>
           </button>)}
           {current?.summary && <p className="mt-2 rounded-xl bg-sunken p-3 text-[13px] leading-[1.7] text-fg-2">{current.summary}</p>}
           {current?.path && <ArtifactActions path={current.path} root={worktree?.path ?? workspace ?? ''} onPreview={onPreview} />}
@@ -259,12 +280,15 @@ export default function Inspector({ tab, onTab, onClose, fullScreenDiff = false,
         {steps.length ? <ol className="m-0 grid list-none gap-2.5 p-0">
           {steps.map((step) => <li key={step.id} className="grid grid-cols-[10px_minmax(0,1fr)] gap-2.5 text-[13px]">
             <span className={cn('mt-[7px] size-2 rounded-full', step.state === 'failed' ? 'bg-danger' : step.state === 'running' ? 'bg-brand' : 'bg-ok')} />
-            <span className="min-w-0"><span className="text-fg">{step.verb}</span>{step.target && <code className="ml-1.5 break-all font-mono text-[11.5px] text-fg-2">{step.target}</code>}
-              <small className="block text-[11.5px] text-fg-3">{new Date(step.startedAt).toLocaleTimeString()}{step.endedAt ? `，${duration(step.startedAt, step.endedAt)}` : ''}</small></span>
+            <span className="min-w-0"><span className="text-fg">{step.verb}</span>{step.target && <code className="ml-1.5 [overflow-wrap:anywhere] font-mono text-[11.5px] text-fg-2" translate="no">{step.target}</code>}
+              <small className="block text-[11.5px] tabular-nums text-fg-3">{new Date(step.startedAt).toLocaleTimeString()}{step.endedAt ? `，${duration(step.startedAt, step.endedAt)}` : ''}</small></span>
           </li>)}
         </ol> : <Empty title="这次没有调用工具" body="Atlas 直接回答了，没有读文件或运行命令。" />}
-        <button onClick={() => setRaw((value) => !value)} className="mt-5 text-[12px] text-fg-3 underline decoration-line-strong underline-offset-[3px] hover:text-fg">{raw ? '收起原始事件' : `查看原始事件（${events.length}）`}</button>
-        {raw && <ul className="mt-2 grid list-none gap-1 p-0 font-mono text-[11.5px] text-fg-3">{events.map((event) => <li key={event.id} className="truncate">{new Date(event.timestamp).toLocaleTimeString()} {event.type} {String(event.data.name ?? event.data.phase ?? event.data.status ?? '')}</li>)}</ul>}
+        <button type="button" aria-expanded={raw} onClick={() => setRaw((value) => !value)} className="mt-5 text-[12px] tabular-nums text-fg-3 underline decoration-line-strong underline-offset-[3px] hover:text-fg">{raw ? '收起原始事件' : `查看原始事件（${events.length}）`}</button>
+        {raw && <ul className="mt-2 grid list-none gap-1 p-0 font-mono text-[11.5px] text-fg-3">{events.map((event) => {
+          const line = `${new Date(event.timestamp).toLocaleTimeString()} ${event.type} ${String(event.data.name ?? event.data.phase ?? event.data.status ?? '')}`;
+          return <li key={event.id} className="truncate tabular-nums" title={line}>{line}</li>;
+        })}</ul>}
       </> : <Empty title="还没有开始" body="发出一个任务后，Atlas 做的每一步都会记在这里。" />)}
 
       {tab === 'trajectory' && <TrajectoryPanel events={events} messages={messages} conversationId={conversationId} runStatus={run?.status}
@@ -287,19 +311,24 @@ export default function Inspector({ tab, onTab, onClose, fullScreenDiff = false,
       {tab === 'canvas' && <AgentCanvasPanel events={canvasEvents} />}
 
       {terminalOpened && <div className={cn('h-full', tab !== 'terminal' && 'hidden')}>
-        {workspace || !connected ? connected
-          ? workspace!.startsWith('ssh://')
-            ? <Empty title="远程目录暂时不能开终端" body="终端面板只能打开这台电脑上的 PowerShell。远程目录里的命令可以直接让 Atlas 去运行。" />
-            : <TerminalPanel conversationId={conversationId} cwd={workspace!} active={tab === 'terminal'} command={scopedTerminalCommand} onSendToAtlas={onSendToAtlas} />
-          : <Empty title="后端没有连接" body="连上 Atlas 后端后才能打开终端。" />
-          : <Empty title="先选工作目录" body="终端会在这个会话的工作目录里打开。" icon={<FolderOpen size={22} />}
-            action={<button onClick={onChooseWorkspace} className="primary-fill inline-flex h-8 items-center gap-2 rounded-[9px] px-3.5 text-[13px] font-medium"><FolderOpen size={15} />选择文件夹</button>} />}
+        {/* Terminal and browser get an opaque workbench surface: no glass-on-glass grey. */}
+        <div className="inspector-panel-surface h-full min-h-0 overflow-hidden rounded-xl p-2">
+          {workspace || !connected ? connected
+            ? workspace!.startsWith('ssh://')
+              ? <Empty title="远程目录暂时不能开终端" body="终端面板只能打开这台电脑上的 PowerShell。远程目录里的命令可以直接让 Atlas 去运行。" />
+              : <TerminalPanel conversationId={conversationId} cwd={workspace!} active={tab === 'terminal'} command={scopedTerminalCommand} onSendToAtlas={onSendToAtlas} />
+            : <Empty title="后端没有连接" body="连上 Atlas 后端后才能打开终端。" />
+            : <Empty title="先选工作目录" body="终端会在这个会话的工作目录里打开。" icon={<FolderOpen size={22} aria-hidden="true" />}
+              action={<button type="button" onClick={onChooseWorkspace} className="primary-fill inline-flex h-8 items-center gap-2 rounded-lg px-3.5 text-[13px] font-medium"><FolderOpen size={15} aria-hidden="true" />选择文件夹</button>} />}
+        </div>
       </div>}
 
       {browserOpened && <div className={cn('h-full', tab !== 'browser' && 'hidden')}>
-        <BrowserPanel url={browserUrl} onUrl={onBrowserUrl} suggestions={browserSuggestions} onPick={onPick} onToast={onToast} onAsk={onAsk}
-          workspace={worktree?.path ?? workspace}
-          apiBaseUrl={apiBaseUrl} runId={run?.id} events={events} />
+        <div className="inspector-panel-surface h-full min-h-0 overflow-hidden rounded-xl p-2">
+          <BrowserPanel url={browserUrl} onUrl={onBrowserUrl} suggestions={browserSuggestions} onPick={onPick} onToast={onToast} onAsk={onAsk}
+            workspace={worktree?.path ?? workspace}
+            apiBaseUrl={apiBaseUrl} runId={run?.id} events={events} />
+        </div>
       </div>}
 
       {tab === 'processes' && <ProcessesPanel onToast={onToast} />}
@@ -319,13 +348,13 @@ export default function Inspector({ tab, onTab, onClose, fullScreenDiff = false,
     </div>
     {splitTab && <section aria-label="分屏面板" className="flex min-h-0 flex-col">
       <div className="flex items-center gap-2 border-b border-line px-3 py-2">
-        <label htmlFor="inspector-split-tab" className="text-[11px] text-fg-3">分屏标签</label>
+        <label htmlFor="inspector-split-tab" className="shrink-0 text-[11.5px] text-fg-3">分屏标签</label>
         <select id="inspector-split-tab" value={splitTab} onChange={(event) => setSplitTab(event.target.value)} className="min-w-0 flex-1 rounded-md bg-sunken px-2 py-1 text-[12px] text-fg">
           {tabs.filter(([id]) => id !== tab).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
         </select>
-        <button type="button" aria-label="关闭分屏" onClick={() => setSplitTab(null)} className="rounded px-1 text-fg-3 hover:bg-hover">×</button>
+        <button type="button" aria-label="关闭分屏" onClick={() => setSplitTab(null)} className="pressable grid size-7 shrink-0 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg"><X size={14} aria-hidden="true" /></button>
       </div>
-      <div className="min-h-0 flex-1 overflow-auto p-4">
+      <div className="inspector-scroll min-h-0 scroll-contain flex-1 overflow-auto p-4">
         {splitExtension ? <SlotErrorBoundary slotName={`分屏 · ${splitExtension.label}`} owner={getInspectorTabOwner(splitExtension.id)} compact>
           <SlotContent render={splitExtension.render} context={{ conversationId, apiBaseUrl, connected, workspace, onToast }} />
         </SlotErrorBoundary> : <div className="grid gap-2 text-[12px] text-fg-2">
@@ -389,15 +418,15 @@ function ContextTab({ conversationTitle, modelName, run, tools, skills, activeSk
   return <div className="grid grid-cols-[minmax(0,1fr)] gap-5 text-[13px]">
     <dl className="m-0 grid grid-cols-[minmax(0,1fr)] gap-2.5">
       {[['任务', conversationTitle ?? '未选择'], ['模型', modelName], ['状态', run ? RUN_LABEL[run.status] ?? run.status : '空闲'], ['上下文占用', context], ['可用工具', `${tools.length} 个`]].map(([label, value]) =>
-        <div key={label} className="flex justify-between gap-4"><dt className="shrink-0 text-fg-3">{label}</dt><dd className="m-0 min-w-0 truncate text-right text-fg">{value}</dd></div>)}
+        <div key={label} className="flex justify-between gap-4"><dt className="shrink-0 text-fg-3">{label}</dt><dd className="m-0 min-w-0 truncate text-right tabular-nums text-fg" title={value}>{value}</dd></div>)}
     </dl>
     {breakdown?.categories && <section>
       <h3 className="m-0 mb-2 text-[12.5px] font-semibold text-fg-2">上下文构成</h3>
       <div className="mb-2 flex h-3 overflow-hidden rounded-full bg-sunken" role="img" aria-label={`上下文使用 ${contextPercent}%`}>
-        {breakdown.categories.map((item) => <i key={item.id} title={`${item.label} ${item.tokens.toLocaleString()} tokens`}
+        {breakdown.categories.map((item) => <i key={item.id} aria-hidden="true" title={`${item.label} ${item.tokens.toLocaleString()} tokens`}
           className="block h-full" style={{ width: `${tokenLimit ? Math.min(100, item.tokens / tokenLimit * 100) : 0}%`, background: CONTEXT_COLORS[item.id] ?? 'var(--brand)' }} />)}
       </div>
-      <p className="m-0 mb-2 text-[11.5px] text-fg-3">
+      <p className="m-0 mb-2 text-[11.5px] tabular-nums text-fg-3">
         已用 {contextPercent}% · 剩余 {Math.max(0, tokenLimit - tokenUsed).toLocaleString()} tokens
         {watermark?.auto_compact_tokens
           ? ` · 到 ${watermark.auto_compact_tokens.toLocaleString()} tokens 时自动压缩`
@@ -415,23 +444,23 @@ function ContextTab({ conversationTitle, modelName, run, tools, skills, activeSk
     </section>}
     {contextSources.length > 0 && <section>
       <h3 className="m-0 mb-2 text-[12.5px] font-semibold text-fg-2">本轮提示词来源</h3>
-      <ul className="m-0 grid max-h-48 gap-1 overflow-auto pl-4 text-[12px] text-fg-3">
+      <ul className="m-0 grid max-h-48 gap-1 scroll-contain overflow-auto pl-4 text-[12px] text-fg-3">
         {contextSources.map((item, index) => {
           const source = item as Record<string, unknown>;
-          return <li key={`${String(source.kind)}-${String(source.path ?? source.id ?? index)}`} className="break-all">
-            <b className="font-medium text-fg-2">{String(source.kind || 'source')}</b> · {String(source.path || source.name || source.id || '')}
+          return <li key={`${String(source.kind)}-${String(source.path ?? source.id ?? index)}`} className="[overflow-wrap:anywhere]">
+            <b className="font-medium text-fg-2">{String(source.kind || 'source')}</b> · <span translate="no">{String(source.path || source.name || source.id || '')}</span>
             {typeof source.bytes === 'number' ? ` · ${source.bytes.toLocaleString()} bytes` : ''}
           </li>;
         })}
       </ul>
-      {breakdown?.byte_attribution && <p className="m-0 mt-2 border-t border-line pt-2 text-[11.5px] text-fg-3">
+      {breakdown?.byte_attribution && <p className="m-0 mt-2 border-t border-line pt-2 text-[11.5px] tabular-nums text-fg-3">
         系统提示 {Number(breakdown.byte_attribution.system_prompt ?? 0).toLocaleString()} bytes / 约 {Number(breakdown.byte_attribution.system_prompt_tokens_estimated ?? 0).toLocaleString()} tokens；工具 schema {Number(breakdown.byte_attribution.tool_schema ?? 0).toLocaleString()} bytes / 约 {Number(breakdown.byte_attribution.tool_schema_tokens_estimated ?? 0).toLocaleString()} tokens。
       </p>}
     </section>}
     <section>
       <h3 className="m-0 mb-2 text-[12.5px] font-semibold text-fg-2">工作目录</h3>
-      <button onClick={onChooseWorkspace} title={workspace ?? undefined} className="flex w-full items-center gap-2 rounded-xl bg-sunken px-3 py-2.5 text-left text-fg-2 hover:text-fg">
-        <FolderOpen size={15} className="shrink-0 text-brand" /><span className="min-w-0 truncate">{workspace ?? '没有指定，点这里选择'}</span>
+      <button type="button" onClick={onChooseWorkspace} title={workspace ?? undefined} className="pressable flex w-full items-center gap-2 rounded-xl bg-sunken px-3 py-2.5 text-left text-fg-2 hover:text-fg">
+        <FolderOpen size={15} aria-hidden="true" className="shrink-0 text-brand" /><span className="min-w-0 truncate">{workspace ?? '没有指定，点这里选择'}</span>
       </button>
       {rules && <p className="m-0 mt-2 text-[12px] leading-[1.6] text-fg-3">
         {rules.length ? <>会读取的规则文件：{rules.map((file) => shortPath(file.path)).join('、')}</> : '这个目录里没有 AGENTS.md、CLAUDE.md 或 .atlas/rules.md。'}
@@ -448,13 +477,13 @@ function ContextTab({ conversationTitle, modelName, run, tools, skills, activeSk
       <p className="m-0 text-fg-2">{activeSkills.join('、') || '没有指定，Atlas 会自己判断。'}</p>
     </section>
     {skills.length > 0 && <section>
-      <h3 className="m-0 mb-2 text-[12.5px] font-semibold text-fg-2">已安装技能 {skills.length}</h3>
+      <h3 className="m-0 mb-2 text-[12.5px] font-semibold tabular-nums text-fg-2">已安装技能 {skills.length}</h3>
       <div className="grid gap-2">{skills.map((skill) => <div key={skill.name} className="rounded-xl bg-sunken px-3 py-2.5">
-        <b className="text-[13px] font-medium text-fg">{skill.name}</b><p className="m-0 mt-0.5 line-clamp-2 text-[12px] leading-[1.55] text-fg-3">{skill.description}</p>
+        <b className="[overflow-wrap:anywhere] text-[13px] font-medium text-fg" translate="no">{skill.name}</b><p className="m-0 mt-0.5 line-clamp-2 text-[12px] leading-[1.55] text-fg-3">{skill.description}</p>
       </div>)}</div>
     </section>}
     {capabilities.length > 0 && <section>
-      <h3 className="m-0 mb-2 text-[12.5px] font-semibold text-fg-2">扩展能力 {capabilities.length}</h3>
+      <h3 className="m-0 mb-2 text-[12.5px] font-semibold tabular-nums text-fg-2">扩展能力 {capabilities.length}</h3>
       <div className="flex flex-wrap gap-1.5">{capabilities.map((capability) => <span key={capability.name} title={capability.description} className="rounded-md bg-sunken px-2 py-0.5 text-[12px] text-fg-2">{capability.name}</span>)}</div>
     </section>}
   </div>;
@@ -481,23 +510,23 @@ function WorktreeSection({ conversationId, worktree, onChanged, onToast, refresh
   };
   const changed = Array.isArray(info?.changed_files) ? info!.changed_files.length : info?.changed_files ?? 0;
   return <section>
-    <h3 className="m-0 mb-2 flex items-center gap-1.5 text-[12.5px] font-semibold text-fg-2"><GitBranch size={13} />独立分支</h3>
-    <div className="rounded-xl bg-sunken px-3 py-2.5 text-[12.5px] text-fg-2">
-      <p className="m-0"><code className="font-mono text-fg">{worktree.branch}</code> 基于 <code className="font-mono">{worktree.base}</code></p>
-      {info && <p className="m-0 mt-1 text-fg-3">领先 {info.ahead} 个提交、落后 {info.behind} 个{info.dirty ? `，有 ${changed} 个未提交的改动` : ''}</p>}
+    <h3 className="m-0 mb-2 flex items-center gap-1.5 text-[12.5px] font-semibold text-fg-2"><GitBranch size={13} aria-hidden="true" className="shrink-0" />独立分支</h3>
+    <div className="min-w-0 rounded-xl bg-sunken px-3 py-2.5 text-[12.5px] text-fg-2">
+      <p className="m-0 [overflow-wrap:anywhere]"><code className="font-mono text-fg" translate="no">{worktree.branch}</code> 基于 <code className="font-mono" translate="no">{worktree.base}</code></p>
+      {info && <p className="m-0 mt-1 tabular-nums text-fg-3">领先 {info.ahead} 个提交、落后 {info.behind} 个{info.dirty ? `，有 ${changed} 个未提交的改动` : ''}</p>}
       <p className="m-0 mt-1 truncate text-[11.5px] text-fg-3" title={worktree.path}>{worktree.path}</p>
     </div>
     {error && <p role="alert" className="m-0 mt-2 rounded-lg bg-danger-soft px-3 py-2 text-[12px] text-danger">{error}</p>}
     <div className="mt-2 flex flex-wrap gap-1.5">
-      <button disabled={busy} onClick={() => void act(() => backend.mergeWorktree(conversationId, 'squash'), `已把 ${worktree.branch} 压成一个提交合并到 ${worktree.base}`)}
-        className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[12.5px] text-fg-2 hover:bg-hover hover:text-fg disabled:opacity-50"><GitMerge size={13} />压缩合并</button>
-      <button disabled={busy} onClick={() => void act(() => backend.mergeWorktree(conversationId, 'merge'), `已合并到 ${worktree.base}`)}
-        className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[12.5px] text-fg-2 hover:bg-hover hover:text-fg disabled:opacity-50"><GitMerge size={13} />普通合并</button>
-      <button disabled={busy} onClick={() => {
+      <button type="button" disabled={busy} onClick={() => void act(() => backend.mergeWorktree(conversationId, 'squash'), `已把 ${worktree.branch} 压成一个提交合并到 ${worktree.base}`)}
+        className="pressable inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[12.5px] text-fg-2 hover:bg-hover hover:text-fg disabled:opacity-50 disabled:hover:bg-transparent"><GitMerge size={13} aria-hidden="true" />压缩合并</button>
+      <button type="button" disabled={busy} onClick={() => void act(() => backend.mergeWorktree(conversationId, 'merge'), `已合并到 ${worktree.base}`)}
+        className="pressable inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[12.5px] text-fg-2 hover:bg-hover hover:text-fg disabled:opacity-50 disabled:hover:bg-transparent"><GitMerge size={13} aria-hidden="true" />普通合并</button>
+      <button type="button" disabled={busy} onClick={() => {
         if (!confirm) { setConfirm(info?.dirty ? 'force' : 'remove'); return; }
         void act(() => backend.removeWorktree(conversationId, { force: confirm === 'force' }), '已删除独立分支和它的目录');
-      }} className={cn('inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[12.5px] disabled:opacity-50', confirm ? 'bg-danger-soft text-danger' : 'text-fg-3 hover:bg-hover hover:text-danger')}>
-        <Trash2 size={13} />{confirm === 'force' ? '有未提交改动，确认丢弃并删除' : confirm ? '确认删除' : '删除'}</button>
+      }} className={cn('pressable inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[12.5px] disabled:opacity-50 disabled:hover:bg-transparent', confirm ? 'bg-danger-soft text-danger' : 'text-fg-3 hover:bg-hover hover:text-danger')}>
+        <Trash2 size={13} aria-hidden="true" />{confirm === 'force' ? '有未提交改动，确认丢弃并删除' : confirm ? '确认删除' : '删除'}</button>
     </div>
   </section>;
 }
@@ -534,11 +563,11 @@ function ArtifactActions({ path, root, onPreview }: { path: string; root: string
       setDownloadError(`下载失败：${error instanceof Error ? error.message : String(error)}`);
     } finally { setDownloading(false); }
   };
-  return <div className="flex gap-2">
-    {safeRelative && <button type="button" onClick={() => window.dispatchEvent(new CustomEvent('atlas:open-file-preview', { detail: { path: relative } }))} className="rounded-lg px-2 py-1 text-[12.5px] text-brand hover:bg-hover">在任务面板预览</button>}
-    {PREVIEWABLE.test(path) && safeRelative && <button onClick={() => onPreview(backend.rawFileUrl(base, relative))} className="rounded-lg px-2 py-1 text-[12.5px] text-fg-2 hover:bg-hover hover:text-fg">在浏览器预览</button>}
-    {safeRelative && <button type="button" disabled={downloading} onClick={() => void download()} className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[12.5px] text-fg-2 hover:bg-hover hover:text-fg disabled:opacity-50"><Download size={13} />{downloading ? '下载中' : '下载'}</button>}
-    {window.atlasDesktop?.openPath && (absolute || base) && <button onClick={() => void window.atlasDesktop!.openPath(full)} className="rounded-lg px-2 py-1 text-[12.5px] text-fg-2 hover:bg-hover hover:text-fg">用默认程序打开</button>}
+  return <div className="flex flex-wrap gap-2">
+    {safeRelative && <button type="button" onClick={() => window.dispatchEvent(new CustomEvent('atlas:open-file-preview', { detail: { path: relative } }))} className="pressable rounded-lg px-2 py-1 text-[12.5px] text-brand hover:bg-hover">在任务面板预览</button>}
+    {PREVIEWABLE.test(path) && safeRelative && <button type="button" onClick={() => onPreview(backend.rawFileUrl(base, relative))} className="pressable rounded-lg px-2 py-1 text-[12.5px] text-fg-2 hover:bg-hover hover:text-fg">在浏览器预览</button>}
+    {safeRelative && <button type="button" disabled={downloading} onClick={() => void download()} className="pressable inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[12.5px] text-fg-2 hover:bg-hover hover:text-fg disabled:opacity-50 disabled:hover:bg-transparent"><Download size={13} aria-hidden="true" />{downloading ? '下载中…' : '下载'}</button>}
+    {window.atlasDesktop?.openPath && (absolute || base) && <button type="button" onClick={() => void window.atlasDesktop!.openPath(full)} className="pressable rounded-lg px-2 py-1 text-[12.5px] text-fg-2 hover:bg-hover hover:text-fg">用默认程序打开</button>}
     {downloadError && <span role="alert" className="self-center text-[11px] text-danger">{downloadError}</span>}
   </div>;
 }

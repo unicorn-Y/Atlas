@@ -514,10 +514,12 @@ async def asr_websocket(
             await websocket.send_json({"type": "error", "detail": str(exc)})
             await websocket.close(code=1013)
             return
-        await websocket.send_json({"type": "ready", **asr_manager.status()})
+    await websocket.send_json({"type": "ready", **asr_manager.status()})
     try:
         while True:
             packet = await websocket.receive()
+            if packet["type"] == "websocket.disconnect":
+                return
             if packet.get("bytes") is not None:
                 data = packet["bytes"]
                 if len(data) > 128 * 1024 or len(data) % 2:

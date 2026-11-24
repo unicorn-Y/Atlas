@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { ChevronDown, LoaderCircle, Pin, Puzzle, RotateCcw, ThumbsDown, ThumbsUp } from 'lucide-react';
 import { candidateOriginLabel, type SkillCandidate } from '../../services/evolutionApi';
+import { Button } from '../../ui/Button';
+import { cn } from '../../ui/cn';
 
 const STATUS_BADGE: Record<string, string> = {
   candidate: 'bg-brand-soft text-brand',
@@ -41,56 +43,56 @@ export default function SkillCandidates({ candidates, busyId, onApprove, onRollb
 }) {
   const [expandedId, setExpandedId] = useState('');
 
-  return <ul className="m-0 list-none space-y-1.5 p-0">
+  return <ul className="m-0 list-none rounded-xl p-0">
     {candidates.map((candidate) => {
       const expanded = expandedId === candidate.id;
       const busy = busyId === candidate.id;
       const badgeCls = STATUS_BADGE[candidate.status] ?? 'bg-sunken text-fg-2';
-      return <li key={candidate.id} className="rounded-lg px-2 py-1.5 hover:bg-hover">
-        <div className="flex items-center gap-2">
+      return <li key={candidate.id} className="rounded-lg px-2 py-2 transition-[background-color] duration-150 ease-[var(--ease-out)] hover:bg-hover [&+&]:shadow-[inset_0_1px_0_var(--line)]">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <button type="button" aria-expanded={expanded} aria-label={`预览候选技能 ${candidate.title}`}
             onClick={() => setExpandedId(expanded ? '' : candidate.id)}
             className="flex min-w-0 flex-1 items-center gap-1.5 rounded-lg text-left">
-            <ChevronDown size={14} className={expanded ? 'shrink-0 rotate-180 transition-transform' : 'shrink-0 transition-transform'} />
+            <ChevronDown size={14} className={cn('shrink-0 transition-transform duration-150 ease-[var(--ease-out)]', expanded && 'rotate-180')} />
             <Puzzle size={13} className="shrink-0 text-brand" />
-            <span className="min-w-0 truncate text-[12.5px] font-medium text-fg">{candidate.title}</span>
+            <span className="min-w-0 truncate text-[12.5px] font-medium text-fg" title={candidate.title}>{candidate.title}</span>
           </button>
           <span className="shrink-0 rounded-md bg-sunken px-1.5 py-0.5 text-[11px] text-fg-2">{candidateOriginLabel(candidate.origin)}</span>
           <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] ${badgeCls}`}>{statusLabel(candidate.status)}</span>
-          {candidate.pinned && <span className="rounded-full bg-brand-soft px-2 py-0.5 text-[10px] text-brand">置顶</span>}
-          {candidate.outdated && <span className="rounded-full bg-sunken px-2 py-0.5 text-[10px] text-fg-3">来源有更新</span>}
+          {candidate.pinned && <span className="shrink-0 rounded-full bg-brand-soft px-2 py-0.5 text-[10px] text-brand">置顶</span>}
+          {candidate.outdated && <span className="shrink-0 rounded-full bg-sunken px-2 py-0.5 text-[10px] text-fg-3">来源有更新</span>}
           {(candidate.status === 'candidate' || candidate.status === 'stale') && <>
-            <button type="button" className="btn ghost h-7 shrink-0 px-2 text-[12px]" disabled={busy} onClick={() => onPin(candidate)} aria-label={candidate.pinned ? `取消置顶 ${candidate.title}` : `置顶 ${candidate.title}`}>
-              {busy ? <LoaderCircle size={13} className="spin" /> : <Pin size={13} />}{candidate.pinned ? '取消置顶' : '置顶'}
-            </button>
-            <button type="button" className="btn ghost h-7 shrink-0 px-2 text-[12px]" disabled={busy}
+            <Button variant="ghost" size="sm" className="px-2" disabled={busy} onClick={() => onPin(candidate)} aria-label={candidate.pinned ? `取消置顶 ${candidate.title}` : `置顶 ${candidate.title}`}>
+              {busy ? <LoaderCircle size={13} className="animate-spin" /> : <Pin size={13} />}{candidate.pinned ? '取消置顶' : '置顶'}
+            </Button>
+            <Button variant="ghost" size="sm" className="px-2" disabled={busy}
               onClick={() => onApprove(candidate)} aria-label={`批准候选技能 ${candidate.title}`}>
-              {busy ? <LoaderCircle size={13} className="spin" /> : <ThumbsUp size={13} />}
+              {busy ? <LoaderCircle size={13} className="animate-spin" /> : <ThumbsUp size={13} />}
               {busy ? '正在批准…' : '批准'}
-            </button>
-            <button type="button" className="btn ghost h-7 shrink-0 px-2 text-[12px]" disabled={busy} onClick={() => onIgnore(candidate)} aria-label={`忽略候选技能 ${candidate.title}`}>
-              {busy ? <LoaderCircle size={13} className="spin" /> : <ThumbsDown size={13} />}忽略
-            </button>
+            </Button>
+            <Button variant="ghost" size="sm" className="px-2" disabled={busy} onClick={() => onIgnore(candidate)} aria-label={`忽略候选技能 ${candidate.title}`}>
+              {busy ? <LoaderCircle size={13} className="animate-spin" /> : <ThumbsDown size={13} />}忽略
+            </Button>
           </>}
           {candidate.status === 'approved' && candidate.origin === 'successful_run' &&
-            <button type="button" className="btn ghost h-7 shrink-0 px-2 text-[12px]" disabled={busy}
+            <Button variant="ghost" size="sm" className="px-2" disabled={busy}
               onClick={() => onRollback(candidate)} aria-label={`回滚技能 ${candidate.title}`}>
-              {busy ? <LoaderCircle size={13} className="spin" /> : <RotateCcw size={13} />}
+              {busy ? <LoaderCircle size={13} className="animate-spin" /> : <RotateCcw size={13} />}
               {busy ? '正在回滚…' : '回滚'}
-            </button>}
+            </Button>}
         </div>
-        {expanded && <div className="mt-1 grid gap-1 rounded-lg bg-sunken p-3 text-[11.5px] text-fg-2">
-          <p className="m-0"><b>整理原因：</b>{curationReason(candidate)}</p>
-          <p className="m-0"><b>候选说明：</b>{candidate.description || '未提供说明'}</p>
-          {candidate.references.length > 0 && <p className="m-0"><b>出处：</b>{candidate.references.join('、')}</p>}
-          {candidate.source_runs.length > 0 && <p className="m-0"><b>来源运行：</b>{candidate.source_runs.join('、')}</p>}
-          {candidate.rejection_reason && <p className="m-0"><b>忽略原因：</b>{candidate.rejection_reason}</p>}
-          {candidate.history.length > 0 && <p className="m-0"><b>最近活动：</b>{candidate.history.slice(-3).map((item) => `${item.action ?? '更新'}${item.at ? ` (${item.at})` : ''}${item.reason ? `：${item.reason}` : ''}`).join('；')}</p>}
-          <pre className="m-0 max-h-64 overflow-auto whitespace-pre-wrap font-mono text-[11px] leading-[1.6]">{candidate.preview_md || candidate.description || '这条候选还没有可预览的内容。'}</pre>
+        {expanded && <div className="mt-1.5 grid gap-1 rounded-lg bg-sunken p-3 text-[11.5px] leading-[1.6] text-fg-2">
+          <p className="m-0"><b className="font-medium text-fg">整理原因：</b>{curationReason(candidate)}</p>
+          <p className="m-0"><b className="font-medium text-fg">候选说明：</b>{candidate.description || '未提供说明'}</p>
+          {candidate.references.length > 0 && <p className="m-0 [overflow-wrap:anywhere]"><b className="font-medium text-fg">出处：</b>{candidate.references.join('、')}</p>}
+          {candidate.source_runs.length > 0 && <p className="m-0 [overflow-wrap:anywhere]"><b className="font-medium text-fg">来源运行：</b>{candidate.source_runs.join('、')}</p>}
+          {candidate.rejection_reason && <p className="m-0"><b className="font-medium text-fg">忽略原因：</b>{candidate.rejection_reason}</p>}
+          {candidate.history.length > 0 && <p className="m-0"><b className="font-medium text-fg">最近活动：</b>{candidate.history.slice(-3).map((item) => `${item.action ?? '更新'}${item.at ? ` (${item.at})` : ''}${item.reason ? `：${item.reason}` : ''}`).join('；')}</p>}
+          <pre className="m-0 max-h-64 overflow-auto scroll-contain whitespace-pre-wrap rounded-md bg-code p-2 font-mono text-[11px] leading-[1.6]">{candidate.preview_md || candidate.description || '这条候选还没有可预览的内容。'}</pre>
         </div>}
       </li>;
     })}
-    {!candidates.length && <li className="px-2 py-1.5 text-[12.5px] text-fg-3">
+    {!candidates.length && <li className="px-2 py-2 text-[12.5px] text-fg-3">
       还没有技能候选。运行沉淀或录制沉淀达到条件时会出现在这里，先预览再批准。
     </li>}
   </ul>;

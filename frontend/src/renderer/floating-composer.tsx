@@ -1,119 +1,171 @@
-import React, { useEffect, useRef, useState } from 'react';
-import ReactDOM from 'react-dom/client';
+import { useEffect, useRef, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { ArrowUp, ArrowUpRight, Copy, LoaderCircle, PenLine, Sparkles, X } from 'lucide-react';
 import { api } from './services/api';
+import { Button } from './ui/Button';
+import './desktop-surface';
+import './floating-composer.css';
 
-type Action = 'write' | 'rewrite' | 'polish';
+const ACTIONS = [['write', '起草'], ['rewrite', '改写'], ['polish', '润色']] as const;
+type Action = typeof ACTIONS[number][0];
 type Context = { selectedText: string; conversationId?: string };
+const submitShortcut = /Mac/i.test(navigator.platform) ? '⌘ Enter' : 'Ctrl + Enter';
+const TEXT_LIMIT = 20_000;
 
 function FloatingComposer() {
+  const [mode, setMode] = useState<'ask' | 'write'>('ask');
   const [text, setText] = useState('');
   const [context, setContext] = useState<Context>({ selectedText: '' });
   const [action, setAction] = useState<Action>('rewrite');
   const [instruction, setInstruction] = useState('');
-  const [result, setResult] = useState('');
-  const [resultModel, setResultModel] = useState('');
+  const [result, setResult] = useState<{ text: string; model: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const requestRef = useRef<AbortController | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const instructionRef = useRef<HTMLInputElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const resultRef = useRef<HTMLTextAreaElement>(null);
+  const errorRef = useRef<HTMLParagraphElement>(null);
+  const desktop = window.atlasDesktop;
+  const hide = () => desktop?.hideFloatingComposer?.();
 
   useEffect(() => {
-    inputRef.current?.focus();
-    void window.atlasDesktop?.getFloatingComposerContext?.().then(setContext);
-    return window.atlasDesktop?.onFloatingComposerContext?.((next) => {
-      setContext(next); setResult(''); setError('');
+    let active = true;
+    let received = false;
+    const applyContext = (next: Context) => {
+      requestRef.current?.abort();
+      requestRef.current = null;
+      setContext(next);
+      setMode(next.selectedText ? 'write' : 'ask');
+      setAction(next.selectedText ? 'rewrite' : 'write');
+      setInstruction('');
+      setResult(null);
+      setBusy(false);
+      setError('');
+      setNotice('');
+      requestAnimationFrame(() => {
+        if (!active) return;
+        bodyRef.current?.querySelector('.floating-writer-scroller')?.scrollTo({ top: 0 });
+        (next.selectedText ? instructionRef : inputRef).current?.focus();
+      });
+    };
+    const off = desktop?.onFloatingComposerContext?.((next) => {
+      received = true;
+      applyContext(next);
     });
-  }, []);
+    const load = desktop?.getFloatingComposerContext?.();
+    if (load) void load.then((next) => { if (active && !received) applyContext(next); }).catch(() => undefined);
+    else inputRef.current?.focus();
+    return () => { active = false; off?.(); requestRef.current?.abort(); };
+  }, [desktop]);
 
   const submit = () => {
-    const value = text.trim();
-    if (!value) return;
-    window.atlasDesktop?.submitFloatingComposer?.(value);
+    if (!text.trim() || !desktop?.submitFloatingComposer) return;
+    desktop.submitFloatingComposer(text.trim());
     setText('');
   };
 
   const generate = async () => {
-    setBusy(true); setError(''); setResult('');
+    if (requestRef.current || (!context.selectedText.trim() && !instruction.trim())) return;
+    const controller = new AbortController();
+    requestRef.current = controller;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    setResult(null);
     try {
       const response = await api<{ text: string; model: string }>(
-        window.atlasDesktop?.apiBaseUrl ?? 'http://127.0.0.1:8765', '/api/quick-write', {
-          method: 'POST', json: {
-            action, selected_text: context.selectedText, instruction,
-            conversation_id: context.conversationId,
+        desktop?.apiBaseUrl ?? 'http://127.0.0.1:8765', '/api/quick-write', {
+          method: 'POST', signal: controller.signal, json: {
+            action, selected_text: context.selectedText, instruction, conversation_id: context.conversationId,
           },
         },
       );
-      setResult(response.text); setResultModel(response.model);
-    } catch (exc) { setError(exc instanceof Error ? exc.message : String(exc)); }
-    finally { setBusy(false); }
+      if (controller.signal.aborted) return;
+      if (!response.text.trim()) throw new Error('模型返回了空白内容。请调整素材或要求后重试。');
+      setResult(response);
+      requestAnimationFrame(() => {
+        resultRef.current?.focus({ preventScroll: true });
+        resultRef.current?.scrollIntoView({ block: 'nearest' });
+      });
+    } catch (cause) {
+      if (!controller.signal.aborted) {
+        setError(cause instanceof Error ? cause.message : String(cause));
+        requestAnimationFrame(() => errorRef.current?.scrollIntoView({ block: 'nearest' }));
+      }
+    } finally {
+      if (requestRef.current === controller) { requestRef.current = null; setBusy(false); }
+    }
   };
 
   const copyResult = async () => {
-    try { await navigator.clipboard.writeText(result); setError('已复制到剪贴板'); }
-    catch (exc) { setError(`复制失败：${exc instanceof Error ? exc.message : String(exc)}`); }
+    if (!result) return;
+    try { await navigator.clipboard.writeText(result.text); setNotice('已复制到剪贴板'); }
+    catch { setNotice('复制失败，可选中预览文字手动复制。'); }
   };
 
-  const returnDraft = () => {
-    if (!result.trim()) return;
-    window.atlasDesktop?.returnFloatingDraft?.(result, context.conversationId);
-  };
-
-  return <main className="shell">
-    <header><strong>Atlas 快速输入与写作</strong><span>Ctrl + Alt + Space</span><button type="button" aria-label="关闭" onClick={() => window.atlasDesktop?.hideFloatingComposer?.()}>×</button></header>
-    <section className="quick">
-      <textarea ref={inputRef} aria-label="快速输入" placeholder="写下问题或任务，Ctrl/⌘ + Enter 直接发送…" value={text}
-        onChange={(event) => setText(event.target.value)} onKeyDown={(event) => {
-          if (event.key === 'Escape') window.atlasDesktop?.hideFloatingComposer?.();
-          if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); submit(); }
-        }} />
-      <button type="button" disabled={!text.trim()} onClick={submit}>发送提问</button>
-    </section>
-    <details open={Boolean(context.selectedText)}>
-      <summary>{context.selectedText ? `选中文字写作${context.conversationId ? ' · 已关联来源会话' : ''}` : '选中文字快速写作 / 改写'}</summary>
-      <div className="writer">
-        <label>选中文字<textarea aria-label="选中文字" value={context.selectedText} maxLength={12000}
-          placeholder="在 Atlas 中选中文字后右键选择“随手写 / 改写选中文字”；也可以直接输入素材。"
-          onChange={(event) => setContext((current) => ({ ...current, selectedText: event.target.value }))} /></label>
-        <div className="actions" role="group" aria-label="写作操作">
-          {([['write', '起草'], ['rewrite', '改写'], ['polish', '润色']] as const).map(([key, label]) =>
-            <button key={key} type="button" aria-pressed={action === key} className={action === key ? 'selected' : ''} onClick={() => setAction(key)}>{label}</button>)}
+  return <main className="floating-composer desktop-float" onKeyDown={(event) => {
+    if (event.key !== 'Escape' || event.nativeEvent.isComposing) return;
+    event.preventDefault();
+    hide();
+  }}>
+    <header className="floating-composer-header">
+      <Sparkles size={17} className="text-brand" aria-hidden="true" />
+      <h1>快捷输入</h1>
+      <Button size="icon" variant="ghost" aria-label="关闭快捷输入" title="关闭（Esc）" onClick={hide}><X aria-hidden="true" /></Button>
+    </header>
+    <nav className="floating-composer-modes" aria-label="快捷输入模式">
+      <Button size="sm" variant={mode === 'ask' ? 'secondary' : 'ghost'} aria-pressed={mode === 'ask'} onClick={() => setMode('ask')}>提问</Button>
+      <Button size="sm" variant={mode === 'write' ? 'secondary' : 'ghost'} aria-pressed={mode === 'write'} onClick={() => setMode('write')}><PenLine aria-hidden="true" />写作</Button>
+    </nav>
+    <div ref={bodyRef} className="floating-composer-body">
+      {mode === 'ask' ? <form className="floating-ask" onSubmit={(event) => { event.preventDefault(); submit(); }}>
+        <textarea ref={inputRef} name="question" aria-label="快速输入" placeholder="写下想问的问题或要交给 Atlas 的任务…" value={text} maxLength={TEXT_LIMIT}
+          onChange={(event) => setText(event.target.value)} onKeyDown={(event) => {
+            if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey) || event.nativeEvent.isComposing) return;
+            event.preventDefault();
+            submit();
+          }} />
+        <div className="floating-ask-footer">
+          <kbd>{submitShortcut}</kbd>
+          <Button type="submit" variant="primary" aria-keyshortcuts="Control+Enter Meta+Enter" disabled={!text.trim() || !desktop?.submitFloatingComposer}><ArrowUp aria-hidden="true" />发送提问</Button>
         </div>
-        <label>补充要求<input aria-label="写作补充要求" value={instruction} maxLength={2000} onChange={(event) => setInstruction(event.target.value)} placeholder="语气、长度、格式或目标读者（可选）" /></label>
-        <button type="button" disabled={busy || (!context.selectedText.trim() && !instruction.trim())} onClick={() => void generate()}>{busy ? '正在生成预览…' : '生成预览'}</button>
-        {error && <p role="status" className="notice">{error}</p>}
-        {result && <>
-          <label>预览{resultModel && <small> · {resultModel}</small>}<textarea aria-label="写作结果预览" className="result" value={result} onChange={(event) => setResult(event.target.value)} /></label>
-          <div className="actions"><button type="button" onClick={() => void copyResult()}>复制</button>
-            <button type="button" className="primary" onClick={returnDraft}>回填来源会话草稿</button></div>
-        </>}
-      </div>
-    </details>
-    <footer><span>快速提问：Ctrl/⌘ + Enter　·　写作结果可预览、复制或回填原会话草稿</span></footer>
-    <style>{`
-      * { box-sizing: border-box; }
-      body { margin: 0; color: #242321; background: #faf9f6; font: 13px/1.45 system-ui, sans-serif; }
-      .shell { height: 100vh; overflow: auto; display: flex; flex-direction: column; padding: 12px 15px 13px; border: 1px solid #d8d4cc; border-radius: 12px; }
-      header, footer { display: flex; align-items: center; gap: 10px; }
-      header { position: sticky; top: 0; -webkit-app-region: drag; background: #faf9f6; z-index: 1; }
-      header strong { font-size: 13px; font-weight: 650; }
-      header span, footer span, small { color: #77736d; font-size: 11px; }
-      header button { -webkit-app-region: no-drag; margin-left: auto; border: 0; background: transparent; color: #77736d; font-size: 22px; line-height: 1; cursor: pointer; }
-      .quick { display: flex; gap: 10px; align-items: stretch; min-height: 74px; margin: 8px 0; }
-      textarea, input { width: 100%; padding: 8px; resize: vertical; border: 1px solid #e0ddd6; border-radius: 7px; outline: 0; background: white; color: inherit; font: inherit; }
-      .quick textarea { flex: 1; min-height: 70px; border: 0; background: transparent; }
-      details { border-top: 1px solid #e2ded6; padding-top: 7px; }
-      summary { cursor: pointer; color: #47443f; font-weight: 600; }
-      .writer { display: grid; gap: 8px; padding: 8px 0; }
-      label { display: grid; gap: 3px; color: #57534d; font-size: 11.5px; }
-      .writer label:first-child textarea { min-height: 70px; max-height: 150px; }
-      .writer .result { min-height: 100px; max-height: 220px; }
-      button { border: 1px solid #dedad2; border-radius: 7px; padding: 6px 10px; background: white; color: #34312c; cursor: pointer; font: inherit; white-space: nowrap; }
-      button:disabled { opacity: .45; cursor: default; }
-      button.selected, button.primary, .quick > button { background: #273349; color: white; border-color: #273349; }
-      .actions { display: flex; gap: 6px; }
-      .notice { margin: 0; color: #5c594f; font-size: 11.5px; }
-      footer { margin-top: auto; padding-top: 8px; }
-    `}</style>
+      </form> : <form className="floating-writer" onSubmit={(event) => { event.preventDefault(); void generate(); }} aria-busy={busy}>
+        <div className="floating-writer-scroller">
+          <fieldset disabled={busy} className="floating-writer-fields">
+            <fieldset className="floating-actions" aria-label="写作操作">
+              {ACTIONS.map(([key, label]) => <Button key={key} size="sm" aria-pressed={action === key} variant={action === key ? 'secondary' : 'ghost'} onClick={() => setAction(key)}>{label}</Button>)}
+            </fieldset>
+            <label>素材<textarea name="source" aria-label="素材" value={context.selectedText} maxLength={12000}
+              placeholder="粘贴要改写或作为参考的文字…" onChange={(event) => setContext({ ...context, selectedText: event.target.value })} /></label>
+            <label>补充要求<input ref={instructionRef} name="instruction" autoComplete="off" value={instruction} maxLength={2000}
+              onChange={(event) => setInstruction(event.target.value)} placeholder="例如，改成发给同事的三句摘要…" /></label>
+          </fieldset>
+          {error && <p ref={errorRef} role="alert" className="floating-error">{error}</p>}
+          {result && <div className="floating-output">
+            <label>写作预览<textarea ref={resultRef} name="result" aria-label="写作预览" className="floating-result" value={result.text} onChange={(event) => setResult({ ...result, text: event.target.value })} /></label>
+            {result.model && <small title={result.model} className="floating-model">{result.model}</small>}
+
+            {result.text.length > TEXT_LIMIT && <p className="floating-error">草稿最多 20,000 字符，可以先缩短预览或直接复制。</p>}
+            <span role="status" className="floating-notice">{notice}</span>
+          </div>}
+        </div>
+        <div className="floating-writer-footer">
+          <Button type="submit" size={result ? 'sm' : 'md'} variant={result ? 'ghost' : 'primary'} className={result ? 'mr-auto' : undefined} disabled={busy || (!context.selectedText.trim() && !instruction.trim())}>
+            {busy && <LoaderCircle className="motion-safe:animate-spin" aria-hidden="true" />}{busy ? '正在生成…' : result ? '重新生成' : '生成预览'}
+          </Button>
+          {result && <>
+            <Button size="sm" variant="ghost" disabled={!result.text.trim()} onClick={() => void copyResult()}><Copy aria-hidden="true" />复制</Button>
+            <Button size="sm" variant="primary" disabled={!result.text.trim() || result.text.length > TEXT_LIMIT || !desktop?.returnFloatingDraft} onClick={() => desktop?.returnFloatingDraft?.(result.text, context.conversationId)}>
+              <ArrowUpRight aria-hidden="true" />{context.conversationId ? '回填会话草稿' : '写入 Atlas 草稿'}
+            </Button>
+          </>}
+        </div>
+      </form>}
+    </div>
   </main>;
 }
 
-ReactDOM.createRoot(document.getElementById('root')!).render(<React.StrictMode><FloatingComposer /></React.StrictMode>);
+createRoot(document.getElementById('root')!).render(<FloatingComposer />);

@@ -1,8 +1,12 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { SearchX, X } from 'lucide-react';
 import type { ConversationSummary } from '@atlas/backend-adapter';
 import type { AgentRun, AgentEvent } from '../../../types/runtime';
 import { api } from '../../services/api';
 import { usageSummary } from '../../components/runInsights';
+import { Button } from '../../ui/Button';
+import { cn } from '../../ui/cn';
+import { EmptyState, field } from './shared';
 
 const RUNNING = new Set(['running', 'planning', 'paused', 'waiting']);
 const elapsed = (start: string, end = new Date().toISOString()) => {
@@ -59,7 +63,7 @@ export default function AgentsOverview({ runs, conversations, apiBaseUrl, onOpen
     window.addEventListener('keydown', keydown);
     return () => { window.removeEventListener('atlas:open-agent-picker', open); window.removeEventListener('keydown', keydown); };
   }, []);
-  const refreshSubtasks = async (runId: string) => { const result = await api<{ items: PersistedSubtask[] }>(apiBaseUrl, `/api/runs/${encodeURIComponent(runId)}/subtasks`); setSubtasks((current) => ({ ...current, [runId]: result.items })); };
+  const refreshSubtasks = async (runId: string) => { const result = await api<{ items: PersistedSubtask[] }>(apiBaseUrl, `/api/runs/${encodeURIComponent(runId)}/subtasks`); setSubtasks((current) => Object.assign({}, current, { [runId]: result.items })); };
   const resumeChild = async (runId: string, childId: string) => {
     try { await api(apiBaseUrl, `/api/runs/${encodeURIComponent(runId)}/subtasks/${encodeURIComponent(childId)}/resume`, { method: 'POST' }); await refreshSubtasks(runId); setNotice('已从原生子会话恢复任务'); }
     catch (error) { setNotice(error instanceof Error ? error.message : '恢复失败'); }
@@ -68,7 +72,7 @@ export default function AgentsOverview({ runs, conversations, apiBaseUrl, onOpen
     try { await api(apiBaseUrl, `/api/runs/${encodeURIComponent(runId)}/subtasks/${encodeURIComponent(childId)}/close`, { method: 'POST' }); await refreshSubtasks(runId); setNotice('原生子 Agent 已关闭；会话记录已保留'); }
     catch (error) { setNotice(error instanceof Error ? error.message : '关闭失败'); }
   };
-  const ordered = useMemo(() => [...conversations].sort((a, b) => Date.parse(b.updated_at ?? '') - Date.parse(a.updated_at ?? '')), [conversations]);
+  const ordered = useMemo(() => conversations.slice().sort((a, b) => Date.parse(b.updated_at ?? '') - Date.parse(a.updated_at ?? '')), [conversations]);
   const matching = ordered.filter((conversation) => {
     const run = runByConversation.get(conversation.id);
     const active = Boolean(run && RUNNING.has(run.status));
@@ -78,7 +82,7 @@ export default function AgentsOverview({ runs, conversations, apiBaseUrl, onOpen
     if (statusFilter === 'ended' && active) return false;
     const needle = query.trim().toLocaleLowerCase();
     if (!needle) return true;
-    const children = run ? mergePersistedChildRows(childRows(run.events), [...(subtasks[run.id] ?? []), ...onlineSubtasks.filter((item) => item.parent_run_id === run.id)]) : [];
+    const children = run ? mergePersistedChildRows(childRows(run.events), (subtasks[run.id] ?? []).concat(onlineSubtasks.filter((item) => item.parent_run_id === run.id))) : [];
     return `${conversation.title} ${conversation.id} ${conversation.workspace ?? ''} ${children.map((item) => item.name).join(' ')}`.toLocaleLowerCase().includes(needle);
   });
   const pageSize = 20;
@@ -90,9 +94,9 @@ export default function AgentsOverview({ runs, conversations, apiBaseUrl, onOpen
       conversation: conversations.find((item) => item.id === child.session_id) ?? { id: child.session_id!, title: child.goal || `子 Agent ${child.subtask_id.slice(0, 8)}`, workspace: child.workspace },
       label: `子 Agent · ${child.goal || child.subtask_id}`, detail: `${child.status} · ${child.parent_run_id}`,
     }));
-    const byId = new Map([...sessions, ...children].map((item) => [item.conversation.id, item]));
+    const byId = new Map(sessions.concat(children).map((item) => [item.conversation.id, item] as const));
     const needle = pickerQuery.trim().toLocaleLowerCase();
-    return [...byId.values()].filter((item) => !needle || `${item.label} ${item.conversation.id} ${item.detail}`.toLocaleLowerCase().includes(needle));
+    return Array.from(byId.values()).filter((item) => !needle || `${item.label} ${item.conversation.id} ${item.detail}`.toLocaleLowerCase().includes(needle));
   }, [conversations, onlineSubtasks, pickerQuery]);
   const selectPickerItem = (index: number) => {
     const item = pickerItems[index];
@@ -114,41 +118,115 @@ export default function AgentsOverview({ runs, conversations, apiBaseUrl, onOpen
     return () => window.removeEventListener('keydown', keydown);
   }, [pickerOpen, pickerIndex, pickerItems]);
   useEffect(() => { setPage(0); }, [query, statusFilter]);
-  if (tab === 'roster') return <div className="flex h-full min-h-0 flex-col"><Header tab={tab} setTab={setTab} />{roster}</div>;
-  return <div className="flex h-full min-h-0 flex-col overflow-auto bg-panel p-5 text-fg">
-    <Header tab={tab} setTab={setTab} />
-    <div className="mx-auto w-full max-w-5xl py-5">
-      <div className="flex flex-wrap items-start gap-3"><div className="min-w-0 flex-1"><h1 className="m-0 text-[20px] font-semibold text-heading">会话与 Agent 总览</h1><p className="mt-1 text-[12.5px] text-fg-3">全部 {conversations.length} 个会话 · {onlineSubtasks.length} 个在线子 Agent；用 Ctrl+Shift+A 打开快捷导航。</p></div><button type="button" onClick={() => { setPickerOpen(true); setPickerQuery(''); setPickerIndex(0); }} className="btn ghost">Agent 快捷导航</button></div>
-      {notice && <p role="status" className="rounded-lg bg-sunken px-3 py-2 text-[12px] text-fg-2">{notice}</p>}
-      <div className="my-3 grid gap-2 sm:grid-cols-[minmax(0,1fr)_180px]"><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索标题、会话 ID、工作区或子 Agent" aria-label="搜索会话总览" className="input h-9" /><select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as typeof statusFilter)} aria-label="按运行状态筛选会话" className="input h-9"><option value="all">全部状态</option><option value="active">活动中</option><option value="waiting">等待确认</option><option value="ended">已结束</option></select></div>
-      {onlineSubtasks.length > 0 && <section aria-label="全部在线子 Agent" className="mb-3 rounded-xl border border-line bg-surface p-3"><h2 className="m-0 mb-2 text-[12px] font-medium text-heading">在线子 Agent（{onlineSubtasks.length}）</h2><div className="grid gap-1 sm:grid-cols-2">{onlineSubtasks.map((child) => { const childSession = child.session_id ? conversations.find((item) => item.id === child.session_id) ?? { id: child.session_id, title: child.goal || `子 Agent ${child.subtask_id.slice(0, 8)}`, workspace: child.workspace } : null; return <div key={`${child.parent_run_id}:${child.subtask_id}`} className="flex items-center gap-2 rounded-lg bg-sunken px-2.5 py-2 text-[11.5px]"><span className="size-2 shrink-0 animate-pulse rounded-full bg-brand" /><span className="min-w-0 flex-1 truncate text-fg">{child.goal || child.subtask_id}</span><span className="shrink-0 text-fg-3">{child.status === 'closing' ? '正在关闭' : '运行中'}</span>{childSession && <button type="button" onClick={() => onOpen(childSession)} className="shrink-0 rounded px-2 py-1 text-brand hover:bg-hover">打开</button>}</div>; })}</div></section>}
-      <div className="grid gap-2">{visible.map((conversation) => {
-        const run = runByConversation.get(conversation.id);
-        const active = run && RUNNING.has(run.status);
-        const usage = run ? usageSummary(run.events) : null;
-        const children = run ? mergePersistedChildRows(childRows(run.events), [...(subtasks[run.id] ?? []), ...onlineSubtasks.filter((item) => item.parent_run_id === run.id)]) : [];
-        return <section key={conversation.id} className="rounded-xl border border-line bg-surface p-3">
-          <div className="flex items-center gap-2"><span className={`size-2 rounded-full ${active ? 'bg-brand' : run?.status === 'failed' ? 'bg-danger' : 'bg-ok'}`} /><button type="button" onClick={() => onOpen(conversation)} className="min-w-0 flex-1 truncate text-left text-[13px] font-medium text-fg hover:underline">{conversation.title || '新对话'}</button><span className="text-[11px] text-fg-3">{run ? (RUN_STATUS_LABELS[run.status] ?? run.status) : '最近会话'}{run && active ? ` · ${elapsed(run.startedAt)}` : ''}</span>{run && active && <button type="button" onClick={() => onStop(run.id)} className="rounded-md px-2 py-1 text-[11px] text-danger hover:bg-danger/10">中断</button>}</div>
-          {usage && <p className="mb-0 mt-1 text-[11px] text-fg-3">Token：输入 {usage.input.toLocaleString()} · 输出 {usage.output.toLocaleString()}</p>}
-          {children.length > 0 && <div className="mt-2 grid gap-1 border-t border-line pt-2">{children.map((child) => <div key={`${run!.id}:${child.id}`} className="flex items-center gap-2 rounded-lg bg-sunken px-2.5 py-2 text-[11.5px]">
-            <span className="min-w-0 flex-1 truncate text-fg">{child.name}</span><span className="max-w-[35%] truncate text-fg-3">{child.progress}</span><span className="shrink-0 text-fg-3">{child.duration}</span>{child.tokens > 0 && <span className="shrink-0 text-fg-3">{child.tokens.toLocaleString()} tokens</span>}
-            {child.status === 'completed' && <span title="已完成的终态不能重新运行；保留的子会话可打开查看。" className="text-fg-3">已完成 · 不支持恢复</span>}
-            {child.backend === 'atlas' && child.sessionId && (child.status === 'closed' || child.status === 'cancelled' || child.status === 'failed')
-              ? <button type="button" onClick={() => void resumeChild(run!.id, child.id)} className="rounded px-2 py-1 text-brand hover:bg-hover">恢复</button>
-              : child.backend === 'atlas' && (child.status === 'running' || child.status === 'closing') && <button type="button" onClick={() => void closeChild(run!.id, child.id)} className="rounded px-2 py-1 text-fg-3 hover:bg-hover">关闭子 Agent</button>}
-            {child.backend === 'atlas' && ['closed', 'cancelled', 'failed'].includes(child.status) && !child.sessionId && <span title="子会话恢复点尚未记录。" className="text-fg-3">无可用恢复点</span>}
-            {child.backend !== 'atlas' && <span title="当前执行后端未提供原生子会话生命周期接口。" className="text-fg-3">此后端不支持关闭/恢复</span>}
-          </div>)}</div>}
-        </section>;
-      })}{!visible.length && <p role="status" className="rounded-lg bg-sunken p-4 text-center text-[12px] text-fg-3">没有符合筛选条件的会话。</p>}</div>
-      <div className="mt-3 flex items-center justify-center gap-3 text-[12px] text-fg-3"><button type="button" className="btn ghost" disabled={page === 0} onClick={() => setPage((value) => Math.max(0, value - 1))}>上一页</button><span>第 {page + 1} / {pageCount} 页 · {matching.length} 个会话</span><button type="button" className="btn ghost" disabled={page + 1 >= pageCount} onClick={() => setPage((value) => Math.min(pageCount - 1, value + 1))}>下一页</button></div>
+  if (tab === 'roster') return <div className="flex h-full min-h-0 flex-col"><ViewTabs tab={tab} setTab={setTab} /><div className="min-h-0 flex-1">{roster}</div></div>;
+  const openPicker = () => { setPickerOpen(true); setPickerQuery(''); setPickerIndex(0); };
+  return <div className="flex h-full min-h-0 flex-col">
+    <ViewTabs tab={tab} setTab={setTab} />
+    <div className="page min-h-0 flex-1 scroll-contain">
+      <div className="page-inner w-full">
+        <header className="page-head">
+          <div className="min-w-0 flex-1">
+            <h1>会话与 Agent 总览</h1>
+            <p title={`全部 ${conversations.length} 个会话 · ${onlineSubtasks.length} 个在线子 Agent；用 Ctrl+Shift+A 打开快捷导航。`}>全部 <span className="tabular-nums">{conversations.length}</span> 个会话 · <span className="tabular-nums">{onlineSubtasks.length}</span> 个在线子 Agent；用 Ctrl+Shift+A 打开快捷导航。</p>
+          </div>
+          <div className="btns"><Button variant="ghost" onClick={openPicker}>Agent 快捷导航</Button></div>
+        </header>
+        {notice && <p role="status" className="mb-3 mt-0 rounded-lg bg-sunken px-3 py-2 text-[12px] text-fg-2 [overflow-wrap:anywhere]">{notice}</p>}
+
+        <div className="filterbar">
+          <div className={cn(field, 'flex min-w-[min(220px,100%)] flex-1 items-center gap-2 focus-within:shadow-[inset_0_0_0_1px_var(--brand)]')}>
+            <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索标题、会话 ID、工作区或子 Agent" aria-label="搜索会话总览"
+              className="h-full min-w-0 flex-1 bg-transparent px-0 text-[13px] outline-none placeholder:text-fg-2" />
+          </div>
+          <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as typeof statusFilter)} aria-label="按运行状态筛选会话" className={cn(field, 'w-[180px] shrink-0 text-fg')}>
+            <option value="all">全部状态</option><option value="active">活动中</option><option value="waiting">等待确认</option><option value="ended">已结束</option>
+          </select>
+          <span className="shrink-0 text-[12px] text-fg-3">共 <span className="tabular-nums">{matching.length}</span> 个</span>
+        </div>
+
+        {onlineSubtasks.length > 0 && <section aria-label="全部在线子 Agent" className="mb-3 rounded-2xl bg-card p-3.5 ring-1 ring-line shadow-[inset_0_1px_0_var(--surface-edge)]">
+          <h2 className="m-0 flex items-baseline gap-2 text-[12px] font-medium text-heading">在线子 Agent <span className="tabular-nums text-[11.5px] font-normal text-fg-3">{onlineSubtasks.length}</span></h2>
+          <div className="mt-2 grid gap-1 sm:grid-cols-2">
+            {onlineSubtasks.map((child) => {
+              const childSession = child.session_id ? conversations.find((item) => item.id === child.session_id) ?? { id: child.session_id, title: child.goal || `子 Agent ${child.subtask_id.slice(0, 8)}`, workspace: child.workspace } : null;
+              return <div key={`${child.parent_run_id}:${child.subtask_id}`} className="flex min-w-0 items-center gap-2 rounded-lg bg-sunken px-2.5 py-2 text-[11.5px]">
+                <span className="size-2 shrink-0 animate-pulse rounded-full bg-brand" />
+                <span className="min-w-0 flex-1 truncate text-fg" title={child.goal || child.subtask_id}>{child.goal || child.subtask_id}</span>
+                <span className="shrink-0 tabular-nums text-fg-3">{child.status === 'closing' ? '正在关闭' : '运行中'}</span>
+                {childSession && <button type="button" onClick={() => onOpen(childSession)} className="shrink-0 rounded-lg px-2 py-1 text-brand pressable hover:bg-hover">打开</button>}
+              </div>;
+            })}
+          </div>
+        </section>}
+
+        <div className="list">
+          {visible.map((conversation) => {
+            const run = runByConversation.get(conversation.id);
+            const active = run && RUNNING.has(run.status);
+            const usage = run ? usageSummary(run.events) : null;
+            const children = run ? mergePersistedChildRows(childRows(run.events), (subtasks[run.id] ?? []).concat(onlineSubtasks.filter((item) => item.parent_run_id === run.id))) : [];
+            return <article key={conversation.id} className="border-t border-line px-4 py-3 first:border-t-0">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className={`size-2 shrink-0 rounded-full ${active ? 'bg-brand' : run?.status === 'failed' ? 'bg-danger' : 'bg-ok'}`} />
+                <button type="button" onClick={() => onOpen(conversation)} className="min-w-0 flex-1 truncate text-left text-[13px] font-medium text-fg hover:underline" title={conversation.title || '新对话'}>{conversation.title || '新对话'}</button>
+                <span className="shrink-0 tabular-nums text-[11px] text-fg-3">{run ? (RUN_STATUS_LABELS[run.status] ?? run.status) : '最近会话'}{run && active ? ` · ${elapsed(run.startedAt)}` : ''}</span>
+                {run && active && <button type="button" onClick={() => onStop(run.id)} className="shrink-0 rounded-lg px-2 py-1 text-[11px] text-danger pressable hover:bg-danger-soft">中断</button>}
+              </div>
+              {usage && <p className="mb-0 mt-1 text-[11px] tabular-nums text-fg-3">Token：输入 {usage.input.toLocaleString()} · 输出 {usage.output.toLocaleString()}</p>}
+              {children.length > 0 && <div className="mt-2 grid gap-1 border-t border-line pt-2">{children.map((child) => <div key={`${run!.id}:${child.id}`} className="flex min-w-0 items-center gap-2 rounded-lg bg-sunken px-2.5 py-2 text-[11.5px]">
+                <span className="min-w-0 flex-1 truncate text-fg" title={child.name}>{child.name}</span>
+                <span className="max-w-[35%] shrink-0 truncate text-fg-3" title={child.progress}>{child.progress}</span>
+                <span className="shrink-0 tabular-nums text-fg-3">{child.duration}</span>
+                {child.tokens > 0 && <span className="shrink-0 tabular-nums text-fg-3">{child.tokens.toLocaleString()} tokens</span>}
+                {child.status === 'completed' && <span title="已完成的终态不能重新运行；保留的子会话可打开查看。" className="shrink-0 text-fg-3">已完成 · 不支持恢复</span>}
+                {child.backend === 'atlas' && child.sessionId && (child.status === 'closed' || child.status === 'cancelled' || child.status === 'failed')
+                  ? <button type="button" onClick={() => void resumeChild(run!.id, child.id)} className="shrink-0 rounded-lg px-2 py-1 text-brand pressable hover:bg-hover">恢复</button>
+                  : child.backend === 'atlas' && (child.status === 'running' || child.status === 'closing') && <button type="button" onClick={() => void closeChild(run!.id, child.id)} className="shrink-0 rounded-lg px-2 py-1 text-fg-3 pressable hover:bg-hover">关闭子 Agent</button>}
+                {child.backend === 'atlas' && ['closed', 'cancelled', 'failed'].includes(child.status) && !child.sessionId && <span title="子会话恢复点尚未记录。" className="shrink-0 text-fg-3">无可用恢复点</span>}
+                {child.backend !== 'atlas' && <span title="当前执行后端未提供原生子会话生命周期接口。" className="shrink-0 text-fg-3">此后端不支持关闭/恢复</span>}
+              </div>)}</div>}
+            </article>;
+          })}
+          {!visible.length && <EmptyState icon={<SearchX size={20} />} title={conversations.length ? '没有符合条件的会话' : '还没有会话活动'} className="py-8">
+            <p className="mx-auto mt-1 max-w-[46ch] text-[12.5px] leading-[1.6] text-fg-3">{conversations.length ? '试试其他关键词或运行状态。' : '在对话中开始一个任务后，这里会显示会话进度和运行中的子 Agent。'}</p>
+            {conversations.length > 0 && <Button className="mt-3" variant="secondary" onClick={() => { setQuery(''); setStatusFilter('all'); }}>清除筛选</Button>}
+          </EmptyState>}
+        </div>
+
+        <div className="mt-3 flex items-center justify-center gap-3 text-[12px] text-fg-3">
+          <Button variant="ghost" disabled={page === 0} onClick={() => setPage((value) => Math.max(0, value - 1))}>上一页</Button>
+          <span className="tabular-nums">第 {page + 1} / {pageCount} 页 · {matching.length} 个会话</span>
+          <Button variant="ghost" disabled={page + 1 >= pageCount} onClick={() => setPage((value) => Math.min(pageCount - 1, value + 1))}>下一页</Button>
+        </div>
+      </div>
     </div>
-    {pickerOpen && <div role="dialog" aria-modal="true" aria-label="Agent 快捷导航" className="fixed inset-0 z-[70] grid place-items-start justify-center bg-black/40 p-4 pt-[12vh]" onMouseDown={(event) => { if (event.target === event.currentTarget) setPickerOpen(false); }}><section className="card-surface flex max-h-[72vh] w-full max-w-xl flex-col gap-2 rounded-2xl p-4 shadow-xl"><header className="flex items-center gap-2"><h2 className="m-0 flex-1 text-[15px] font-semibold text-heading">Agent 快捷导航</h2><span className="text-[11px] text-fg-3">↑ ↓ 选择 · Enter 打开 · Esc 关闭</span></header><input autoFocus value={pickerQuery} onChange={(event) => { setPickerQuery(event.target.value); setPickerIndex(0); }} placeholder="搜索会话或在线子 Agent" aria-label="搜索 Agent 导航项" className="input h-9" /><div role="listbox" className="min-h-0 overflow-auto rounded-lg bg-sunken p-1">{pickerItems.map((item, index) => <button key={item.conversation.id} type="button" role="option" aria-selected={index === pickerIndex} onMouseEnter={() => setPickerIndex(index)} onClick={() => selectPickerItem(index)} className={`flex w-full items-center gap-2 rounded-md px-3 py-2 text-left ${index === pickerIndex ? 'bg-brand-soft' : 'hover:bg-hover'}`}><span className="min-w-0 flex-1 truncate text-[12.5px] text-fg">{item.label}</span><span className="max-w-[45%] truncate text-[10.5px] text-fg-3">{item.detail}</span></button>)}{!pickerItems.length && <p role="status" className="m-0 p-4 text-center text-[12px] text-fg-3">没有匹配项目。</p>}</div></section></div>}
+
+    {pickerOpen && <div role="dialog" aria-modal="true" aria-label="Agent 快捷导航" className="fixed inset-0 z-[70] grid place-items-start justify-center bg-bg/80 p-4 pt-[12vh] backdrop-blur-[2px]" onMouseDown={(event) => { if (event.target === event.currentTarget) setPickerOpen(false); }}>
+      <section className="pop anim-pop flex max-h-[72vh] w-full max-w-xl flex-col gap-2 rounded-2xl p-4">
+        <header className="flex items-center gap-2">
+          <h2 className="m-0 flex-1 text-[15px] font-semibold text-heading">Agent 快捷导航</h2>
+          <span className="hidden text-[11px] text-fg-3 sm:inline">↑ ↓ 选择 · Enter 打开 · Esc 关闭</span>
+          <Button size="icon-sm" variant="ghost" aria-label="关闭快捷导航" onClick={() => setPickerOpen(false)}><X /></Button>
+        </header>
+        <input autoFocus value={pickerQuery} onChange={(event) => { setPickerQuery(event.target.value); setPickerIndex(0); }} placeholder="搜索会话或在线子 Agent" aria-label="搜索 Agent 导航项" className={field} />
+        <div role="listbox" className="min-h-0 overflow-auto scroll-contain rounded-lg bg-sunken p-1">
+          {pickerItems.map((item, index) => <button key={item.conversation.id} type="button" role="option" aria-selected={index === pickerIndex} onMouseEnter={() => setPickerIndex(index)} onClick={() => selectPickerItem(index)}
+            className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left ${index === pickerIndex ? 'bg-selected text-fg' : 'text-fg hover:bg-hover'}`}>
+            <span className="min-w-0 flex-1 truncate text-[12.5px]" title={item.label}>{item.label}</span>
+            <span className="max-w-[45%] shrink-0 truncate text-[10.5px] text-fg-3" title={item.detail}>{item.detail}</span>
+          </button>)}
+          {!pickerItems.length && <p role="status" className="m-0 p-4 text-center text-[12px] text-fg-3">没有匹配项目。</p>}
+        </div>
+      </section>
+    </div>}
   </div>;
 }
 
-function Header({ tab, setTab }: { tab: 'overview' | 'roster'; setTab: (tab: 'overview' | 'roster') => void }) {
-  return <div className="flex shrink-0 items-center gap-2 border-b border-line px-5 py-2"><button type="button" aria-pressed={tab === 'overview'} onClick={() => setTab('overview')} className={`rounded-lg px-3 py-1.5 text-[12px] ${tab === 'overview' ? 'bg-selected text-fg' : 'text-fg-3 hover:bg-hover'}`}>总览</button><button type="button" aria-pressed={tab === 'roster'} onClick={() => setTab('roster')} className={`rounded-lg px-3 py-1.5 text-[12px] ${tab === 'roster' ? 'bg-selected text-fg' : 'text-fg-3 hover:bg-hover'}`}>常驻 Agent</button></div>;
+function ViewTabs({ tab, setTab }: { tab: 'overview' | 'roster'; setTab: (tab: 'overview' | 'roster') => void }) {
+  return <div className="flex shrink-0 items-center gap-1 px-8 pt-3" role="group" aria-label="Agents 视图">
+    <button type="button" aria-pressed={tab === 'overview'} onClick={() => setTab('overview')} className={cn('h-8 whitespace-nowrap rounded-lg px-3 text-[12.5px]', tab === 'overview' ? 'bg-raised text-heading shadow-sm' : 'text-fg-3 hover:bg-hover hover:text-fg')}>总览</button>
+    <button type="button" aria-pressed={tab === 'roster'} onClick={() => setTab('roster')} className={cn('h-8 whitespace-nowrap rounded-lg px-3 text-[12.5px]', tab === 'roster' ? 'bg-raised text-heading shadow-sm' : 'text-fg-3 hover:bg-hover hover:text-fg')}>常驻 Agent</button>
+  </div>;
 }
 
 type ChildRow = { id: string; name: string; progress: string; duration: string; tokens: number; status: string; backend: string; sessionId?: string; started: string };
@@ -163,7 +241,7 @@ function mergePersistedChildRows(rows: ChildRow[], saved: PersistedSubtask[]): C
     if (item.session_id) row.sessionId = item.session_id;
     merged.set(item.subtask_id, row);
   }
-  return [...merged.values()];
+  return Array.from(merged.values());
 }
 
 function childRows(events: AgentEvent[]) {
@@ -184,5 +262,5 @@ function childRows(events: AgentEvent[]) {
     if (event.type === 'run.usage' && str(data.subtask_id) === id) row.tokens += Number(data.input_tokens ?? 0) + Number(data.output_tokens ?? 0);
     if (!row.sessionId && str(data.session_id)) row.sessionId = str(data.session_id);
   }
-  return [...rows.values()];
+  return Array.from(rows.values());
 }

@@ -23,23 +23,22 @@ export interface TaskEditorDraft extends TimingDraft {
 
 /** 新建任务的初始值：一小时后执行一次，名称为空。 */
 export function newTaskDraft(now = Date.now()): TaskEditorDraft {
-  return { ...defaultTiming(now), name: '', prompt: '', conversationId: '' };
+  return Object.assign({}, defaultTiming(now), { name: '', prompt: '', conversationId: '' });
 }
 
 /** 从已存记录恢复编辑器值；不归一化无法引导表达的规则。 */
 export function taskDraft(record: AtlasScheduleRecord, now = Date.now()): TaskEditorDraft {
-  return {
-    ...timingFromRecord(record, now),
+  return Object.assign({}, timingFromRecord(record, now), {
     name: taskName(record),
     prompt: taskPrompt(record),
     conversationId: record.payload.conversation_id ?? '',
-  };
+  });
 }
 
-const FIELD = 'h-9 w-full rounded-[9px] bg-sunken px-3 text-[13px] text-fg outline-none shadow-[inset_0_0_0_1px_var(--line)] focus:shadow-[inset_0_0_0_1px_var(--brand)] disabled:opacity-60';
-const AREA = 'w-full resize-y rounded-[9px] bg-sunken px-3 py-2 text-[13px] leading-[1.6] text-fg outline-none shadow-[inset_0_0_0_1px_var(--line)] focus:shadow-[inset_0_0_0_1px_var(--brand)] disabled:opacity-60';
+const FIELD = 'h-9 w-full rounded-lg bg-sunken px-3 text-[13px] text-fg outline-none ring-1 ring-line focus:ring-brand disabled:opacity-60';
+const AREA = 'w-full resize-y rounded-lg bg-sunken px-3 py-2 text-[13px] leading-relaxed text-fg outline-none ring-1 ring-line focus:ring-brand disabled:opacity-60';
 const LABEL = 'grid gap-1 text-[11.5px] text-fg-3';
-const SECTION = 'grid gap-3 rounded-xl bg-surface p-3 shadow-[inset_0_0_0_1px_var(--line)]';
+const SECTION = 'grid gap-3 rounded-xl bg-sunken p-3 ring-1 ring-line';
 
 const WEEKDAYS: readonly { readonly iso: number; readonly label: string }[] = [
   { iso: 1, label: '周一' }, { iso: 2, label: '周二' }, { iso: 3, label: '周三' },
@@ -79,16 +78,13 @@ export function TaskEditorFields({
   const generatedId = useId().replace(/:/g, '');
   const baseId = idPrefix ?? `schedule-${generatedId}`;
   const rowId = (name: string): string => `${baseId}-${name}`;
-  const change = (patch: Partial<TaskEditorDraft>): void => { onChange({ ...draft, ...patch }); };
+  const change = (patch: Partial<TaskEditorDraft>): void => { onChange(Object.assign({}, draft, patch)); };
   const frequencyValue: FrequencyPreset | 'weekdays' = draft.frequency === 'weekly'
     && draft.weekdays.length === 5
     && [1, 2, 3, 4, 5].every((day) => draft.weekdays.includes(day))
     ? 'weekdays'
     : draft.frequency;
-  const zones = [...new Set([
-    ...loadRecentTimeZones(systemZone),
-    ...zoneChoices(draft.timeZone, systemZone, now),
-  ])];
+  const zones = Array.from(new Set(loadRecentTimeZones(systemZone).concat(zoneChoices(draft.timeZone, systemZone, now))));
   const timingError = timingIssue(draft);
   const preview = describeTimingDraft(draft);
   const occurrences = timingError === undefined ? nextTimingOccurrences(draft, 3, now) : [];
@@ -203,14 +199,14 @@ export function TaskEditorFields({
                     type="button"
                     aria-pressed={active}
                     className={cn(
-                      'h-7 rounded-lg px-2 text-[12px] shadow-[inset_0_0_0_1px_var(--line)]',
-                      active ? 'bg-brand-soft text-fg' : 'bg-sunken text-fg-3 hover:text-fg',
+                      'h-7 rounded-lg px-2 text-[12px] pressable ring-1 ring-line',
+                      active ? 'bg-selected font-medium text-heading' : 'text-fg-2 hover:bg-hover hover:text-fg',
                     )}
                     onClick={() => {
                       change({
                         weekdays: active
                           ? draft.weekdays.filter((day) => day !== iso)
-                          : [...draft.weekdays, iso].sort((left, right) => left - right),
+                          : draft.weekdays.concat(iso).sort((left, right) => left - right),
                       });
                     }}
                   >
@@ -338,7 +334,7 @@ export function TaskEditorFields({
         )}
       </section>
 
-      <section className="card-surface grid gap-1.5 rounded-xl p-3 text-[12px] text-fg-2" aria-label="触发预览">
+      <section className="grid gap-1.5 rounded-xl bg-sunken p-3 text-[12px] text-fg-2 ring-1 ring-line" aria-label="触发预览">
         <div className="flex items-center gap-1.5 text-[11.5px] text-fg-3">
           <CalendarClock size={13} />触发预览
         </div>

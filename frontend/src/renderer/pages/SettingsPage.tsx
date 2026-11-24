@@ -24,8 +24,8 @@ type ModelFilter = 'all' | 'selected' | 'provider' | 'gateway' | 'configured' | 
 
 const PINNED_PROVIDERS_KEY = 'atlas.settings.providers.pinned.v1';
 const MODEL_CYCLE_KEY = 'atlas.model-cycle';
-const searchFieldClass = 'h-9 min-w-0 rounded-lg border border-line bg-surface px-3 text-[12.5px] text-fg placeholder:text-fg-3';
-const filterFieldClass = 'h-9 rounded-lg border border-line bg-surface px-2.5 text-[12.5px] text-fg';
+const searchFieldClass = 'h-9 min-w-0 rounded-lg border border-line bg-sunken px-3 text-[12.5px] text-fg placeholder:text-fg-3 outline-none focus:border-brand';
+const filterFieldClass = 'h-9 rounded-lg border border-line bg-[var(--sunken)] px-2.5 text-[12.5px] text-fg outline-none focus:border-brand';
 
 function readPinnedProviders(): string[] {
   try {
@@ -62,6 +62,7 @@ interface SettingsPageProps {
   providers: ProviderState[];
   reasoningStages: ReasoningStagesConfig;
   onBack: () => void;
+  onOpenFallback?: () => void;
   onSelectModel: (model: string) => void;
   onSaveSubagentSettings: (enabled: boolean, defaultModel: string, maxConcurrent?: number) => Promise<boolean>;
   onSaveProvider: (baseUrl: string, apiKey: string) => Promise<boolean>;
@@ -216,14 +217,14 @@ export default function SettingsPage(props: SettingsPageProps) {
     void props.onDeleteModel(model.id);
   };
 
-  const rowButton = 'grid w-9 place-items-center self-stretch rounded-[11px] bg-sunken text-fg-3 shadow-[inset_0_0_0_1px_var(--line)] hover:bg-hover hover:text-fg';
+  const rowButton = 'pressable grid w-9 place-items-center self-stretch rounded-lg bg-sunken text-fg-3 shadow-[inset_0_0_0_1px_var(--line)] hover:bg-hover hover:text-fg';
 
   return <section className={styles.settingsPage} aria-label="设置">
-    <header className={styles.settingsHeader}><button className={styles.quietButton} onClick={props.onBack}><ChevronLeft size={16} />返回对话</button><div><h1>模型与服务</h1><p>选择一家服务商，填好它的接口地址和密钥，再告诉 Atlas 用哪个模型。</p></div></header>
+    <header className={styles.settingsHeader}><button className={styles.quietButton} onClick={props.onBack}><ChevronLeft size={16} />返回对话</button><div><h1>模型与服务</h1><p>配置服务商、连接凭据和 Atlas 使用的模型。</p></div></header>
     {props.connected && !props.apiKeyConfigured && <section className={styles.settingsCard} role="status"><h2>首次设置</h2><p>在下面的服务商网格里选一家、填入密钥并保存，再测试当前模型连接。密钥仅保存在此设备。</p></section>}
 
     <section className={styles.settingsCard}>
-      <div className={styles.settingsCardHeading}><h2>服务商</h2><span className="text-[11.5px] text-fg-3">{providerResults.length}/{props.providers.length}</span></div>
+      <div className={styles.settingsCardHeading}><h2>服务商</h2><span className="text-[11.5px] tabular-nums text-fg-3">{providerResults.length}/{props.providers.length}</span></div>
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <label className="relative min-w-[190px] flex-1">
           <Search size={14} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-fg-3" />
@@ -241,6 +242,11 @@ export default function SettingsPage(props: SettingsPageProps) {
       <ProviderGrid providers={providerResults} selectedId={providerVisible ? provider?.id ?? '' : ''} onSelect={(id) => { setSelectedProviderId(id); setDeletingModelId(null); setEditingModelId(null); }} />
       {provider && !providerVisible && <p className="mt-3 mb-0 text-[12px] text-fg-3">当前选择的服务商被搜索或筛选隐藏；选择列表中的项目后可编辑其配置。</p>}
     </section>
+
+    {props.onOpenFallback && <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-sunken px-4 py-3" aria-label="备用模型">
+      <div className="min-w-0"><h2 className="m-0 text-[13px] font-semibold text-heading">备用模型</h2><p className="mb-0 mt-1 text-[12px] text-fg-2">主模型失败时，按备用顺序继续这一轮。</p></div>
+      <button type="button" className="btn" onClick={props.onOpenFallback}>管理备用模型</button>
+    </section>}
 
     {provider && providerVisible && <section className={styles.settingsCard}>
       <div className={styles.settingsCardHeading}>
@@ -280,35 +286,43 @@ export default function SettingsPage(props: SettingsPageProps) {
     <section className={styles.settingsCard}>
       <h2>状态栏</h2>
       <p>选择对话底部显示的状态信息。新安装时默认全部显示。</p>
-      <div className={styles.settingsForm}>
-        <label className="flex items-center gap-2"><input type="checkbox" checked={props.statusBarVisible} onChange={(event) => props.onStatusBarVisibleChange(event.target.checked)} />显示整行状态栏</label>
-        {STATUS_BAR_ITEMS.map(([key, label]) => <label key={key} className="flex items-center gap-2">
-          <input type="checkbox" checked={props.statusBar[key]} onChange={(event) => props.onStatusBarChange(key, event.target.checked)} />{label}
-        </label>)}
+      <div className="set-list">
+        <div className="set-row"><div><div className="text-fg">显示整行状态栏</div><small>关闭后整行隐藏，下面的项目保持不变</small></div><Switch checked={props.statusBarVisible} label="显示整行状态栏" onChange={props.onStatusBarVisibleChange} /></div>
+        {STATUS_BAR_ITEMS.map(([key, label]) => <div key={key} className="set-row">
+          <div className="text-fg">{label}</div>
+          <Switch checked={props.statusBar[key]} label={label} onChange={(visible) => props.onStatusBarChange(key, visible)} />
+        </div>)}
       </div>
     </section>
     <section className={styles.settingsCard}>
       <h2>子 Agent</h2>
       <p>设置只会用于之后新建的子 Agent。</p>
-      <div className={styles.settingsForm}>
-        <label className="flex items-center gap-2"><input type="checkbox" checked={props.subagentsEnabled} disabled={props.busy || !props.connected} onChange={(event) => void props.onSaveSubagentSettings(event.target.checked, props.subagentDefaultModel || props.selectedModel)} />启用子 Agent</label>
-        <label>默认模型
-          <select aria-label="默认子 Agent 模型" value={props.subagentDefaultModel || props.selectedModel} disabled={!props.subagentsEnabled || props.busy || !props.connected || !props.models.length} onChange={(event) => void props.onSaveSubagentSettings(props.subagentsEnabled, event.target.value)}>
+      <div className="set-list">
+        <div className="set-row">
+          <label className="flex min-w-0 items-center gap-2 text-[13px] text-fg"><input type="checkbox" checked={props.subagentsEnabled} disabled={props.busy || !props.connected} onChange={(event) => void props.onSaveSubagentSettings(event.target.checked, props.subagentDefaultModel || props.selectedModel)} />启用子 Agent</label>
+          <small className="min-w-0 text-fg-3">允许主 Agent 按需派出子任务</small>
+        </div>
+        <div className="set-row">
+          <div className="min-w-0"><div className="text-fg">默认模型</div><small>新建子 Agent 时使用</small></div>
+          <span className="w-[240px] min-w-0"><select aria-label="默认子 Agent 模型" value={props.subagentDefaultModel || props.selectedModel} disabled={!props.subagentsEnabled || props.busy || !props.connected || !props.models.length} onChange={(event) => void props.onSaveSubagentSettings(props.subagentsEnabled, event.target.value)}>
             {subagentModelOptions.map((model) => <option key={model.id} value={model.id} disabled={hiddenModelIds.has(model.id)}>{model.name ?? model.id}{hiddenModelIds.has(model.id) ? '（当前值已隐藏）' : ''}</option>)}
-          </select>
-        </label>
-        <label>最多同时运行的子 Agent
-          <input aria-label="并行子 Agent 上限" type="number" min={1} max={128} step={1} value={parallelLimit} disabled={props.busy || !props.connected} onChange={(event) => setParallelLimit(event.target.value)} />
-          <button type="button" className="btn ghost" disabled={props.busy || !props.connected || !Number.isInteger(Number(parallelLimit)) || Number(parallelLimit) < 1 || Number(parallelLimit) > 128} onClick={() => void props.onSaveSubagentSettings(props.subagentsEnabled, props.subagentDefaultModel || props.selectedModel, Number(parallelLimit))}>保存并行上限</button>
-        </label>
+          </select></span>
+        </div>
+        <div className="set-row">
+          <div className="min-w-0"><div className="text-fg">最多同时运行</div><small>1–128 个并行子 Agent</small></div>
+          <span className="flex items-center gap-2">
+            <span className="w-20"><input aria-label="并行子 Agent 上限" type="number" min={1} max={128} step={1} value={parallelLimit} disabled={props.busy || !props.connected} onChange={(event) => setParallelLimit(event.target.value)} /></span>
+            <button type="button" className={styles.settingsActionSecondary} disabled={props.busy || !props.connected || !Number.isInteger(Number(parallelLimit)) || Number(parallelLimit) < 1 || Number(parallelLimit) > 128} onClick={() => void props.onSaveSubagentSettings(props.subagentsEnabled, props.subagentDefaultModel || props.selectedModel, Number(parallelLimit))}>保存上限</button>
+          </span>
+        </div>
       </div>
     </section>
     <section className={styles.settingsCard}>
       <h2>Atlas 网关</h2>
       <form className={styles.settingsForm} onSubmit={saveProvider}>
         <label>OpenAI 兼容 API 地址<input type="url" required value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} placeholder="https://api.example.com/v1" /></label>
-        <p style={{ margin: '-4px 0 0', fontSize: 12, color: 'var(--ink3)' }}>本机模型：<button type="button" className="linklike" onClick={() => setBaseUrl('http://127.0.0.1:11434/v1')} style={{ color: 'var(--brand)', background: 'none', border: 0, padding: 0, cursor: 'pointer' }}>Ollama</button>
-          {' · '}<button type="button" onClick={() => setBaseUrl('http://127.0.0.1:1234/v1')} style={{ color: 'var(--brand)', background: 'none', border: 0, padding: 0, cursor: 'pointer' }}>LM Studio</button>，本机模型不需要密钥，随便填一个即可。</p>
+        <p className="m-0 -mt-1 text-[12px] text-fg-3">本机模型：<button type="button" className="font-medium text-brand underline underline-offset-2" onClick={() => setBaseUrl('http://127.0.0.1:11434/v1')}>Ollama</button>
+          {' · '}<button type="button" className="font-medium text-brand underline underline-offset-2" onClick={() => setBaseUrl('http://127.0.0.1:1234/v1')}>LM Studio</button>，本机模型不需要密钥，随便填一个即可。</p>
         <label>API 密钥<input type="password" autoComplete="new-password" value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder={props.apiKeyConfigured ? '已保存密钥；留空以保持不变' : '输入 API 密钥'} /></label>
         <div className={styles.settingsFormFooter}><span className={styles.settingsStatus}><i className={props.connected ? styles.connectedDot : ''} />{props.connected ? 'Atlas 后端已连接' : 'Atlas 后端未连接'}</span><button className={styles.settingsAction} disabled={props.busy || !props.connected}>保存 API 配置</button></div>
       </form>
@@ -340,7 +354,7 @@ export default function SettingsPage(props: SettingsPageProps) {
         return <div className={`${styles.settingsModelRow} ${selected ? styles.settingsModelSelected : ''}`} key={model.id}>
           <button disabled={hidden && selected} title={hidden && selected ? '当前模型已隐藏；切换模型后此项会从列表隐藏' : undefined} onClick={() => props.onSelectModel(model.id)}><span><strong>{model.name ?? model.id}</strong><small>{model.provider ? `${model.provider}，${model.id}` : model.id} · {selected ? (hidden ? '当前默认 · 已隐藏；切换后从列表隐藏 · ' : '当前默认 · ') : ''}{availability}</small>{effortHint && <small>{effortHint}</small>}</span>{selected && <Check size={17} />}</button>
           <div className="flex items-stretch gap-1.5">
-            <button type="button" className={cn(rowButton, inCycle && 'text-amber-500')} aria-label={`${inCycle ? '从收藏循环移除' : '加入收藏循环'}：${model.name ?? model.id}`} aria-pressed={inCycle} title={inCycle ? '从 Ctrl+P 收藏模型循环移除' : '加入 Ctrl+P 收藏模型循环'} onClick={() => setCycleModels((current) => current.includes(model.id) ? current.filter((id) => id !== model.id) : [...current, model.id])}><Star size={14} fill={inCycle ? 'currentColor' : 'none'} /></button>
+            <button type="button" className={cn(rowButton, inCycle && 'text-warn')} aria-label={`${inCycle ? '从收藏循环移除' : '加入收藏循环'}：${model.name ?? model.id}`} aria-pressed={inCycle} title={inCycle ? '从 Ctrl+P 收藏模型循环移除' : '加入 Ctrl+P 收藏模型循环'} onClick={() => setCycleModels((current) => current.includes(model.id) ? current.filter((id) => id !== model.id) : [...current, model.id])}><Star size={14} fill={inCycle ? 'currentColor' : 'none'} /></button>
             <button type="button" className={rowButton} aria-label={`测试 ${model.name ?? model.id} 连接`} disabled={props.busy || !props.connected} onClick={() => props.onTestConnection(model.id)} title="测试模型连接"><Radio size={14} /></button>
             <button type="button" className={rowButton} aria-label={`编辑 ${model.name ?? model.id}`} disabled={!props.connected} onClick={() => { setEditingModelId(model.id); setDeletingModelId(null); }} title="编辑模型"><Pencil size={14} /></button>
             <button type="button" className={cn(rowButton, deletingModelId === model.id && 'bg-danger-soft text-danger hover:bg-danger-soft hover:text-danger')} aria-label={`删除 ${model.name ?? model.id}`} disabled={props.busy || !props.connected} onClick={() => removeModel(model)} title="删除模型（再点一次确认）"><Trash2 size={14} /></button>
@@ -372,4 +386,8 @@ export default function SettingsPage(props: SettingsPageProps) {
     </div>}
     <footer className={styles.settingsFooter}>Atlas 后端 {props.apiBaseUrl}　模型服务 {props.providerBaseUrl}</footer>
   </section>;
+}
+
+function Switch({ checked, label, disabled, onChange }: { checked: boolean; label: string; disabled?: boolean; onChange: (checked: boolean) => void }) {
+  return <button type="button" role="switch" aria-checked={checked} aria-label={label} disabled={disabled} className="switch" onClick={() => onChange(!checked)} />;
 }

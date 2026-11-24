@@ -56,6 +56,8 @@ const desktopApi: AtlasDesktopApi = {
   acknowledgeVoiceHotkeyStop: () => ipcRenderer.send('app:voice-hotkey-stopped'),
   onVoiceHudResult: (callback) => { const listener = (_event: Electron.IpcRendererEvent, transcript: string) => callback(transcript); ipcRenderer.on('app:voice-hud-result', listener); return () => ipcRenderer.removeListener('app:voice-hud-result', listener); },
   submitVoiceHudResult: (transcript) => ipcRenderer.send('voice-hud:result', transcript),
+  readyVoiceHud: () => ipcRenderer.send('voice-hud:ready'),
+  hideVoiceHud: () => ipcRenderer.send('voice-hud:hide'),
   onVoiceHudStart: (callback) => { const listener = () => callback(); ipcRenderer.on('voice-hud:start', listener); return () => ipcRenderer.removeListener('voice-hud:start', listener); },
   onVoiceHudStop: (callback) => { const listener = () => callback(); ipcRenderer.on('voice-hud:stop', listener); return () => ipcRenderer.removeListener('voice-hud:stop', listener); },
   switchDataRoot: (target) => ipcRenderer.invoke('data-root:switch', target) as Promise<{ restarting: boolean }>,
@@ -79,13 +81,23 @@ const desktopApi: AtlasDesktopApi = {
   toggleTaskHud: () => ipcRenderer.invoke('task-hud:toggle') as Promise<boolean>,
   updateTaskHud: (data) => ipcRenderer.send('task-hud:update', data),
   setTaskHudClickThrough: (enabled) => ipcRenderer.send('task-hud:click-through', enabled),
-  onTaskHudData: (callback) => { const listener = (_event: Electron.IpcRendererEvent, data: { state: 'running' | 'waiting' | 'idle'; summary: string }) => callback(data); ipcRenderer.on('task-hud:data', listener); return () => ipcRenderer.removeListener('task-hud:data', listener); },
+  readyTaskHud: () => ipcRenderer.send('task-hud:ready'),
+  onTaskHudData: (callback) => { const listener = (_event: Electron.IpcRendererEvent, data: { state: 'running' | 'waiting' | 'idle'; summary: string; conversationId?: string }) => callback(data); ipcRenderer.on('task-hud:data', listener); return () => ipcRenderer.removeListener('task-hud:data', listener); },
   onTaskHudClickThroughState: (callback) => { const listener = (_event: Electron.IpcRendererEvent, enabled: boolean) => callback(enabled); ipcRenderer.on('task-hud:click-through-state', listener); return () => ipcRenderer.removeListener('task-hud:click-through-state', listener); },
   onTaskHudReturn: (callback) => { const listener = (_event: Electron.IpcRendererEvent, conversationId: string) => callback(conversationId); ipcRenderer.on('task-hud:return', listener); return () => ipcRenderer.removeListener('task-hud:return', listener); },
   taskHudReturn: () => ipcRenderer.send('task-hud:return'),
   hideTaskHud: () => ipcRenderer.send('task-hud:hide'),
   closeTaskHud: () => ipcRenderer.send('task-hud:close'),
   togglePetOverlay: () => ipcRenderer.invoke('pet-overlay:toggle') as Promise<boolean>,
+  showPetOverlay: () => ipcRenderer.invoke('pet-overlay:show') as Promise<boolean>,
+  hidePetOverlay: () => ipcRenderer.send('pet-overlay:hide'),
+  refreshPetOverlay: () => ipcRenderer.invoke('pet-overlay:refresh') as Promise<void>,
+  readyPetOverlay: () => ipcRenderer.send('pet-overlay:ready'),
+  onPetOverlayRefresh: (callback) => {
+    const listener = () => callback();
+    ipcRenderer.on('pet-overlay:refresh', listener);
+    return () => ipcRenderer.removeListener('pet-overlay:refresh', listener);
+  },
   onPetOverlayStateChange: (callback) => {
     const listener = (_event: Electron.IpcRendererEvent, state: 'running' | 'waiting' | 'idle') => callback(state);
     ipcRenderer.on('pet-overlay:state', listener);

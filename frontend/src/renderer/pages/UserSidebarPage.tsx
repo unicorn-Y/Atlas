@@ -1,5 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useDeferredValue, useRef, useState } from 'react';
+import { Check, Eye, FileText, Pencil } from 'lucide-react';
 import MarkdownContent from '../components/MarkdownContent';
+import { Button } from '../ui/Button';
+import './user-sidebar-page.css';
 
 export type UserSidebarPageDefinition = { id: string; title: string; description: string; content: string };
 
@@ -16,21 +19,71 @@ export function readUserSidebarPages(): UserSidebarPageDefinition[] {
 
 export default function UserSidebarPage({ page, onChange }: { page: UserSidebarPageDefinition; onChange: (page: UserSidebarPageDefinition) => void }) {
   const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(page);
-  useEffect(() => { setDraft(page); }, [page]);
-  const update = (patch: Partial<UserSidebarPageDefinition>) => { const next = { ...draft, ...patch }; setDraft(next); onChange(next); };
-  return <section aria-label={`自定义页面：${page.title}`} className="mx-auto flex h-full w-full max-w-5xl min-h-0 flex-col px-8 py-7">
-    <header className="mb-5 flex items-start gap-4 border-b border-line pb-4">
-      <div className="min-w-0 flex-1">
-        {editing ? <input aria-label="页面名称" value={draft.title} maxLength={80} onChange={(event) => update({ title: event.target.value })} className="w-full bg-transparent text-2xl font-semibold text-heading outline-none" /> : <h1 className="m-0 text-2xl font-semibold text-heading">{page.title}</h1>}
-        {editing ? <input aria-label="页面说明" value={draft.description} maxLength={240} onChange={(event) => update({ description: event.target.value })} placeholder="添加简短说明" className="mt-2 w-full bg-transparent text-sm text-fg-2 outline-none placeholder:text-fg-3" /> : page.description && <p className="mb-0 mt-2 text-sm text-fg-2">{page.description}</p>}
-      </div>
-      <button type="button" onClick={() => setEditing((value) => !value)} className="rounded-lg border border-line px-3 py-1.5 text-xs text-fg-2 hover:bg-hover">{editing ? '完成编辑' : '编辑页面'}</button>
-    </header>
-    {editing ? <label className="flex min-h-0 flex-1 flex-col gap-2 text-xs text-fg-2">页面内容（Markdown）
-      <textarea aria-label="页面内容（Markdown）" value={draft.content} onChange={(event) => update({ content: event.target.value })} placeholder={'# 我的页面\n\n在这里记录说明、链接和清单。'} className="min-h-[240px] flex-1 resize-none rounded-xl border border-line bg-surface p-4 font-mono text-[13px] leading-6 text-fg outline-none focus:border-brand" />
-    </label> : <div className="min-h-0 flex-1 overflow-auto rounded-xl border border-line bg-surface p-6">
-      {page.content.trim() ? <MarkdownContent content={page.content} /> : <p className="m-0 text-sm text-fg-3">这个页面还没有内容。选择“编辑页面”配置说明和 Markdown 内容。</p>}
-    </div>}
+  const [showPreview, setShowPreview] = useState(false);
+  const [titleInput, setTitleInput] = useState<string | null>(null);
+  const contentRef = useRef<HTMLTextAreaElement>(null);
+  const editRef = useRef<HTMLButtonElement>(null);
+  const preview = useDeferredValue(page.content);
+  const title = page.title.trim() || '未命名页面';
+  const fieldClass = 'w-full min-w-0 rounded-lg border border-line bg-surface px-3 py-2 text-[13px] text-fg placeholder:text-fg-2';
+  const update = (patch: Partial<UserSidebarPageDefinition>) => onChange({ ...page, ...patch });
+
+  const finish = () => {
+    setTitleInput(null);
+    setEditing(false);
+    if (titleInput !== null && titleInput.trim() && titleInput.trim() !== page.title) update({ title: titleInput.trim() });
+    editRef.current?.focus({ preventScroll: true });
+  };
+
+  return <section aria-label={title} className="user-page min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain" onKeyDown={(event) => {
+    if (!editing || event.nativeEvent.isComposing || event.key.toLowerCase() !== 's' || !(event.ctrlKey || event.metaKey)) return;
+    event.preventDefault();
+    finish();
+  }}>
+    <div className="user-page-shell">
+      <header className="user-page-header">
+        <div className="min-w-0 flex-1">
+          <h1 className="m-0 text-[26px] font-semibold leading-tight tracking-tight text-heading [overflow-wrap:anywhere]">{title}</h1>
+          {editing && <p className="mb-0 mt-1.5 text-[12px] text-fg-2">更改会自动保存到本机</p>}
+          {!editing && page.description.trim() && <p className="mb-0 mt-2 max-w-[65ch] whitespace-pre-wrap text-[14px] leading-relaxed text-fg-2 [overflow-wrap:anywhere]">{page.description}</p>}
+        </div>
+        <Button ref={editRef} variant={editing ? 'primary' : 'secondary'} aria-keyshortcuts={editing ? 'Control+s Meta+s' : undefined} onClick={() => {
+          if (editing) finish();
+          else {
+            setShowPreview(false);
+            setEditing(true);
+            requestAnimationFrame(() => contentRef.current?.focus());
+          }
+        }}>{editing ? <Check aria-hidden="true" /> : <Pencil aria-hidden="true" />}{editing ? '完成编辑' : '编辑页面'}</Button>
+      </header>
+      {editing ? <div className="grid min-w-0 gap-5">
+        <div className="user-page-fields">
+          <label className="grid min-w-0 gap-1.5 text-[12px] font-medium text-fg-2">页面名称
+            <input name="title" autoComplete="off" value={titleInput ?? page.title} maxLength={80} className={fieldClass} onChange={(event) => {
+              const value = event.target.value;
+              setTitleInput(value);
+              if (value.trim()) update({ title: value.trim() });
+            }} onBlur={() => setTitleInput(null)} />
+          </label>
+          <label className="grid min-w-0 gap-1.5 text-[12px] font-medium text-fg-2">页面说明
+            <input name="description" autoComplete="off" value={page.description} maxLength={240} onChange={(event) => update({ description: event.target.value })} placeholder="可选，写一句页面用途…" className={fieldClass} />
+          </label>
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label htmlFor="user-page-content" className="text-[12px] font-medium text-fg-2">页面内容（Markdown）</label>
+          <Button size="sm" variant={showPreview ? 'secondary' : 'ghost'} aria-pressed={showPreview} aria-controls="user-page-preview" onClick={() => setShowPreview((value) => !value)}><Eye aria-hidden="true" />预览</Button>
+        </div>
+        <div className="user-page-workspace" data-preview={showPreview}>
+          <textarea id="user-page-content" ref={contentRef} name="content" value={page.content} onChange={(event) => update({ content: event.target.value })} placeholder={'记下想法、链接或清单…'} className="user-page-source" />
+          <article id="user-page-preview" aria-label="Markdown 预览" hidden={!showPreview} className="user-page-preview">
+            {preview.trim() ? <MarkdownContent content={preview} /> : <p className="m-0 text-[13px] text-fg-2">页面内容会在这里显示。</p>}
+          </article>
+        </div>
+      </div> : page.content.trim() ? <article aria-label="页面内容" className="user-page-document"><MarkdownContent content={page.content} /></article> :
+        <div className="flex min-w-0 items-start gap-3 py-5 text-fg-2">
+          <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-sunken"><FileText size={17} aria-hidden="true" /></span>
+          <div><h2 className="m-0 text-[14px] font-semibold text-heading">这页还是空白</h2><p className="mb-0 mt-1 text-[13px] leading-relaxed">选择“编辑页面”，添加笔记、链接或清单。</p></div>
+        </div>}
+    </div>
   </section>;
 }

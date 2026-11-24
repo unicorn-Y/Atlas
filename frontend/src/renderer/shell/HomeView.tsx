@@ -1,7 +1,8 @@
 import { useState, type ReactNode } from 'react';
-import { ChevronLeft, ChevronRight, Lightbulb } from 'lucide-react';
+import { ArrowUpRight, ChevronDown, ChevronLeft, ChevronRight, Lightbulb, MessageSquare } from 'lucide-react';
 import type { ConversationSummary } from '@atlas/backend-adapter';
 import { relativeTime } from '../services/api';
+import Mark from '../components/Mark';
 
 export interface Suggestion { label: string; text: string; mode?: string }
 
@@ -32,48 +33,64 @@ export default function HomeView({ username, composer, notice, recent, onOpen, o
 }) {
   const [tipIndex, setTipIndex] = useState(0);
   const tip = SUGGESTIONS[tipIndex % SUGGESTIONS.length];
-  return <div className="relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
-    <div className="relative mx-auto w-[min(800px,100%)] px-6 pt-[14vh] pb-16">
-      <h1 className="m-0 text-[28px] leading-[1.25] font-semibold tracking-[-.01em] text-heading [text-wrap:balance]">
-        {greeting()}{username !== 'User' ? `，${username}` : ''}
-      </h1>
-      <p className="mt-1.5 mb-7 text-[14px] text-fg-3">今天想让 Atlas 做点什么？</p>
+
+  return <div className="scroll-contain relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
+    <div className="@container mx-auto w-full max-w-[936px] px-[clamp(16px,4vw,44px)] pt-[clamp(28px,8vh,72px)] pb-10">
+      <header className="mb-6 flex min-w-0 items-center gap-3.5">
+        <Mark className="size-9 shrink-0" />
+        <h1 className="m-0 min-w-0 font-[family-name:var(--font-serif)] text-[36px] leading-[1.22] font-medium text-heading [overflow-wrap:anywhere] [text-wrap:balance]">
+          {greeting()}{username !== 'User' ? `，${username}` : ''}
+        </h1>
+      </header>
+
       {composer}
-      {notice}
-      <section aria-label="固定提示示例" className="mt-4 rounded-2xl border border-line bg-surface p-3.5 shadow-sm">
-        <div className="flex items-center gap-2">
-          <Lightbulb size={15} className="shrink-0 text-brand" />
-          <b className="min-w-0 flex-1 truncate text-[12px] font-medium text-fg">试试这个完整示例：{tip.label}</b>
-          <button type="button" aria-label="上一条首页示例" onClick={() => setTipIndex((index) => stepHomeTip(index, -1))} className="grid size-7 place-items-center rounded-md text-fg-3 hover:bg-hover hover:text-fg"><ChevronLeft size={16} /></button>
-          <button type="button" aria-label="下一条首页示例" onClick={() => setTipIndex((index) => stepHomeTip(index, 1))} className="grid size-7 place-items-center rounded-md text-fg-3 hover:bg-hover hover:text-fg"><ChevronRight size={16} /></button>
-        </div>
-        <p className="mb-3 mt-2 whitespace-pre-wrap text-[12.5px] leading-5 text-fg-2">{tip.text}</p>
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-1" aria-label={`第 ${tipIndex + 1} 条，共 ${SUGGESTIONS.length} 条`}>
-            {SUGGESTIONS.map((item, index) => <button type="button" key={item.label} aria-label={`查看示例 ${index + 1}`} aria-current={index === tipIndex ? 'true' : undefined} onClick={() => setTipIndex(index)} className={`h-1.5 rounded-full transition-all ${index === tipIndex ? 'w-5 bg-brand' : 'w-1.5 bg-line-strong hover:bg-fg-3'}`} />)}
+      {notice && <div className="mt-3">{notice}</div>}
+
+      <div className={`mt-8 grid min-w-0 gap-7 ${recent.length && suggestions.length ? '@min-[640px]:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]' : ''}`}>
+        {recent.length > 0 && <section aria-labelledby="atlas-home-recent">
+          <h2 id="atlas-home-recent" className="m-0 border-b border-line px-2 pb-2.5 text-[13px] font-semibold text-heading">继续任务</h2>
+          <div className="divide-y divide-line">
+            {recent.map((conversation) => <button key={conversation.id} type="button" onClick={() => onOpen(conversation)}
+              className="pressable flex min-h-11 w-full items-center gap-2.5 rounded-md px-2 py-2 text-left hover:bg-hover">
+              <MessageSquare size={15} aria-hidden="true" className="shrink-0 text-fg-2" />
+              <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-fg" title={conversation.title}>{conversation.title}</span>
+              <span className="shrink-0 text-[11.5px] tabular-nums text-fg-2">{conversation.updated_at ? relativeTime(conversation.updated_at) : '对话'}</span>
+              <ChevronRight size={14} aria-hidden="true" className="shrink-0 text-fg-2" />
+            </button>)}
           </div>
-          <button type="button" onClick={() => onSuggest(tip)} className="rounded-lg bg-brand px-3 py-1.5 text-[11.5px] font-medium text-white hover:brightness-105">填入完整示例</button>
+        </section>}
+
+        {suggestions.length > 0 && <section aria-labelledby="atlas-home-shortcuts">
+          <h2 id="atlas-home-shortcuts" className="m-0 border-b border-line px-2 pb-2.5 text-[13px] font-semibold text-heading">快捷开始</h2>
+          <div className={recent.length > 0 ? 'grid' : 'grid @min-[460px]:grid-cols-2 @min-[460px]:gap-x-5'}>
+            {suggestions.map((suggestion) => <button key={suggestion.label} type="button" onClick={() => onSuggest(suggestion)}
+              className="pressable flex min-h-11 min-w-0 items-center gap-2.5 rounded-md px-2 py-2 text-left hover:bg-hover">
+              <ArrowUpRight size={15} aria-hidden="true" className="shrink-0 text-brand" />
+              <span className="min-w-0 text-[13px] text-fg [overflow-wrap:anywhere]">{suggestion.label}</span>
+            </button>)}
+          </div>
+        </section>}
+      </div>
+
+      <details className="group mt-5 max-w-full border-t border-line text-[12px] text-fg-2">
+        <summary className="flex min-h-9 w-fit max-w-full cursor-pointer list-none items-center gap-2 rounded-md px-2 text-fg-2 hover:bg-hover [&::-webkit-details-marker]:hidden">
+          <Lightbulb size={14} aria-hidden="true" className="shrink-0" />
+          固定提示示例
+          <ChevronDown size={13} aria-hidden="true" className="shrink-0 group-open:rotate-180" />
+        </summary>
+        <div className="mt-1.5 grid gap-3 rounded-xl bg-sunken/45 px-3 py-3">
+          <p className="m-0 text-[13px] leading-relaxed text-fg [overflow-wrap:anywhere]" aria-live="polite" aria-atomic="true">{tip.text}</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" aria-label="上一条首页示例" onClick={() => setTipIndex((index) => stepHomeTip(index, -1))}
+              className="pressable grid size-7 place-items-center rounded-md text-fg-2 hover:bg-hover hover:text-fg"><ChevronLeft size={14} aria-hidden="true" /></button>
+            <span className="text-[11.5px] tabular-nums text-fg-2">{tipIndex + 1} / {SUGGESTIONS.length}</span>
+            <button type="button" aria-label="下一条首页示例" onClick={() => setTipIndex((index) => stepHomeTip(index, 1))}
+              className="pressable grid size-7 place-items-center rounded-md text-fg-2 hover:bg-hover hover:text-fg"><ChevronRight size={14} aria-hidden="true" /></button>
+            <button type="button" onClick={() => onSuggest(tip)}
+              className="pressable ml-auto min-h-8 rounded-lg bg-surface px-2.5 text-[12px] font-medium text-fg ring-1 ring-line-strong hover:bg-hover">填入完整示例</button>
+          </div>
         </div>
-      </section>
-      <section aria-label="结合当前工作区的建议" className="mt-4">
-        <div className="mb-2 text-[11.5px] font-medium text-fg-3">结合当前工作区的建议</div>
-        <div className="flex flex-wrap gap-2">
-        {suggestions.map((suggestion) => <button key={suggestion.label} onClick={() => onSuggest(suggestion)}
-          className="h-8 rounded-full px-3.5 text-[13px] text-fg-2 shadow-[inset_0_0_0_1px_var(--line-strong)] transition-colors hover:bg-hover hover:text-fg">
-          {suggestion.label}
-        </button>)}
-        </div>
-      </section>
-      {recent.length > 0 && <section className="mt-14">
-        <h2 className="m-0 mb-2.5 text-[12.5px] font-medium text-fg-3">继续</h2>
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-3">
-          {recent.map((conversation) => <button key={conversation.id} onClick={() => onOpen(conversation)}
-            className="card-surface flex min-h-[84px] flex-col rounded-[10px] px-3.5 pt-3 pb-2.5 text-left transition-colors hover:bg-hover">
-            <b className="line-clamp-2 text-[13.5px] leading-[1.45] font-medium text-fg">{conversation.title}</b>
-            <span className="mt-auto pt-3 text-[12px] text-fg-3">{conversation.updated_at ? relativeTime(conversation.updated_at) : '对话'}</span>
-          </button>)}
-        </div>
-      </section>}
+      </details>
     </div>
   </div>;
 }

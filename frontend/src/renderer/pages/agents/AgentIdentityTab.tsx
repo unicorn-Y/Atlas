@@ -2,14 +2,19 @@ import { useEffect, useState } from 'react';
 import { useAtlasStore } from '../../store/useAtlasStore';
 import { Button } from '../../ui/Button';
 import { cn } from '../../ui/cn';
-import { field, fieldArea } from './shared';
+import { field, fieldArea, SectionTitle } from './shared';
 import type { PersistentAgentRecord } from '../../services/persistentApi';
+
+interface IdentityForm {
+  description: string; model: string; reasoning: string; instructions: string;
+  allow: string; deny: string; workspace: string;
+}
 
 /** 身份·模型：常驻指令 / 模型 / 推理 / 工具白名单黑名单 / 工作目录 / 启用。 */
 export default function AgentIdentityTab({ agent }: { agent: PersistentAgentRecord }) {
   const models = useAtlasStore((state) => state.models);
   const updateAgent = useAtlasStore((state) => state.updateAgent);
-  const [form, setForm] = useState(() => ({
+  const [form, setForm] = useState<IdentityForm>(() => ({
     description: agent.description ?? '',
     model: agent.model ?? '',
     reasoning: agent.reasoning_effort ?? '',
@@ -29,6 +34,8 @@ export default function AgentIdentityTab({ agent }: { agent: PersistentAgentReco
     || form.allow !== (agent.tools?.allow ?? []).join(', ')
     || form.deny !== (agent.tools?.deny ?? []).join(', ');
 
+  const patch = (value: Partial<IdentityForm>) => setForm((current) => Object.assign({}, current, value));
+
   const save = async () => {
     setBusy(true);
     const split = (value: string) => value.split(/[,，\s]+/).map((item) => item.trim()).filter(Boolean);
@@ -44,42 +51,54 @@ export default function AgentIdentityTab({ agent }: { agent: PersistentAgentReco
     setNote(result ? '已保存' : '没有保存成功');
   };
 
-  return <div className="grid max-w-[620px] gap-4">
-    <label className="grid gap-1 text-[13px] text-fg-2">一句话职责
-      <input value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} className={field} />
-    </label>
-    <div className="grid grid-cols-2 gap-3">
-      <label className="grid gap-1 text-[13px] text-fg-2">模型
-        <select value={form.model} onChange={(event) => setForm({ ...form, model: event.target.value })} className={field}>
-          <option value="">跟随全局模型</option>
-          {models.map((model) => <option key={model.id} value={model.id}>{model.name || model.id}</option>)}
-        </select>
+  return <div className="grid max-w-[640px] gap-5">
+    <section className="grid gap-3" aria-label="身份与模型">
+      <SectionTitle hint="名字不改，其他随时可改">身份与模型</SectionTitle>
+      <label className="grid gap-1 text-[12.5px] text-fg-2">一句话职责
+        <input value={form.description} onChange={(event) => patch({ description: event.target.value })} className={field} />
       </label>
-      <label className="grid gap-1 text-[13px] text-fg-2">推理档位
-        <select value={form.reasoning} onChange={(event) => setForm({ ...form, reasoning: event.target.value })} className={field}>
-          <option value="">默认</option>
-          {(['minimal', 'low', 'medium', 'high'] as const).map((effort) => <option key={effort} value={effort}>{effort}</option>)}
-        </select>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label className="grid gap-1 text-[12.5px] text-fg-2">模型
+          <select value={form.model} onChange={(event) => patch({ model: event.target.value })} className={field}>
+            <option value="">跟随全局模型</option>
+            {models.map((model) => <option key={model.id} value={model.id}>{model.name || model.id}</option>)}
+          </select>
+        </label>
+        <label className="grid gap-1 text-[12.5px] text-fg-2">推理档位
+          <select value={form.reasoning} onChange={(event) => patch({ reasoning: event.target.value })} className={field}>
+            <option value="">默认</option>
+            {(['minimal', 'low', 'medium', 'high'] as const).map((effort) => <option key={effort} value={effort}>{effort}</option>)}
+          </select>
+        </label>
+      </div>
+    </section>
+
+    <section className="grid gap-3" aria-label="常驻指令">
+      <SectionTitle hint="这段文字会跟着它的每一次运行">常驻指令</SectionTitle>
+      <label className="grid gap-1 text-[12.5px] text-fg-2">它的长期记忆和做事方式
+        <textarea rows={7} value={form.instructions} onChange={(event) => patch({ instructions: event.target.value })}
+          className={cn(fieldArea, 'resize-y')} />
       </label>
-    </div>
-    <label className="grid gap-1 text-[13px] text-fg-2">常驻指令
-      <textarea rows={7} value={form.instructions} onChange={(event) => setForm({ ...form, instructions: event.target.value })}
-        className={cn(fieldArea, 'resize-y leading-[1.65]')} />
-    </label>
-    <div className="grid grid-cols-2 gap-3">
-      <label className="grid gap-1 text-[13px] text-fg-2">只许用的工具（逗号分隔，留空不限制）
-        <input value={form.allow} onChange={(event) => setForm({ ...form, allow: event.target.value })} placeholder="read, write, browser" className={cn(field, 'font-mono text-[12.5px]')} />
+    </section>
+
+    <section className="grid gap-3" aria-label="工具与工作目录">
+      <SectionTitle hint="留空即不限制">工具与工作目录</SectionTitle>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label className="grid gap-1 text-[12.5px] text-fg-2">只许用的工具（逗号分隔，留空不限制）
+          <input value={form.allow} onChange={(event) => patch({ allow: event.target.value })} placeholder="read, write, browser" className={cn(field, 'font-mono text-[12px]')} />
+        </label>
+        <label className="grid gap-1 text-[12.5px] text-fg-2">禁用的工具
+          <input value={form.deny} onChange={(event) => patch({ deny: event.target.value })} placeholder="terminal" className={cn(field, 'font-mono text-[12px]')} />
+        </label>
+      </div>
+      <label className="grid gap-1 text-[12.5px] text-fg-2">工作目录（留空跟随主工作区）
+        <input value={form.workspace} onChange={(event) => patch({ workspace: event.target.value })} className={cn(field, 'font-mono text-[12px]')} />
       </label>
-      <label className="grid gap-1 text-[13px] text-fg-2">禁用的工具
-        <input value={form.deny} onChange={(event) => setForm({ ...form, deny: event.target.value })} placeholder="terminal" className={cn(field, 'font-mono text-[12.5px]')} />
-      </label>
-    </div>
-    <label className="grid gap-1 text-[13px] text-fg-2">工作目录（留空跟随主工作区）
-      <input value={form.workspace} onChange={(event) => setForm({ ...form, workspace: event.target.value })} className={cn(field, 'font-mono text-[12.5px]')} />
-    </label>
-    <div className="flex items-center gap-3">
-      <Button variant="primary" disabled={!dirty || busy} onClick={() => void save()}>{busy ? '保存中…' : '保存'}</Button>
-      {note && <span role="status" className="text-[12.5px] text-fg-3">{note}</span>}
+    </section>
+
+    <div className="flex items-center gap-3 border-t border-line pt-4">
+      <Button variant="secondary" disabled={!dirty || busy} onClick={() => void save()}>{busy ? '保存中…' : '保存'}</Button>
+      <span role="status" className="min-w-0 text-[12.5px] text-fg-3">{note || (dirty ? '有未保存的改动' : '没有改动')}</span>
     </div>
   </div>;
 }

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
-import { Bell, Check, Moon, Palette, RotateCcw, Volume2 } from 'lucide-react';
+import { Check, Moon, RotateCcw, Volume2 } from 'lucide-react';
+import styles from '../../App.module.css';
 import { THEMES, activateCustomTheme, applyCustomTheme, applyStoredTheme, clearCustomTheme, createCustomTheme, parseCustomTheme, parseThemeDirectoryFiles, readCustomTheme, type CustomTheme, type Theme } from '../../shell/themes';
 import { readNotificationPreferences, saveNotificationPreferences, type NotificationKind, type NotificationPreferences } from '../../services/notificationsSettings';
 import { cn } from '../../ui/cn';
@@ -200,126 +201,217 @@ export default function AppearanceNotificationsPanel({ theme, onThemeChange, onT
     onToast?.(next === 'granted' ? '已允许桌面通知' : next === 'denied' ? '系统已关闭桌面通知权限' : '尚未允许桌面通知');
   };
 
-  return <div className="grid max-w-[760px] gap-7 text-[13px] text-fg-2">
-    {(section === 'appearance' || section === 'all') && <section aria-labelledby="appearance-title" className="grid gap-4">
+  const selectClass = 'h-9 max-w-[230px] rounded-lg border border-line bg-[var(--sunken)] px-2.5 text-[12px] text-fg outline-none focus:border-brand';
+  const textFieldClass = 'h-9 max-w-[230px] rounded-lg border border-line bg-[var(--sunken)] px-2.5 text-[12px] text-fg placeholder:text-fg-3 outline-none focus:border-brand';
+  const quietButtonClass = 'inline-flex h-8 items-center gap-1.5 rounded-lg bg-sunken px-2.5 text-[12px] text-fg-2 shadow-[inset_0_0_0_1px_var(--line)] pressable hover:bg-hover hover:text-fg';
+
+  return <div className={styles.settingsPage}>
+    <header className={styles.settingsHeader}>
       <div>
-        <h3 id="appearance-title" className="m-0 flex items-center gap-2 text-[16px] font-semibold text-heading"><Palette size={17} /> {tx('外观与语音')}</h3>
-        <p className="mt-1 mb-0 text-[12.5px] text-fg-3">{tx('只保存在这台设备的本地偏好里。')}</p>
+        <h1>{section === 'notifications' ? tx('桌面通知') : section === 'all' ? tx('外观与通知') : tx('外观与语音')}</h1>
+        <p>{section === 'notifications'
+          ? tx('通知级别、专注模式与系统权限；仅保存在这台电脑。')
+          : tx('主题、界面字号、语音与桌面通知；仅保存在这台电脑的本地偏好里。')}</p>
       </div>
+    </header>
 
-      <div className="rounded-xl card-surface px-4">
-        <SettingRow label={tx('界面语言')} hint={locale === 'en-US' ? 'UI language; preference is stored locally.' : '切换 Atlas 界面语言；仅影响这台设备。'}><select aria-label={tx('界面语言')} value={locale} onChange={(event) => changeLocale(event.target.value as 'zh-CN' | 'en-US')} className="h-8 rounded-lg border border-line bg-surface px-2 text-[12px] text-fg"><option value="zh-CN">简体中文</option><option value="en-US">English</option></select></SettingRow>
-        <SettingRow label={tx('界面字号')} hint={locale === 'en-US' ? 'Scale the interface text.' : '调整应用界面文字大小。'}><select aria-label={tx('界面字号')} value={typography.fontSize ?? 16} onChange={(event) => updateTypography({ fontSize: Number(event.target.value) })} className="h-8 rounded-lg border border-line bg-surface px-2 text-[12px] text-fg">{[14, 15, 16, 17, 18].map((size) => <option key={size} value={size}>{size}px</option>)}</select></SettingRow>
-        <SettingRow label={tx('界面字体')} hint={locale === 'en-US' ? 'Blank uses the system default.' : '留空时使用系统默认字体。'}><input aria-label={tx('界面字体')} value={typography.fontFamily ?? ''} onChange={(event) => updateTypography({ fontFamily: event.target.value })} placeholder={tx('系统默认')} className="h-8 max-w-[230px] rounded-lg border border-line bg-surface px-2 text-[12px] text-fg" /></SettingRow>
-        <SettingRow label={tx('等宽字体')} hint={locale === 'en-US' ? 'Used for code and terminal text.' : '用于代码和终端文字。'}><input aria-label={tx('等宽字体')} value={typography.monoFont ?? ''} onChange={(event) => updateTypography({ monoFont: event.target.value })} placeholder="Consolas" className="h-8 max-w-[230px] rounded-lg border border-line bg-surface px-2 text-[12px] text-fg" /></SettingRow>
-      </div>
-
-      <div className="rounded-xl card-surface px-4">
-        <SettingRow label={tx('Vim 模式')} hint={locale === 'en-US' ? 'Use Normal, Insert and Visual modes in the message editor.' : '在消息输入框启用普通、插入和可视模式。'}><input type="checkbox" aria-label={tx('Vim 模式')} checked={vimEnabled} onChange={(event) => {
-          const enabled = event.target.checked; setVimEnabled(enabled);
-          try { localStorage.setItem('atlas.preference.vim-mode', String(enabled)); } catch { /* local preference */ }
-          window.dispatchEvent(new Event('atlas:vim-toggle'));
-        }} /></SettingRow>
-        {vimEnabled && <p className="mb-3 mt-0 text-[11.5px] leading-5 text-fg-3">{locale === 'en-US' ? 'NORMAL: h/j/k/l, w/b/e, 0/$; i/a/A/I/o/O enters INSERT; v selects; d/y/c with a motion or doubled (dd/yy/cc); x deletes, p/P pastes, u undoes. Enter still sends.' : '普通模式：h/j/k/l 移动，w/b/e 按词移动，0/$ 到行首尾；i/a/A/I/o/O 进入插入模式；v 选择；d/y/c 配合移动或连按两次（dd/yy/cc）；x 删除，p/P 粘贴，u 撤销。Enter 仍发送消息。'}</p>}
-      </div>
-
-      <div className="rounded-xl card-surface px-4">
-        <SettingRow label={tx('主题')} hint={locale === 'en-US' ? 'System mode follows Windows; other modes stay locked until changed.' : '跟随系统会同步 Windows 明暗；选择其他主题后会锁定当前主题。'}><select aria-label={tx('主题')} value={readThemeMode() === 'system' ? 'system' : theme} onChange={(event) => {
-          const value = event.target.value;
-          if (value === 'system') {
-            try { localStorage.setItem('atlas.preference.theme-mode', 'system'); } catch { /* local preference */ }
-            const query = matchMedia('(prefers-color-scheme: dark)'); onThemeChange(query.matches ? 'dark' : 'light');
-          } else {
-            try { localStorage.setItem('atlas.preference.theme-mode', 'manual'); } catch { /* local preference */ }
-            setCustomActive(false); setPreviewActive(false); onThemeChange(value as Theme); applyStoredTheme(value as Theme); setCustom(createCustomTheme(value as Theme));
-          }
-        }} className="h-8 rounded-lg border border-line bg-surface px-2 text-[12px] text-fg"><option value="system">{tx('跟随系统')}</option><option value="light">{tx('明亮')}</option><option value="dark">{tx('暗色')}</option><option value="aurora">{tx('晨光')}</option></select></SettingRow>
-      </div>
-
-      <div className="rounded-xl card-surface px-4">
-        <SettingRow label="代码语法高亮" hint="自动会跟随明暗主题；也可以固定选择配色。">
-          <select aria-label="代码语法高亮主题" value={codeTheme} onChange={(event) => setCodeTheme(event.target.value)} className="h-8 rounded-lg border border-line bg-surface px-2 text-[12px] text-fg">
-            <option value="auto">自动跟随外观</option><option value="light-soft">浅色 · 柔和</option><option value="light-vivid">浅色 · 鲜明</option><option value="dark-soft">深色 · 柔和</option><option value="dark-vivid">深色 · 鲜明</option>
-          </select>
-        </SettingRow>
-        <pre className="mb-3 overflow-auto rounded-lg bg-code p-3"><code className="hljs language-typescript"><span className="hljs-keyword">const</span> label = <span className="hljs-string">'Atlas'</span>;</code></pre>
-      </div>
-      <div className="rounded-xl card-surface px-4">
-        <SettingRow label="朗读音色" hint="选择系统提供的中文语音。"><select aria-label="设置朗读音色" value={speechVoice} onChange={(event) => onSpeechVoiceChange?.(event.target.value)} className="max-w-[230px] h-8 rounded-lg border border-line bg-surface px-2 text-[12px] text-fg"><option value="">系统默认</option>{speechVoices.filter((voice) => voice.lang.toLowerCase().startsWith('zh')).map((voice) => <option key={voice.name} value={voice.name}>{voice.name}</option>)}</select></SettingRow>
-        <SettingRow label="朗读语速" hint="速度范围 0.8× 至 1.5×。"><select aria-label="设置朗读语速" value={speechRate} onChange={(event) => onSpeechRateChange?.(Number(event.target.value))} className="h-8 rounded-lg border border-line bg-surface px-2 text-[12px] text-fg">{[0.8, 1, 1.2, 1.5].map((rate) => <option key={rate} value={rate}>{rate}×</option>)}</select></SettingRow>
-        <div className="flex justify-end border-t border-line py-2"><button type="button" onClick={onSpeechPreview} className="rounded-md px-2.5 py-1.5 text-[12px] text-brand hover:bg-hover">试听当前音色</button></div>
-      </div>
-
-      <div role="radiogroup" aria-label="内置主题" className="grid grid-cols-3 gap-3">
-        {THEMES.map((item) => <button key={item.id} role="radio" aria-checked={!customActive && theme === item.id} onClick={() => {
-          setCustomActive(false); setPreviewActive(false); onThemeChange(item.id); applyStoredTheme(item.id); setCustom(createCustomTheme(item.id));
-        }} className={cn('card-surface rounded-2xl p-2.5 text-left transition-shadow', !customActive && theme === item.id && 'shadow-[0_0_0_2px_var(--brand)]')}>
-          <span className="block h-16 rounded-xl shadow-[inset_0_0_0_1px_var(--line)]" style={{ background: item.swatch }} />
-          <b className="mt-2 block px-1 text-[13px] font-medium text-fg">{item.label}</b>
-          <small className="block px-1 pb-0.5 text-[11px] text-fg-3">{item.hint}</small>
-        </button>)}
-      </div>
-
-      <div className="rounded-xl card-surface p-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div><h4 className="m-0 text-[13.5px] font-medium text-heading">自定义主题</h4><p className="mt-1 mb-0 text-[12px] text-fg-3">导入 Atlas 的版本化 JSON，也可以调整颜色后预览。所有颜色会先验证为十六进制值。</p></div>
-          <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-line px-2.5 text-[12px] text-fg-2 hover:bg-hover">
-            <input type="file" accept="application/json,.json" className="sr-only" onChange={(event) => void importTheme(event)} />导入 JSON
-          </label>
-          <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-line px-2.5 text-[12px] text-fg-2 hover:bg-hover">
-            <input type="file" multiple className="sr-only" {...({ webkitdirectory: '', directory: '' } as Record<string, string>)} onChange={(event) => void scanThemeDirectory(event)} />扫描主题目录
-          </label>
+    {(section === 'appearance' || section === 'all') && <>
+      <section aria-labelledby="appearance-interface-label" className="grid gap-2">
+        <p id="appearance-interface-label" className="m-0 px-1 text-[11.5px] font-medium text-fg-3">{tx('界面')}</p>
+        <div className="divide-y divide-line rounded-2xl bg-card ring-1 ring-line">
+          <SettingRow label={tx('界面语言')} hint={locale === 'en-US' ? 'UI language; preference is stored locally.' : '切换 Atlas 界面语言；仅影响这台设备。'}>
+            <select aria-label={tx('界面语言')} value={locale} onChange={(event) => changeLocale(event.target.value as 'zh-CN' | 'en-US')} className={selectClass}>
+              <option value="zh-CN">简体中文</option><option value="en-US">English</option>
+            </select>
+          </SettingRow>
+          <SettingRow label={tx('界面字号')} hint={locale === 'en-US' ? 'Scale the interface text.' : '调整应用界面文字大小。'}>
+            <select aria-label={tx('界面字号')} value={typography.fontSize ?? 16} onChange={(event) => updateTypography({ fontSize: Number(event.target.value) })} className={selectClass}>
+              {[14, 15, 16, 17, 18].map((size) => <option key={size} value={size}>{size}px</option>)}
+            </select>
+          </SettingRow>
+          <SettingRow label={tx('界面字体')} hint={locale === 'en-US' ? 'Blank uses the system default.' : '留空时使用系统默认字体。'}>
+            <input aria-label={tx('界面字体')} value={typography.fontFamily ?? ''} onChange={(event) => updateTypography({ fontFamily: event.target.value })} placeholder={tx('系统默认')} className={textFieldClass} />
+          </SettingRow>
+          <SettingRow label={tx('等宽字体')} hint={locale === 'en-US' ? 'Used for code and terminal text.' : '用于代码和终端文字。'}>
+            <input aria-label={tx('等宽字体')} value={typography.monoFont ?? ''} onChange={(event) => updateTypography({ monoFont: event.target.value })} placeholder="Consolas" className={textFieldClass} />
+          </SettingRow>
+          <SettingRow label={tx('Vim 模式')} hint={locale === 'en-US' ? 'Use Normal, Insert and Visual modes in the message editor.' : '在消息输入框启用普通、插入和可视模式。'}>
+            <Switch checked={vimEnabled} label={tx('Vim 模式')} onChange={(enabled) => {
+              setVimEnabled(enabled);
+              try { localStorage.setItem('atlas.preference.vim-mode', String(enabled)); } catch { /* local preference */ }
+              window.dispatchEvent(new Event('atlas:vim-toggle'));
+            }} />
+          </SettingRow>
         </div>
-        {directoryThemes.length > 0 && <label className="mt-3 block max-w-[380px] text-[12px] text-fg-3">目录主题预览<select aria-label="目录主题预览" value={directorySelection} onChange={(event) => {
-          const index = Number(event.target.value); const next = directoryThemes[index]; if (!next) return;
-          setDirectorySelection(index);
-          setCustom(next); applyCustomTheme(next); setPreviewActive(true); setThemeError(null); setThemeMessage(`正在预览目录主题「${next.name}」；应用并保存后生效`);
-        }} className="mt-1 block h-9 w-full rounded-lg border border-line bg-surface px-2 text-fg">{directoryThemes.map((item, index) => <option key={`${item.name}-${index}`} value={index}>{item.name}</option>)}</select></label>}
-        <div className="mt-4 grid gap-3 sm:grid-cols-2">
-          <label className="text-[12px] text-fg-3">主题名称<input value={custom.name} maxLength={48} onChange={(event) => setCustom((current) => ({ ...current, name: event.target.value }))} className="mt-1 block h-9 w-full rounded-lg border border-line bg-surface px-2.5 text-[13px] text-fg" /></label>
-          <label className="text-[12px] text-fg-3">基础配色<select value={custom.base} onChange={(event) => changeBase(event.target.value as Theme)} className="mt-1 block h-9 w-full rounded-lg border border-line bg-surface px-2.5 text-[13px] text-fg">{THEMES.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
-          {COLOR_LABELS.map(([key, label]) => <label key={key} className="flex h-10 items-center justify-between rounded-lg border border-line px-2.5 text-[12px] text-fg-2">{label}<span className="flex items-center gap-2"><code className="font-mono text-[11px] text-fg-3">{custom.colors[key]}</code><input aria-label={`主题颜色：${label}`} type="color" value={custom.colors[key].slice(0, 7)} onChange={(event) => setColor(key, event.target.value)} className="size-6 cursor-pointer rounded border-0 bg-transparent p-0" /></span></label>)}
-        </div>
-        <div aria-label="Session prompt 颜色预览" className="mt-3 max-w-[520px] rounded-xl px-4 py-3 text-[13px]" style={{ backgroundColor: custom.colors.promptBackground, color: custom.colors.promptForeground }}>
-          <small className="mb-1 block opacity-65">Session prompt preview</small>这是会话 prompt 气泡文字的颜色预览。
-        </div>
-        <div className="mt-4 flex flex-wrap items-center gap-2">
-          <button onClick={preview} className="h-8 rounded-lg border border-line px-3 text-[12px] text-fg-2 hover:bg-hover">预览</button>
-          <button onClick={activate} className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-brand px-3 text-[12px] font-medium text-on-primary"><Check size={14} />应用并保存</button>
-          <button onClick={resetTheme} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line px-3 text-[12px] text-fg-2 hover:bg-hover"><RotateCcw size={13} />重置</button>
-          {customActive && <span className="text-[11px] text-brand">当前使用：{custom.name}</span>}
-        </div>
-        {themeError && <p role="alert" className="mt-3 mb-0 text-[12px] text-danger">{themeError}</p>}
-        {themeMessage && !themeError && <p role="status" className="mt-3 mb-0 text-[12px] text-fg-3">{themeMessage}</p>}
-      </div>
-    </section>}
+        {vimEnabled && <p className="m-0 px-1 text-[11.5px] leading-5 text-fg-3">{locale === 'en-US' ? 'NORMAL: h/j/k/l, w/b/e, 0/$; i/a/A/I/o/O enters INSERT; v selects; d/y/c with a motion or doubled (dd/yy/cc); x deletes, p/P pastes, u undoes. Enter still sends.' : '普通模式：h/j/k/l 移动，w/b/e 按词移动，0/$ 到行首尾；i/a/A/I/o/O 进入插入模式；v 选择；d/y/c 配合移动或连按两次（dd/yy/cc）；x 删除，p/P 粘贴，u 撤销。Enter 仍发送消息。'}</p>}
+      </section>
 
-    {(section === 'notifications' || section === 'all') && <section aria-labelledby="notifications-title" className="grid gap-4">
-      <div>
-        <h3 id="notifications-title" className="m-0 flex items-center gap-2 text-[16px] font-semibold text-heading"><Bell size={17} /> 桌面通知</h3>
-        <p className="mt-1 mb-0 text-[12.5px] text-fg-3">通知渠道使用本机系统权限；外部 Webhook 仍在通知服务面板单独配置。</p>
-      </div>
-      <div className="rounded-xl card-surface px-4">
-        <SettingRow label="通知级别" hint="需要关注的事件、全部事件或关闭通知"><select aria-label="通知级别" value={notifications.level} onChange={(event) => setNotificationLevel(event.target.value as NotificationPreferences['level'])} className="h-8 rounded-lg border border-line bg-surface px-2 text-[12px] text-fg"><option value="attention">只在需要我时</option><option value="all">全部</option><option value="off">关闭</option></select></SettingRow>
-        <SettingRow label="启用桌面通知" hint="关闭后不再发送系统通知"><input type="checkbox" checked={notifications.enabled} onChange={(event) => updateNotifications({ enabled: event.target.checked })} /></SettingRow>
-        <SettingRow label="任务完成时" hint="选择 Atlas 在哪种情况下显示完成提醒"><select value={notifications.completionMode} onChange={(event) => updateNotifications({ completionMode: event.target.value as NotificationPreferences['completionMode'] })} className="h-8 rounded-lg border border-line bg-surface px-2 text-[12px] text-fg"><option value="never">从不</option><option value="background">仅在后台</option><option value="always">始终</option></select></SettingRow>
-        {CATEGORY_LABELS.map(([kind, label, hint]) => <SettingRow key={kind} label={label} hint={hint}><input type="checkbox" checked={notifications.categories[kind]} onChange={(event) => updateNotifications({ categories: { ...notifications.categories, [kind]: event.target.checked } })} /></SettingRow>)}
-        <SettingRow label="播放系统提示音" hint="由桌面通知使用系统声音设置"><span className="flex items-center gap-2 text-[12px] text-fg-3"><Volume2 size={15} /><input type="checkbox" checked={notifications.sound} onChange={(event) => updateNotifications({ sound: event.target.checked })} /></span></SettingRow>
-      </div>
-      <div className="rounded-xl card-surface px-4">
-        <SettingRow label="专注模式" hint="专注模式开启时，暂停所有 Atlas 桌面通知"><span className="flex items-center gap-2"><Moon size={15} className="text-fg-3" /><input type="checkbox" checked={notifications.focusMode} onChange={(event) => updateNotifications({ focusMode: event.target.checked })} /></span></SettingRow>
-        <SettingRow label="静默时段" hint="在此本地时间段内暂停通知"><input type="checkbox" checked={notifications.quietHours.enabled} onChange={(event) => updateNotifications({ quietHours: { enabled: event.target.checked } })} /></SettingRow>
-        {notifications.quietHours.enabled && <div className="flex flex-wrap items-center gap-2 border-t border-line py-3 text-[12px] text-fg-3">
-          <span>从</span><input aria-label="静默开始时间" type="time" value={notifications.quietHours.start} onChange={(event) => updateNotifications({ quietHours: { start: event.target.value } })} className="h-8 rounded-lg border border-line bg-surface px-2 text-fg" />
-          <span>到</span><input aria-label="静默结束时间" type="time" value={notifications.quietHours.end} onChange={(event) => updateNotifications({ quietHours: { end: event.target.value } })} className="h-8 rounded-lg border border-line bg-surface px-2 text-fg" />
-        </div>}
-      </div>
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl card-surface px-4 py-3">
-        <div><div className="text-[12.5px] text-fg">系统权限：{permissionLabel(permission)}</div><small className="mt-0.5 block text-[11.5px] text-fg-3">Atlas 无法覆盖操作系统或浏览器的通知权限。</small></div>
-        {permission !== 'granted' && permission !== 'unsupported' && <button onClick={() => void requestPermission()} className="h-8 rounded-lg border border-line px-3 text-[12px] text-fg-2 hover:bg-hover">请求权限</button>}
-      </div>
-      <div className="flex items-center justify-between gap-3 rounded-xl card-surface px-4 py-3"><span className="text-[12.5px] text-fg-2">确认系统是否允许 Atlas 显示通知</span><button type="button" onClick={() => void sendTestNotification()} className="h-8 rounded-lg border border-line px-3 text-[12px] text-fg-2 hover:bg-hover">发送测试通知</button></div>
-    </section>}
+      <section aria-labelledby="appearance-theme-label" className="grid gap-2">
+        <p id="appearance-theme-label" className="m-0 px-1 text-[11.5px] font-medium text-fg-3">{tx('主题与代码配色')}</p>
+        <div className="divide-y divide-line rounded-2xl bg-card ring-1 ring-line">
+          <SettingRow label={tx('主题')} hint={locale === 'en-US' ? 'System mode follows Windows; other modes stay locked until changed.' : '跟随系统会同步 Windows 明暗；选择其他主题后会锁定当前主题。'}>
+            <select aria-label={tx('主题')} value={readThemeMode() === 'system' ? 'system' : theme} onChange={(event) => {
+              const value = event.target.value;
+              if (value === 'system') {
+                try { localStorage.setItem('atlas.preference.theme-mode', 'system'); } catch { /* local preference */ }
+                const query = matchMedia('(prefers-color-scheme: dark)'); onThemeChange(query.matches ? 'dark' : 'light');
+              } else {
+                try { localStorage.setItem('atlas.preference.theme-mode', 'manual'); } catch { /* local preference */ }
+                setCustomActive(false); setPreviewActive(false); onThemeChange(value as Theme); applyStoredTheme(value as Theme); setCustom(createCustomTheme(value as Theme));
+              }
+            }} className={selectClass}>
+              <option value="system">{tx('跟随系统')}</option><option value="light">{tx('明亮')}</option><option value="dark">{tx('暗色')}</option><option value="aurora">{tx('晨光')}</option>
+            </select>
+          </SettingRow>
+          <SettingRow label="代码语法高亮" hint="自动会跟随明暗主题；也可以固定选择配色。">
+            <select aria-label="代码语法高亮主题" value={codeTheme} onChange={(event) => setCodeTheme(event.target.value)} className={selectClass}>
+              <option value="auto">自动跟随外观</option><option value="light-soft">浅色 · 柔和</option><option value="light-vivid">浅色 · 鲜明</option><option value="dark-soft">深色 · 柔和</option><option value="dark-vivid">深色 · 鲜明</option>
+            </select>
+          </SettingRow>
+          <div className="grid gap-3 px-3.5 py-3">
+            <pre className="m-0 overflow-auto rounded-lg bg-code p-3"><code className="hljs language-typescript"><span className="hljs-keyword">const</span> label = <span className="hljs-string">'Atlas'</span>;</code></pre>
+            <div role="radiogroup" aria-label="内置主题" className="grid grid-cols-3 gap-2.5">
+              {THEMES.map((item) => <button key={item.id} type="button" role="radio" aria-checked={!customActive && theme === item.id} onClick={() => {
+                setCustomActive(false); setPreviewActive(false); onThemeChange(item.id); applyStoredTheme(item.id); setCustom(createCustomTheme(item.id));
+              }} className={cn('pressable rounded-xl bg-sunken p-2 text-left ring-1 ring-line', !customActive && theme === item.id && 'bg-brand-soft ring-brand')}>
+                <span className="block h-14 rounded-lg shadow-[inset_0_0_0_1px_var(--line)]" style={{ background: item.swatch }} />
+                <b className="mt-1.5 flex items-center gap-1 px-0.5 text-[12.5px] font-medium text-fg">{item.label}{!customActive && theme === item.id && <Check size={13} className="text-brand" aria-hidden />}</b>
+                <small className="block px-0.5 pb-0.5 text-[11px] text-fg-3">{item.hint}</small>
+              </button>)}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section aria-labelledby="appearance-voice-label" className="grid gap-2">
+        <p id="appearance-voice-label" className="m-0 px-1 text-[11.5px] font-medium text-fg-3">语音</p>
+        <div className="divide-y divide-line rounded-2xl bg-card ring-1 ring-line">
+          <SettingRow label="朗读音色" hint="选择系统提供的中文语音。">
+            <select aria-label="设置朗读音色" value={speechVoice} onChange={(event) => onSpeechVoiceChange?.(event.target.value)} className={cn(selectClass, 'max-w-[260px]')}>
+              <option value="">系统默认</option>{speechVoices.filter((voice) => voice.lang.toLowerCase().startsWith('zh')).map((voice) => <option key={voice.name} value={voice.name}>{voice.name}</option>)}
+            </select>
+          </SettingRow>
+          <SettingRow label="朗读语速" hint="速度范围 0.8× 至 1.5×。">
+            <select aria-label="设置朗读语速" value={speechRate} onChange={(event) => onSpeechRateChange?.(Number(event.target.value))} className={selectClass}>
+              {[0.8, 1, 1.2, 1.5].map((rate) => <option key={rate} value={rate}>{rate}×</option>)}
+            </select>
+          </SettingRow>
+          <div className="flex justify-end px-3.5 py-2">
+            <button type="button" onClick={onSpeechPreview} className={quietButtonClass}>试听当前音色</button>
+          </div>
+        </div>
+      </section>
+
+      <section aria-labelledby="appearance-custom-label" className="grid gap-2">
+        <p id="appearance-custom-label" className="m-0 px-1 text-[11.5px] font-medium text-fg-3">自定义主题</p>
+        <div className="rounded-2xl bg-card ring-1 ring-line">
+          <div className="flex flex-wrap items-start justify-between gap-3 px-3.5 pt-3.5">
+            <p className="m-0 max-w-[400px] text-[12px] leading-[1.6] text-fg-3">导入 Atlas 的版本化 JSON，也可以调整颜色后预览。所有颜色会先验证为十六进制值。</p>
+            <div className="flex flex-wrap gap-2">
+              <label className={quietButtonClass}>
+                <input type="file" accept="application/json,.json" className="sr-only" onChange={(event) => void importTheme(event)} />导入 JSON
+              </label>
+              <label className={quietButtonClass}>
+                <input type="file" multiple className="sr-only" {...({ webkitdirectory: '', directory: '' } as Record<string, string>)} onChange={(event) => void scanThemeDirectory(event)} />扫描主题目录
+              </label>
+            </div>
+          </div>
+          {directoryThemes.length > 0 && <label className="mt-3 grid max-w-[380px] gap-1 px-3.5 text-[12px] text-fg-3">目录主题预览
+            <select aria-label="目录主题预览" value={directorySelection} onChange={(event) => {
+              const index = Number(event.target.value); const next = directoryThemes[index]; if (!next) return;
+              setDirectorySelection(index);
+              setCustom(next); applyCustomTheme(next); setPreviewActive(true); setThemeError(null); setThemeMessage(`正在预览目录主题「${next.name}」；应用并保存后生效`);
+            }} className={cn(selectClass, 'max-w-none w-full')}>{directoryThemes.map((item, index) => <option key={`${item.name}-${index}`} value={index}>{item.name}</option>)}</select>
+          </label>}
+          <div className="mt-3 divide-y divide-line border-t border-line">
+            <label className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-4 px-3.5 py-2.5 text-[12px] text-fg-2">主题名称
+              <input value={custom.name} maxLength={48} onChange={(event) => setCustom((current) => ({ ...current, name: event.target.value }))} className="h-9 w-[230px] rounded-lg border border-line bg-[var(--sunken)] px-2.5 text-[13px] text-fg outline-none focus:border-brand" />
+            </label>
+            <label className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-4 px-3.5 py-2.5 text-[12px] text-fg-2">基础配色
+              <select value={custom.base} onChange={(event) => changeBase(event.target.value as Theme)} className={cn(selectClass, 'w-[230px] max-w-none')}>{THEMES.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}</select>
+            </label>
+            {COLOR_LABELS.map(([key, label]) => <label key={key} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-4 px-3.5 py-2 text-[12px] text-fg-2">
+              <span className="min-w-0">{label}</span>
+              <span className="flex items-center gap-2">
+                <code className="font-mono text-[11px] tabular-nums text-fg-3">{custom.colors[key]}</code>
+                <input aria-label={`主题颜色：${label}`} type="color" value={custom.colors[key].slice(0, 7)} onChange={(event) => setColor(key, event.target.value)} className="size-7 cursor-pointer rounded-md border-0 bg-transparent p-0" />
+              </span>
+            </label>)}
+          </div>
+          <div aria-label="Session prompt 颜色预览" className="mx-3.5 mt-3 max-w-[520px] rounded-xl px-4 py-3 text-[13px]" style={{ backgroundColor: custom.colors.promptBackground, color: custom.colors.promptForeground }}>
+            <small className="mb-1 block opacity-65">Session prompt preview</small>这是会话 prompt 气泡文字的颜色预览。
+          </div>
+          <div className="mt-3 flex flex-wrap items-center gap-2 px-3.5 pb-3.5">
+            <button type="button" onClick={preview} className={quietButtonClass}>预览</button>
+            <button type="button" onClick={activate} className="pressable inline-flex h-8 items-center gap-1.5 rounded-lg bg-brand px-3 text-[12px] font-medium text-on-primary"><Check size={14} />应用并保存</button>
+            <button type="button" onClick={resetTheme} className={quietButtonClass}><RotateCcw size={13} />重置</button>
+            {customActive && <span className="text-[11px] text-brand">当前使用：{custom.name}</span>}
+          </div>
+          {themeError && <p role="alert" className="mx-3.5 mb-3 mt-0 text-[12px] text-danger">{themeError}</p>}
+          {themeMessage && !themeError && <p role="status" className="mx-3.5 mb-3 mt-0 text-[12px] text-fg-3">{themeMessage}</p>}
+        </div>
+      </section>
+    </>}
+
+    {(section === 'notifications' || section === 'all') && <>
+      <section aria-labelledby="notifications-level-label" className="grid gap-2">
+        <p id="notifications-level-label" className="m-0 px-1 text-[11.5px] font-medium text-fg-3">桌面通知</p>
+        <div className="divide-y divide-line rounded-2xl bg-card ring-1 ring-line">
+          <SettingRow label="通知级别" hint="需要关注的事件、全部事件或关闭通知">
+            <select aria-label="通知级别" value={notifications.level} onChange={(event) => setNotificationLevel(event.target.value as NotificationPreferences['level'])} className={selectClass}>
+              <option value="attention">只在需要我时</option><option value="all">全部</option><option value="off">关闭</option>
+            </select>
+          </SettingRow>
+          <SettingRow label="启用桌面通知" hint="关闭后不再发送系统通知">
+            <Switch checked={notifications.enabled} label="启用桌面通知" onChange={(enabled) => updateNotifications({ enabled })} />
+          </SettingRow>
+          <SettingRow label="任务完成时" hint="选择 Atlas 在哪种情况下显示完成提醒">
+            <select aria-label="任务完成通知时机" value={notifications.completionMode} onChange={(event) => updateNotifications({ completionMode: event.target.value as NotificationPreferences['completionMode'] })} className={selectClass}>
+              <option value="never">从不</option><option value="background">仅在后台</option><option value="always">始终</option>
+            </select>
+          </SettingRow>
+          {CATEGORY_LABELS.map(([kind, label, hint]) => <SettingRow key={kind} label={label} hint={hint}>
+            <Switch checked={notifications.categories[kind]} label={label} onChange={(checked) => updateNotifications({ categories: { ...notifications.categories, [kind]: checked } })} />
+          </SettingRow>)}
+          <SettingRow label="播放系统提示音" hint="由桌面通知使用系统声音设置">
+            <span className="flex items-center gap-2 text-[12px] text-fg-3"><Volume2 size={15} aria-hidden /><Switch checked={notifications.sound} label="播放系统提示音" onChange={(sound) => updateNotifications({ sound })} /></span>
+          </SettingRow>
+        </div>
+      </section>
+
+      <section aria-labelledby="notifications-focus-label" className="grid gap-2">
+        <p id="notifications-focus-label" className="m-0 px-1 text-[11.5px] font-medium text-fg-3">专注与静默</p>
+        <div className="divide-y divide-line rounded-2xl bg-card ring-1 ring-line">
+          <SettingRow label="专注模式" hint="专注模式开启时，暂停所有 Atlas 桌面通知">
+            <span className="flex items-center gap-2"><Moon size={15} className="text-fg-3" aria-hidden /><Switch checked={notifications.focusMode} label="专注模式" onChange={(focusMode) => updateNotifications({ focusMode })} /></span>
+          </SettingRow>
+          <SettingRow label="静默时段" hint="在此本地时间段内暂停通知">
+            <Switch checked={notifications.quietHours.enabled} label="静默时段" onChange={(enabled) => updateNotifications({ quietHours: { enabled } })} />
+          </SettingRow>
+          {notifications.quietHours.enabled && <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-4 px-3.5 py-2.5 text-[12px] text-fg-3">
+            <span>静默时段（本地时间）</span>
+            <span className="flex flex-wrap items-center gap-2">
+              <span>从</span>
+              <input aria-label="静默开始时间" type="time" value={notifications.quietHours.start} onChange={(event) => updateNotifications({ quietHours: { start: event.target.value } })} className="h-9 rounded-lg border border-line bg-[var(--sunken)] px-2 text-fg outline-none focus:border-brand" />
+              <span>到</span>
+              <input aria-label="静默结束时间" type="time" value={notifications.quietHours.end} onChange={(event) => updateNotifications({ quietHours: { end: event.target.value } })} className="h-9 rounded-lg border border-line bg-[var(--sunken)] px-2 text-fg outline-none focus:border-brand" />
+            </span>
+          </div>}
+        </div>
+      </section>
+
+      <section aria-labelledby="notifications-permission-label" className="grid gap-2">
+        <p id="notifications-permission-label" className="m-0 px-1 text-[11.5px] font-medium text-fg-3">系统权限</p>
+        <div className="divide-y divide-line rounded-2xl bg-card ring-1 ring-line">
+          <SettingRow label={`系统权限：${permissionLabel(permission)}`} hint="Atlas 无法覆盖操作系统或浏览器的通知权限。">
+            {permission !== 'granted' && permission !== 'unsupported' && <button type="button" onClick={() => void requestPermission()} className={quietButtonClass}>请求权限</button>}
+          </SettingRow>
+          <SettingRow label="测试系统通知" hint="确认系统是否允许 Atlas 显示通知">
+            <button type="button" onClick={() => void sendTestNotification()} className={quietButtonClass}>发送测试通知</button>
+          </SettingRow>
+        </div>
+      </section>
+    </>}
   </div>;
 }
 
@@ -337,8 +429,12 @@ function readThemeMode(): string {
 }
 
 function SettingRow({ label, hint, children }: { label: string; hint: string; children: React.ReactNode }) {
-  return <div data-setting-row data-setting-label={label} data-setting-terms={hint} className="flex min-h-[58px] items-center justify-between gap-4 border-b border-line py-2.5 last:border-0">
-    <div><div className="text-[12.5px] text-fg">{label}</div><small className="mt-0.5 block text-[11.5px] text-fg-3">{hint}</small></div>
-    {children}
+  return <div data-setting-row data-setting-label={label} data-setting-terms={hint} className="set-row min-h-[56px]">
+    <div className="min-w-0"><div className="text-[12.5px] text-fg">{label}</div><small className="mt-0.5 block text-[11.5px] leading-[1.5] text-fg-2">{hint}</small></div>
+    <div className="flex min-w-0 items-center justify-end gap-2">{children}</div>
   </div>;
+}
+
+function Switch({ checked, onChange, label }: { checked: boolean; onChange: (checked: boolean) => void; label: string }) {
+  return <button type="button" role="switch" aria-checked={checked} aria-label={label} className="switch" onClick={() => onChange(!checked)} />;
 }

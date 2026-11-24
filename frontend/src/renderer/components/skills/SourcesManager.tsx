@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ChevronRight, Globe, LoaderCircle, Plus, RefreshCw, Trash2, X } from 'lucide-react';
 import { addMarketSource, listMarketSources, removeMarketSource, SOURCE_KIND_LABEL, type MarketSourceKind, type MarketTap } from '../../services/skillsMarketApi';
+import { Button } from '../../ui/Button';
+import { cn } from '../../ui/cn';
 
 const KIND_OPTIONS: Array<{ id: MarketSourceKind; needsUrl: boolean }> = [
   { id: 'official', needsUrl: false },
@@ -75,24 +77,24 @@ export default function SourcesManager({ apiBaseUrl, onTapsChange }: {
     } finally { setBusy(false); }
   };
 
-  return <section aria-label="技能来源管理" className="card-surface rounded-xl">
+  return <section aria-label="技能来源管理" className="min-w-0 rounded-2xl bg-card ring-1 ring-line shadow-[inset_0_1px_0_var(--surface-edge)]">
     <button type="button" aria-expanded={open} onClick={() => setOpen((value) => !value)}
-      className="flex w-full items-center gap-1.5 rounded-xl px-3.5 py-2.5 text-left text-[13px] text-fg-2 hover:text-fg">
-      <ChevronRight size={14} className={open ? 'rotate-90 transition-transform' : 'transition-transform'} />
-      <Globe size={14} />技能来源（{taps.length}）
-      <span className="ml-auto text-[11.5px] text-fg-3">市场从这些来源搜索技能</span>
+      className="flex w-full items-center gap-1.5 rounded-2xl px-4 py-3 text-left text-[13px] text-fg-2 transition-[background-color,color] duration-150 ease-[var(--ease-out)] hover:bg-hover hover:text-fg">
+      <ChevronRight size={14} className={cn('shrink-0 transition-transform duration-150 ease-[var(--ease-out)]', open && 'rotate-90')} />
+      <Globe size={14} className="shrink-0" />技能来源（<span className="tabular-nums">{taps.length}</span>）
+      <span className="ml-auto hidden text-[11.5px] text-fg-3 sm:inline">市场从这些来源搜索技能</span>
     </button>
-    {open && <div className="border-t border-[var(--line)] p-3.5 pt-3">
-      {loading && <p role="status" className="m-0 flex items-center gap-2 text-[12.5px] text-fg-3"><LoaderCircle size={14} className="spin" />正在读取来源…</p>}
-      {error && <div role="alert" className="error-note"><span>{error}</span><button type="button" className="iconbtn" aria-label="关闭错误提示" onClick={() => setError('')}><X size={15} /></button></div>}
-      <ul className="m-0 list-none p-0">
-        {taps.map((tap) => <li key={tap.id} className="flex items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-hover">
-          <span className="rounded-md bg-sunken px-1.5 py-0.5 text-[11.5px] text-fg-2">{SOURCE_KIND_LABEL[tap.kind]}</span>
-          <span className="min-w-0 flex-1 truncate text-[12.5px] text-fg-2">{tap.id}{tap.url ? ` · ${tap.url}` : ''}{tap.proxy ? ` · 代理 ${tap.proxy}` : ''}</span>
-          <button type="button" className={`btn ghost h-7 px-2 text-[12px] ${armed === tap.id ? 'text-danger' : 'opacity-60 hover:opacity-100'}`}
+    {open && <div className="border-t border-line p-3.5 pt-3">
+      {loading && <p role="status" className="m-0 flex items-center gap-2 text-[12.5px] text-fg-3"><LoaderCircle size={14} className="animate-spin" />正在读取来源…</p>}
+      {error && <div role="alert" className="error-note"><span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{error}</span><Button variant="ghost" size="sm" onClick={() => void load()} disabled={loading}>重试</Button><Button variant="ghost" size="icon" aria-label="关闭错误提示" onClick={() => setError('')}><X size={15} /></Button></div>}
+      <ul className="m-0 list-none rounded-xl bg-sunken p-1">
+        {taps.map((tap) => <li key={tap.id} className="flex items-center gap-2 rounded-lg px-2 py-1.5 transition-[background-color] duration-150 ease-[var(--ease-out)] hover:bg-hover">
+          <span className="shrink-0 rounded-md bg-card px-1.5 py-0.5 text-[11.5px] text-fg-2">{SOURCE_KIND_LABEL[tap.kind]}</span>
+          <span className="min-w-0 flex-1 truncate text-[12.5px] text-fg-2" title={`${tap.id}${tap.url ? ` · ${tap.url}` : ''}${tap.proxy ? ` · 代理 ${tap.proxy}` : ''}`}>{tap.id}{tap.url ? ` · ${tap.url}` : ''}{tap.proxy ? ` · 代理 ${tap.proxy}` : ''}</span>
+          <Button variant="ghost" size="sm" className={cn('px-2', armed === tap.id ? 'text-danger' : 'opacity-60 hover:opacity-100')}
             disabled={busy} onClick={() => { if (armed === tap.id) void remove(tap.id); else setArmed(tap.id); }}>
-            {armed === tap.id ? <><Trash2 size={13} />再点一次删除</> : <><Trash2 size={13} />删除</>}
-          </button>
+            <Trash2 size={13} />{armed === tap.id ? '再点一次删除' : '删除'}
+          </Button>
         </li>)}
         {!loading && !taps.length && <li className="px-2 py-1.5 text-[12.5px] text-fg-3">还没有配置来源，默认只有官方市场。</li>}
       </ul>
@@ -105,12 +107,12 @@ export default function SourcesManager({ apiBaseUrl, onTapsChange }: {
         </div>
         <label>代理（可选）<input aria-label="代理地址" value={form.proxy} onChange={(event) => setForm({ ...form, proxy: event.target.value })} placeholder="http://127.0.0.1:7890" /></label>
         <div className="foot">
-          <button type="button" className="btn ghost" disabled={busy} onClick={() => setAdding(false)}>取消</button>
-          <button type="submit" className="btn primary" disabled={busy}>{busy ? <LoaderCircle size={15} className="spin" /> : <Plus size={15} />}{busy ? '正在添加…' : '添加来源'}</button>
+          <Button variant="ghost" disabled={busy} onClick={() => setAdding(false)}>取消</Button>
+          <Button type="submit" variant="primary" disabled={busy}>{busy ? <LoaderCircle className="animate-spin" /> : <Plus />}{busy ? '正在添加…' : '添加来源'}</Button>
         </div>
-      </form> : <div className="mt-3 flex gap-2">
-        <button type="button" className="btn" disabled={busy} onClick={() => setAdding(true)}><Plus size={15} />添加来源</button>
-        <button type="button" className="btn ghost" disabled={loading} onClick={() => void load()}><RefreshCw size={15} />刷新</button>
+      </form> : <div className="mt-3 flex flex-wrap gap-2">
+        <Button variant="secondary" disabled={busy} onClick={() => setAdding(true)}><Plus />添加来源</Button>
+        <Button variant="ghost" disabled={loading} onClick={() => void load()}><RefreshCw />刷新</Button>
       </div>}
     </div>}
   </section>;

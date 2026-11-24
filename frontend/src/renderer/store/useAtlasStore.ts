@@ -1161,7 +1161,7 @@ export const useAtlasStore = create<AtlasState>((set, get) => {
       if (!conversationId || activeRunFor(conversationId)) return null;
       try {
         const result = await backend.rewindConversation(conversationId, messageId, files);
-        set({ activeRunId: null });
+        if (get().activeConversationId === conversationId) set({ activeRunId: null });
         await reloadMessages(conversationId);
         return result;
       } catch (error) { set(errorPatch(error, '没能回退')); return null; }
