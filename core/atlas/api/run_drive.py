@@ -71,6 +71,54 @@ _background_tasks: set[asyncio.Task[Any]] = set()
 _STARTING_RUN_IDS: set[str] = set()
 _STARTING_RUN_IDS_LOCK = threading.Lock()
 
+#: Windows device names are aliases even with an extension (``con.txt``) and
+#: ignoring case, so an ostensibly opaque run id / attachment name that hits one
+#: is not a safe directory or file component.
+_WINDOWS_RESERVED_NAMES: frozenset[str] = frozenset({
+    "con", "prn", "aux", "nul", "conin$", "conout$",
+    *(f"com{index}" for index in range(1, 10)),
+    *(f"lpt{index}" for index in range(1, 10)),
+})
+
+
+def run_id_rejection_reason(value: Any) -> str | None:
+    """Return why *value* cannot name an attachment directory / run token.
+
+    The wire regex (:data:`atlas.api.ws_protocol.RUN_ID_PATTERN`) is the first
+    line; this adds the path-component rules it cannot express: no ``..``
+    substring anywhere, no trailing dot (Windows strips it, aliasing another
+    entry), and no Windows device name. ``None`` means the value is safe.
+    """
+    if not isinstance(value, str) or not value:
+        return "run_id must be a non-empty string"
+    if not run_id_is_safe(value):
+        return (
+            "run_id must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ "
+            "(no '/', '\\', '..' or drive letters)"
+        )
+    if ".." in value:
+        return "run_id must not contain '..'"
+    if value.endswith("."):
+        return "run_id must not end with '.'"
+    stem = value.split(".", 1)[0].strip().lower()
+    if stem in _WINDOWS_RESERVED_NAMES:
+        return "run_id must not be a reserved Windows device name"
+    return None
+
+
+def _attachment_name_rejection_reason(value: Any) -> str | None:
+    """Reject attachment basenames that alias a device or a stripped name."""
+    name = Path(str(value or "")).name
+    if (not name or name in {".", ".."} or "/" in name or "\\" in name
+            or ":" in name or "\x00" in name or len(name) > 255):
+        return "file attachment name is invalid"
+    if name.endswith(".") or name.endswith(" "):
+        return "file attachment name must not end with '.' or a space"
+    stem = name.split(".", 1)[0].strip().lower()
+    if stem in _WINDOWS_RESERVED_NAMES:
+        return "file attachment name must not be a reserved Windows device name"
+    return None
+
 
 def _spawn_background(coro: Any) -> asyncio.Task[Any]:
     """Schedule ``coro`` and keep it alive until it finishes."""
@@ -78,6 +126,24 @@ def _spawn_background(coro: Any) -> asyncio.Task[Any]:
     _background_tasks.add(task)
     task.add_done_callback(_background_tasks.discard)
     return task
+
+
+async def _settle_checkpoint_task(
+    task: asyncio.Task[Any] | None, cancel_event: threading.Event,
+) -> None:
+    """Stop and join the pre-turn snapshot before the run's resources go away.
+
+    The snapshot is a ``to_thread`` worker: cancelling the asyncio wrapper alone
+    leaves the thread running, so the cooperative ``cancel_event`` is set first
+    and the task is awaited. Idempotent; safe from a ``finally`` on any exit.
+    """
+    if task is None:
+        return
+    if not task.done():
+        cancel_event.set()
+        task.cancel()
+    with suppress(BaseException):
+        await asyncio.gather(task, return_exceptions=True)
 
 
 def _server() -> Any:
@@ -1177,6 +1243,9 @@ def _validated_file_attachments(
     # can reach, so validate before any Path arithmetic.
     if not run_id_is_safe(run_id):
         raise ValueError("run_id is not a safe attachment directory name")
+    rejection = run_id_rejection_reason(run_id)
+    if rejection is not None:
+        raise ValueError(rejection)
     if value is None:
         return (content, [], []) if include_audit else (content, [])
     if not isinstance(value, list):
@@ -1190,9 +1259,9 @@ def _validated_file_attachments(
         if not isinstance(item, dict):
             raise ValueError("each file attachment must be an object")
         name = Path(str(item.get("name", "attachment"))).name
-        if (not name or name in {".", ".."} or "/" in name or "\\" in name
-                or ":" in name or "\x00" in name or len(name) > 255):
-            raise ValueError("file attachment name is invalid")
+        name_rejection = _attachment_name_rejection_reason(name)
+        if name_rejection is not None:
+            raise ValueError(name_rejection)
         data = item.get("data_base64")
         if not isinstance(data, str) or len(data) > 14 * 1024 * 1024:
             raise ValueError("file attachment data_base64 is invalid or exceeds 10 MB")
@@ -1214,14 +1283,31 @@ def _validated_file_attachments(
         if extracted:
             inlined.append(extracted)
         if audit["extractor"] != "utf-8":
-            target = (attachment_base / run_id / name).resolve()
-            # Second line of defence: even if a future run_id or name regex
-            # regresses, a resolved target outside the attachment root is refused
-            # instead of written.
-            if not target.is_relative_to(attachment_base):
+            # The attachment root is the only writable boundary. Re-resolve
+            # after creating the run directory so a symlink/junction planted in
+            # place of ``<root>/<run_id>`` is detected by realpath, not just by
+            # string-prefix arithmetic on the lexical path.
+            target_dir = attachment_base / run_id
+            try:
+                target_dir.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                # A non-directory at that path (or an unusable attachment root)
+                # is a client-visible storage failure, not a dropped socket.
+                raise ValueError(
+                    f"file attachment storage unavailable: {type(exc).__name__}",
+                ) from exc
+            resolved_dir = target_dir.resolve()
+            if not resolved_dir.is_relative_to(attachment_base):
                 raise ValueError("file attachment path escapes the attachment root")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(raw)
+            target = resolved_dir / name
+            if not target.resolve().is_relative_to(attachment_base):
+                raise ValueError("file attachment path escapes the attachment root")
+            try:
+                target.write_bytes(raw)
+            except OSError as exc:
+                raise ValueError(
+                    f"file attachment write failed: {type(exc).__name__}",
+                ) from exc
             stored.append(str(target))
     if inlined:
         content += "\n\n" + "\n\n".join(inlined)
@@ -1601,16 +1687,18 @@ async def _handle_run_start(
     """
     manager = manager or _server().runtime_mgr
     supplied = data.get("run_id")
-    run_id = supplied if isinstance(supplied, str) and supplied else str(uuid.uuid4())
-    if not run_id_is_safe(run_id):
+    if supplied is None:
+        run_id = str(uuid.uuid4())
+        rejection = None
+    else:
+        run_id = str(supplied)
+        rejection = run_id_rejection_reason(supplied)
+    if rejection is not None:
         invalid = RunState("", str(data.get("conversation_id") or ""), "")
         invalid.status = "failed"
         await manager.send(conn_id, invalid.next_envelope("run.failed", {
             "category": "validation",
-            "detail": (
-                "run_id must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ "
-                "(no '/', '\\\\', '..' or drive letters)"
-            ),
+            "detail": rejection,
         }))
         return
     with _STARTING_RUN_IDS_LOCK:
@@ -2632,57 +2720,74 @@ async def _handle_run_start_inner(
     }))
     manager.runs[run_id] = run
     manager.conn_runs[conn_id] = run_id
-    if not run.ephemeral:
-        await manager.persist_run(run)
-
-    # MCP is an optional enrichment. Never put its process launch/handshake on
-    # the first-turn critical path: a run can begin with the tools already
-    # registered, or without them while background startup continues.
-    startup = getattr(services, "startup", None)
-    if startup is not None and "mcp" in startup.snapshot():
-        if startup.state("mcp") == "failed":
-            notice = run.next_envelope("run.recovery.notice", {
-                "message": "MCP 启动失败，本次运行继续使用当前可用工具；可在设置→工具中检查 MCP 服务。",
-            })
-            await manager.send(conn_id, notice)
-
-    # Standing orders are matching-turn guidance. They never create a scheduled
-    # run; selection also writes a bounded audit receipt for each matched order.
+    # Registration happens before the first post-assembly await, so a duplicate
+    # ``run.start`` for this id sees a live run instead of assembling a second
+    # one. That is only safe if every failure between registration and task
+    # creation releases the reservation: otherwise the id points at a RunState
+    # with no task and every retry replays an empty event log forever.
     try:
-        from atlas.standing_orders import DEFAULT_OWNER_ID, matching_orders
+        if not run.ephemeral:
+            await manager.persist_run(run)
 
-        standing_owner_id = agent_key or DEFAULT_OWNER_ID
-        matched_orders = matching_orders(standing_owner_id, run.workspace, content)
-        if matched_orders:
-            active_skill_instructions = list(active_skill_instructions or [])
-            active_skill_instructions.extend({
-                "name": f"standing-order:{item['id']}",
-                "content": "常驻指令（仅在匹配的 Agent turn 中生效）：\n" + item["instruction"],
-            } for item in matched_orders)
-    except Exception:
-        log.exception("standing_orders.inject_failed", agent_id=agent_key or "atlas")
+        # MCP is an optional enrichment. Never put its process launch/handshake on
+        # the first-turn critical path: a run can begin with the tools already
+        # registered, or without them while background startup continues.
+        startup = getattr(services, "startup", None)
+        if startup is not None and "mcp" in startup.snapshot():
+            if startup.state("mcp") == "failed":
+                notice = run.next_envelope("run.recovery.notice", {
+                    "message": "MCP 启动失败，本次运行继续使用当前可用工具；可在设置→工具中检查 MCP 服务。",
+                })
+                await manager.send(conn_id, notice)
 
-    # Start the run in background so we can keep receiving messages
-    execute = _server()._execute_run(
-            conn_id, run, content, model_id,
-            plan_state=recovered_plan,
-            image_attachments=image_attachments,
-            active_skill_instructions=active_skill_instructions,
-            workspace=run.workspace,
-            workspace_rules=run.workspace_rules,
-            mode=run.mode,
-            manager=manager,
-            resume_from=resume_from if isinstance(resume_from, str) else None,
-        )
-    execution = _server()._execute_after_rule_trust(run, execute) if run.trust_future else execute
-    if agent_profile is not None:
-        # W10: project the persistent agent's runtime status around the run
-        # (working while it lives → idle/waiting_user once it settles).
-        _server()._set_agent_status_quiet(agent_key, "working")
-        run.task = asyncio.create_task(
-            _server()._project_agent_run_status(run, agent_key, execution))
-    else:
-        run.task = asyncio.create_task(execution)
+        # Standing orders are matching-turn guidance. They never create a scheduled
+        # run; selection also writes a bounded audit receipt for each matched order.
+        try:
+            from atlas.standing_orders import DEFAULT_OWNER_ID, matching_orders
+
+            standing_owner_id = agent_key or DEFAULT_OWNER_ID
+            matched_orders = matching_orders(standing_owner_id, run.workspace, content)
+            if matched_orders:
+                active_skill_instructions = list(active_skill_instructions or [])
+                active_skill_instructions.extend({
+                    "name": f"standing-order:{item['id']}",
+                    "content": "常驻指令（仅在匹配的 Agent turn 中生效）：\n" + item["instruction"],
+                } for item in matched_orders)
+        except Exception:
+            log.exception("standing_orders.inject_failed", agent_id=agent_key or "atlas")
+
+        # Start the run in background so we can keep receiving messages
+        execute = _server()._execute_run(
+                conn_id, run, content, model_id,
+                plan_state=recovered_plan,
+                image_attachments=image_attachments,
+                active_skill_instructions=active_skill_instructions,
+                workspace=run.workspace,
+                workspace_rules=run.workspace_rules,
+                mode=run.mode,
+                manager=manager,
+                resume_from=resume_from if isinstance(resume_from, str) else None,
+            )
+        execution = _server()._execute_after_rule_trust(run, execute) if run.trust_future else execute
+        if agent_profile is not None:
+            # W10: project the persistent agent's runtime status around the run
+            # (working while it lives → idle/waiting_user once it settles).
+            _server()._set_agent_status_quiet(agent_key, "working")
+            run.task = asyncio.create_task(
+                _server()._project_agent_run_status(run, agent_key, execution))
+        else:
+            run.task = asyncio.create_task(execution)
+    except BaseException:
+        if manager.runs.get(run_id) is run:
+            manager.runs.pop(run_id, None)
+        if manager.conn_runs.get(conn_id) == run_id:
+            manager.conn_runs.pop(conn_id, None)
+        if run.task is None or run.task.done():
+            run.status = "failed"
+            if not run.ephemeral:
+                with suppress(Exception):
+                    await manager.persist_run(run)
+        raise
 
 
 async def _project_agent_run_status(run: RunState, agent_id: str, execution: Any) -> None:
@@ -3290,6 +3395,9 @@ async def _execute_run(
     orchestrator_events = None
     record_api_timing("execution_dependencies_ready")
     checkpoint_task: asyncio.Task[Any] | None = None
+    # Bound before the run body so the hook and the terminal cleanup always see
+    # an Event even when the checkpoint never started.
+    checkpoint_cancel = threading.Event()
 
     def kernel_owns_lifecycle_hooks() -> bool:
         return run.executor == "atlas"
@@ -3603,7 +3711,7 @@ async def _execute_run(
             })
             return
 
-        if workspace and not workspace.startswith("ssh://"):
+        if workspace and not workspace.startswith("ssh://") and not run.ephemeral:
             try:
                 from atlas.config import DATA_ROOT
                 from atlas.engine.session_sync import read_session_all_messages
@@ -3614,7 +3722,6 @@ async def _execute_run(
                 )
                 tail_id = prior_messages[-1].get("id") if prior_messages else None
                 after_message_id = tail_id if isinstance(tail_id, str) and tail_id else None
-                checkpoint_cancel = threading.Event()
                 checkpoint_task = asyncio.create_task(asyncio.to_thread(
                     checkpoint_before_turn,
                     run.conversation_id,
@@ -3629,6 +3736,9 @@ async def _execute_run(
                         record_api_timing("workspace_checkpoint_saved", checkpoint_id=bool(checkpoint_id))
                         log.info("rewind.checkpoint_created", conversation_id=run.conversation_id,
                                  run_id=run.run_id, checkpoint_id=checkpoint_id)
+                    except asyncio.CancelledError:
+                        # Expected on run teardown / the pre-tool time budget.
+                        record_api_timing("workspace_checkpoint_cancelled")
                     except Exception as exc:
                         record_api_timing("workspace_checkpoint_failed", error_type=type(exc).__name__)
                         log.exception("rewind.checkpoint_before_turn_failed", conversation_id=run.conversation_id,
@@ -4719,6 +4829,11 @@ async def _execute_run(
         run.status = "failed"
         await emit("run.failed", {"category": "runtime", "detail": str(e)})
     finally:
+        # The pre-turn snapshot runs in a worker thread. Every exit path —
+        # success, error, run.cancel, client disconnect — must stop and join it
+        # here; a background checkpoint that outlives the run keeps reading the
+        # workspace and can race the next turn.
+        await _settle_checkpoint_task(checkpoint_task, checkpoint_cancel)
         close_events = getattr(orchestrator_events, "aclose", None)
         if close_events is not None:
             await close_events()

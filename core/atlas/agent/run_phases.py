@@ -1614,6 +1614,22 @@ async def _pump_events(
             if event is _EVENT_STREAM_DONE:
                 return
             if event is _CANCEL_REQUESTED:
+                if engine_task.done() and not engine_task.cancelled():
+                    # The turn finished before the cancel could take effect.
+                    # Cancellation is an interrupt, not an outcome override: a
+                    # completed (or terminally failed) turn keeps its own
+                    # terminal state instead of being relabelled `cancelled`.
+                    while True:
+                        try:
+                            trailing = runtime.event_queue.get_nowait()
+                        except asyncio.QueueEmpty:
+                            return
+                        if trailing is _EVENT_STREAM_DONE:
+                            return
+                        if trailing is _CANCEL_REQUESTED:
+                            continue
+                        yield trailing
+                    return  # pragma: no cover - every queue drain path returns above
                 state.cancelled = True
                 if not engine_task.done():
                     engine_task.cancel()
@@ -1663,10 +1679,17 @@ async def _turn(agent, state: _RunState) -> AsyncIterator[dict[str, Any]]:
                 yield event
     except Exception as e:
         log.error("agent.run.error", error=str(e), exc_info=True)
+        # An exception that escapes the engine/finalizer is still this turn's
+        # terminal failure, not a cancel: keep the same structured state the
+        # kernel error-event path sets so callers read one failure contract.
+        category = str(getattr(e, "category", "runtime") or "runtime")
+        detail = str(e)
+        state.turn_error = f"[{category}] {detail}"
+        state.turn_error_detail = {"type": "error", "category": category, "detail": detail}
         yield {
             "type": "error",
-            "category": getattr(e, "category", "runtime"),
-            "detail": str(e),
+            "category": category,
+            "detail": detail,
         }
     finally:
         await agent._emit_hook(runtime, "agent_stop", conversation_id=request.conversation_id)
@@ -1781,10 +1804,15 @@ async def _phase_finalize(agent, state: _RunState) -> AsyncIterator[dict[str, An
         from atlas.config import DATA_ROOT
         from atlas.engine.session_sync import latest_session_message_id
 
+        # The id must belong to *this* turn. Without a run identity there is no
+        # way to attribute a durable assistant row to the turn that just
+        # finished, so never fall back to an older turn's row (that is how a
+        # failed turn used to update the previous reply's citations/id).
+        current_run_id = str(getattr(runtime, "run_id", "") or "").strip()
         msg_id = await asyncio.to_thread(
             latest_session_message_id, DATA_ROOT / "engine", request.conversation_id,
-            role="assistant", run_id=getattr(runtime, "run_id", None) or None,
-        )
+            role="assistant", run_id=current_run_id or None,
+        ) if current_run_id else None
         if msg_id and (cited_refs or streamed_response != full_response):
             from atlas.engine.session_sync import update_session_assistant_message
 
