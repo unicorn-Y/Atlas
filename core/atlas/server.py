@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import imaplib
-import inspect
 import json
 import os
 import sqlite3
@@ -437,8 +436,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     connector_service: Any | None = None
     mcp_manager: Any | None = None
     mcp_autostart_task: asyncio.Task[None] | None = None
-    schedule_stop: asyncio.Event | None = None
-    schedule_driver_task: asyncio.Task[None] | None = None
+    # PACK-47: one lifecycle owns the ScheduleEngine driver and the JobEngine.
+    # The handle is assigned before the first await that can fail, so teardown
+    # never reads an unbound local.
+    scheduling_handle: Any | None = None
     stream_degradation_dispose: Any = None
     cancelled = False
     try:
@@ -905,7 +906,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # their tools can be registered before the first turn. The schedule
         # driver dispatches through the same agent-turn seam the durable
         # automation engine uses.
-        from atlas.automation.schedule_engine import ScheduleEngine, drive_schedule_engine
+        from atlas.automation.schedule_engine import ScheduleEngine
         from atlas.automation.schedule_store import default_schedule_state_path
         from atlas.connectors.service import ConnectorService
         from atlas.jobs.engine import JobEngine
@@ -1061,18 +1062,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             )
         services.schedule_engine = schedule_engine
         services.job_engine = job_engine
-        # JobEngine.start() is what loads the ledger and verifies/interrupts
-        # orphan processes left by the previous process. It also flips the
-        # ``started`` flag the teardown below checks, so skipping it made every
-        # restart keep stale ``running`` rows and skipped shutdown entirely.
-        starter = getattr(job_engine, "start", None)
-        if callable(starter):
-            try:
-                result = starter()
-                if inspect.isawaitable(result):
-                    await result
-            except Exception:  # noqa: BLE001 — a broken job ledger must not block the API
-                log.exception("jobs.engine_start_failed")
+        # PACK-47 single-track lifecycle: ScheduleEngine is the only schedule
+        # authority and one handle owns its driver plus the JobEngine (ledger
+        # load, orphan recovery and bounded stop). A legacy AtlasScheduler that
+        # an embed already started is stopped and unbound here; the legacy
+        # start gate then keeps the deferred component from re-creating it.
+        from atlas.automation.scheduling_lifecycle import start_scheduling_services
+
+        scheduling_handle = await start_scheduling_services(services)
         services.connector_service = connector_service
         services.mcp_manager = mcp_manager
         # W8-2/W8-5: claim the legacy default path before deferred startup can
@@ -1119,11 +1116,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         except (ImportError, RuntimeError, OSError, ValueError, TypeError, AttributeError):
             stream_degradation_dispose = _noop_disposer
             log.warning("stream.degradation_bridge_failed", exc_info=True)
-        schedule_stop = asyncio.Event()
-        schedule_driver_task = asyncio.create_task(
-            drive_schedule_engine(schedule_engine, stop_event=schedule_stop),
-            name="atlas-schedule-driver",
-        )
 
         async def _autostart_mcp_manager() -> None:
             global mcp_client
@@ -1456,11 +1448,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             kanban_dispatch_task.cancel()
             with suppress(asyncio.CancelledError, Exception):
                 await kanban_dispatch_task
-        if schedule_driver_task is not None:
-            if schedule_stop is not None:
-                schedule_stop.set()
-            with suppress(asyncio.CancelledError, Exception):
-                await asyncio.wait_for(schedule_driver_task, timeout=5.0)
+        if scheduling_handle is not None:
+            from atlas.automation.scheduling_lifecycle import stop_scheduling_services
+
+            with suppress(Exception):
+                await stop_scheduling_services(scheduling_handle)
         if callable(stream_degradation_dispose):
             with suppress(Exception):
                 stream_degradation_dispose()

@@ -98,6 +98,7 @@ from atlas.api.u6_router import router as u6_router
 from atlas.api.ultraplan_router import router as ultraplan_router
 from atlas.api.upstream_router import upstream_router
 from atlas.api.usage_router import router as usage_router
+from atlas.api.webhook_router import WebhookIngressMiddleware, router as webhook_router
 from atlas.api.workbench_router import router as workbench_router
 from atlas.api.workflow_router import router as workflow_router
 from atlas.api.workspace_router import router as workspace_router
@@ -182,6 +183,13 @@ def create_app(
     # Added last so it runs outside CORSMiddleware: it answers the file://
     # renderer's preflight itself, then decorates only token-bearing responses.
     app.add_middleware(NullOriginTokenCors)
+    # PACK-47: provider webhooks arrive from non-loopback GitHub with no Atlas
+    # token, so OriginGuard would reject them before the HMAC check. This is the
+    # outermost middleware and only diverts an exact ``POST /api/webhooks/github``
+    # to its own router-only ingress app; every other request still runs the
+    # guard chain unchanged. The route performs signature, header, content-type
+    # and body-size validation itself. Never pass this app as ``webhook_app``.
+    app.add_middleware(WebhookIngressMiddleware)
 
     # Preserve registration order: literal skill routes must precede path params.
     for router in (
@@ -198,6 +206,7 @@ def create_app(
         upstream_router,
         channel_router,
         automation_router,
+        webhook_router,
         workflow_router,
         device_router,
         local_models_router,

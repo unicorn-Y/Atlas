@@ -693,24 +693,18 @@ async def _start_automation(services: Any, components: StartupComponents) -> Non
 
 
 async def _start_scheduler(services: Any) -> None:
-    """S2.8: scheduler start (no-op when disabled — still a ready component)."""
-    import atlas.server as server_module
-    from atlas.api.run_drive import _scheduled_goal
-    from atlas.config import get_config
-    from atlas.scheduler import AtlasScheduler
+    """S2.8: PACK-47 single-track scheduling lifecycle.
 
-    if get_config().scheduler_enabled:
-        scheduler = AtlasScheduler(agent_callback=_scheduled_goal)
-        await scheduler.start()
-        server_module.scheduler = scheduler
-        # AppServices is the per-app service graph; routes read ``services.scheduler``
-        # (diagnostics/schedules/integrations) and previously could only see the
-        # process-global. Leaving it unset made every schedule endpoint report
-        # "scheduler unavailable" even though the scheduler was running.
-        try:
-            services.scheduler = scheduler
-        except (AttributeError, TypeError):
-            log.warning("startup.scheduler_bind_failed")
+    The server lifespan already starts the one ``ScheduleEngine`` driver and
+    the ``JobEngine`` through :mod:`atlas.automation.scheduling_lifecycle`;
+    this deferred component is idempotent and re-asserts that lifecycle for an
+    embed that only ran the deferred chain. It never constructs or starts the
+    legacy ``AtlasScheduler``: the legacy start gate is held by the lifecycle,
+    and a previously running instance is stopped and unbound there.
+    """
+    from atlas.automation.scheduling_lifecycle import start_scheduling_services
+
+    await start_scheduling_services(services)
 
 
 async def _start_telegram(services: Any) -> None:
