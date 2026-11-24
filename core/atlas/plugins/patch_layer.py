@@ -360,49 +360,55 @@ def carry_over(previous_root: str | Path, new_root: str | Path) -> dict[str, Any
     Called with the old root *before* ``_copy_replace`` swaps the directory, so
     the patches can be re-applied to the new files afterwards. Returns the count
     so the install report can say "N edits kept" instead of failing silently.
+
+    ``.originals`` is refreshed from the *new* release. Keeping the old copy
+    would make ``revert`` restore a version the upgrade just replaced: the
+    patch would be gone but the plugin would read as stale v1 forever. Patches
+    whose upstream file no longer ships lose their original and are reported as
+    additions, exactly as a patch for a brand-new file.
     """
     old_base = _patch_root(Path(previous_root))
     if not old_base.is_dir():
         return {"carried": 0, "orphaned": [], "had_patches": False}
 
-    new_base = _patch_root(Path(new_root))
+    new_root = Path(new_root)
+    new_base = _patch_root(new_root)
+    old_files = old_base / FILES_DIRNAME
+    new_files = new_base / FILES_DIRNAME
+    new_originals = new_base / ORIGINALS_DIRNAME
     carried = 0
-    if new_base.is_dir():
-        # The new release ships its own patch layer. Merge rather than pick a
+    if old_files.is_dir():
+        # The new release may ship its own patches. Merge rather than pick a
         # winner: losing the user's edits is the one outcome this exists to stop.
-        for name in (FILES_DIRNAME, ORIGINALS_DIRNAME):
-            source_dir = old_base / name
-            if not source_dir.is_dir():
+        # An existing target means the release already owns that path.
+        for path in sorted(old_files.rglob("*")):
+            if not path.is_file():
                 continue
-            for path in sorted(source_dir.rglob("*")):
-                if not path.is_file():
-                    continue
-                target = new_base / name / path.relative_to(source_dir)
-                if not target.exists():
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(path, target)
-                    # Count edits, not files: ``.originals`` is bookkeeping and
-                    # reporting it would double the number the caller shows.
-                    if name == FILES_DIRNAME:
-                        carried += 1
-    else:
-        shutil.copytree(old_base, new_base)
-        files = new_base / FILES_DIRNAME
-        carried = sum(1 for path in files.rglob("*") if path.is_file()) if files.is_dir() else 0
-    # Revert must restore the version currently shipped, not the previous one.
-    files = new_base / FILES_DIRNAME
-    if files.is_dir():
-        for patch_file in files.rglob("*"):
-            if not patch_file.is_file():
+            key = path.relative_to(old_files)
+            target = new_files / key
+            if target.exists():
                 continue
-            relative = patch_file.relative_to(files)
-            shipped = Path(new_root) / relative
-            original = _original_path(Path(new_root), relative)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, target)
+            # Count edits, not files: ``.originals`` is bookkeeping and
+            # reporting it would double the number the caller shows.
+            carried += 1
+
+    # Point every surviving patch at this release's shipped bytes. This runs
+    # before ``reapply`` materialises the patches, so ``new_root / key`` is
+    # still upstream's content rather than the user's edit.
+    if new_files.is_dir():
+        for path in sorted(new_files.rglob("*")):
+            if not path.is_file():
+                continue
+            key = path.relative_to(new_files)
+            shipped = new_root / key
+            original = new_originals / key
             if shipped.is_file():
                 original.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(shipped, original)
-            else:
-                original.unlink(missing_ok=True)
+            elif original.exists():
+                original.unlink()
     return {"carried": carried, "had_patches": True}
 
 
