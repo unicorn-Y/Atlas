@@ -8,6 +8,7 @@ import { ExternalLink, PackageSearch, RefreshCw, RotateCcw, ToggleLeft, ToggleRi
 import { api } from '../../services/api';
 import { Button } from '../../ui/Button';
 import { cn } from '../../ui/cn';
+import PluginVersionPanel from './PluginVersionPanel';
 import type { ExtensionPackageSource, PackageResourceKind } from './ExtensionPackagesPanel';
 
 type CatalogKind = PackageResourceKind | 'all';
@@ -20,6 +21,7 @@ type Resource = {
   scope: string;
   state: string;
   details?: string;
+  version?: string;
   toggle?: 'plugin' | 'skill' | 'source';
   enabled?: boolean;
   toggleDisabled?: boolean;
@@ -78,6 +80,7 @@ export default function ExtensionCatalogPanel({ apiBaseUrl }: { apiBaseUrl: stri
           kind: 'extension', source: String(item.source ?? item.path ?? 'Atlas PluginRuntime'),
           scope: '用户 · PluginRuntime 进程级加载', state: String(item.loaded ? '已加载' : enabled ? '已启用' : '已停用'),
           details: item.version ? `版本 ${String(item.version)}${item.manifest ? ` · ${String(item.manifest)}` : ''}` : String(item.manifest ?? ''),
+          version: item.version === undefined ? undefined : String(item.version),
           toggle: 'plugin', enabled,
         });
       }
@@ -181,8 +184,9 @@ export default function ExtensionCatalogPanel({ apiBaseUrl }: { apiBaseUrl: stri
 
     {errors.length > 0 && <div role="status" className="grid gap-1 rounded-lg bg-danger-soft p-2.5 text-[11.5px] text-danger">{errors.map((error, index) => <p key={`${index}-${error}`}>{error}</p>)}</div>}
     {filtered.length ? <div className="grid gap-2">{filtered.map((item) => <article key={item.id} className="grid grid-cols-[minmax(0,1fr)_auto] gap-3 rounded-xl bg-sunken p-3 shadow-[inset_0_0_0_1px_var(--line)]">
-      <div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><h3 className="truncate text-[13px] font-medium text-fg">{item.name}</h3><span className="rounded-md bg-sunken px-1.5 py-0.5 text-[10px] text-fg-3">{kindLabels[item.kind]}</span><span className="text-[10px] text-fg-3">{item.scope} · {item.state}</span></div><p className="mt-1 text-[11.5px] text-fg-3">{item.description || '—'}</p><p className="mt-1 truncate font-mono text-[10.5px] text-fg-3" title={item.source}>{item.source}</p>{item.details && <p className="mt-1 text-[10.5px] leading-relaxed text-fg-3">{item.details}</p>}</div>
+      <div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><h3 className="truncate text-[13px] font-medium text-fg">{item.name}</h3><span className="rounded-md bg-sunken px-1.5 py-0.5 text-[10px] text-fg-3">{kindLabels[item.kind]}</span>{item.kind === 'extension' && <span className="rounded-md bg-sunken px-1.5 py-0.5 font-mono text-[10px] text-fg-2">版本 {item.version || '未声明'}</span>}<span className="text-[10px] text-fg-3">{item.scope} · {item.state}</span></div><p className="mt-1 text-[11.5px] text-fg-3">{item.description || '—'}</p><p className="mt-1 truncate font-mono text-[10.5px] text-fg-3" title={item.source}>{item.source}</p>{item.details && <p className="mt-1 text-[10.5px] leading-relaxed text-fg-3">{item.details}</p>}</div>
       {item.toggle ? <Button size="sm" variant={item.enabled ? 'primary' : 'ghost'} disabled={busy || item.toggleDisabled} title={item.toggleDisabled ? projectScopeReason : undefined} onClick={() => void toggle(item)}>{item.enabled ? <ToggleRight /> : <ToggleLeft />}{item.toggleDisabled ? '项目范围不可切换' : item.enabled ? '停用' : '启用'}</Button> : <span className="self-center text-[10px] uppercase tracking-wide text-fg-3">{item.id.startsWith('source:') ? 'metadata' : 'local'}</span>}
+      {item.kind === 'extension' && <PluginVersionPanel apiBaseUrl={apiBaseUrl} name={item.id.slice('plugin:'.length)} version={item.version ?? ''} onInstalled={load} />}
     </article>)}</div> : <div className="grid min-h-32 place-items-center rounded-xl border border-dashed border-line text-[12px] text-fg-3">{busy ? '正在读取目录…' : '没有符合筛选条件的资源。'}</div>}
   </section>;
 }
