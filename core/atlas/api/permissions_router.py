@@ -15,6 +15,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from atlas import approval_policy
+from atlas.presets.permissions import named_permission_presets
 
 router = APIRouter(prefix="/api/permissions", tags=["permissions"])
 
@@ -39,9 +40,7 @@ def _summary() -> dict[str, Any]:
         "count": len(grants),
         "by_tool": dict(sorted(by_tool.items(), key=lambda kv: -kv[1])),
         "grants": grants,
-        "presets": [
-            {"name": name, **body} for name, body in approval_policy.PERMISSION_PRESETS.items()
-        ],
+        "presets": named_permission_presets(),
         "default_preset": approval_policy.DEFAULT_PRESET,
     }
 
@@ -90,9 +89,7 @@ async def list_presets() -> dict[str, Any]:
     """The named permission bundles, without touching stored grants."""
     return {
         "default": approval_policy.DEFAULT_PRESET,
-        "presets": [
-            {"name": name, **body} for name, body in approval_policy.PERMISSION_PRESETS.items()
-        ],
+        "presets": named_permission_presets(),
     }
 
 

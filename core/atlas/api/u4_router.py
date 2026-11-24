@@ -14,6 +14,11 @@ from fastapi import APIRouter, Depends, HTTPException
 from atlas.api.app_services import AppServices
 from atlas.api.dependencies import get_app_services
 from atlas.config import get_config
+from atlas.presets.session_store import (
+    delete_session_preset,
+    list_session_presets,
+    put_session_preset,
+)
 
 router = APIRouter()
 
@@ -412,38 +417,22 @@ async def get_thinkback(
 @router.get("/api/u4/presets")
 async def get_presets(services: Annotated[AppServices, Depends(get_app_services)]) -> dict[str, Any]:
     del services
-    return {"presets": _read().get("presets", [])}
+    return {"presets": list_session_presets(_path())}
 
 
 @router.post("/api/u4/presets")
 async def save_preset(body: dict[str, Any], services: Annotated[AppServices, Depends(get_app_services)]) -> dict[str, Any]:
     del services
-    label = str(body.get("label") or "").strip()
-    if not label:
-        raise HTTPException(status_code=422, detail="预设名称不能为空")
-    preset = {key: body.get(key) for key in ("label", "workspace", "model", "reasoning_effort", "env", "skills")}
-    workspace = str(preset.get("workspace") or "").strip()
-    if workspace:
-        if not Path(workspace).is_absolute():
-            raise HTTPException(status_code=422, detail=f"工作目录必须是绝对路径：{workspace}")
-        if not Path(workspace).is_dir():
-            raise HTTPException(status_code=422, detail=f"工作目录不存在：{workspace}")
-    preset["workspace"] = workspace
-    preset.update({"id": str(body.get("id") or uuid.uuid4().hex), "updated_at": datetime.now(UTC).isoformat()})
-    data = _read()
-    presets = data.setdefault("presets", [])
-    data["presets"] = [item for item in presets if item.get("id") != preset["id"]] + [preset]
-    _write(data)
-    return preset
+    try:
+        return put_session_preset(body, path=_path())
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.delete("/api/u4/presets/{preset_id}")
 async def delete_preset(preset_id: str, services: Annotated[AppServices, Depends(get_app_services)]) -> dict[str, Any]:
     del services
-    data = _read()
-    data["presets"] = [item for item in data.get("presets", []) if item.get("id") != preset_id]
-    _write(data)
-    return {"deleted": True}
+    return delete_session_preset(preset_id, path=_path())
 
 
 def push_event_enabled(settings: dict[str, Any], event: str) -> bool:
