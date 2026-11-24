@@ -170,7 +170,9 @@ def test_team_message_is_delivered_to_agent_mailbox(tmp_path) -> None:
     coordinator.send_message(
         team["team_id"], "lead", to_member="all", kind="brief", body="start",
     )
-    assert delivered == [
+    # Fan-out targets come from a set; delivery order is not a contract.
+    assert len(delivered) == 2
+    assert set(delivered) == {
         (f"lead@{team['team_id']}", f"lead@{team['team_id']}", "start"),
         (f"lead@{team['team_id']}", f"worker@{team['team_id']}", "start"),
-    ]
+    }
