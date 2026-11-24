@@ -22,8 +22,10 @@ than one that says it cannot speak.
 from __future__ import annotations
 
 import asyncio
+import http.client
 import io
 import struct
+import tarfile
 import time
 import wave
 from pathlib import Path
@@ -81,7 +83,7 @@ class LocalTTS:
                 import win32com.client  # noqa: F401
 
                 self._sapi_cache = True
-            except Exception:  # noqa: BLE001 - absence is a valid answer
+            except (ImportError, OSError, AttributeError):  # absence is a valid answer
                 self._sapi_cache = False
         return bool(self._sapi_cache)
 
@@ -112,7 +114,8 @@ class LocalTTS:
             return 0
         try:
             return int(self._tts.num_speakers)
-        except Exception:  # noqa: BLE001
+        except (AttributeError, TypeError, ValueError, OverflowError) as exc:
+            log.debug("tts.speaker_count_failed", error=str(exc))
             return 0
 
     # -- model ------------------------------------------------------------
@@ -129,7 +132,10 @@ class LocalTTS:
                 await asyncio.to_thread(self._download_blocking)
                 self.detail = "语音模型就绪。"
                 return {"ok": True, "already": False}
-            except Exception as exc:  # noqa: BLE001 - download is best effort
+            except (
+                OSError, ValueError, TypeError, RuntimeError, ImportError, EOFError,
+                tarfile.TarError, http.client.HTTPException,
+            ) as exc:  # download is best effort
                 self.detail = f"模型下载失败（{MODEL_URL}）：{type(exc).__name__}: {exc}"
                 log.warning("tts.download_failed", error=str(exc))
                 return {"ok": False, "error": self.detail}
@@ -186,7 +192,9 @@ class LocalTTS:
             self._tts = sherpa_onnx.OfflineTts(config)
             self._engine = "sherpa-onnx"
             return True
-        except Exception as exc:  # noqa: BLE001 - fall through to SAPI
+        except (
+            ImportError, AttributeError, KeyError, OSError, RuntimeError, TypeError, ValueError,
+        ) as exc:  # fall through to SAPI
             self.detail = f"sherpa-onnx 初始化失败：{type(exc).__name__}: {exc}"
             log.warning("tts.init_failed", error=str(exc))
             self._tts = None
@@ -217,7 +225,10 @@ class LocalTTS:
                     "sample_rate": int(audio.sample_rate),
                     "duration_s": round(len(audio.samples) / max(1, audio.sample_rate), 2),
                 }
-            except Exception as exc:  # noqa: BLE001
+            except (
+                AttributeError, OSError, RuntimeError, TypeError, ValueError, OverflowError,
+                struct.error,
+            ) as exc:
                 log.warning("tts.sherpa_failed", error=str(exc))
                 self.detail = f"sherpa-onnx 合成失败：{type(exc).__name__}: {exc}"
 
@@ -251,7 +262,10 @@ class LocalTTS:
 
             pythoncom.CoInitialize()
             owns_com = True
-        except Exception as exc:  # noqa: BLE001
+        except (
+            ImportError, OSError, RuntimeError, TypeError, ValueError, AttributeError,
+            pythoncom.com_error,
+        ) as exc:
             log.warning("tts.sapi_com_failed", error=str(exc))
             return {"ok": False, "engine": "sapi", "error": f"COM 初始化失败：{exc}"}
 
@@ -280,14 +294,17 @@ class LocalTTS:
                 "sample_rate": rate,
                 "duration_s": round(frames / max(1, rate), 2),
             }
-        except Exception as exc:  # noqa: BLE001
+        except (
+            pythoncom.com_error, OSError, RuntimeError, TypeError, ValueError, AttributeError,
+            wave.Error,
+        ) as exc:
             log.warning("tts.sapi_failed", error=str(exc))
             return {"ok": False, "engine": "sapi", "error": f"SAPI 失败：{exc}"}
         finally:
             if owns_com:
                 try:
                     pythoncom.CoUninitialize()
-                except Exception as exc:  # noqa: BLE001 - teardown must not mask result
+                except (pythoncom.com_error, OSError, RuntimeError, TypeError, ValueError) as exc:
                     log.debug("tts.com_uninit_failed", error=str(exc))
 
     async def synthesize(

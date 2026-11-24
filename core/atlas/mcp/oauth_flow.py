@@ -511,7 +511,7 @@ async def _read_json(response: Any) -> tuple[int | None, Any]:
         payload = json_method()
         if inspect.isawaitable(payload):
             payload = await payload
-    except Exception:  # noqa: BLE001 - malformed metadata is a discovery failure
+    except (ValueError, TypeError, KeyError, AttributeError, RuntimeError, OSError):  # malformed metadata is a discovery failure
         return status, None
     return status, payload
 
@@ -865,7 +865,7 @@ class LoopbackCallbackReceiver:
             server.close()
             try:
                 await server.wait_closed()
-            except Exception as exc:  # noqa: BLE001 - closing a dead listener is not a flow failure
+            except (OSError, RuntimeError, TimeoutError, ConnectionError) as exc:  # closing a dead listener is not a flow failure
                 log.debug("mcp.oauth_callback_close_failed", error_type=type(exc).__name__)
         future = self._result
         if future is not None and not future.done():
@@ -939,7 +939,7 @@ class LoopbackCallbackReceiver:
             if self._result is not None:
                 self._result.set_result(result)
             await _respond(writer, 200, _CALLBACK_RECEIVED)
-        except Exception:  # noqa: BLE001 - a broken client must not kill the listener
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, ImportError):  # a broken client must not kill the listener
             with _Suppress():
                 await _respond(writer, 500, _CALLBACK_INCOMPLETE)
         finally:

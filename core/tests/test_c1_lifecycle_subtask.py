@@ -1,18 +1,40 @@
+"""C1 lifecycle: delegated Atlas children keep context and permissions.
+
+The child runs through the production AgentOrchestrator -> AtlasKernel path and
+the loopback fake provider. Child conversations are canonical sessions in the
+current architecture (``SubagentManager`` retains them), so these tests assert
+the isolation and lifecycle receipts rather than the retired deletion step.
+"""
+
 from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
 from atlas.agent import AgentOrchestrator
+from atlas.config import AtlasConfig
 from atlas.engine.session_sync import capture_session
+from atlas.engine.state.atlas_state import SessionDB
 from atlas.memory import MemoryStore
 from atlas.tools.local_execution import LocalExecutionRuntime
 from tests.fakes.fake_llm_provider import FakeLLMServer, Text, write_atlas_home
+from tests.test_engine_model_wiring import _ProviderKeyManager
+
+
+def _empty_mcp() -> MagicMock:
+    mcp = MagicMock()
+    mcp.get_tools_for_llm.return_value = []
+    mcp.list_tools.return_value = []
+    mcp.tool_count = 0
+    return mcp
 
 
 class _Memory:
+    """Memory double that records child conversation retention."""
+
     def __init__(self):
         self.conversations = {}
         self.deleted = []
@@ -27,18 +49,32 @@ class _Memory:
         self.conversations.pop(conversation_id, None)
 
 
-@pytest.mark.asyncio
-async def test_real_atlas_atlas_child_keeps_context_and_permissions_then_cleans_up(tmp_path, monkeypatch):
-    class FixtureConfig(dict):
-        db_path = tmp_path / "config.db"
+def _models_ns(**kwargs):
+    ns = SimpleNamespace(**kwargs)
+    ns._find_model = lambda model: next(
+        (item for item in ns.list_models() if item.get("id") == model), None,
+    )
+    ns.output_tokens_for_model = lambda model, requested, default=None: (
+        requested or default or (ns._find_model(model) or {}).get("max_output_tokens") or 256
+    )
+    ns.provider_config = lambda _pid: {}
+    ns.resolve_api_key = lambda _pid: getattr(ns, "_api_key", "") or ""
+    ns.credential_pool = lambda _pid: None
+    ns.get_api_mode_override = lambda _pid: None
+    ns.get_api_mode_probe = lambda _pid: None
+    return ns
 
-    monkeypatch.setattr("atlas.config.get_config", lambda: FixtureConfig({
-        "tools.servers": {}, "tools.auto_start": [],
-        "agent.verify_before_stop": True,
-    }))
+
+@pytest.mark.asyncio
+async def test_real_atlas_child_keeps_context_and_permissions(tmp_path, monkeypatch):
     data_root = tmp_path / "atlas-data"
-    monkeypatch.setattr("atlas.config.DATA_ROOT", data_root)
     monkeypatch.setenv("ATLAS_DATA_DIR", str(data_root))
+    monkeypatch.setattr("atlas.config.DATA_ROOT", data_root)
+    monkeypatch.setattr("atlas.config._config", AtlasConfig({
+        "tools": {"servers": {}, "auto_start": []},
+        "agent": {"verify_before_stop": False},
+        "memory": {"db_path": str(tmp_path / "store.db")},
+    }))
 
     workspace = tmp_path / "workspace"
     workspace.mkdir()
@@ -46,21 +82,24 @@ async def test_real_atlas_atlas_child_keeps_context_and_permissions_then_cleans_
         home = data_root / "engine"
         write_atlas_home(home, fake.base_url)
         monkeypatch.setenv("HERMES_HOME", str(home))
-        model_rows = [{
-            "id": "child-model", "litellm_model": "openai/child-model",
-            "max_output_tokens": 256,
-        }]
-        models = SimpleNamespace(
-            current_model="parent-model", current_litellm_model="openai/parent-model",
-            gateway_base_url=fake.base_url, _api_key="sk-fake-e2e",
-            list_models=lambda: model_rows,
-        )
+        models = _ProviderKeyManager(fake.base_url, current="parent-model", rows=[{
+            "id": "parent-model", "provider": "atlas-fixture",
+            "atlas_provider": "atlas-fixture",
+            "litellm_model": "openai/parent-model", "native_model": "parent-model",
+            "max_output_tokens": 256, "context_window": 128000,
+        }, {
+            "id": "child-model", "provider": "atlas-fixture",
+            "atlas_provider": "atlas-fixture",
+            "litellm_model": "openai/child-model", "native_model": "child-model",
+            "max_output_tokens": 256, "context_window": 128000,
+        }])
         memory = MemoryStore(db_path=tmp_path / "memory.sqlite3")
         await memory.init()
         local = LocalExecutionRuntime()
-        parent = AgentOrchestrator(models, memory, local_execution=local)
+        parent = AgentOrchestrator(
+            models, memory, mcp_client=_empty_mcp(), local_execution=local,
+        )
         progress = []
-        child_conversation = None
         try:
             result = await parent._run_atlas_subtask(
                 goal="inspect the allowed fixture",
@@ -72,7 +111,7 @@ async def test_real_atlas_atlas_child_keeps_context_and_permissions_then_cleans_
                 },
                 on_progress=progress.append,
             )
-            child_conversation = await memory.get_conversation("real-child-run")
+            child_conversation = await memory.get_conversation(result["session_id"])
         finally:
             await local.shutdown()
             await memory.close()
@@ -85,18 +124,20 @@ async def test_real_atlas_atlas_child_keeps_context_and_permissions_then_cleans_
         assert result["status"] == "completed"
         assert "real child result" in result["result"]
         assert progress and "real child result" in "".join(progress)
-        assert capture_session(home, "real-child-run") is None
-        assert child_conversation is None
+        # Canonical child sessions are retained by the current SubagentManager
+        # lifecycle; the parent's conversation is not the child's store.
+        assert child_conversation is not None
+        assert capture_session(home, result["session_id"]) is not None
 
 
 @pytest.mark.asyncio
-async def test_atlas_child_lifecycle_isolated_and_sessiondb_is_cleaned(tmp_path, monkeypatch):
+async def test_atlas_child_lifecycle_isolated_with_retained_session(tmp_path, monkeypatch):
     monkeypatch.setenv("ATLAS_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "engine"))
     monkeypatch.setattr("atlas.config.DATA_ROOT", tmp_path)
     memory = _Memory()
     agent = AgentOrchestrator(
-        SimpleNamespace(current_model="parent", list_models=lambda: [{"id": "parent"}]),
+        _models_ns(current_model="parent", list_models=lambda: [{"id": "parent"}]),
         memory,
     )
     lifecycle = []
@@ -112,8 +153,6 @@ async def test_atlas_child_lifecycle_isolated_and_sessiondb_is_cleaned(tmp_path,
 
     async def fake_child_run(message, *, conversation_id, **kwargs):
         observed.update({"message": message, "conversation_id": conversation_id, **kwargs})
-        from hermes_state import SessionDB
-
         with SessionDB(db_path=tmp_path / "engine" / "state.db") as db:
             db.ensure_session(conversation_id, source="atlas-child", model=kwargs.get("model"))
         kwargs["subtask_started"](kwargs["run_id"], message, "atlas")
@@ -141,26 +180,26 @@ async def test_atlas_child_lifecycle_isolated_and_sessiondb_is_cleaned(tmp_path,
     assert result["status"] == "completed" and result["result"] == "child progress"
     assert progress == ["child progress"]
     assert [item[0] for item in lifecycle] == ["started", "progress", "completed"]
-    assert child_id in memory.deleted and child_id not in memory.conversations
-    assert capture_session(tmp_path / "engine", child_id) is None
+    assert child_id in memory.conversations and memory.deleted == []
+    assert capture_session(tmp_path / "engine", child_id) is not None
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("outcome", ["cancelled", "failed"])
-async def test_atlas_child_cancel_and_failure_both_remove_atlas_session(tmp_path, monkeypatch, outcome):
+async def test_atlas_child_cancel_and_failure_retain_receipt_without_deleting(
+    tmp_path, monkeypatch, outcome,
+):
     monkeypatch.setenv("ATLAS_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "engine"))
     monkeypatch.setattr("atlas.config.DATA_ROOT", tmp_path)
     memory = _Memory()
     agent = AgentOrchestrator(
-        SimpleNamespace(current_model="parent", list_models=lambda: [{"id": "parent"}]),
+        _models_ns(current_model="parent", list_models=lambda: [{"id": "parent"}]),
         memory,
     )
     cancel_event = asyncio.Event()
 
     async def fake_child_run(_message, *, conversation_id, **kwargs):
-        from hermes_state import SessionDB
-
         with SessionDB(db_path=tmp_path / "engine" / "state.db") as db:
             db.ensure_session(conversation_id, source="atlas-child", model=kwargs.get("model"))
         if outcome == "cancelled":
@@ -186,6 +225,9 @@ async def test_atlas_child_cancel_and_failure_both_remove_atlas_session(tmp_path
         )
         assert result["status"] == "cancelled"
 
-    child_id = memory.deleted[-1]
-    assert child_id not in memory.conversations
-    assert capture_session(tmp_path / "engine", child_id) is None
+    # The child receipt is retained with its canonical session (deliberate
+    # SubagentManager behavior); no conversation is silently deleted.
+    assert memory.deleted == []
+    assert len(memory.conversations) == 1
+    child_id = next(iter(memory.conversations))
+    assert capture_session(tmp_path / "engine", child_id) is not None

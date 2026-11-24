@@ -9,10 +9,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-NODE_VERSION = "v22.23.3"
-NODE_ARCHIVE = "node-v22.23.3-win-x64.zip"
-NODE_SOURCE = "https://nodejs.org/dist/v22.23.3/node-v22.23.3-win-x64.zip"
-NODE_ARCHIVE_SHA256 = "2b0ff57b049cda1bbcea2240eec20467018713c1efe1f7360c2681859b90ed71"
+NODE_VERSION = "v24.21.0"
+NODE_ARCHIVE = "node-v24.21.0-win-x64.zip"
+NODE_SOURCE = "https://nodejs.org/dist/v24.21.0/node-v24.21.0-win-x64.zip"
+NODE_ARCHIVE_SHA256 = "158f7685b44de51f6c0df1d153526cbcd3e1bc739a8dfc607721cef75de9e541"
 
 
 @dataclass(frozen=True)

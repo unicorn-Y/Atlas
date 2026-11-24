@@ -21,7 +21,7 @@ import tempfile
 import threading
 import time
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -188,7 +188,7 @@ class _DisposerStack:
                 result = disposer()
                 if inspect.isawaitable(result):
                     await result
-            except Exception as exc:  # noqa: BLE001 - one cleanup must not block others
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, ImportError, AssertionError) as exc:  # noqa: BLE001 - one cleanup must not block others
                 log.warning("plugin.disposer_failed", error_type=type(exc).__name__)
         self._items.clear()
 
@@ -263,6 +263,27 @@ class PluginRealm:
         if not any(row["name"] == name for row in self.discover()):
             raise KeyError(name)
         return await self._registry.invoke(name, inputs)
+
+
+def _long_path(path: str | Path) -> str:
+    r"""Return an extended-length Windows path so >MAX_PATH plugin trees work.
+
+    ``LongPathsEnabled`` is off on many hosts (this one included); the ``\\?\``
+    prefix is the documented per-path escape hatch and Python's os/shutil
+    accept it. Only install-tree filesystem operations use it.
+    """
+    text = str(path)
+    if os.name != "nt" or text.startswith("\\\\?\\"):
+        return text
+    absolute = os.path.abspath(text)
+    if absolute.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + absolute[2:]
+    # Ordinary paths keep their normal representation; only layouts close to
+    # MAX_PATH take the extended-length form (the test suite monkeypatches
+    # Path.replace on plain paths, and callers expect the original spelling).
+    if len(absolute) < 180:
+        return text
+    return "\\\\?\\" + absolute
 
 
 class PluginRuntime:
@@ -570,7 +591,7 @@ class PluginRuntime:
                 await service.decide(
                     approval_request_id, decision, actor="user", source="plugin_runtime",
                 )
-            except Exception:  # noqa: BLE001 - a stale ask is reported by the install
+            except (OSError, ValueError, TypeError, LookupError, AttributeError, RuntimeError, AssertionError):  # noqa: BLE001 - a stale ask is reported by the install
                 return
 
         def schedule() -> None:
@@ -675,7 +696,7 @@ class PluginRuntime:
             # The install task is unwinding from a cancellation; the ask was
             # already settled by cancel_install_operation, so cleanup is done.
             return
-        except Exception:  # noqa: BLE001 - cleanup must not fail the install result
+        except (OSError, ValueError, TypeError, LookupError, AttributeError, RuntimeError):  # noqa: BLE001 - cleanup must not fail the install result
             return
 
     @staticmethod
@@ -822,7 +843,7 @@ class PluginRuntime:
                 await service.cancel_session(
                     self._install_approval_session(str(operation.get("profile") or "default")),
                 )
-            except Exception:  # noqa: BLE001 - cancellation must still proceed
+            except (OSError, ValueError, TypeError, LookupError, AttributeError, RuntimeError):  # noqa: BLE001 - cancellation must still proceed
                 pass
         self._install_cancel_events[request_id].set()
         try:
@@ -855,8 +876,11 @@ class PluginRuntime:
         support = cwd.parent
         isolated_userconfig = support / "atlas-pnpm-user.npmrc"
         isolated_userconfig.write_text("", encoding="utf-8")
-        command = [node, str(pnpm_entry), *args, "--ignore-pnpmfile", "--store-dir", str(support / ".pnpm-store"),
-                   "--state-dir", str(support / ".pnpm-state")]
+        # ``--state-dir`` only exists on pnpm 11+; pnpm 10 rejects it as an
+        # unknown option. The isolated APPDATA/LOCALAPPDATA/HOME below already
+        # keep pnpm's state inside this install's support directory.
+        command = [node, str(pnpm_entry), *args, "--ignore-pnpmfile",
+                   "--store-dir", str(support / ".pnpm-store")]
         if registry:
             command.append(f"--registry={registry}")
         isolated_env = {
@@ -946,8 +970,16 @@ class PluginRuntime:
         if configured:
             return Path(configured)
         appdata = os.environ.get("APPDATA")
-        candidate = Path(appdata) / "npm" / "node_modules" / "pnpm" / "bin" / "pnpm.mjs" if appdata else None
-        return candidate
+        candidates: list[Path] = []
+        if appdata:
+            bin_dir = Path(appdata) / "npm" / "node_modules" / "pnpm" / "bin"
+            # pnpm 12 ships a native launcher (mjs); pnpm 10 ships the JS bundle.
+            candidates.extend((bin_dir / "pnpm.mjs", bin_dir / "pnpm.cjs"))
+        shim = shutil.which("pnpm")
+        if shim:
+            package_dir = Path(shim).resolve().parent / "node_modules" / "pnpm" / "bin"
+            candidates.extend((package_dir / "pnpm.mjs", package_dir / "pnpm.cjs"))
+        return next((candidate for candidate in candidates if candidate.is_file()), None)
 
     @staticmethod
     def _infer_install_source_type(source: str) -> str:
@@ -1330,8 +1362,9 @@ class PluginRuntime:
                         record_pending_builds(policy.profile_dir, names=blocked)
                     if code != 0 and not ("ERR_PNPM_IGNORED_BUILDS" in install_output and blocked):
                         raise RuntimeError("package_manager_failed")
-                    if code == 0 and blocked:
-                        raise RuntimeError("unexpected_blocked_build_report")
+                    # pnpm 12 fails closed with ERR_PNPM_IGNORED_BUILDS; pnpm 10
+                    # exits 0 while printing "Ignored build scripts". Both mean
+                    # the pending builds still need scoped approval.
                     operation["blockedPackages"] = blocked
                     missing = [
                         name for name in blocked
@@ -1358,9 +1391,16 @@ class PluginRuntime:
                     if blocked:
                         operation.update(status="running", phase="approved_build", approvalRequired=[])
                         safe_workspace["allowBuilds"] = {name: True for name in blocked}
+                        # pnpm 10 expresses the same approval as
+                        # onlyBuiltDependencies; pnpm 12 uses allowBuilds.
+                        # Writing both lets either release run the approved build.
+                        safe_workspace["onlyBuiltDependencies"] = list(blocked)
                         workspace_file.write_text(yaml.safe_dump(safe_workspace, allow_unicode=True, sort_keys=False), encoding="utf-8")
+                        # A no-op install keeps pnpm's cached "ignored build" state, so force a
+                        # fresh install after approval to actually run the approved script.
                         code, approved_output = await self._run_package_manager(
-                            request_id, stage, registry, ["install", "--reporter=append-only"],
+                            request_id, stage, registry,
+                            ["install", "--reporter=append-only", "--force"],
                         )
                         if cancel_event.is_set():
                             raise asyncio.CancelledError
@@ -1401,10 +1441,10 @@ class PluginRuntime:
                 source_checkout_prepared.replace(source_checkout_target)
                 source_checkout_committed = True
                 source_record["checkout"] = str(source_checkout_target)
-            if target.exists():
-                backup.parent.mkdir(parents=True, exist_ok=True)
-                target.replace(backup)
-            prepared.replace(target)
+            if os.path.lexists(_long_path(target)):
+                Path(_long_path(backup.parent)).mkdir(parents=True, exist_ok=True)
+                Path(_long_path(target)).replace(_long_path(backup))
+            Path(_long_path(prepared)).replace(_long_path(target))
             committed = True
             sources[plugin_name] = source_record
             if source_type == "marketplace":
@@ -1424,6 +1464,8 @@ class PluginRuntime:
             terminal_status = "cancelled"
             terminal_phase = "cancelled"
         except Exception as exc:
+            log.exception("plugin.install_failed", request_id=request_id,
+                          error_type=type(exc).__name__)
             operation["failureType"] = type(exc).__name__
             terminal_error = str(exc) if isinstance(exc, ValueError) else (
                 str(exc) if isinstance(exc, RuntimeError) and str(exc) in {
@@ -1462,7 +1504,7 @@ class PluginRuntime:
                         refreshed = on_complete()
                         if inspect.isawaitable(refreshed):
                             await refreshed
-                    except Exception:
+                    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, ImportError, AssertionError):
                         pass
         finally:
             if stage is not None and stage.parent.exists():
@@ -2356,34 +2398,41 @@ class PluginRuntime:
         # ``onexc`` replaced ``onerror`` in 3.12; Atlas runs on 3.11 (see the
         # requires-python floor in pyproject.toml), where passing it raises
         # TypeError and an upgrade can never remove the old install.
+        target = _long_path(path)
         if sys.version_info >= (3, 12):
-            shutil.rmtree(path, onexc=_force)
+            shutil.rmtree(target, onexc=_force)
         else:
-            shutil.rmtree(path, onerror=_force)
+            shutil.rmtree(target, onerror=_force)
 
     @staticmethod
     def _copy_replace(source: Path, target: Path, *, previous: Path | None = None) -> None:
-        target.parent.mkdir(parents=True, exist_ok=True)
+        Path(_long_path(target.parent)).mkdir(parents=True, exist_ok=True)
         incoming = target.with_name(target.name + ".incoming")
-        if incoming.exists():
+        incoming_long = _long_path(incoming)
+        if os.path.lexists(incoming_long):
             PluginRuntime._rmtree(incoming)
         # Installed copies are deploy snapshots; history stays in the checkout.
-        shutil.copytree(source, incoming, ignore=shutil.ignore_patterns(".git"))
+        shutil.copytree(_long_path(source), incoming_long,
+                        ignore=shutil.ignore_patterns(".git"))
         # Lift the existing patch layer out of the directory that is about to be
         # deleted. Without this an upgrade silently deletes every local edit —
         # the shipped file is replaced, so ``reload`` cannot recover it either.
         soup = None
-        previous_root = previous if previous is not None and previous.exists() else target
-        if previous_root.exists():
-            carried = patch_layer.carry_over(previous_root, incoming)
+        previous_root = previous if previous is not None and os.path.lexists(
+            _long_path(previous),
+        ) else target
+        if os.path.lexists(_long_path(previous_root)):
+            carried = patch_layer.carry_over(
+                Path(_long_path(previous_root)), Path(incoming_long),
+            )
             if carried["had_patches"]:
                 soup = carried
-        if target.exists():
+        if os.path.lexists(_long_path(target)):
             PluginRuntime._rmtree(target)
-        incoming.replace(target)
+        Path(incoming_long).replace(_long_path(target))
         if soup is not None:
             # New files have landed; copy the patches back over them.
-            reapplied = patch_layer.reapply(target)
+            reapplied = patch_layer.reapply(Path(_long_path(target)))
             log.info(
                 "plugin.patches_carried",
                 path=str(target), carried=soup["carried"], applied=reapplied["count"],
@@ -2814,7 +2863,7 @@ class PluginRuntime:
                     hook_bus=hook_bus, mcp_client=mcp_client, capabilities=capabilities,
                 )
                 report["loaded"].append(name)
-            except Exception as exc:
+            except (ImportError, OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, AssertionError) as exc:
                 report["errors"][name] = str(exc)
         return report
 
@@ -2925,7 +2974,7 @@ class PluginRuntime:
                 Path(plugin["path"]), plugin_name=name, hook_bus=hook_bus,
                 mcp_client=mcp_client, capabilities=capabilities,
             )
-        except Exception as exc:  # noqa: BLE001 - a bad edit must not kill the app
+        except (ImportError, OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, AssertionError) as exc:  # noqa: BLE001 - a bad edit must not kill the app
             # The old generation was unregistered before the load.  Try to
             # rebuild it from disk; a plugin whose files changed since the last
             # load will legitimately fail here, and the report says so.
@@ -2939,7 +2988,7 @@ class PluginRuntime:
                     )
                     self._loaded[name] = restored_loaded
                     restored = True
-                except Exception as restore_exc:  # noqa: BLE001
+                except (ImportError, OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, AssertionError) as restore_exc:  # noqa: BLE001
                     self._loaded[name] = previous
                     restore_error = f"{type(restore_exc).__name__}: {restore_exc}"
             return {

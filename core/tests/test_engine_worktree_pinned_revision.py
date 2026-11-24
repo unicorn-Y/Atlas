@@ -28,6 +28,7 @@ def _init_repo(repo: Path) -> str:
     subprocess.run(["git", "-C", str(repo), "commit", "-m", "seed"], check=True, capture_output=True)
     pinned = subprocess.run(
         ["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, capture_output=True, text=True,
+            encoding="utf-8", errors="replace",
     ).stdout.strip()
     (repo / "later.txt").write_text("later work", encoding="utf-8")
     subprocess.run(["git", "-C", str(repo), "add", "later.txt"], check=True, capture_output=True)
@@ -38,6 +39,7 @@ def _init_repo(repo: Path) -> str:
 def _head(repo: Path) -> str:
     return subprocess.run(
         ["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, capture_output=True, text=True,
+            encoding="utf-8", errors="replace",
     ).stdout.strip()
 
 

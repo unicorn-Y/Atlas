@@ -1,4 +1,4 @@
-import { lazy, startTransition, Suspense, useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent } from 'react';
+import { lazy, startTransition, Suspense, useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type ReactNode } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import {
   AudioLines, Bell, BookMarked, Brain, CalendarClock, Copy, Cpu, Keyboard, Monitor, Radio, Smartphone, Wrench, Sparkles, Laptop, Webhook, Server, ShieldCheck, ShieldAlert as ShieldAsk, Lock, Download, FolderOpen, GitBranch, GitBranchPlus, MessagesSquare, UserCog, Image as ImageIcon, ListChecks, MessageCircle, MessageSquareX, Undo2, Minus, Moon, PanelRight, Pause, Pencil, Play, Plus, Puzzle, RotateCcw, Settings,
@@ -8,8 +8,8 @@ import { backend, useAtlasStore } from './store/useAtlasStore';
 import type { ConversationMessage as HistoryMessage, RunFile } from '@atlas/backend-adapter';
 import type { BackendStartupProgress, RecentScreenshot } from '../shared/ipc';
 import type { Artifact } from '../types/artifact';
-import type { AgentEvent } from '../types/runtime';
-import { latestTodos, usageSummary } from './components/runInsights';
+import type { AgentEvent, AgentRun, AgentRunPhase, AgentRunStatus } from '../types/runtime';
+import { latestTodos } from './components/runInsights';
 import { ConnectionRecovery } from './components/ConnectionRecovery';
 import Composer, { type ComposerMode, type MentionItem, type SlashCommand } from './components/Composer';
 import KeymapDialog from './components/KeymapDialog';
@@ -20,7 +20,7 @@ import { hasFileDropPayload, isBlockedFileDropTarget, readDroppedItems } from '.
 import { loadStagedAttachment, stageAttachment, type StagedAttachment } from './services/attachmentStaging';
 import { readComposerDraft, serializeMentionContext, writeComposerDraft } from './services/composerDraft';
 import { appendCitation } from './shell/panels/document-preview/document/citation';
-import { PendingApprovalDock, pendingApprovalEvents } from './components/ConversationActivity';
+import { PendingApprovalDock } from './components/ConversationActivity';
 import { registerSlashCommands, useSlashCommandSourcesVersion } from './services/slashCommands';
 const MessageThread = lazy(() => import('./components/MessageThread'));
 const TodoPanel = lazy(() => import('./components/TodoPanel'));
@@ -265,9 +265,401 @@ const readStatusBarPreferences = (): StatusBarPreferences => {
   return Object.fromEntries(STATUS_BAR_KEYS.map((key) => [key, typeof saved[key] === 'boolean' ? saved[key] : true])) as StatusBarPreferences;
 };
 
+// -- 根组件窄订阅支撑：把高频 runs/events 隔在小组件边界内 --
+const EMPTY_EVENTS: AgentEvent[] = [];
+const EMPTY_MESSAGES: HistoryMessage[] = [];
+type AtlasSnapshot = ReturnType<typeof useAtlasStore.getState>;
+
+interface ActiveRunMeta {
+  readonly id: string;
+  readonly conversationId: string;
+  readonly status: AgentRunStatus | null;
+  readonly phase: AgentRunPhase | null;
+  readonly background: boolean;
+  readonly eventsTruncated: boolean;
+  readonly title: string;
+  readonly startedAt: string;
+}
+const EMPTY_RUN_META: ActiveRunMeta = {
+  id: '', conversationId: '', status: null, phase: null, background: false,
+  eventsTruncated: false, title: '', startedAt: '',
+};
+
+function selectActiveRun(state: AtlasSnapshot): AgentRun | undefined {
+  return state.runs.find((run) => run.id === state.activeRunId);
+}
+
+/** 活跃运行的离散元信息：流式 delta 只改 events，不会触发根组件重渲染。 */
+function useActiveRunMeta(): ActiveRunMeta {
+  return useAtlasStore(useShallow((state) => {
+    const run = selectActiveRun(state);
+    if (!run) return EMPTY_RUN_META;
+    return {
+      id: run.id, conversationId: run.conversationId, status: run.status, phase: run.phase ?? null,
+      background: Boolean(run.background), eventsTruncated: Boolean(run.eventsTruncated),
+      title: run.title, startedAt: run.startedAt,
+    };
+  }));
+}
+
+/** 所有运行节点的轻量快照：签名只含状态/会话/标题，delta 不改变签名。 */
+function useRunsSnapshot(): AgentRun[] {
+  const signature = useAtlasStore((state) => {
+    let text = '';
+    for (const run of state.runs) text += `${run.id}\u0001${run.status}\u0001${run.conversationId}\u0001${run.background ? 1 : 0}\u0001${run.title}\n`;
+    return text;
+  });
+  return useMemo(() => useAtlasStore.getState().runs, [signature]);
+}
+
+function useConversationMessages(): HistoryMessage[] {
+  return useAtlasStore((state) => state.conversationMessages[state.activeConversationId] ?? EMPTY_MESSAGES);
+}
+
+function useRunStartedContent(runId: string): string {
+  return useAtlasStore((state) => {
+    if (!runId) return '';
+    const run = state.runs.find((item) => item.id === runId);
+    if (!run) return '';
+    for (let index = run.events.length - 1; index >= 0; index--) {
+      if (run.events[index].type === 'run.started') return String(run.events[index].data.content ?? '');
+    }
+    return '';
+  });
+}
+
+/** 最新的 run.usage 事件数据（对象引用稳定，只有新的用量事件才触发重渲染）。 */
+function useLatestUsage(): Record<string, unknown> | null {
+  return useAtlasStore((state) => {
+    const run = selectActiveRun(state);
+    if (!run) return null;
+    for (let index = run.events.length - 1; index >= 0; index--) {
+      if (run.events[index].type === 'run.usage') return run.events[index].data;
+    }
+    return null;
+  });
+}
+
+function useRateFailure(): Record<string, unknown> | null {
+  return useAtlasStore((state) => {
+    const run = selectActiveRun(state);
+    if (!run) return null;
+    for (let index = run.events.length - 1; index >= 0; index--) {
+      const event = run.events[index];
+      if (event.type !== 'run.failed') continue;
+      if (['rate_limit', 'billing'].includes(String(event.data.category)) || event.data.reason === 'rate_limit'
+        || /rate.?limit|quota|额度|限流|429|余额/i.test(String(event.data.detail ?? ''))) return event.data;
+    }
+    return null;
+  });
+}
+
+function usePlanSummary(): { total: number; completed: number } {
+  return useAtlasStore(useShallow((state) => {
+    const run = selectActiveRun(state);
+    if (!run) return { total: 0, completed: 0 };
+    for (let index = run.events.length - 1; index >= 0; index--) {
+      const event = run.events[index];
+      if (event.type !== 'run.plan.updated') continue;
+      const plan = event.data.plan as { subtasks?: unknown[] } | undefined;
+      const steps = Array.isArray(plan?.subtasks)
+        ? plan!.subtasks.filter((step): step is { status?: string } => Boolean(step) && typeof step === 'object') : [];
+      return { total: steps.length, completed: steps.filter((step) => step.status === 'completed').length };
+    }
+    return { total: 0, completed: 0 };
+  }));
+}
+
+function useFocusWorkSummary(): string {
+  return useAtlasStore((state) => {
+    const run = selectActiveRun(state);
+    if (!run || TERMINAL.includes(run.status)) return '工作摘要 · 最近一轮已完成';
+    let statusText = '';
+    let nodeName = '';
+    for (let index = run.events.length - 1; index >= 0; index--) {
+      const event = run.events[index];
+      if (!statusText && event.type === 'run.status' && typeof event.data.text === 'string') statusText = event.data.text;
+      if (!nodeName && event.type === 'tool.started') nodeName = String(event.data.name ?? '');
+      if (statusText || nodeName) break;
+    }
+    return `正在工作${statusText ? ` · ${statusText}` : nodeName ? ` · ${nodeName}` : ' · 正在处理当前请求'}`;
+  });
+}
+
+function useLastEventType(): string {
+  return useAtlasStore((state) => {
+    const run = selectActiveRun(state);
+    return run?.events.at(-1)?.type ?? '';
+  });
+}
+
+function useHasActiveEvents(): boolean {
+  return useAtlasStore((state) => Boolean(selectActiveRun(state)?.events.length));
+}
+
+/** 运行输出里出现过的本机地址；结果数组按元素比较，未变化时不会触发重渲染。 */
+function useLocalUrls(): string[] {
+  return useAtlasStore(useShallow((state) => {
+    const run = selectActiveRun(state);
+    if (!run) return [];
+    const found: string[] = [];
+    for (let index = run.events.length - 1; index >= 0 && found.length < 5; index--) {
+      const event = run.events[index];
+      const text = [event.data.text, event.data.content, event.data.result, event.data.execution && JSON.stringify(event.data.execution)]
+        .filter((value) => typeof value === 'string').join(' ');
+      for (const match of text.matchAll(/https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/[^\s'"`<>)\]]*)?/g)) {
+        const url = match[0].replace(/[.,;:，。]+$/, '');
+        if (!found.includes(url)) found.push(url);
+      }
+    }
+    return found;
+  }));
+}
+
+/** 每轮首个用户消息 / 任务清单：按运行对象缓存，delta 不会重建数组。 */
+type TodoSource = { runId: string; revision: number; todos: NonNullable<ReturnType<typeof latestTodos>>['todos'] };
+const todoSummaryCache = new WeakMap<AgentRun, TodoSource | null>();
+function todoSummary(run: AgentRun): TodoSource | null {
+  if (todoSummaryCache.has(run)) return todoSummaryCache.get(run) ?? null;
+  const found = latestTodos(run.events);
+  const summary = found?.todos.length ? { runId: run.id, revision: found.revision, todos: found.todos } : null;
+  todoSummaryCache.set(run, summary);
+  return summary;
+}
+function useTodoSource() {
+  return useAtlasStore((state) => {
+    const active = selectActiveRun(state);
+    const own = active ? todoSummary(active) : null;
+    if (own) return own;
+    for (let index = state.runs.length - 1; index >= 0; index--) {
+      const run = state.runs[index];
+      if (run.conversationId !== state.activeConversationId || run.id === active?.id) continue;
+      const found = todoSummary(run);
+      if (found) return found;
+    }
+    return null;
+  });
+}
+
+/** O(n) 审批待办扫描；原实现是 filter + some 的 O(n²)，在 2000 事件上限下会卡住流式渲染。 */
+function pendingApprovalsFast(events: readonly AgentEvent[]): AgentEvent[] {
+  const respondedIds = new Set<string>();
+  const respondedApprovalIds = new Set<string>();
+  for (const event of events) {
+    if (event.type !== 'approval.responded') continue;
+    if (typeof event.data.event_id === 'string') respondedIds.add(event.data.event_id);
+    if (typeof event.data.approval_id === 'string' && event.data.approval_id) respondedApprovalIds.add(event.data.approval_id);
+  }
+  const pending: AgentEvent[] = [];
+  for (const event of events) {
+    if (event.type !== 'approval.required' || respondedIds.has(event.id)) continue;
+    const approvalId = typeof event.data.approval_id === 'string' ? event.data.approval_id : '';
+    if (approvalId && respondedApprovalIds.has(approvalId)) continue;
+    pending.push(event);
+  }
+  return pending;
+}
+
+/** 只在事件边界内订阅：根 App 不再因每次流式 delta 重渲染。 */
+function ActiveRunBoundary({ children }: { children: (run: AgentRun | undefined, events: AgentEvent[]) => ReactNode }) {
+  const run = useAtlasStore(selectActiveRun);
+  return <>{children(run, run?.events ?? EMPTY_EVENTS)}</>;
+}
+
+function useActiveRunEvents(): { run: AgentRun | undefined; events: AgentEvent[] } {
+  const run = useAtlasStore(selectActiveRun);
+  return { run, events: run?.events ?? EMPTY_EVENTS };
+}
+
+/** 流式朗读：随 delta 消费事件，但只重渲染自己，不拖累根树。 */
+function ReadAloudStream({ voiceOutput, voiceOpen, speechRate, speechVoice, speechVoices, onError }: {
+  voiceOutput: boolean; voiceOpen: boolean; speechRate: number; speechVoice: string; speechVoices: SpeechSynthesisVoice[];
+  onError: (message: string, level?: ToastLevel) => void;
+}) {
+  const { run, events } = useActiveRunEvents();
+  const spokenSequenceRef = useRef(0);
+  const spokenRunRef = useRef('');
+  const speechBufferRef = useRef('');
+  useEffect(() => {
+    if (spokenRunRef.current !== run?.id) {
+      spokenRunRef.current = run?.id ?? '';
+      spokenSequenceRef.current = run && voiceOutput && !voiceOpen ? 0 : run?.lastEventSequence ?? 0;
+      speechBufferRef.current = '';
+    }
+    const speaking = voiceOutput && !voiceOpen && 'speechSynthesis' in window;
+    if (!speaking) speechBufferRef.current = '';
+    for (const event of events) {
+      if (event.sequence <= spokenSequenceRef.current) continue;
+      spokenSequenceRef.current = event.sequence;
+      if (!speaking) continue;
+      if (event.type === 'message.delta') {
+        speechBufferRef.current += String(event.data.content ?? '');
+        const punctuation = /[。！？.!?；;\n]/;
+        while (punctuation.test(speechBufferRef.current)) {
+          const boundary = speechBufferRef.current.search(punctuation);
+          const phrase = speechBufferRef.current.slice(0, boundary + 1).trim();
+          speechBufferRef.current = speechBufferRef.current.slice(boundary + 1);
+          if (phrase) void speakRouted(phrase, { voice: speechVoice, rate: speechRate, onError });
+        }
+      } else if (event.type === 'run.completed') {
+        const remainder = speechBufferRef.current.trim();
+        if (remainder) void speakRouted(remainder, { voice: speechVoice, rate: speechRate, onError });
+        speechBufferRef.current = '';
+      } else if (['run.failed', 'run.cancelled'].includes(event.type)) {
+        speechBufferRef.current = '';
+        cancelRoutedSpeech();
+      }
+    }
+  }, [events, run, voiceOutput, voiceOpen, speechRate, speechVoice, speechVoices, onError]);
+  return null;
+}
+
+/** 时间线导航自己消费事件，App 只传稳定的历史与 ref。 */
+function LiveTimelineNav({ threadRef, resetKey, history, hasEarlier, loading }: {
+  threadRef: React.RefObject<HTMLDivElement>; resetKey: string;
+  history: HistoryMessage[]; hasEarlier: boolean; loading: boolean;
+}) {
+  const { run, events } = useActiveRunEvents();
+  const projectionRef = useRef<{ runId: string; projection: TimelineProjection } | null>(null);
+  const items = useMemo(() => {
+    const runId = run?.id ?? '';
+    if (projectionRef.current?.runId !== runId) projectionRef.current = { runId, projection: new TimelineProjection() };
+    return projectionRef.current.projection.project(events);
+  }, [events, run?.id]);
+  const truncatedCount = run?.eventsTruncated ? run.droppedEventCount ?? 0 : 0;
+  return <TimelineNav threadRef={threadRef} resetKey={resetKey} history={history} items={items}
+    hasEarlier={hasEarlier} truncatedCount={truncatedCount} loading={loading} />;
+}
+
+/** 有待审批时显示审批坞，否则显示输入框；订阅被隔离在这一层。 */
+function ApprovalDockGate({ children, store }: { children: ReactNode; store: AtlasSnapshot }) {
+  const { events } = useActiveRunEvents();
+  const approvals = useMemo(() => pendingApprovalsFast(events), [events]);
+  return approvals.length ? <PendingApprovalDock events={events} store={store} /> : <>{children}</>;
+}
+
+/** 一次性读取当前运行事件（用于用户触发的命令处理，不建立订阅）。 */
+function currentRunEvents(): AgentEvent[] {
+  const state = useAtlasStore.getState();
+  return state.runs.find((run) => run.id === state.activeRunId)?.events ?? EMPTY_EVENTS;
+}
+
+/** 当前回复文本：优先 message.completed 的完整内容，否则拼接流式 delta。 */
+function replyFromEvents(events: readonly AgentEvent[]): string {
+  for (let index = events.length - 1; index >= 0; index--) {
+    const event = events[index];
+    if (event.type === 'message.completed' && event.data.content) return String(event.data.content);
+  }
+  return projectMessageDeltaText(events as AgentEvent[]);
+}
+
+const CONTEXT_CATEGORY_LABELS: Record<string, string> = {
+  system_prompt: '系统提示', tool_definitions: '工具定义', rules: '规则文件', skills: '技能',
+  mcp: 'MCP 工具', subagent_definitions: '子 Agent', memory: '记忆', conversation: '对话内容',
+  tool_results: '工具结果', files: '文件内容',
+};
+const numeric = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? value : 0;
+
+/** 从最新 run.usage 派生输入框的上下文占用（不再为正则/渲染扫描全部事件）。 */
+function contextUsageFromData(data: Record<string, unknown> | null): { used: number; limit: number; percent: number; estimated: boolean; categories: { id: string; label: string; tokens: number }[] } | undefined {
+  if (!data) return undefined;
+  const breakdown = data.context_breakdown && typeof data.context_breakdown === 'object'
+    ? data.context_breakdown as Record<string, unknown> : null;
+  const used = numeric(breakdown?.context_used) || numeric(data.context_tokens);
+  const limit = numeric(breakdown?.context_max) || numeric(data.context_limit);
+  if (!used || !limit) return undefined;
+  const categories = Array.isArray(breakdown?.categories) ? (breakdown!.categories as Array<Record<string, unknown>>)
+    .map((item) => ({ id: String(item.id ?? ''), label: CONTEXT_CATEGORY_LABELS[String(item.id ?? '')] ?? String(item.label ?? item.id ?? ''), tokens: numeric(item.tokens) }))
+    .filter((item) => item.tokens > 0) : [];
+  return { used, limit, percent: Math.min(100, Math.round(used / limit * 100)), estimated: Boolean(breakdown?.context_estimated), categories };
+}
+
+/** 输入框的“本轮读取过的文件”：提示词附件 + 工具读取路径，按元素比较避免 delta 抖动。 */
+function useContextFiles(): string[] {
+  return useAtlasStore(useShallow((state) => {
+    const run = selectActiveRun(state);
+    const prompt = run ? state.runPrompts[run.id] : undefined;
+    const paths: string[] = [...(prompt?.refs?.files ?? []), ...(prompt?.files.map((file) => file.name) ?? [])];
+    if (run) {
+      for (const event of run.events) {
+        if (event.type !== 'tool.started' && event.type !== 'tool.completed') continue;
+        const data = event.data as Record<string, unknown>;
+        const name = String(data.name ?? '').toLowerCase();
+        if (!/(read|file|grep|glob|search)/.test(name)) continue;
+        const args = (data.arguments ?? data.input) as Record<string, unknown> | undefined;
+        const path = args?.path ?? args?.file_path ?? args?.file ?? args?.directory;
+        if (typeof path === 'string' && path.trim()) paths.push(path);
+      }
+    }
+    return [...new Set(paths)];
+  }));
+}
+
+/** 完成一轮后是否提示把流程沉淀成技能；只在运行结束时计算一次。 */
+function useSkillExtractionHint(): boolean {
+  return useAtlasStore((state) => {
+    const run = selectActiveRun(state);
+    if (!run || run.status !== 'completed' || run.conversationId !== state.activeConversationId) return false;
+    const messages = state.conversationMessages[state.activeConversationId] ?? EMPTY_MESSAGES;
+    return shouldSuggestSkillExtraction(run.events, messages.filter((message) => message.role === 'user').map((message) => message.content));
+  });
+}
+
+/** X2 电脑操控条：前台确认事件与 computer_* 工具活动都在自己的订阅里计算。 */
+function ComputerRunHost({ apiBaseUrl, className }: { apiBaseUrl: string; className?: string }) {
+  const { run, events } = useActiveRunEvents();
+  const activeConversationId = useAtlasStore((state) => state.activeConversationId);
+  const foregroundEvent = useMemo(() => {
+    for (let index = events.length - 1; index >= 0; index--) {
+      const type = events[index].type;
+      if (type === 'computer.foreground_required') return events[index];
+      if (type === 'computer.foreground_resumed') return undefined;
+    }
+    return undefined;
+  }, [events]);
+  if (!run || run.conversationId !== activeConversationId) return null;
+  const hasComputerTool = events.some((event) => event.type === 'tool.started'
+    && String(event.data.name ?? '').startsWith('computer_'));
+  const computerRunId = foregroundEvent?.runId || (hasComputerTool ? run.id : '');
+  if (!computerRunId) return null;
+  return <><ComputerEdgeBar apiBaseUrl={apiBaseUrl} runId={computerRunId} canPause={Boolean(foregroundEvent)} className={className} /><ComputerLivePreview runId={computerRunId} events={events} /></>;
+}
+
+/** 可见性感知定时器：页面隐藏时暂停轮询，回到前台立即补一次。 */
+function startVisibleInterval(callback: () => void, intervalMs: number, options: { requireFocus?: boolean } = {}): () => void {
+  let timer = 0;
+  let stopped = false;
+  const shouldRun = () => typeof document === 'undefined'
+    || (!document.hidden && (!options.requireFocus || document.hasFocus()));
+  const schedule = () => {
+    timer = window.setTimeout(() => {
+      if (stopped) return;
+      if (shouldRun()) callback();
+      schedule();
+    }, intervalMs);
+  };
+  const wake = () => {
+    if (stopped || !shouldRun()) return;
+    window.clearTimeout(timer);
+    callback();
+    schedule();
+  };
+  const onVisibility = () => wake();
+  document.addEventListener('visibilitychange', onVisibility);
+  window.addEventListener('focus', onVisibility);
+  schedule();
+  return () => {
+    stopped = true;
+    window.clearTimeout(timer);
+    document.removeEventListener('visibilitychange', onVisibility);
+    window.removeEventListener('focus', onVisibility);
+  };
+}
+
 function AppContent() {
-  // 窄选择器：只订阅这个界面真正要读的数据字段；动作函数恒定，从 getState 合入。
-  // conversationMessages 仍在列（朗读/撤回/复制要用），但重列表的渲染已交给 MessageThread 自己的窄订阅。
+  // 窄选择器：只订阅这个界面真正要读的离散字段；动作函数恒定，从 getState 合入。
+  // runs / conversationMessages 这种每次流式 delta 都会变的字段不再进入根订阅：
+  // 它们分别由 useRunsSnapshot / useConversationMessages 与 ActiveRunBoundary 承接。
   const storeData = useAtlasStore(useShallow((state) => ({
     apiBaseUrl: state.apiBaseUrl, providerBaseUrl: state.providerBaseUrl, apiKeyConfigured: state.apiKeyConfigured,
     initOpen: state.initOpen,
@@ -278,16 +670,32 @@ function AppContent() {
     tools: state.tools, skills: state.skills, activeSkills: state.activeSkills, capabilities: state.capabilities,
     conversations: state.conversations, conversationsLoading: state.conversationsLoading,
     loadingMessagesConversationId: state.loadingMessagesConversationId, creatingConversation: state.creatingConversation,
-    conversationMessages: state.conversationMessages, activeConversationId: state.activeConversationId,
-    runs: state.runs, activeRunId: state.activeRunId, artifacts: state.artifacts, queue: state.queue, queuePaused: state.queuePaused,
+    activeConversationId: state.activeConversationId,
+    activeRunId: state.activeRunId, artifacts: state.artifacts, queue: state.queue, queuePaused: state.queuePaused,
     followUpMode: state.followUpMode, nextRunMode: state.nextRunMode, unread: state.unread, pinned: state.pinned,
-    archived: state.archived, runPrompts: state.runPrompts, profiles: state.profiles, recipes: state.recipes,
+    archived: state.archived, runPrompts: state.runPrompts, answers: state.answers, profiles: state.profiles, recipes: state.recipes,
     customCommands: state.customCommands, profileId: state.profileId, reasoningEffort: state.reasoningEffort,
     worktreeRequests: state.worktreeRequests, fileOpenRequest: state.fileOpenRequest,
   })));
   const store = useMemo(() => ({ ...useAtlasStore.getState(), ...storeData }), [storeData]);
   const storeRef = useRef(store);
   storeRef.current = store;
+  // 高频状态下沉后的轻量视图：活跃运行的离散元信息 / 状态快照 / 当前会话正文。
+  const activeRunMeta = useActiveRunMeta();
+  const runs = useRunsSnapshot();
+  const activeMessages = useConversationMessages();
+  const latestUsage = useLatestUsage();
+  const rateFailure = useRateFailure();
+  const planSummary = usePlanSummary();
+  const focusWorkSummary = useFocusWorkSummary();
+  const localUrls = useLocalUrls();
+  const todoSource = useTodoSource();
+  const lastEventType = useLastEventType();
+  const hasActiveEvents = useHasActiveEvents();
+  const runStartedContent = useRunStartedContent(activeRunMeta.id);
+  const contextFiles = useContextFiles();
+  const skillExtractionHint = useSkillExtractionHint();
+  const contextUsage = useMemo(() => contextUsageFromData(latestUsage), [latestUsage]);
   const [startupProgress, setStartupProgress] = useState<BackendStartupProgress | null>(null);
   const [pendingComponents, setPendingComponents] = useState<string[]>([]);
   const [view, setView] = useState<View>('home');
@@ -547,17 +955,17 @@ function AppContent() {
     if (!store.connected) return;
     let active = true;
     const refresh = () => void api<{ unread: number }>(store.apiBaseUrl, '/api/diagnostics/alerts').then((result) => { if (active) setDiagnosticUnread(result.unread); }).catch(() => undefined);
-    refresh(); const timer = window.setInterval(refresh, 15000);
-    return () => { active = false; window.clearInterval(timer); };
+    refresh(); const stopPolling = startVisibleInterval(refresh, 15000);
+    return () => { active = false; stopPolling(); };
   }, [store.connected, store.apiBaseUrl]);
   useEffect(() => {
     if (!store.connected) { setAutomationInboxUnread(0); return; }
     let active = true;
     const refresh = () => void api<{ unread: number }>(store.apiBaseUrl, '/api/automations/inbox/unread-count')
       .then((result) => { if (active) setAutomationInboxUnread(result.unread); }).catch(() => undefined);
-    refresh(); const timer = window.setInterval(refresh, 15000);
+    refresh(); const stopPolling = startVisibleInterval(refresh, 15000);
     window.addEventListener('atlas:automation-inbox-unread-changed', refresh);
-    return () => { active = false; window.clearInterval(timer); window.removeEventListener('atlas:automation-inbox-unread-changed', refresh); };
+    return () => { active = false; stopPolling(); window.removeEventListener('atlas:automation-inbox-unread-changed', refresh); };
   }, [store.connected, store.apiBaseUrl]);
   useEffect(() => {
     const open = () => setSheet('diagnostics');
@@ -577,9 +985,9 @@ function AppContent() {
       if (!active || file.updated_at < 0 || file.updated_at === keybindingsMtimeRef.current) return;
       keybindingsMtimeRef.current = file.updated_at; applyFileBindings(file.bindings);
     }).catch((error) => { if (active && !warned) { warned = true; setToast(`keybindings.json 无法读取：${error instanceof Error ? error.message : String(error)}`); } });
-    refresh(); const timer = window.setInterval(refresh, 3000);
+    refresh(); const stopPolling = startVisibleInterval(refresh, 3000);
     void api(store.apiBaseUrl, '/api/u6/retention/run').catch(() => undefined);
-    return () => { active = false; window.clearInterval(timer); };
+    return () => { active = false; stopPolling(); };
   }, [store.connected, store.apiBaseUrl]);
   const [listening, setListening] = useState(false);
   const [dictationStarting, setDictationStarting] = useState(false);
@@ -595,8 +1003,8 @@ function AppContent() {
     const refresh = () => void api<{ ready?: boolean; permission_mode?: string }>(store.apiBaseUrl, '/api/computer/status')
       .then((status) => { if (current) setComputerReady(status.ready === true && status.permission_mode === 'full_access'); })
       .catch(() => { if (current) setComputerReady(false); });
-    refresh(); const timer = window.setInterval(refresh, 8000);
-    return () => { current = false; window.clearInterval(timer); };
+    refresh(); const stopPolling = startVisibleInterval(refresh, 8000);
+    return () => { current = false; stopPolling(); };
   }, [store.connected, store.apiBaseUrl]);
   const [username, setUsername] = useState(() => pref('username')?.trim() || 'User');
   const [statusBar, setStatusBar] = useState(readStatusBarPreferences);
@@ -611,9 +1019,6 @@ function AppContent() {
   const dictationRef = useRef<{ socket: WebSocket; stream: MediaStream; context: AudioContext; processor: ScriptProcessorNode; prefix: string; finalText: string; stopResolver?: () => void } | null>(null);
   const dictationStartingRef = useRef(false);
   const dictationStoppingRef = useRef(false);
-  const spokenSequenceRef = useRef(0);
-  const spokenRunRef = useRef('');
-  const speechBufferRef = useRef('');
   const firstRunShownRef = useRef(false);
   const threadRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -645,14 +1050,21 @@ function AppContent() {
     const recentWorkspace = store.conversations.find((item) => typeof item.workspace === 'string' && item.workspace.trim())?.workspace;
     if (recentWorkspace) { setPref('default-workspace', recentWorkspace); setDefaultWorkspace(recentWorkspace); }
   }, [defaultWorkspace, store.conversations, store.conversationsLoading]);
-  const activeRun = store.runs.find((run) => run.id === store.activeRunId);
+  const activeRun: AgentRun | undefined = activeRunMeta.id ? {
+    id: activeRunMeta.id, conversationId: activeRunMeta.conversationId, title: activeRunMeta.title,
+    status: activeRunMeta.status ?? 'running', phase: activeRunMeta.phase ?? 'execution',
+    startedAt: activeRunMeta.startedAt, updatedAt: activeRunMeta.startedAt,
+    lastEventSequence: 0, background: activeRunMeta.background,
+    events: EMPTY_EVENTS, eventsTruncated: activeRunMeta.eventsTruncated,
+  } : undefined;
+  /** 悬浮窗/托盘：只在离散状态或运行提示变化时上报，delta 不触发。 */
+  const hudState = activeRun?.status === 'running' ? 'running' : activeRun ? 'waiting' : 'idle';
+  const hudSummary = activeRun
+    ? (store.runPrompts[activeRun.id]?.content || activeConversation?.title || '远程任务').replace(/\s+/g, ' ').slice(0, 160)
+    : activeConversation?.title || '空闲';
   useEffect(() => {
-    const state = activeRun?.status === 'running' ? 'running' : activeRun ? 'waiting' : 'idle';
-    const summary = activeRun
-      ? (store.runPrompts[activeRun.id]?.content || activeConversation?.title || '远程任务').replace(/\s+/g, ' ').slice(0, 160)
-      : activeConversation?.title || '空闲';
-    window.atlasDesktop?.updateTaskHud?.({ state, summary, conversationId: activeConversation?.id });
-  }, [activeRun?.id, activeRun?.status, activeConversation?.id, activeConversation?.title, store.runPrompts]);
+    window.atlasDesktop?.updateTaskHud?.({ state: hudState, summary: hudSummary, conversationId: activeConversation?.id });
+  }, [hudState, hudSummary, activeConversation?.id]);
   useEffect(() => window.atlasDesktop?.onTaskHudReturn?.((conversationId) => {
     const target = useAtlasStore.getState().conversations.find((item) => item.id === conversationId);
     if (!target) { setToast('悬浮窗关联的任务会话已不存在。'); return; }
@@ -660,18 +1072,33 @@ function AppContent() {
   }), []);
   const [skillExtracting, setSkillExtracting] = useState(false);
   const quitScheduledCount = useRef(0);
+  /** 离散运行状态：只在 idle/running/waiting 或活跃计数变化时上报托盘。 */
+  const runtimeStateKey = useAtlasStore((state) => {
+    let activeCount = 0;
+    let waiting = false;
+    for (const run of state.runs) {
+      if (TERMINAL.includes(run.status) || run.status === 'paused') continue;
+      activeCount += 1;
+      if (run.status === 'waiting') waiting = true;
+    }
+    return `${waiting ? 'waiting' : activeCount ? 'running' : 'idle'}|${activeCount}`;
+  });
+  const activeRunCount = useAtlasStore((state) => {
+    let count = 0;
+    for (const run of state.runs) if (!TERMINAL.includes(run.status)) count += 1;
+    return count;
+  });
   useEffect(() => { if (pref('keep-awake') === 'true') void window.atlasDesktop?.setKeepAwake?.(true); }, []);
   useEffect(() => {
-    const daybreakRunning = daybreakEnabled && store.runs.some((run) => !TERMINAL.includes(run.status));
+    const daybreakRunning = daybreakEnabled && activeRunCount > 0;
     const userKeepAwake = pref('keep-awake') === 'true';
     void window.atlasDesktop?.setKeepAwake?.(daybreakRunning || userKeepAwake);
-  }, [daybreakEnabled, store.runs]);
+  }, [daybreakEnabled, activeRunCount]);
   useEffect(() => {
-    const active = store.runs.filter((run) => !TERMINAL.includes(run.status) && run.status !== 'paused');
-    const state = active.some((run) => run.status === 'waiting') ? 'waiting' : active.length ? 'running' : 'idle';
-    window.atlasDesktop?.setRuntimeState?.(state);
-    window.atlasDesktop?.setQuitActivity?.({ runningTasks: active.length, scheduledTasks: quitScheduledCount.current });
-  }, [store.runs]);
+    const [runtimeName, count] = runtimeStateKey.split('|');
+    window.atlasDesktop?.setRuntimeState?.(runtimeName as 'running' | 'waiting' | 'idle');
+    window.atlasDesktop?.setQuitActivity?.({ runningTasks: Number(count), scheduledTasks: quitScheduledCount.current });
+  }, [runtimeStateKey]);
   useEffect(() => {
     let disposed = false;
     let battery: (EventTarget & { level: number; charging: boolean }) | null = null;
@@ -693,8 +1120,8 @@ function AppContent() {
       } catch { /* battery status is optional on desktops without a battery */ }
     };
     void detect();
-    const timer = window.setInterval(() => { if (!battery) void detect(); }, 60_000);
-    return () => { disposed = true; window.clearInterval(timer); battery?.removeEventListener('levelchange', update); battery?.removeEventListener('chargingchange', update); };
+    const stopPolling = startVisibleInterval(() => { if (!battery) void detect(); }, 60_000);
+    return () => { disposed = true; stopPolling(); battery?.removeEventListener('levelchange', update); battery?.removeEventListener('chargingchange', update); };
   }, [store.apiBaseUrl]);
   useEffect(() => {
     let disposed = false;
@@ -713,12 +1140,16 @@ function AppContent() {
       if (!disposed) window.atlasDesktop?.setQuitActivity?.({ runningTasks, scheduledTasks: quitScheduledCount.current });
     };
     void refresh();
-    const timer = window.setInterval(() => void refresh(), 15_000);
-    return () => { disposed = true; window.clearInterval(timer); };
+    const stopPolling = startVisibleInterval(() => void refresh(), 15_000);
+    return () => { disposed = true; stopPolling(); };
   }, [store.apiBaseUrl]);
   const activeArtifacts = [...store.artifacts.filter((artifact) => artifact.runId === store.activeRunId),
     ...(ultraplanArtifact && ultraplanArtifact.name === `高级计划：${activeConversation?.title ?? ''}` ? [ultraplanArtifact] : [])];
-  const activeEvents = activeRun?.events ?? [];
+  const completedRunsSignature = useAtlasStore((state) => {
+    let text = '';
+    for (const run of state.runs) if (run.status === 'completed') text += `${run.id}|`;
+    return text;
+  });
   const openRecentRecaps = async () => {
     if (!activeConversation) { setToast('先打开一个对话再查看最近回顾'); return; }
     try {
@@ -728,7 +1159,7 @@ function AppContent() {
     } catch (error) { setToast(`读取最近回顾失败：${error instanceof Error ? error.message : String(error)}`); }
   };
   useEffect(() => {
-    const completed = store.runs.filter((run) => run.status === 'completed');
+    const completed = useAtlasStore.getState().runs.filter((run) => run.status === 'completed');
     if (!autoRecapEnabled || !store.connected) {
       for (const run of completed) autoRecapSeenRef.current.add(run.id);
       return;
@@ -746,13 +1177,10 @@ function AppContent() {
         }
       }).catch((error) => setToast(`自动回顾失败：${error instanceof Error ? error.message : String(error)}`));
     }
-  }, [store.runs, store.connected, store.apiBaseUrl, store.activeConversationId, store.conversations, autoRecapEnabled, recapViewerOpen]);
+  }, [completedRunsSignature, store.connected, store.apiBaseUrl, store.activeConversationId, store.conversations, autoRecapEnabled, recapViewerOpen]);
   const lastCanvasEventRef = useRef('');
   const runDone = Boolean(activeRun && TERMINAL.includes(activeRun.status));
-  const currentPlan = [...activeEvents].reverse().find((event) => event.type === 'run.plan.updated')?.data.plan as { subtasks?: unknown[] } | undefined;
-  const planSteps = Array.isArray(currentPlan?.subtasks) ? currentPlan.subtasks.filter((step): step is { status?: string } => Boolean(step) && typeof step === 'object') : [];
-  const completedPlanSteps = planSteps.filter((step) => step.status === 'completed').length;
-  const messages = (store.conversationMessages[store.activeConversationId] ?? []).filter((message) => message.role === 'user' || message.role === 'assistant');
+  const messages = activeMessages.filter((message) => message.role === 'user' || message.role === 'assistant');
   useEffect(() => {
     if (!activeRun || activeRun.conversationId !== store.activeConversationId || activeRun.status !== 'completed') return;
     if (!proactiveEnabled || generatedSuggestionsRun.current === activeRun.id) return;
@@ -768,11 +1196,10 @@ function AppContent() {
   }, [activeRun?.id, activeRun?.status, activeRun?.conversationId, messages, proactiveEnabled, store.activeConversationId, store.apiBaseUrl]);
   // Once a run finishes the store reloads saved history, which then also contains the run's own turn.
   // The live activity already shows that turn (with its steps), so stop the history just before it.
-  const runPrompt = activeRun && activeRun.conversationId === store.activeConversationId
-    ? String(activeEvents.find((event) => event.type === 'run.started')?.data.content ?? '') : '';
+  const runPrompt = activeRun && activeRun.conversationId === store.activeConversationId ? runStartedContent : '';
   const runTurnIndex = runPrompt ? messages.map((message) => message.role === 'user' ? message.content : null).lastIndexOf(runPrompt) : -1;
   // History also keeps tool messages so stored tool calls show their results in the step track.
-  const threadMessages = (store.conversationMessages[store.activeConversationId] ?? []).filter((message) => message.role === 'user' || message.role === 'assistant' || message.role === 'tool' || (message.role === 'system' && ['structured_component', 'agent_canvas', 'subtask_activity'].includes(String((message.metadata as Record<string, unknown> | undefined)?.display_kind))));
+  const threadMessages = activeMessages.filter((message) => message.role === 'user' || message.role === 'assistant' || message.role === 'tool' || (message.role === 'system' && ['structured_component', 'agent_canvas', 'subtask_activity'].includes(String((message.metadata as Record<string, unknown> | undefined)?.display_kind))));
   const componentSelections = Object.fromEntries(threadMessages.flatMap((message) => {
     if (message.role !== 'user') return [];
     const match = /^结构化卡片 \[([^\]]+)\]「[^」]*」选择：([^\n]+)/.exec(message.content);
@@ -783,13 +1210,22 @@ function AppContent() {
     if (message.role !== 'system' || metadata?.display_kind !== 'agent_canvas' || !metadata.canvas || typeof metadata.canvas !== 'object' || Array.isArray(metadata.canvas)) return [];
     return [{ id: message.id, runId: String(metadata.run_id ?? ''), sequence: Number(metadata.sequence ?? 0), type: 'canvas.update', timestamp: message.created_at ?? '', data: metadata.canvas as Record<string, unknown> }];
   });
-  const canvasEvents = activeEvents.some((event) => event.type === 'canvas.update') ? activeEvents : canvasHistoryEvents;
+  /** 当前事件流里最新的画布更新（只在画布事件变化时触发重渲染）。 */
+  const latestLiveCanvasId = useAtlasStore((state) => {
+    const run = selectActiveRun(state);
+    if (!run) return '';
+    for (let index = run.events.length - 1; index >= 0; index--) {
+      const event = run.events[index];
+      if (event.type === 'canvas.update') return event.id;
+    }
+    return '';
+  });
+  const latestCanvasId = latestLiveCanvasId || [...canvasHistoryEvents].reverse().find((event) => event.type === 'canvas.update')?.id || '';
   useEffect(() => {
-    const latest = [...canvasEvents].reverse().find((event) => event.type === 'canvas.update');
-    if (!latest || latest.id === lastCanvasEventRef.current || !store.activeConversationId) return;
-    lastCanvasEventRef.current = latest.id;
+    if (!latestCanvasId || latestCanvasId === lastCanvasEventRef.current || !store.activeConversationId) return;
+    lastCanvasEventRef.current = latestCanvasId;
     showInspectorTab('canvas');
-  }, [canvasEvents, store.activeConversationId]);
+  }, [latestCanvasId, store.activeConversationId]);
   const runTurnStart = runTurnIndex >= 0 && runTurnIndex >= messages.length - 3 ? threadMessages.indexOf(messages[runTurnIndex]) : -1;
   const history = runTurnStart >= 0 ? threadMessages.slice(0, runTurnStart) : threadMessages;
   const historyWithBranchNotes = [...history];
@@ -820,11 +1256,11 @@ function AppContent() {
   }, [activeConversation?.title, activeConversation?.workspace, defaultWorkspace, modelName, store.busy, store.draftWorkspace, store.paused, windowTitleFields]);
   const loadingMessages = store.loadingMessagesConversationId === store.activeConversationId && Boolean(store.activeConversationId);
   const working = store.busy && !store.paused;
-  const reply = useMemo(() => {
-    const completed = [...activeEvents].reverse().find((event) => event.type === 'message.completed');
-    if (completed?.data.content) return String(completed.data.content);
-    return projectMessageDeltaText(activeEvents);
-  }, [activeEvents]);
+  const latestReply = useCallback((): string => {
+    const state = useAtlasStore.getState();
+    const run = state.runs.find((item) => item.id === state.activeRunId);
+    return run ? replyFromEvents(run.events) : '';
+  }, []);
   const focusHistory = useMemo(() => {
     if (activeRun?.conversationId === store.activeConversationId && !runDone) return [];
     const lastUser = [...historyWithBranchNotes].map((message, index) => ({ message, index })).reverse().find(({ message }) => message.role === 'user');
@@ -832,37 +1268,7 @@ function AppContent() {
     const answer = [...historyWithBranchNotes.slice(lastUser.index + 1)].reverse().find((message) => message.role === 'assistant');
     return answer ? [lastUser.message, answer] : [lastUser.message];
   }, [historyWithBranchNotes, activeRun?.conversationId, store.activeConversationId, runDone]);
-  const focusWorkSummary = useMemo(() => {
-    if (!activeRun || runDone) return '工作摘要 · 最近一轮已完成';
-    const status = [...activeEvents].reverse().find((event) => event.type === 'run.status' && typeof event.data.text === 'string')?.data.text;
-    const node = [...activeEvents].reverse().find((event) => event.type === 'tool.started')?.data.name;
-    return `正在工作${status ? ` · ${String(status)}` : node ? ` · ${String(node)}` : ' · 正在处理当前请求'}`;
-  }, [activeRun, activeEvents, runDone]);
-  // 当前运行的时间线，与 MessageThread 里的构建保持一致；TimelineNav 也要按它数行。
-  const timelineProjectionRef = useRef<{ runId: string; projection: TimelineProjection } | null>(null);
-  const timelineItems = useMemo(() => {
-    const runId = activeRun?.id ?? '';
-    if (timelineProjectionRef.current?.runId !== runId) {
-      timelineProjectionRef.current = { runId, projection: new TimelineProjection() };
-    }
-    return timelineProjectionRef.current.projection.project(activeEvents);
-  }, [activeEvents, activeRun?.id]);
-  // X2：活动任务要求操作前台窗口、还没等到 computer.foreground_resumed 时，会话区顶部挂一条提示。
-  const foregroundEvent = useMemo(() => {
-    for (let index = activeEvents.length - 1; index >= 0; index--) {
-      const type = activeEvents[index].type;
-      if (type === 'computer.foreground_required') return activeEvents[index];
-      if (type === 'computer.foreground_resumed') return undefined;
-    }
-    return undefined;
-  }, [activeEvents]);
-  const computerRunId = useMemo(() => {
-    if (foregroundEvent?.runId) return foregroundEvent.runId;
-    if (!activeRun || activeRun.conversationId !== store.activeConversationId) return undefined;
-    const hasComputerTool = activeEvents.some((event) => event.type === 'tool.started'
-      && String(event.data.name ?? '').startsWith('computer_'));
-    return hasComputerTool ? activeRun.id : undefined;
-  }, [activeEvents, activeRun, foregroundEvent, store.activeConversationId]);
+  // 时间线导航与 X2 电脑操控条各自在 ActiveRunBoundary 内订阅事件。
 
   const go = useCallback((next: View) => startTransition(() => setView(next)), []);
 
@@ -1005,9 +1411,10 @@ function AppContent() {
       } catch { /* the local queue is idle when no CLI handoff is pending */ }
       finally { busy = false; }
     };
-    const timer = window.setInterval(() => void poll(), 700);
-    void poll();
-    return () => { active = false; window.clearInterval(timer); };
+    // 只有前台活跃窗口轮询 700ms 交接队列，后台窗口不抢 CLI/Office 交接。
+    const stopPolling = startVisibleInterval(() => void poll(), 700, { requireFocus: true });
+    if (!document.hidden && document.hasFocus()) void poll();
+    return () => { active = false; stopPolling(); };
   }, [go, store.apiBaseUrl, store.connected]);
   useEffect(() => {
     if (!window.atlasDesktop || !store.connected) return;
@@ -1036,9 +1443,10 @@ function AppContent() {
       } catch { /* no pending Office selection */ }
       finally { busy = false; }
     };
-    const timer = window.setInterval(() => void poll(), 700);
-    void poll();
-    return () => { active = false; window.clearInterval(timer); };
+    // 只有前台活跃窗口轮询 700ms 交接队列，后台窗口不抢 CLI/Office 交接。
+    const stopPolling = startVisibleInterval(() => void poll(), 700, { requireFocus: true });
+    if (!document.hidden && document.hasFocus()) void poll();
+    return () => { active = false; stopPolling(); };
   }, [go, store.apiBaseUrl, store.connected]);
   // H8 §10.3/§10.4: the backend boots in parallel with the window; startup progress
   // drives the「启动中」surfaces and re-reads real data once the backend is ready.
@@ -1066,21 +1474,21 @@ function AppContent() {
       } catch { /* the startup banner handles connection failures */ }
     };
     void refreshHealth();
-    const timer = window.setInterval(() => void refreshHealth(), 2500);
-    return () => { stale = true; window.clearInterval(timer); };
+    const stopPolling = startVisibleInterval(() => void refreshHealth(), 2500);
+    return () => { stale = true; stopPolling(); };
   }, [store.apiBaseUrl]);
   useEffect(() => {
-    const timer = window.setInterval(() => {
+    const stopPolling = startVisibleInterval(() => {
       const current = useAtlasStore.getState();
       if (!current.connected && !current.backendStarting && !current.conversationsLoading) void current.initialize();
     }, 5000);
-    return () => window.clearInterval(timer);
+    return stopPolling;
   }, []);
   useEffect(() => {
     let stale = false;
     const refresh = () => void backend.getProcesses().then((items) => { if (!stale) setProcessCount(items.filter((item) => item.status === 'running').length); }).catch(() => { if (!stale) setProcessCount(null); });
-    refresh(); const timer = window.setInterval(refresh, 8000);
-    return () => { stale = true; window.clearInterval(timer); };
+    refresh(); const stopPolling = startVisibleInterval(refresh, 8000);
+    return () => { stale = true; stopPolling(); };
   }, []);
   useEffect(() => {
     const id = store.activeConversationId;
@@ -1097,15 +1505,18 @@ function AppContent() {
       .then((result) => { if (!stale) setPeerInbox(result.messages); })
       .catch(() => { if (!stale) setPeerInbox([]); });
     refresh();
-    const timer = window.setInterval(refresh, 5000);
-    return () => { stale = true; window.clearInterval(timer); };
+    const stopPolling = startVisibleInterval(refresh, 5000);
+    return () => { stale = true; stopPolling(); };
   }, [store.activeConversationId, store.connected, store.apiBaseUrl]);
   useEffect(() => {
-    if (activeEvents.at(-1)?.type !== 'run.completed' || !store.activeConversationId || !store.connected) return;
-    void backend.getConversationGoal(store.activeConversationId)
-      .then((result) => setConversationGoal(result.goal as typeof conversationGoal))
-      .catch(() => setConversationGoal(null));
-  }, [activeEvents, store.activeConversationId, store.connected]);
+    if (lastEventType !== 'run.completed' || !store.activeConversationId || !store.connected) return;
+    let stale = false;
+    const id = store.activeConversationId;
+    void backend.getConversationGoal(id)
+      .then((result) => { if (!stale) setConversationGoal(result.goal as typeof conversationGoal); })
+      .catch(() => { if (!stale) setConversationGoal(null); });
+    return () => { stale = true; };
+  }, [lastEventType, store.activeConversationId, store.connected]);
   // After onboarding, open model settings once when no gateway key is saved.
   useEffect(() => {
     if (firstRunShownRef.current || !store.connected || store.conversationsLoading || store.apiKeyConfigured) return;
@@ -1127,38 +1538,8 @@ function AppContent() {
     if (activeTheme !== theme) setTheme(activeTheme);
   }, [theme]);
 
-  // Streamed read-aloud. Events are always consumed so switching it on later never replays a backlog;
-  // the voice call speaks for itself, so this stays quiet while it is open.
-  useEffect(() => {
-    if (spokenRunRef.current !== activeRun?.id) {
-      spokenRunRef.current = activeRun?.id ?? '';
-      spokenSequenceRef.current = activeRun && voiceOutput && !voiceOpen ? 0 : activeRun?.lastEventSequence ?? 0;
-      speechBufferRef.current = '';
-    }
-    const speaking = voiceOutput && !voiceOpen && 'speechSynthesis' in window;
-    for (const event of activeEvents) {
-      if (event.sequence <= spokenSequenceRef.current) continue;
-      spokenSequenceRef.current = event.sequence;
-      if (!speaking) continue;
-      if (event.type === 'message.delta') {
-        speechBufferRef.current += String(event.data.content ?? '');
-        const punctuation = /[。！？.!?；;\n]/;
-        while (punctuation.test(speechBufferRef.current)) {
-          const boundary = speechBufferRef.current.search(punctuation);
-          const phrase = speechBufferRef.current.slice(0, boundary + 1).trim();
-          speechBufferRef.current = speechBufferRef.current.slice(boundary + 1);
-          if (phrase) speakText(phrase);
-        }
-      } else if (event.type === 'run.completed') {
-        const remainder = speechBufferRef.current.trim();
-        if (remainder) speakText(remainder);
-        speechBufferRef.current = '';
-      } else if (['run.failed', 'run.cancelled'].includes(event.type)) {
-        speechBufferRef.current = '';
-        cancelRoutedSpeech();
-      }
-    }
-  }, [activeEvents, activeRun, voiceOutput, voiceOpen, speechRate, speechVoice, speechVoices]);
+  // 流式朗读由 <ReadAloudStream /> 在独立订阅里消费事件；这里不再订阅 activeEvents。
+
 
   // Toast auto-dismiss (2200ms, dedupe, cap) is owned by useToastQueue now.
 
@@ -1288,7 +1669,7 @@ function AppContent() {
       .finally(() => setTitleBusy(false));
   };
 
-  const submit = async (fromHome: boolean, immediate = false, inputOverride?: string) => {
+  const submitImpl = async (fromHome: boolean, immediate = false, inputOverride?: string) => {
     const submittedInput = inputOverride ?? input;
     if (!submittedInput.trim() && !attachments.length && !files.length && !mentions.length) return;
     if (!fromHome && submittedInput.trim() === '/title' && activeConversation) {
@@ -1393,6 +1774,11 @@ function AppContent() {
       setPendingProjectId('');
     });
   };
+  // 提交回调保持稳定身份（ref 指向最新实现），全局语音/快捷键订阅不再每次渲染重挂。
+  const submitRef = useRef(submitImpl);
+  submitRef.current = submitImpl;
+  const submit = useCallback((fromHome: boolean, immediate = false, inputOverride?: string) =>
+    submitRef.current(fromHome, immediate, inputOverride), []);
   /** Images go to the model as pictures; every other file rides along as a document. */
   const addFiles = (picked: FileList | File[] | null) => {
     if (!picked?.length) return;
@@ -1583,18 +1969,25 @@ function AppContent() {
     stopWakeCapture();
     dictationStartingRef.current = true;
     setDictationStarting(true);
+    // 启动过程中任何一步失败都要回收已打开的麦克风/音频上下文/socket，避免泄漏。
+    let openedStream: MediaStream | null = null;
+    let openedContext: AudioContext | null = null;
+    let openedSocket: WebSocket | null = null;
     try {
       setToast('正在连接本地语音识别；首次使用会自动下载模型并显示进度');
       const selectedInput = await getSelectedInputStream({ channelCount: 1, echoCancellation: true, noiseSuppression: true });
       const stream = selectedInput.stream;
+      openedStream = stream;
       if (voiceOpen) { stream.getTracks().forEach((track) => track.stop()); return; }
       if (selectedInput.usedFallback) setToast('所选麦克风已断开，已回落到系统默认输入设备。');
       const context = new AudioContext();
+      openedContext = context;
       const source = context.createMediaStreamSource(stream);
       const processor = context.createScriptProcessor(4096, 1, 1);
       const socketUrl = new URL('/ws/asr', store.apiBaseUrl);
       socketUrl.protocol = socketUrl.protocol === 'https:' ? 'wss:' : 'ws:';
       const socket = new WebSocket(socketUrl);
+      openedSocket = socket;
       const session: { socket: WebSocket; stream: MediaStream; context: AudioContext; processor: ScriptProcessorNode; prefix: string; finalText: string; stopResolver?: () => void } = { socket, stream, context, processor, prefix: input.trim(), finalText: '' };
       dictationRef.current = session;
       const render = (partial = '') => setInput(`${session.prefix}${session.prefix ? ' ' : ''}${session.finalText}${partial}`);
@@ -1630,7 +2023,17 @@ function AppContent() {
       source.connect(processor); processor.connect(context.destination);
       setListening(true); setToast('正在使用本地语音识别；再次点击麦克风或按全局快捷键结束');
     } catch (error) {
-      dictationRef.current?.stream.getTracks().forEach((track) => track.stop());
+      const session = dictationRef.current;
+      if (session) {
+        session.processor.disconnect();
+        session.stream.getTracks().forEach((track) => track.stop());
+        try { session.socket.close(); } catch { /* socket may never have opened */ }
+        void session.context.close();
+      } else {
+        openedStream?.getTracks().forEach((track) => track.stop());
+        try { openedSocket?.close(); } catch { /* socket may never have opened */ }
+        if (openedContext) void openedContext.close();
+      }
       dictationRef.current = null; setListening(false);
       setToast(`语音听写启动失败：${error instanceof Error ? error.message : String(error)}`);
     } finally { dictationStartingRef.current = false; setDictationStarting(false); }
@@ -1673,14 +2076,21 @@ function AppContent() {
     const begin = async () => {
       if (starting || !active || voiceOpen) return;
       starting = true;
+      let openedStream: MediaStream | null = null;
+      let openedContext: AudioContext | null = null;
+      let openedSocket: WebSocket | null = null;
+      let assigned = false;
       try {
         if (!active) return;
         const selectedInput = await getSelectedInputStream({ channelCount: 1, echoCancellation: true, noiseSuppression: true });
         const stream = selectedInput.stream;
+        openedStream = stream;
         if (selectedInput.usedFallback) setToast('所选麦克风已断开，唤醒监听已回落到系统默认输入设备。');
-        const context = new AudioContext(); const source = context.createMediaStreamSource(stream); const processor = context.createScriptProcessor(4096, 1, 1);
+        const context = new AudioContext(); openedContext = context;
+        const source = context.createMediaStreamSource(stream); const processor = context.createScriptProcessor(4096, 1, 1);
         const url = new URL('/ws/asr', store.apiBaseUrl); url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
-        const socket = new WebSocket(url); const session = { socket, stream, context, processor }; wakeSessionRef.current = session;
+        const socket = new WebSocket(url); openedSocket = socket;
+        const session = { socket, stream, context, processor }; wakeSessionRef.current = session; assigned = true;
         socket.onmessage = (event) => {
           try {
             const message = JSON.parse(String(event.data)) as { type?: string; text?: string; progress?: number; detail?: string };
@@ -1701,14 +2111,21 @@ function AppContent() {
           socket.send(pcm.buffer);
         };
         source.connect(processor); processor.connect(context.destination);
-      } catch { stop(); }
+      } catch {
+        stop();
+        if (!assigned) {
+          openedStream?.getTracks().forEach((track) => track.stop());
+          try { openedSocket?.close(); } catch { /* socket may never have opened */ }
+          if (openedContext) void openedContext.close();
+        }
+      }
       finally { starting = false; }
     };
     void begin();
     return () => { active = false; stop(); };
   }, [wakeEnabled, wakeWord, voiceOpen, listening, dictationStarting, store.connected, store.apiBaseUrl]);
   const readLastReply = () => {
-    const lastReply = [...messages].reverse().find((message) => message.role === 'assistant')?.content || (runDone ? reply : '');
+    const lastReply = [...messages].reverse().find((message) => message.role === 'assistant')?.content || (runDone ? latestReply() : '');
     if (!lastReply || !('speechSynthesis' in window)) { setToast('还没有可以朗读的回复'); return; }
     cancelRoutedSpeech();
     speakText(lastReply);
@@ -1717,7 +2134,7 @@ function AppContent() {
     const enabled = !voiceOutput;
     setVoiceOutput(enabled);
     setPref('voice-output', String(enabled));
-    if (!enabled) { speechBufferRef.current = ''; cancelRoutedSpeech(); }
+    if (!enabled) cancelRoutedSpeech();
     setToast(enabled ? '新回复会自动朗读' : '已关闭自动朗读');
   };
   const chooseTheme = (next: Theme) => { clearCustomTheme(); setTheme(next); setPref('appearance', next); setPref('theme-mode', 'manual'); };
@@ -1972,7 +2389,7 @@ function AppContent() {
   useEffect(() => { setPref('closed-tabs', JSON.stringify(closedTabs.slice(-12))); }, [closedTabs]);
   const closeTab = (id: string, alreadyConfirmed = false) => {
       const hasDraft = (id === store.activeConversationId ? input : readComposerDraft(localStorage, id).text).trim().length > 0;
-    const isRunning = store.runs.some((run) => run.conversationId === id && !TERMINAL.includes(run.status));
+    const isRunning = useAtlasStore.getState().runs.some((run) => run.conversationId === id && !TERMINAL.includes(run.status));
     if ((hasDraft || isRunning) && !alreadyConfirmed && !window.confirm(`${hasDraft ? '此标签有未发送草稿（会保存在本机）。' : ''}${isRunning ? '此会话任务仍在运行，关闭标签不会停止任务。' : ''}\n仍要关闭当前标签吗？可用 Ctrl+Shift+T 恢复标签。`)) return;
     if (id === store.activeConversationId && hasDraft) writeDraft(id, input);
     const index = tabs.indexOf(id);
@@ -1999,8 +2416,7 @@ function AppContent() {
     if (target) openConversation(target);
   };
 
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
+  const onKey = (event: KeyboardEvent) => {
       if (voiceOpen || (event.target as HTMLElement | null)?.closest?.('[data-shortcut-recorder]')) return;
       if (whichKeyOpen && event.isTrusted) {
         event.preventDefault();
@@ -2098,9 +2514,14 @@ function AppContent() {
         case 'diffExpandHunks': if (fullScreenDiff) window.dispatchEvent(new CustomEvent('atlas:diff-action', { detail: { action: 'expand' } })); break;
       }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  });
+  // 一份稳定的监听器 + 最新回调 ref：依赖数组不再省略，避免每次渲染都重挂全局 keydown。
+  const onKeyRef = useRef(onKey);
+  onKeyRef.current = onKey;
+  useEffect(() => {
+    const listener = (event: KeyboardEvent) => onKeyRef.current(event);
+    window.addEventListener('keydown', listener);
+    return () => window.removeEventListener('keydown', listener);
+  }, []);
   useEffect(() => {
     let lastSent = 0;
     const updateContext = () => {
@@ -2141,7 +2562,13 @@ function AppContent() {
       } else localStorage.removeItem(key);
     } catch { /* corrupt screenshot cache is ignored */ }
   }, [store.activeConversationId]);
-  useEffect(() => () => { dictationRef.current?.stream.getTracks().forEach((track) => track.stop()); void dictationRef.current?.context.close(); cancelRoutedSpeech(); }, []);
+  useEffect(() => () => {
+    stopWakeCapture();
+    dictationRef.current?.stream.getTracks().forEach((track) => track.stop());
+    void dictationRef.current?.context.close();
+    dictationRef.current = null;
+    cancelRoutedSpeech();
+  }, []);
 
   const paletteItems: PaletteItem[] = [
     { id: 'new', group: '操作', label: '新任务', hint: 'Ctrl N', icon: <Plus />, run: newTask },
@@ -2431,7 +2858,7 @@ function AppContent() {
       } },
       { id: 'export', label: '/export', hint: '导出当前对话为 JSON', run: () => void store.exportConversation(activeConversation.id) },
       { id: 'export-clipboard', label: '/export-clipboard', hint: '复制当前对话 Markdown（含工具调用摘要）', run: () => {
-        const toolSummary = activeEvents.filter((event) => /tool|command/i.test(event.type)).map((event) => `- ${event.type}`).join('\n');
+        const toolSummary = currentRunEvents().filter((event) => /tool|command/i.test(event.type)).map((event) => `- ${event.type}`).join('\n');
         const transcript = messages.map((item) => `### ${item.role === 'user' ? '用户' : item.role === 'assistant' ? 'Atlas' : '工具'}\n\n${item.content}`).join('\n\n');
         void navigator.clipboard.writeText(`# ${activeConversation.title || 'Atlas 会话'}\n\n${transcript}${toolSummary ? `\n\n## 工具调用摘要\n\n${toolSummary}` : ''}`).then(() => setToast('会话 Markdown 已复制')).catch(() => setToast('剪贴板不可用'));
       } },
@@ -2564,7 +2991,7 @@ function AppContent() {
         return;
       }
       const hasDraft = Boolean(input.trim());
-      const isRunning = store.runs.some((run) => run.conversationId === activeConversation.id && !TERMINAL.includes(run.status));
+      const isRunning = useAtlasStore.getState().runs.some((run) => run.conversationId === activeConversation.id && !TERMINAL.includes(run.status));
       const details = `${hasDraft ? '未发送草稿会保存在本机。' : ''}${isRunning ? '未完成运行会继续在后台执行。' : ''}`;
       if (window.confirm(`结束当前会话并返回首页？对话记录仍会保留。${details ? `\n${details}` : ''}`)) closeTab(activeConversation.id, true);
     } },
@@ -2627,16 +3054,16 @@ function AppContent() {
       } },
       { id: 'raw', label: '/raw', hint: '打开当前会话原始滚动缓冲：完整消息与工具输出，可选择和复制', run: () => {
         if (!activeConversation) { setToast('先打开一个对话再查看原始输出'); return; }
-        const rawMessages = store.conversationMessages[activeConversation.id] ?? [];
+        const rawMessages = useAtlasStore.getState().conversationMessages[activeConversation.id] ?? [];
         const messageText = rawMessages.map((item) => {
           const metadata = item.metadata ? `\n元数据：\n${JSON.stringify(item.metadata, null, 2)}` : '';
           return `===== ${String(item.role).toUpperCase()} =====\n${item.content ?? ''}${metadata}`;
         });
-        const toolText = store.runs.filter((run) => run.conversationId === activeConversation.id)
+        const toolText = useAtlasStore.getState().runs.filter((run) => run.conversationId === activeConversation.id)
           .flatMap((run) => (run.events ?? []).filter((event) => /tool\.(completed|result)/.test(event.type))
             .map((event) => `===== 工具输出 · ${run.id} · ${event.type} =====\n${JSON.stringify(event.data, null, 2)}`));
         const transcript = [...messageText, ...toolText].join('\n\n');
-        const latest = [...rawMessages].reverse().find((item) => item.role === 'assistant')?.content || reply;
+        const latest = [...rawMessages].reverse().find((item) => item.role === 'assistant')?.content || latestReply();
         const value = transcript || latest;
         if (!value) { setToast('当前还没有可查看的原始输出'); return; }
         setRawTextTitle(`原始滚动缓冲 · ${rawMessages.length} 条消息 / ${toolText.length} 条工具输出`); setRawText(value);
@@ -2688,11 +3115,11 @@ function AppContent() {
     { id: 'memory', label: '/memory', hint: '打开记忆', run: () => go('memory') },
     { id: 'context', label: '/context', hint: '查看彩色上下文网格、类别明细和注入来源', run: () => showInspectorTab('context') },
     { id: 'prompt-size', label: '/prompt-size', hint: '查看系统提示与工具 schema 的字节和估算 Token 归因', run: () => {
-      const usage = [...(activeRun?.events ?? [])].reverse().find((event) => event.type === 'run.usage')?.data;
+      const usage = [...currentRunEvents()].reverse().find((event) => event.type === 'run.usage')?.data;
       const breakdown = usage?.context_breakdown as { byte_attribution?: Record<string, unknown> } | undefined;
       const bytes = breakdown?.byte_attribution;
       if (!bytes) { setToast('当前运行没有提供提示词归因数据；请先完成一次模型调用后再查看'); return; }
-      const source = (activeRun?.events ?? []).filter((event) => event.type === 'run.context.sources').flatMap((event) =>
+      const source = currentRunEvents().filter((event) => event.type === 'run.context.sources').flatMap((event) =>
         Array.isArray(event.data.sources) ? event.data.sources : []);
       const lines = source.map((item) => {
         const row = item as Record<string, unknown>;
@@ -2817,14 +3244,14 @@ function AppContent() {
     { id: 'release-notes', label: '/release-notes', hint: '查看完整更新说明（按版本索引）', run: () => { void api<{ changelog?: string; highlights: Array<string | { date?: string; title?: string }> }>(store.apiBaseUrl, '/api/u6/whatsnew').then((result) => { setRawTextTitle('更新说明'); setRawText(result.changelog || result.highlights.map((item) => typeof item === 'string' ? item : `${item.date || ''} ${item.title || ''}`.trim()).filter(Boolean).join('\n')); }); } },
     { id: 'about', label: '/about', hint: '查看 Atlas 版本与更新说明', run: () => { void api<{ source?: string; changelog?: string; highlights: Array<string | { date?: string; title?: string }> }>(store.apiBaseUrl, '/api/u6/whatsnew').then((result) => { setRawTextTitle('关于 Atlas'); setRawText(`Atlas ${__APP_VERSION__}\n更新来源：${result.source || '未知'}\n\n${result.changelog || result.highlights.map((item) => typeof item === 'string' ? item : `${item.date || ''} ${item.title || ''}`.trim()).filter(Boolean).join('\n')}`); }); } },
     { id: 'status', label: '/status', hint: '显示模型、推理、权限、上下文、Token 与限额状态卡', run: () => {
-      const usage = [...(activeRun?.events ?? [])].reverse().find((event) => event.type === 'run.usage')?.data;
+      const usage = [...currentRunEvents()].reverse().find((event) => event.type === 'run.usage')?.data;
       const inputTokens = typeof usage?.input_tokens === 'number' ? usage.input_tokens : null;
       const outputTokens = typeof usage?.output_tokens === 'number' ? usage.output_tokens : null;
       const cachedTokens = typeof usage?.cached_input_tokens === 'number' ? usage.cached_input_tokens : typeof usage?.cached_tokens === 'number' ? usage.cached_tokens : null;
       const reasoningTokens = typeof usage?.reasoning_tokens === 'number' ? usage.reasoning_tokens : null;
       const limit = typeof usage?.context_limit === 'number' ? usage.context_limit : null;
       const used = typeof usage?.context_tokens === 'number' ? usage.context_tokens : null;
-      const rateFailure = [...(activeRun?.events ?? [])].reverse().find((event) => event.type === 'run.failed'
+      const rateFailure = [...currentRunEvents()].reverse().find((event) => event.type === 'run.failed'
         && (['rate_limit', 'billing'].includes(String(event.data.category)) || /rate.?limit|quota|额度|限流|429|余额/i.test(String(event.data.detail ?? ''))))?.data;
       const resetAt = typeof usage?.rate_limit_reset_at === 'string' ? usage.rate_limit_reset_at : null;
       const limitEvent = rateFailure?.limit_event as Record<string, unknown> | undefined;
@@ -3129,20 +3556,8 @@ function AppContent() {
     models: store.models, model: store.model, onSelectModel: (id: string) => void store.selectModel(id), onManageModels: () => setSheet('models'),
     status: composerStatus, autoFocus: true, commands: slashCommands,
     commandAvailability: { hasConversation: Boolean(activeConversation), busy: store.busy },
-    contextUsage: usageSummary(activeEvents)?.context,
-    contextFiles: [...new Set([
-      ...(activeRun ? store.runPrompts[activeRun.id]?.refs?.files ?? [] : []),
-      ...(activeRun ? store.runPrompts[activeRun.id]?.files.map((file) => file.name) ?? [] : []),
-      ...activeEvents.flatMap((event) => {
-        if (event.type !== 'tool.started' && event.type !== 'tool.completed') return [];
-        const data = event.data as Record<string, unknown>;
-        const name = String(data.name ?? '').toLowerCase();
-        if (!/(read|file|grep|glob|search)/.test(name)) return [];
-        const args = (data.arguments ?? data.input) as Record<string, unknown> | undefined;
-        const path = args?.path ?? args?.file_path ?? args?.file ?? args?.directory;
-        return typeof path === 'string' && path.trim() ? [path] : [];
-      }),
-    ])],
+    contextUsage,
+    contextFiles,
     onCyclePermission: activeConversation ? cyclePermission : undefined,
     tools: <Tip label={!computerReady ? 'Computer Use 尚未就绪或当前权限模式不支持' : computerUseEnabled ? '本轮允许 Atlas 使用电脑操控' : '本轮关闭电脑操控'}>
       <button type="button" disabled={!computerReady || permission !== 'full_access'} aria-pressed={computerUseEnabled} onClick={() => setComputerUseEnabled((value) => { const next = !value; setPref('computer-use-enabled', String(next)); return next; })}
@@ -3151,8 +3566,6 @@ function AppContent() {
       </button>
     </Tip>,
   };
-  const rateFailure = [...(activeRun?.events ?? [])].reverse().find((event) => event.type === 'run.failed'
-    && (['rate_limit', 'billing'].includes(String(event.data.category)) || event.data.reason === 'rate_limit' || /rate.?limit|quota|额度|限流|429|余额/i.test(String(event.data.detail ?? ''))))?.data;
   const rateRetrySeconds = typeof rateFailure?.retry_after_seconds === 'number' ? Math.max(0, Math.ceil(rateFailure.retry_after_seconds)) : 30;
   const selectedProvider = store.models.find((item) => item.id === store.model)?.provider?.toLowerCase()
     || store.models.find((item) => item.id === store.model)?.atlas_provider?.toLowerCase() || '';
@@ -3179,7 +3592,6 @@ function AppContent() {
     <button aria-label="关闭错误提示" onClick={store.dismissError} className="grid size-6 shrink-0 place-items-center rounded-md hover:bg-hover"><X size={14} /></button>
   </div>;
 
-  const latestUsage = [...activeEvents].reverse().find((event) => event.type === 'run.usage')?.data;
   const rawContextLimit = typeof latestUsage?.context_limit === 'number' && latestUsage.context_limit > 0 ? latestUsage.context_limit : null;
   const effectiveContextLimit = rawContextLimit === null ? null : Math.min(rawContextLimit, 200_000);
   const contextUse = typeof latestUsage?.context_tokens === 'number' && effectiveContextLimit
@@ -3249,9 +3661,9 @@ function AppContent() {
   const runHeader = activeRun && !runDone && <div className="mb-2.5 flex items-center gap-2.5 text-[12.5px] text-fg-2 shadow-[inset_0_-1px_0_var(--line)] pb-2.5">
     <Mark className="size-[18px]" working={working} />
     <span role="status" aria-live="polite" aria-atomic="true" className={working ? 'text-fg' : undefined}>{store.paused ? '已暂停' : RUN_LABEL[activeRun.status] ?? '正在处理'}</span>
-    {planSteps.length > 0 && <span className="flex items-center gap-2" aria-label="当前计划进度">
-      <span className="h-[3px] w-24 overflow-hidden rounded-full bg-line"><i className="block h-full rounded-full bg-brand transition-[width] duration-500" style={{ width: `${completedPlanSteps / planSteps.length * 100}%` }} /></span>
-      <span className="tabular-nums">{completedPlanSteps} / {planSteps.length}</span>
+    {planSummary.total > 0 && <span className="flex items-center gap-2" aria-label="当前计划进度">
+      <span className="h-[3px] w-24 overflow-hidden rounded-full bg-line"><i className="block h-full rounded-full bg-brand transition-[width] duration-500" style={{ width: `${planSummary.completed / planSummary.total * 100}%` }} /></span>
+      <span className="tabular-nums">{planSummary.completed} / {planSummary.total}</span>
     </span>}
     {contextUse !== null && <Tip label="这次对话占用的上下文窗口，快满时可以用 /compact 压缩"><span className={cn('tabular-nums', contextUse >= 80 ? 'text-danger' : 'text-fg-3')}>上下文 {contextUse}%</span></Tip>}
     <span className="flex-1" />
@@ -3288,9 +3700,7 @@ function AppContent() {
       setToast(`提炼技能失败：${error instanceof Error ? error.message : String(error)}`);
     } finally { setSkillExtracting(false); }
   };
-  const extractSkillBanner = activeRun?.conversationId === store.activeConversationId
-    && activeRun.status === 'completed' && !focusedLayout
-    && shouldSuggestSkillExtraction(activeEvents, (store.conversationMessages[store.activeConversationId] ?? []).filter((message) => message.role === 'user').map((message) => message.content))
+  const extractSkillBanner = activeRunMeta.status === 'completed' && !focusedLayout && skillExtractionHint
     && <div className="mb-2 flex items-center gap-2 rounded-lg border border-brand/20 bg-brand-soft px-3 py-1.5 text-[11.5px] text-fg-2">
       <Sparkles size={13} className="text-brand" /><span className="flex-1">这次成功的做法可以留成技能，先进入候选审核。</span>
       <button type="button" className="rounded-md px-2 py-1 font-medium text-brand hover:bg-hover" disabled={skillExtracting}
@@ -3298,7 +3708,7 @@ function AppContent() {
         {skillExtracting ? '提炼中…' : '提炼为技能'}
       </button>
     </div>;
-  const failedRun = [...store.runs].reverse().find((run) => run.conversationId === store.activeConversationId && run.status === 'failed' && store.runPrompts[run.id]);
+  const failedRun = [...runs].reverse().find((run) => run.conversationId === store.activeConversationId && run.status === 'failed' && store.runPrompts[run.id]);
   const queuedRecovery = (store.queue[store.activeConversationId] ?? []).length > 0;
   const recoveryHeader = (failedRun || queuedRecovery) && <div className="mb-2 flex items-center gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-[12px] text-fg-2">
     <span className="flex-1">上次有未完成的任务</span>
@@ -3352,18 +3762,6 @@ function AppContent() {
     {turnSuggestions.map((suggestion) => <button key={suggestion} type="button" className="rounded-full bg-brand-soft px-2.5 py-1 text-[11.5px] text-fg hover:bg-hover" onClick={() => { setTurnSuggestions([]); void store.sendMessage(suggestion); }}>{suggestion}</button>)}
   </div>;
 
-  const localUrls = useMemo(() => {
-    const found: string[] = [];
-    for (const event of [...activeEvents].reverse()) {
-      const text = [event.data.text, event.data.content, event.data.result, event.data.execution && JSON.stringify(event.data.execution)].filter((value) => typeof value === 'string').join(' ');
-      for (const match of text.matchAll(/https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/[^\s'"`<>)\]]*)?/g)) {
-        const url = match[0].replace(/[.,;:，。]+$/, '');
-        if (!found.includes(url)) found.push(url);
-      }
-      if (found.length >= 5) break;
-    }
-    return found;
-  }, [activeEvents]);
   const pickElement = (picked: PickedElement) => {
     const block = picked.kind === 'region'
       ? [`页面区域（${picked.url}，见截图）`, picked.text && `区域里的文字：${picked.text}`].filter(Boolean).join('\n')
@@ -3375,17 +3773,6 @@ function AppContent() {
 
   const conversationQueue = store.queue[store.activeConversationId] ?? [];
   const queuePaused = Boolean(store.queuePaused[store.activeConversationId]);
-  // The newest todo list in this conversation: the running task's, or the last one a finished task left behind.
-  const todoSource = useMemo(() => {
-    const own = latestTodos(activeEvents);
-    if (own?.todos.length) return { runId: activeRun?.id ?? '', ...own };
-    const earlier = [...store.runs].reverse().filter((run) => run.conversationId === store.activeConversationId && run.id !== activeRun?.id);
-    for (const run of earlier) {
-      const found = latestTodos(run.events);
-      if (found?.todos.length) return { runId: run.id, ...found };
-    }
-    return null;
-  }, [activeEvents, activeRun?.id, store.runs, store.activeConversationId]);
   const todoStrip = todoSource && <TodoPanel key={store.activeConversationId} todos={todoSource.todos} revisionKey={`${todoSource.runId}:${todoSource.revision}`}
     running={Boolean(activeRun && !runDone)} onSubmit={(todos) => store.submitTodos(store.activeConversationId, todos)} />;
   const queueStrip = <ConversationQueuePanel key={store.activeConversationId} conversationId={store.activeConversationId} items={conversationQueue}
@@ -3409,8 +3796,8 @@ function AppContent() {
   canRewriteRef.current = canRewrite;
 
   const pageTitle = view === 'chat' ? activeConversation?.title ?? '新任务' : '';
-  const runningConversations = store.runs.filter((run) => !TERMINAL.includes(run.status)).map((run) => run.conversationId);
-  const waitingConversations = [...new Set(store.runs.filter((run) => run.status === 'waiting').map((run) => run.conversationId))];
+  const runningConversations = runs.filter((run) => !TERMINAL.includes(run.status)).map((run) => run.conversationId);
+  const waitingConversations = [...new Set(runs.filter((run) => run.status === 'waiting').map((run) => run.conversationId))];
   // One open conversation reads better as a plain title; tabs appear from the second one.
   const showTabs = view === 'chat' && tabs.length > 1 && tabs.includes(store.activeConversationId);
   const connection = !store.connected
@@ -3422,7 +3809,7 @@ function AppContent() {
   const openActiveTasks = (kind: ActiveTaskKind) => {
     if (kind === 'schedules') { go(SCHEDULES_VIEW); return; }
     if (kind === 'subagents') {
-      const target = store.runs.filter((run) => !TERMINAL.includes(run.status)).map((run) => run.conversationId)
+      const target = useAtlasStore.getState().runs.filter((run) => !TERMINAL.includes(run.status)).map((run) => run.conversationId)
         .find((conversationId) => store.conversations.some((item) => item.id === conversationId));
       const conversation = target ? store.conversations.find((item) => item.id === target) : undefined;
       if (conversation) { openConversation(conversation); showInspectorTab('activity'); return; }
@@ -3434,7 +3821,7 @@ function AppContent() {
   const sandboxLabel = activeConversation?.sandbox?.type === 'docker' ? 'Docker 沙箱'
     : activeConversation?.sandbox?.type === 'ssh-bwrap' ? 'SSH 沙箱' : '';
   const inspectorPane = view === 'chat' && inspectorOpen && !focusedLayout
-    ? <ErrorBoundary label="任务面板"><Suspense fallback={null}><Inspector tab={inspectorTab} onTab={setInspectorTab} onClose={() => { setFullScreenDiff(false); toggleInspector(false); }} fullScreenDiff={fullScreenDiff} onFullScreenDiffChange={setFullScreenDiff} run={activeRun} canvasEvents={canvasEvents} artifacts={activeArtifacts}
+    ? <ErrorBoundary label="任务面板"><Suspense fallback={null}><ActiveRunBoundary>{(_run) => <Inspector tab={inspectorTab} onTab={setInspectorTab} onClose={() => { setFullScreenDiff(false); toggleInspector(false); }} fullScreenDiff={fullScreenDiff} onFullScreenDiffChange={setFullScreenDiff} run={_run} canvasEvents={_run?.events.some((event) => event.type === 'canvas.update') ? _run.events : canvasHistoryEvents} artifacts={activeArtifacts}
         conversationTitle={activeConversation?.title} modelName={modelName} tools={store.tools} skills={store.skills} activeSkills={store.activeSkills} capabilities={store.capabilities}
         apiBaseUrl={store.apiBaseUrl} connected={store.connected} onToast={notify}
         workspace={workspacePath || null} onChooseWorkspace={() => void chooseWorkspace()}
@@ -3444,7 +3831,7 @@ function AppContent() {
         onWorktreeChanged={() => void store.refreshConversations()}
         onAsk={(text) => store.sendMessage(text)}
         onCiteToChat={(citation) => { setInput((current) => appendCitation(current, citation)); setToast('已把预览引用放进输入框'); }}
-        terminalCommand={terminalCommand} onSendToAtlas={(text) => { setInput((current) => `${current.trim() ? `${current.trimEnd()}\n\n` : ''}终端输出：\n\`\`\`\n${text.trimEnd()}\n\`\`\`\n\n`); setToast('已把终端输出放进输入框'); }} /></Suspense></ErrorBoundary>
+        terminalCommand={terminalCommand} onSendToAtlas={(text) => { setInput((current) => `${current.trim() ? `${current.trimEnd()}\n\n` : ''}终端输出：\n\`\`\`\n${text.trimEnd()}\n\`\`\`\n\n`); setToast('已把终端输出放进输入框'); }} />}</ActiveRunBoundary></Suspense></ErrorBoundary>
     : null;
 
   return <TooltipProvider>
@@ -3460,7 +3847,7 @@ function AppContent() {
       onRightCollapsedChange={(collapsed) => { if (view !== 'chat' || focusedLayout) return; setInspectorOpen(!collapsed); setPref('canvas', String(!collapsed)); }}
       leftAvailable={!focusedLayout}
       rightAvailable={view === 'chat' && !focusedLayout}
-      left={<Sidebar view={view} onGo={go} mini={sideMini || narrow} onToggleMini={toggleMini} zoom={sidebarZoom} onZoomChange={changeSidebarZoom}
+      left={<div className="contents" data-no-i18n><Sidebar view={view} onGo={go} mini={sideMini || narrow} onToggleMini={toggleMini} zoom={sidebarZoom} onZoomChange={changeSidebarZoom}
         userPages={userSidebarPages} selectedUserPageId={selectedUserSidebarPageId} onSelectUserPage={(id) => { setSelectedUserSidebarPageId(id); go('user-page'); }}
         onCreateUserPage={createUserSidebarPage} onRenameUserPage={renameUserSidebarPage} onDeleteUserPage={deleteUserSidebarPage} onMoveUserPage={moveUserSidebarPage}
         conversations={store.conversations} conversationsLoading={store.conversationsLoading}
@@ -3486,7 +3873,7 @@ function AppContent() {
         pinned={store.pinned} archived={store.archived} unread={store.unread}
         automationInboxUnread={automationInboxUnread}
         subtaskUnreadCounts={Object.fromEntries(Object.entries(store.subtaskUnread).map(([id, childIds]) => [id, childIds.length]))}
-        running={runningConversations} runs={store.runs} onPauseRun={(runId) => {
+        running={runningConversations} runs={runs} onPauseRun={(runId) => {
           const run = store.getRun(runId); if (!run) return;
           try { backend.controlRun(runId, run.status === 'paused' ? 'run.resume' : 'run.pause'); }
           catch (error) { setToast(`后台任务控制失败：${error instanceof Error ? error.message : String(error)}`); }
@@ -3502,8 +3889,8 @@ function AppContent() {
         onTogglePinned={store.togglePinned} onToggleArchived={store.toggleArchived} onExport={(id, format) => void store.exportConversation(id, format)} onDuplicate={(id) => void store.duplicateConversation(id)} onOpenBeside={setBesideId} onOpenInWindow={(id) => window.atlasDesktop?.openConversationWindow?.(id)}
         panelWidth={layoutState.leftWidth} connected={store.connected}
         workspacePath={workspacePath || undefined} permissionLabel={activeConversation ? PERMISSION[permission].label : undefined} sandboxLabel={sandboxLabel || undefined}
-        onChooseWorkspace={() => void chooseWorkspace()} onDraftWorkspace={(workspace) => store.setDraftWorkspace(workspace)} onOpenActiveTasks={openActiveTasks} />}
-      right={inspectorPane}>
+        onChooseWorkspace={() => void chooseWorkspace()} onDraftWorkspace={(workspace) => store.setDraftWorkspace(workspace)} onOpenActiveTasks={openActiveTasks} /></div>}
+      right={inspectorPane ? <div className="contents" data-no-i18n>{inspectorPane}</div> : null}>
 
       <main className={cn('sheet relative flex min-w-0 flex-1 flex-col overflow-hidden', focusedLayout ? 'm-0 rounded-none' : 'my-1.5 mr-1.5 rounded-[12px]')}
         onDragOver={onWindowDragOver} onDragLeave={(event) => {
@@ -3583,29 +3970,28 @@ function AppContent() {
             onRemove={(id) => { if (besideId === id) setBesideId(''); }}>
           <div className={`relative flex min-w-0 flex-1 flex-col ${paneCount > 0 && mainPaneFocused ? 'ring-1 ring-inset ring-brand/60' : ''}`} onPointerDown={() => setMainPaneFocused(true)}>
             {!focusedLayout && activeRun && activeRun.conversationId === store.activeConversationId && <div className="pointer-events-none absolute top-2 left-1/2 z-20 flex -translate-x-1/2 justify-center [&>*]:pointer-events-auto">
-              <ProgressCapsule run={activeRun} events={activeEvents} indicatorStyle={pref('indicator-style') === 'static' ? 'static' : pref('indicator-style') === 'subtle' ? 'subtle' : 'spin'} onShowAll={() => showInspectorTab('activity')} />
+              <ActiveRunBoundary>{(_run, events) => <ProgressCapsule run={activeRun} events={events} indicatorStyle={pref('indicator-style') === 'static' ? 'static' : pref('indicator-style') === 'subtle' ? 'subtle' : 'spin'} onShowAll={() => showInspectorTab('activity')} />}</ActiveRunBoundary>
             </div>}
-            {!focusedLayout && computerRunId && <><ComputerEdgeBar apiBaseUrl={store.apiBaseUrl} runId={computerRunId} canPause={Boolean(foregroundEvent)} className="shrink-0" /><ComputerLivePreview runId={computerRunId} events={activeEvents} /></>}
+            {!focusedLayout && activeRunMeta.id && <ComputerRunHost apiBaseUrl={store.apiBaseUrl} className="shrink-0" />}
             {!focusedLayout && !!peerInbox.length && <section className="mx-6 mt-2 rounded-xl border border-brand/20 bg-brand-soft px-3.5 py-2.5" aria-label="跨会话收件箱">
               <div className="flex items-center justify-between gap-3"><b className="text-[12.5px] text-fg">跨会话收件箱 · {peerInbox.length} 条未读</b>
                 <button className="text-[11.5px] text-fg-3 hover:text-fg" onClick={() => void api<{ marked_read: number }>(store.apiBaseUrl, `/api/conversations/${encodeURIComponent(store.activeConversationId)}/peer-inbox/read`, { method: 'POST', json: { message_ids: peerInbox.map((item) => item.id) } }).then(() => setPeerInbox([])).catch((error) => setToast(error instanceof Error ? error.message : '标记已读失败'))}>标记已读</button></div>
               <ul className="mb-0 mt-1 grid max-h-24 gap-1 overflow-auto pl-4 text-[12px] text-fg-2">{peerInbox.map((item) => <li key={item.id}><b>{item.sender_title}</b>：{item.content}</li>)}</ul>
             </section>}
             {!focusedLayout && pinnedSummary}
-            {!focusedLayout && <TimelineNav threadRef={threadRef} resetKey={store.activeConversationId}
-              history={historyWithBranchNotes} items={timelineItems}
+            {!focusedLayout && <LiveTimelineNav threadRef={threadRef} resetKey={store.activeConversationId}
+              history={historyWithBranchNotes}
               hasEarlier={Boolean(store.messagesHasEarlier[store.activeConversationId])}
-              truncatedCount={activeRun?.eventsTruncated ? (activeRun.droppedEventCount ?? 0) : 0}
               loading={loadingMessages} />}
-            {!focusedLayout && store.activeConversationId && <ChaptersNav conversationId={store.activeConversationId} threadRef={threadRef} history={historyWithBranchNotes} events={activeEvents} />}
-            <MessageThread focusMode={focusedLayout} tuiFullscreen={tuiFullscreen} onToast={setToast} focusSummary={focusWorkSummary} history={focusMode ? focusHistory : historyWithBranchNotes} componentSelections={componentSelections} username={username} historyActions={historyActions} threadRef={threadRef} setTab={showInspectorTab}
+            {!focusedLayout && store.activeConversationId && <ActiveRunBoundary>{(_run, events) => <ChaptersNav conversationId={store.activeConversationId} threadRef={threadRef} history={historyWithBranchNotes} events={events} />}</ActiveRunBoundary>}
+            <div className="contents" data-no-i18n><MessageThread focusMode={focusedLayout} tuiFullscreen={tuiFullscreen} onToast={setToast} focusSummary={focusWorkSummary} history={focusMode ? focusHistory : historyWithBranchNotes} componentSelections={componentSelections} username={username} historyActions={historyActions} threadRef={threadRef} setTab={showInspectorTab}
               onOpenBrowser={(url) => { setBrowserUrl(url); showInspectorTab('browser'); }}
-              emptyState={!messages.length && !activeEvents.length && !loadingMessages ? <div className="pt-[16vh] text-center">
+              emptyState={!messages.length && !hasActiveEvents && !loadingMessages ? <div className="pt-[16vh] text-center">
                 <Mark className="mx-auto mb-4 size-11" />
                 <h2 className="m-0 text-[24px] font-semibold text-heading">这次要做什么？</h2>
                 <p className="mt-2 text-[14px] text-fg-3">在下面说清楚目标，Atlas 会把过程和结果都放在这里。</p>
               </div> : null}
-              footerNote={<>{retryNote}{errorNote}</>} />
+              footerNote={<>{retryNote}{errorNote}</>} /></div>
             <div className="px-8 pb-5">
               <div className={cn('mx-auto w-[min(760px,100%)]', focusedLayout && 'pt-2')}>
                 {!focusedLayout && <ErrorBoundary label="面板" compact><Suspense fallback={<BlockLoading label="面板" />}>{queueStrip}{todoStrip}</Suspense></ErrorBoundary>}
@@ -3613,9 +3999,9 @@ function AppContent() {
                   <span className="size-1.5 animate-pulse rounded-full bg-brand" />
                   {activeRun && /^\s*\/review\b/i.test(store.runPrompts[activeRun.id]?.content ?? '') ? 'Reviewing · 正在审查' : '运行中 · 新消息可排队或转为优先任务'}
                 </div>}
-                {pendingApprovalEvents(activeEvents).length
-                  ? <PendingApprovalDock events={activeEvents} store={store} />
-                  : <Composer {...composerBase} variant="dock" onSubmit={() => void submit(false)} placeholder={activeRun && !runDone ? '接着补充，会在这一步做完后发出…' : '接着说要做什么，/ 看命令，! 开头直接在终端运行…'} header={focusedLayout ? null : <>{extractSkillBanner}{suggestionHeader}{editBanner}{goalHeader}{recoveryHeader}{runHeader}{rewindBanner}</>} />}
+                <ApprovalDockGate store={store}>
+                  <Composer {...composerBase} variant="dock" onSubmit={() => void submit(false)} placeholder={activeRun && !runDone ? '接着补充，会在这一步做完后发出…' : '接着说要做什么，/ 看命令，! 开头直接在终端运行…'} header={focusedLayout ? null : <>{extractSkillBanner}{suggestionHeader}{editBanner}{goalHeader}{recoveryHeader}{runHeader}{rewindBanner}</>} />
+                </ApprovalDockGate>
                 {statusBarVisible && <div className={cn('mt-1 flex min-w-0 items-center gap-1 px-1 text-[11.5px] text-fg-3', focusedLayout && 'hidden')}>
                   <div className="flex min-w-0 shrink items-center gap-0.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" aria-label="运行设置">{runTools}</div>
                   <span className="flex-1" />
@@ -3638,9 +4024,9 @@ function AppContent() {
           </PaneWorkspace></Suspense></ErrorBoundary>
         </div>}
 
-    {view === 'board' && <BoardPage apiBaseUrl={store.apiBaseUrl} conversations={store.conversations} runs={store.runs} queue={store.queue} unread={store.unread} archived={store.archived}
+    {view === 'board' && <BoardPage apiBaseUrl={store.apiBaseUrl} conversations={store.conversations} runs={runs} queue={store.queue} unread={store.unread} archived={store.archived}
       onOpen={openConversation} onStop={store.stopRun} onArchive={store.toggleArchived} />}
-    {view === 'agents' && <AgentsOverview runs={store.runs} conversations={store.conversations} apiBaseUrl={store.apiBaseUrl} onOpen={openConversation} onStop={store.stopRun} roster={<AgentsPage apiBaseUrl={store.apiBaseUrl} connected={store.connected} onToast={notify} username={username} />} />}
+    {view === 'agents' && <AgentsOverview runs={runs} conversations={store.conversations} apiBaseUrl={store.apiBaseUrl} onOpen={openConversation} onStop={store.stopRun} roster={<AgentsPage apiBaseUrl={store.apiBaseUrl} connected={store.connected} onToast={notify} username={username} />} />}
     {view === 'devices' && <DevicesPage onToast={notify} />}
     {view === 'workbench' && <WorkbenchPage apiBaseUrl={store.apiBaseUrl} connected={store.connected} onToast={notify} />}
     {(view === 'skills' || view === 'library') && <LibraryPage apiBaseUrl={store.apiBaseUrl} connected={store.connected} onToast={notify}
@@ -3788,7 +4174,7 @@ function AppContent() {
     <ErrorBoundary label="桌面教学" compact><Suspense fallback={<BlockLoading label="桌面教学" variant="overlay" />}><DesktopTeachOverlay apiBaseUrl={store.apiBaseUrl} /></Suspense></ErrorBoundary>
     {paletteOpen && <ErrorBoundary label="命令面板" compact><Suspense fallback={<BlockLoading label="命令面板" variant="overlay" />}><Palette items={paletteItems} open onClose={() => setPaletteOpen(false)} search={searchMessages} /></Suspense></ErrorBoundary>}
     {resumePickerOpen && <ErrorBoundary label="恢复会话" compact><Suspense fallback={<BlockLoading label="恢复会话" variant="overlay" />}><ResumePickerDialog apiBaseUrl={store.apiBaseUrl} conversations={store.conversations} onClose={() => setResumePickerOpen(false)} onSelect={openConversation} /></Suspense></ErrorBoundary>}
-    {transcriptOpen && <TranscriptDialog conversationId={store.activeConversationId} messages={threadMessages} events={activeEvents} onClose={() => setTranscriptOpen(false)} />}
+    {transcriptOpen && <ActiveRunBoundary>{(_run, events) => <TranscriptDialog conversationId={store.activeConversationId} messages={threadMessages} events={events} onClose={() => setTranscriptOpen(false)} />}</ActiveRunBoundary>}
     {keymapOpen && <KeymapDialog onClose={() => setKeymapOpen(false)} />}
     {whichKeyOpen && <div role="dialog" aria-label="快捷键前缀提示" className="fixed inset-x-4 bottom-5 z-[100] mx-auto max-w-2xl rounded-xl border border-line bg-panel p-3 shadow-xl">
       <div className="mb-2 flex items-center justify-between"><b className="text-[12.5px] text-fg">Ctrl+Alt+Space · 可用快捷键</b><span className="text-[11px] text-fg-3">按提示中的键执行 · Esc 关闭</span></div>
@@ -3796,18 +4182,19 @@ function AppContent() {
     </div>}
     {fallbackOpen && <ErrorBoundary label="备用模型" compact><Suspense fallback={<BlockLoading label="备用模型" variant="overlay" />}><FallbackModelsDialog apiBaseUrl={store.apiBaseUrl} currentModel={store.model} onClose={() => setFallbackOpen(false)} onToast={notify} /></Suspense></ErrorBoundary>}
 
-    {voiceOpen && <ErrorBoundary label="语音" compact><Suspense fallback={<BlockLoading label="语音" variant="overlay" />}><VoiceOverlay
+    <ReadAloudStream voiceOutput={voiceOutput} voiceOpen={voiceOpen} speechRate={speechRate} speechVoice={speechVoice} speechVoices={speechVoices} onError={(message, level) => setToast(message, level)} />
+    {voiceOpen && <ErrorBoundary label="语音" compact><Suspense fallback={<BlockLoading label="语音" variant="overlay" />}><ActiveRunBoundary>{(_run, events) => <VoiceOverlay
       apiBaseUrl={store.apiBaseUrl}
       onClose={(toChat) => { setVoiceOpen(false); if (toChat) go('chat'); }}
       onSend={(text) => { if (view !== 'chat') go('chat'); void store.sendMessage(text); }}
       runId={store.activeRunId ?? null}
-      reply={reply}
+      reply={replyFromEvents(events)}
       runDone={runDone}
       modelName={modelName}
       speechVoice={speechVoice}
       speechVoices={speechVoices}
       onSpeechVoiceChange={(value) => { setSpeechVoice(value); setPref('speech-voice', value); }}
-    /></Suspense></ErrorBoundary>}
+    />}</ActiveRunBoundary></Suspense></ErrorBoundary>}
 
     {remoteOpen && <ErrorBoundary label="远程目录" compact><Suspense fallback={<BlockLoading label="远程目录" variant="overlay" />}><RemoteFolderDialog open onClose={() => setRemoteOpen(false)} current={workspacePath}
       onChoose={(workspace) => { void (async () => {
@@ -3916,7 +4303,7 @@ function AppContent() {
       <p className="mt-3 mb-0 text-[11px] text-fg-3">语法：单行 `# 记忆内容` 或 `#记住：记忆内容`；后续非空行属于同一条，空行开始新段。代码围栏中的 # 不触发；行首写 `\#` 表示普通文本。</p>
       <div className="mt-4 flex justify-end gap-2"><Button variant="ghost" disabled={memoryMarkerSaving} onClick={dismissMemoryMarkerReview}>仅发送，不保存</Button><Button variant="primary" disabled={memoryMarkerSaving || !memoryMarkerDrafts?.length || memoryMarkerDrafts.some((item) => !item.text.trim())} onClick={() => void saveMemoryMarkerDrafts()}>{memoryMarkerSaving ? '正在保存…' : '确认保存记忆'}</Button></div>
     </Dialog>
-    {(side.open || sideChatWindow) && <ErrorBoundary label="侧边对话" compact><Suspense fallback={<BlockLoading label="侧边对话" variant="overlay" />}><SideChat open onClose={() => { setSide({ open: false }); if (sideChatWindow) window.close(); }} conversationId={side.blank ? undefined : activeConversation?.id} blank={side.blank || (!activeConversation && !sideChatWindow)} sourceContext={(store.conversationMessages[activeConversation?.id ?? ''] ?? []).map((message) => `${message.role}: ${message.content}`).join('\n\n').slice(-200_000)} model={store.model} initialQuestion={side.question || sideChatQuestion} /></Suspense></ErrorBoundary>}
+    {(side.open || sideChatWindow) && <ErrorBoundary label="侧边对话" compact><Suspense fallback={<BlockLoading label="侧边对话" variant="overlay" />}><SideChat open onClose={() => { setSide({ open: false }); if (sideChatWindow) window.close(); }} conversationId={side.blank ? undefined : activeConversation?.id} blank={side.blank || (!activeConversation && !sideChatWindow)} sourceContext={activeMessages.map((message) => `${message.role}: ${message.content}`).join('\n\n').slice(-200_000)} model={store.model} initialQuestion={side.question || sideChatQuestion} /></Suspense></ErrorBoundary>}
     <Dialog open={schedulePromptOpen} onOpenChange={setSchedulePromptOpen} label="安排插话" className="w-[min(480px,92vw)] bg-panel p-5 shadow-xl">
       <h2 className="m-0 text-[16px] font-semibold text-heading">这条消息怎么交给正在运行的任务？</h2>
       <p className="mt-2 mb-4 text-[13px] text-fg-3">Atlas 会按文本初步识别意图；请确认执行时机。{/(刚才|上一步|改成|修改|更正|补充|不要|改为)/.test(input) ? '这句话看起来像对当前任务的修正。' : '这句话看起来可能是一个后续任务。'}</p>

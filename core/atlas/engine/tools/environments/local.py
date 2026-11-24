@@ -16,12 +16,14 @@ import time
 from collections.abc import Mapping
 from pathlib import Path
 
+import psutil
+
 from atlas.engine.atlas_constants import get_process_atlas_home
 from atlas.engine.tools.environments.base import BaseEnvironment
 from atlas.engine.tools.environments.base_output import _pipe_stdin
 from atlas.engine.tools.computer_use._platform import windows_hide_flags
 from atlas.engine.tools.environments.local_env_policy import (
-    _ALWAYS_STRIP_FOLDED, _ALWAYS_STRIP_KEYS, _ATLAS_PROVIDER_ENV_BLOCKLIST, _ATLAS_PROVIDER_ENV_FORCE_PREFIX,
+    _ALWAYS_STRIP_FOLDED, _ATLAS_PROVIDER_ENV_FORCE_PREFIX,
     _is_legacy_internal_secret, _is_provider_env_blocklisted, _is_terminal_first_party_env,
     _home_adapter_secret_env, _matches_terminal_first_party_prefix, _plugin_terminal_env_strip_keys,
     _registered_adapter_secret_env, _registry_adapter_secret_env,
@@ -53,7 +55,7 @@ def _default_terminal_temp_dir() -> Path | None:
     try:
         from atlas.engine.atlas_constants import get_atlas_home
         return get_atlas_home() / "cache" / "terminal"
-    except Exception:
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError):
         return None
 
 
@@ -108,7 +110,7 @@ def _prune_terminal_temp_once() -> None:
         _terminal_temp_pruned_once = True
     try:
         cleanup_terminal_temp_cache()
-    except Exception as exc:
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError) as exc:
         logger.debug("Terminal temp prune failed: %s", exc)
 
 
@@ -215,8 +217,8 @@ def _apply_profile_home(env: dict) -> None:
     try:
         if value := get_atlas_home_override():
             env["HERMES_HOME"] = value
-    except Exception:
-        pass
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError) as exc:
+        logger.debug("Could not apply profile home override: %s", exc)
     apply_subprocess_home_env(env)
 
 
@@ -228,9 +230,8 @@ def _inject_session_context_env(env: dict) -> None:
 def _process_start_time(pid: int) -> float | None:
     """Return a process creation-time fingerprint when psutil can read it."""
     try:
-        import psutil
         return float(psutil.Process(pid).create_time())
-    except Exception:
+    except (psutil.Error, OSError, ValueError, TypeError):
         return None
 
 
@@ -244,7 +245,7 @@ def _filter_secret_env(
     scope-resolved (UnscopedSecretError under multiplex)."""
     try:
         from atlas.engine.tools.env_passthrough import is_env_passthrough, resolve_passthrough_value
-    except Exception:
+    except (ImportError, OSError, ValueError, TypeError, RuntimeError):
         is_env_passthrough, resolve_passthrough_value = (lambda _: False), (lambda _n, fb: fb)
     plugin_strip_folded = frozenset(k.upper() for k in plugin_strip)
     registered = _registered_adapter_secret_env()
@@ -538,7 +539,7 @@ def _git_bash_bin_dirs() -> list[str]:
 def _compute_git_bash_bin_dirs() -> list[str]:
     try:
         bash = _find_bash()
-    except Exception:
+    except (OSError, RuntimeError, ValueError, TypeError):
         return []
     parent = os.path.dirname(os.path.dirname(bash))  # bash in <root>\bin or <root>\usr\bin (MinGit)
     root = os.path.dirname(parent) if os.path.basename(parent).lower() == "usr" else parent
@@ -654,7 +655,7 @@ def _managed_runtime_path_entries() -> list[str]:
                 managed.append(Path(found).parent)
         candidates = [*managed, get_atlas_home() / "bin"]
         return [str(d) for d in candidates if d.is_dir()]
-    except Exception:
+    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
         return []
 
 
@@ -732,7 +733,7 @@ def _make_run_env(env: dict) -> dict:
     try:
         from atlas.engine.tools.bot_desktop.runtime import published_env
         published = published_env()
-    except Exception:
+    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
         published = {}
     if published:
         run_env.update(published)
@@ -765,7 +766,7 @@ def _read_terminal_shell_init_config() -> tuple[list[str], bool]:
         if not isinstance(files, list):
             files = []
         return [str(f) for f in files if f], bool(terminal_cfg.get("auto_source_bashrc", True))
-    except Exception:
+    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError):
         return [], True
 
 
@@ -784,7 +785,7 @@ def _resolve_shell_init_files() -> list[str]:
             path = os.path.expandvars(os.path.expanduser(raw))
             if path and os.path.isfile(path):
                 resolved.append(path)
-        except Exception:
+        except (OSError, RuntimeError, ValueError, TypeError):
             continue
     return resolved
 
@@ -808,7 +809,7 @@ def _wait_for_group_exit(proc, pgid: int, timeout: float) -> bool:
     while True:
         try:
             proc.poll()
-        except Exception:
+        except (OSError, ValueError, TypeError, AttributeError, RuntimeError):
             pass
         try:
             os.killpg(pgid, 0)  # windows-footgun: ok — POSIX process-group alive probe
@@ -835,7 +836,7 @@ def _sweep_escaped_descendants(descendants: list, pgid: int) -> None:
             except OSError:  # ProcessLookupError / PermissionError included
                 pass
             child.kill()
-        except Exception:
+        except (psutil.Error, OSError, ValueError, TypeError, AttributeError, RuntimeError):
             continue
 
 
@@ -886,16 +887,14 @@ def _kill_process_group_posix(proc) -> None:
         # so we still reach escapees that are verifiably ours.
         descendants = []
         try:
-            import psutil
             descendants = psutil.Process(proc.pid).children(recursive=True)
-        except Exception:
+        except (psutil.Error, OSError, ValueError, TypeError):
             pass
         _sweep_escaped_descendants(descendants, pgid)
         return
     try:  # psutil children snapshot; empty on any failure (must never break the kill)
-        import psutil
         descendants = psutil.Process(proc.pid).children(recursive=True)
-    except Exception:
+    except (psutil.Error, OSError, ValueError, TypeError):
         descendants = []
     if pgid == os.getpgrp():
         # The child shares OUR group (a spawner that skipped setsid — the Darwin gateway's
@@ -935,7 +934,6 @@ def _kill_known_pids(proc, descendants) -> None:
 def _kill_process_windows(proc) -> None:
     """Identity-checked terminate (start time guards against PID reuse), else kill."""
     try:
-        import psutil
         root = psutil.Process(proc.pid)
         descendants = root.children(recursive=True)
         for child in descendants:
@@ -947,7 +945,7 @@ def _kill_process_windows(proc) -> None:
         for child in alive:
             with contextlib.suppress(psutil.Error):
                 child.kill()
-    except Exception:
+    except (psutil.Error, OSError, ValueError, TypeError, AttributeError, RuntimeError):
         proc.kill()
     with contextlib.suppress(subprocess.TimeoutExpired, OSError):
         proc.wait(timeout=2.0)
@@ -1010,7 +1008,7 @@ class LocalEnvironment(BaseEnvironment):
             if resolved.startswith("/") and os.access(resolved, os.W_OK | os.X_OK):
                 _prune_terminal_temp_once()
                 return _posix(resolved)
-        except Exception:
+        except (OSError, AttributeError, RuntimeError, ValueError, TypeError):
             pass
         # tempfile's own candidate walk already covers the system temp dir.
         fallback = tempfile.gettempdir()
@@ -1119,7 +1117,7 @@ class LocalEnvironment(BaseEnvironment):
         import glob
         try:
             stale = glob.glob(f"{self._snapshot_path}.tmp.*")
-        except Exception:
+        except (OSError, RuntimeError, ValueError, TypeError):
             stale = []
         for f in (self._snapshot_path, self._cwd_file, *stale):
             with contextlib.suppress(OSError):

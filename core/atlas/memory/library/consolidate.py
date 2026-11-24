@@ -31,11 +31,13 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import httpx
 import structlog
 
 from .extract import contains_secret
@@ -121,14 +123,14 @@ class Source:
 def _read_episodes(library: Any, cutoff: str, bucket: list[Source]) -> None:
     try:
         pages = list(library.store.pages())
-    except Exception:  # noqa: BLE001 - a broken store must not break the caller's run
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):  # noqa: BLE001 - a broken store must not break the caller's run
         return
     for rel in pages:
         if not str(rel).startswith(EPISODES + "/"):
             continue
         try:
             page = library.store.read(rel)
-        except Exception:  # noqa: BLE001
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):  # noqa: BLE001
             continue
         for index, entry in enumerate(getattr(page, "current", None) or []):
             at = str(getattr(entry, "at", "") or "")
@@ -190,7 +192,7 @@ def _read_diary(library: Any, cutoff: str, bucket: list[Source]) -> None:
         return
     try:
         rels = list(getter())
-    except Exception:  # noqa: BLE001
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):  # noqa: BLE001
         return
     root = getattr(library.store, "root", None)
     if root is None:
@@ -489,12 +491,12 @@ def _live_entries(store: Any) -> list[tuple[str, Entry]]:
     rows: list[tuple[str, Entry]] = []
     try:
         pages = list(store.pages())
-    except Exception:  # noqa: BLE001
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):  # noqa: BLE001
         return rows
     for rel in pages:
         try:
             page = store.read(rel)
-        except Exception:  # noqa: BLE001
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):  # noqa: BLE001
             continue
         for entry in getattr(page, "current", None) or []:
             rows.append((str(rel), entry))
@@ -507,8 +509,8 @@ def _already_known(store: Any, key: str, value: str, text: str,
     try:
         if store.tombstoned(tombstone_hashes(key, value, text)):
             return "你要求忘掉过这条，不再写回"
-    except Exception:  # noqa: BLE001
-        pass
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as exc:  # noqa: BLE001
+        log.debug("memory.library.tombstone_check_failed", error_type=type(exc).__name__)
     for rel, entry in rows:
         if getattr(entry, "key", "") != key:
             continue
@@ -573,7 +575,7 @@ def _apply_one(library: Any, candidate: dict[str, Any], now: datetime,
             try:
                 recorder(getattr(old, "id", ""), entry.id, quote=quote, ref=entry.ref,
                          why="整理时读到新的说法")
-            except Exception as exc:  # noqa: BLE001 - the entry is already stored
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as exc:  # noqa: BLE001 - the entry is already stored
                 info["supersede_error"] = f"{type(exc).__name__}: {exc}"
     return True, "", info
 
@@ -583,6 +585,8 @@ def _apply(library: Any, path: Path, now: datetime) -> dict[str, Any]:
     pending = groups["pending"]
     added = superseded = lowered = skipped = 0
     survivors: list[dict[str, Any]] = []
+    errors: list[str] = []
+    commit_error = report_error = index_error = ""
     lock = getattr(getattr(library, "store", None), "lock", None)
     with (lock if lock is not None else contextlib.nullcontext()):
         for candidate in pending:
@@ -609,20 +613,28 @@ def _apply(library: Any, path: Path, now: datetime) -> dict[str, Any]:
         if callable(commit) and added:
             try:
                 commit(f"整理：语义候选写入 {added} 条"[:400])
-            except Exception:  # noqa: BLE001 - git trouble must not lose the files
-                pass
+            except (OSError, subprocess.SubprocessError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as exc:  # noqa: BLE001 - report the failure, never hide it
+                commit_error = f"{type(exc).__name__}: {exc}"
+                errors.append(f"记忆库提交失败（{commit_error}）")
+                log.warning("memory.library.consolidate_commit_failed", mode="apply",
+                            added=added, error=commit_error)
     try:
         _save_report(path, groups, now=now, note=f"应用了 {added} 条")
-    except OSError:
-        pass
+    except OSError as exc:
+        report_error = str(exc)
+        errors.append(f"候选文件写不进去（{report_error}）")
+        log.error("memory.library.consolidate_report_write_failed", mode="apply",
+                  path=str(path), error=report_error)
     sync = getattr(getattr(library, "index", None), "sync", None)
     if callable(sync):
         try:
             sync()
-        except Exception:  # noqa: BLE001
-            pass
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as exc:  # noqa: BLE001 - derived index, explicitly surfaced below
+            index_error = f"{type(exc).__name__}: {exc}"
+            log.warning("memory.library.consolidate_index_sync_failed", mode="apply",
+                        error=index_error)
     return {
-        "ok": True,
+        "ok": not errors,
         "mode": "apply",
         "candidates": len(pending),
         "added": added,
@@ -630,7 +642,11 @@ def _apply(library: Any, path: Path, now: datetime) -> dict[str, Any]:
         "lowered": lowered,
         "skipped": skipped,
         "written": path.name,
-        "error": None,
+        "error": "；".join(errors) or None,
+        "error_type": "ConsolidationWriteError" if errors else None,
+        "commit_error": commit_error,
+        "report_error": report_error,
+        "index_error": index_error,
     }
 
 
@@ -646,7 +662,7 @@ def _disabled(library: Any) -> bool:
         try:
             if cfg("consolidate", True) is False:
                 return True
-        except Exception:  # noqa: BLE001
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):  # noqa: BLE001
             return False
     return False
 
@@ -720,20 +736,26 @@ async def _propose(library: Any, path: Path, model_mgr: Any, window_days: int,
         return {**empty, "window_days": window_days, "sources": len(sources),
                 "error": f"提议写不进去：{exc}", "error_type": type(exc).__name__}
     commit = getattr(getattr(library, "store", None), "commit", None)
+    commit_error = ""
     if callable(commit) and fresh:
         try:
             commit(f"整理：语义候选 {fresh} 条待确认"[:400])
-        except Exception:  # noqa: BLE001
-            pass
+        except (OSError, subprocess.SubprocessError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as exc:  # noqa: BLE001 - surfaced as a failed run, not hidden
+            commit_error = f"{type(exc).__name__}: {exc}"
+            log.warning("memory.library.consolidate_commit_failed", mode="propose",
+                        fresh=fresh, error=commit_error)
     return {
         **empty,
-        "ok": True,
+        "ok": not commit_error,
         "window_days": window_days,
         "sources": len(sources),
         "candidates": len(groups["pending"]),
         "rejected": rejected,
         "fresh": fresh,
         "written": path.name,
+        "error": f"记忆库提交失败（{commit_error}）" if commit_error else None,
+        "error_type": "RuntimeError" if commit_error else None,
+        "commit_error": commit_error,
     }
 
 
@@ -778,7 +800,7 @@ async def run_consolidation(library: Any, model_mgr: Any = None, *, apply: bool 
         if apply:
             return _apply(library, path, now)
         return await _propose(library, path, model_mgr, days, now)
-    except Exception as exc:  # noqa: BLE001 - scheduled work must never raise
+    except (OSError, subprocess.SubprocessError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, ImportError, AssertionError, httpx.HTTPError) as exc:  # noqa: BLE001 - scheduled work must never raise
         log.warning("memory.library.consolidate_failed", error=str(exc),
                     error_type=type(exc).__name__, mode=mode)
         return {**default, "error": str(exc), "error_type": type(exc).__name__}

@@ -231,3 +231,24 @@ core/Microsoft/
 
 # 398MB 生成索引，GitHub 单文件上限 100MB，只保留其生成脚本
 tasks/dsh-parity/atomic/source-index.json
+
+# Repo hygiene (R2/R3)
+tasks/dsh-parity/final-*/_backup-*/
+tasks/dsh-parity/final-*/_dsh_decls.jsonl
+tasks/dsh-parity/final-*/_atlas_py_decls.jsonl
+tasks/dsh-parity/atomic/semantic-decisions.jsonl
+tasks/dsh-parity/waves/logs/V8.log
+tasks/remediation/gate/r2-*.log
+tasks/remediation/gate/r2-*.txt
+tasks/remediation/gate/r3-*.log
+tasks/remediation/gate/r4-*.log
+tasks/remediation/gate/r4-*.txt
+tasks/remediation/gate/r4-*.json
+tasks/remediation/r4-batches/
+tasks/remediation/r4-changed-files.txt
+data/*.db-wal
+data/*.db-shm
+data/*.lock
+data/*.lock.tmp
+.tmp-wave*/
+.tmp-pytest*/

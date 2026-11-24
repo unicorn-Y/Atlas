@@ -294,7 +294,8 @@ class ExecManager:
             return
         try:
             snapshot = job.refresh_callback()
-        except Exception:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+                ImportError, AssertionError, TimeoutError):
             return
         if not isinstance(snapshot, dict):
             return
@@ -398,7 +399,8 @@ class ExecManager:
             result = job.kill_callback()
             if hasattr(result, "__await__"):
                 result = await result
-        except Exception as exc:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+                ImportError, AssertionError, TimeoutError) as exc:
             return {"error": str(exc), "is_error": True}
         state = str(result.get("state") if isinstance(result, dict) else "cancelled")
         self.settle_background_job(identifier, state=state)
@@ -624,7 +626,7 @@ class ExecManager:
                 handle.job_output.settle()
                 try:
                     await self._capture(handle)
-                except Exception:
+                except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
                     # The remote process has no trustworthy terminal status;
                     # preserve that unknown outcome instead of restarting it.
                     pass
@@ -664,13 +666,14 @@ class ExecManager:
                 await asyncio.sleep(0.2)
         except asyncio.CancelledError:
             raise
-        except Exception:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+                ImportError, AssertionError, TimeoutError):
             if handle.outcome == "running":
                 handle.outcome = "unknown"
             # A failed output/poll watcher must not leave an untracked child alive.
             try:
                 await self.dispatch("local_process", {"action": "cancel", "execution_id": handle.execution_id})
-            except Exception:
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
                 pass
 
     async def write_stdin(self, execution_id: str, data: str) -> dict[str, Any]:

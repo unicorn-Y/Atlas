@@ -198,7 +198,8 @@ class DeepResearcher:
         if self._on_progress is not None:
             try:
                 await self._on_progress(text)
-            except Exception:  # noqa: BLE001 - progress is best effort
+            except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
+                # progress is best effort
                 pass
 
     async def _ask(self, prompt: str, max_tokens: int) -> str:
@@ -256,7 +257,8 @@ class DeepResearcher:
     async def _dive(self, question: str, prompt: str, breadth: int, depth: int) -> None:
         try:
             queries = await self._queries(question, prompt, breadth)
-        except Exception as exc:  # noqa: BLE001 - a failed branch must not sink the run
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            # a failed branch must not sink the run
             self.errors.append(f"生成搜索词失败: {exc}")
             return
         next_breadth = math.ceil(breadth / 2)
@@ -266,7 +268,7 @@ class DeepResearcher:
                 async with self._sem:
                     ids = await self._search_and_read(item["query"])
                     follow = await self._learn(question, item, ids, next_breadth)
-            except Exception as exc:  # noqa: BLE001
+            except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as exc:
                 self.errors.append(f"{item['query']}: {exc}")
                 return
             if depth > 1 and follow:
@@ -318,7 +320,7 @@ class DeepResearcher:
         await self._progress(f"搜索：{query}")
         try:
             result = await self._web.web_search(query, self.results_per_query)
-        except Exception as exc:  # noqa: BLE001
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
             self.errors.append(f"搜索失败 {query}: {exc}")
             return []
         ids: list[int] = []
@@ -363,7 +365,7 @@ class DeepResearcher:
     async def _read(self, source: Source) -> None:
         try:
             page = await self._web.web_fetch(source.url, self.page_chars)
-        except Exception as exc:  # noqa: BLE001
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
             source.fetch_error = str(exc) or type(exc).__name__
             return
         text = str(page.get("text") or "").strip()
@@ -457,7 +459,8 @@ class DeepResearcher:
         )
         try:
             data = await self._ask_json(text, 10000)
-        except Exception as exc:  # noqa: BLE001 - report can still be written without it
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            # report can still be written without it
             self.errors.append(f"交叉核实失败: {exc}")
             return []
         claims = []
@@ -492,7 +495,7 @@ class DeepResearcher:
                 async with self._sem:
                     ids = await self._search_and_read(query)
                     await self._learn(question, {"query": query, "goal": "verify: " + claim["claim"]}, ids, 0)
-            except Exception as exc:  # noqa: BLE001
+            except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as exc:
                 self.errors.append(f"复核失败 {query}: {exc}")
 
         before = len(self.learnings)

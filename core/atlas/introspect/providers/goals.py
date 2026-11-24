@@ -26,6 +26,7 @@ nothing about the other forty.
 
 from __future__ import annotations
 
+import sqlite3
 from typing import Any
 
 from atlas.introspect.registry import Context, Method, Provider, object_schema
@@ -49,7 +50,8 @@ def _stranded(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     home = _home()
     try:
         goals = scan_resumable_goals(home)
-    except Exception as exc:  # noqa: BLE001 - a scan failure is an answer, not a 500
+    except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+            ImportError) as exc:  # a scan failure is an answer, not a 500
         return {"resumable": 0, "goals": [], "error": f"{type(exc).__name__}: {exc}"}
     search = str(args.get("search") or "").strip().lower()
     if search:
@@ -70,7 +72,8 @@ def _state(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     try:
         with SessionDB(db_path=path) as db:
             raw = db.get_meta(f"goal:{session_id}")
-    except Exception as exc:  # noqa: BLE001
+    except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+            ImportError) as exc:
         return {"session_id": session_id, "error": f"{type(exc).__name__}: {exc}"}
     if not raw:
         return {"session_id": session_id, "exists": False}
@@ -79,7 +82,7 @@ def _state(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
 
     try:
         state = GoalState.from_json(raw)
-    except Exception as exc:  # noqa: BLE001
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
         return {"session_id": session_id, "exists": True, "error": f"unreadable goal row: {exc}"}
 
     remaining = [
@@ -115,7 +118,8 @@ def _history(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     session_id = str(args["session_id"]).strip()
     try:
         events = goal_events(_home(), session_id)
-    except Exception as exc:  # noqa: BLE001
+    except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+            ImportError) as exc:
         return {"session_id": session_id, "count": 0, "events": [], "error": f"{type(exc).__name__}: {exc}"}
     wanted = str(args.get("event") or "").strip()
     if wanted:

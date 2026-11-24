@@ -75,7 +75,8 @@ def _track_async_hook(task: asyncio.Task[Any]) -> None:
         _ASYNC_HOOK_TASKS.discard(completed)
         try:
             completed.result()
-        except (asyncio.CancelledError, Exception):
+        except (asyncio.CancelledError, OSError, ValueError, TypeError, KeyError,
+                AttributeError, RuntimeError, ImportError, AssertionError):
             # Fire-and-forget hook failures are isolated from their caller.
             pass
 

@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 from types import SimpleNamespace
 
 import pytest
@@ -51,14 +52,16 @@ def test_is_review_request_accepts_variants_and_rejects_lookalikes():
 
 
 def test_parse_scope_working_tree_branch_commit_and_prompt():
+    # Scope parsing also classifies the review mode (general vs code); the
+    # scope/ref/prompt fields are the contract under test and stay unchanged.
     assert engine.parse_scope("/review") == {
-        "scope": "working_tree", "ref": None, "user_prompt": ""}
+        "scope": "working_tree", "ref": None, "user_prompt": "", "mode": "general"}
     assert engine.parse_scope("/review   重点看鉴权  ") == {
-        "scope": "working_tree", "ref": None, "user_prompt": "重点看鉴权"}
+        "scope": "working_tree", "ref": None, "user_prompt": "重点看鉴权", "mode": "general"}
     assert engine.parse_scope("/review branch feature/login 带上看鉴权") == {
-        "scope": "branch", "ref": "feature/login", "user_prompt": "带上看鉴权"}
+        "scope": "branch", "ref": "feature/login", "user_prompt": "带上看鉴权", "mode": "general"}
     assert engine.parse_scope("/review commit 6df1add") == {
-        "scope": "commit", "ref": "6df1add", "user_prompt": ""}
+        "scope": "commit", "ref": "6df1add", "user_prompt": "", "mode": "general"}
 
 
 # ---------------------------------------------------------------------------
@@ -97,10 +100,12 @@ def test_collect_diff_commit(git_repo: Path):
     assert "+print('committed')" in result["diff_text"]
 
 
-def test_collect_diff_rejects_non_git_and_unknown_refs(tmp_path_factory, git_repo: Path):
-    plain = tmp_path_factory.mktemp("plain")
-    with pytest.raises(ValueError, match="Git 仓库"):
-        engine.collect_diff(str(plain), {"scope": "working_tree"})
+def test_collect_diff_rejects_non_git_and_unknown_refs(git_repo: Path):
+    # tempfile's root is outside this repository (tmp_path/basetemp may live
+    # inside it, where git legitimately reports an enclosing work tree).
+    with tempfile.TemporaryDirectory(prefix="atlas-non-git-") as plain:
+        with pytest.raises(ValueError, match="Git 仓库"):
+            engine.collect_diff(plain, {"scope": "working_tree"})
     with pytest.raises(ValueError):
         engine.collect_diff(str(git_repo), {"scope": "branch", "ref": "no-such-branch"})
     with pytest.raises(ValueError):
@@ -301,7 +306,7 @@ async def test_registry_handler_emits_via_active_context(tmp_path: Path):
 async def test_register_review_tools_and_schema_route():
     from fastapi import FastAPI
     import httpx
-    from tools.registry import registry
+    from atlas.engine.tools.registry import registry
 
     engine.register_review_tools()
     engine.register_review_tools()  # idempotent
@@ -339,8 +344,12 @@ async def test_reviewer_child_write_tool_refused(tmp_path: Path, monkeypatch):
         tool_allow=["read_file", "search_files", "review_command"])
     assert not target.exists()
     tool_rows = [row for row in requests[1]["messages"] if row["role"] == "tool"]
-    assert tool_rows and any(("只读" in str(row.get("content")) or "不允许" in str(row.get("content")))
-                             for row in tool_rows)
+    assert tool_rows and any(
+        ("只读" in str(row.get("content")) or "不允许" in str(row.get("content"))
+         or "not allowed" in str(row.get("content"))
+         or "permission_denied" in str(row.get("content")))
+        for row in tool_rows
+    )
 
 
 @pytest.mark.asyncio
@@ -386,10 +395,10 @@ async def test_parent_review_flow_delegate_then_submit(tmp_path: Path, monkeypat
     child_options = delegate.call_args.kwargs["atlas_options"]
     assert child_options["tool_allow"] == ["delegate_task", "submit_findings"]
     # submit_findings emitted the review.findings queue event with the 2.2 schema.
-    queue_events = []
-    while not ctx.event_queue.empty():
-        queue_events.append(ctx.event_queue.get_nowait())
-    findings_events = [item for item in queue_events if item.get("type") == "review.findings"]
+    # The kernel owns its per-run event queue and yields those events from
+    # run_turn, so the assertion reads the yielded stream (the outer context's
+    # queue is not the kernel's delivery channel).
+    findings_events = [item for item in events if item.get("type") == "review.findings"]
     assert len(findings_events) == 1
     data = findings_events[0]["data"]
     assert data["scope"] == "working_tree"

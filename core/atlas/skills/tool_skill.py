@@ -90,7 +90,8 @@ def _available_tools(
         if callable(getter):
             try:
                 return [str(item) for item in getter()]
-            except Exception:  # noqa: BLE001 - a broken registry must not gate discovery hard
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
+                # a broken registry must not gate discovery hard
                 return None
     return None
 
@@ -147,7 +148,8 @@ def _model_skill(
 def _dependency_blockers(manager: SkillManager, name: str) -> list[dict[str, Any]]:
     try:
         items = manager.preflight_dependencies(name)
-    except Exception:  # noqa: BLE001 - diagnostics must not mask the real load path
+    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
+        # diagnostics must not mask the real load path
         return []
     return [item for item in items if item.get("state") != "satisfied"]
 
@@ -216,7 +218,9 @@ def skill_tool(
             if blockers:
                 return _render_dependency_error(skill.name, blockers, exc)
             return _error(str(exc), code="skill_activation_denied", skill=skill.name)
-        except Exception as exc:  # noqa: BLE001 - report, do not crash the turn
+        except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError,
+                RuntimeError, AssertionError) as exc:
+            # report, do not crash the turn
             return _error(
                 f"skill load failed: {type(exc).__name__}: {exc}",
                 code="skill_load_failed",
@@ -231,7 +235,9 @@ def skill_tool(
         if scan_risks:
             try:
                 risks = scan_bundled_scripts(guard_for_skill(skill))
-            except Exception:  # noqa: BLE001 - annotation is advisory, not load-bearing
+            except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError,
+                    RuntimeError):
+                # annotation is advisory, not load-bearing
                 risks = []
         return render_skill_content(
             name=skill.name,

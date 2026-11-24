@@ -10,6 +10,11 @@ from typing import Any
 
 from atlas.config import DATA_ROOT
 
+try:  # keyring is optional at runtime; a missing backend is a credential error
+    from keyring.errors import KeyringError
+except ImportError:  # pragma: no cover - keyring is a declared dependency
+    KeyringError = OSError
+
 _LOCK = threading.RLock()
 _PATH = DATA_ROOT / "data" / "project-settings.json"
 _PROJECT_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
@@ -119,7 +124,7 @@ def get_project_gateway_key(project_id: str | None) -> str | None:
         return None
     try:
         return _credential_store().get(project_gateway_key_account(project_id))
-    except Exception:
+    except (ImportError, KeyringError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
         return None
 
 
@@ -138,7 +143,7 @@ def get_session_gateway_key(session_id: str | None) -> str | None:
         return None
     try:
         return _credential_store().get(session_gateway_key_account(session_id))
-    except Exception:
+    except (ImportError, KeyringError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
         return None
 
 

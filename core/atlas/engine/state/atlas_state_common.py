@@ -47,7 +47,8 @@ def routed_sessions_setting(key: str, env_var: str) -> Any:
         try:
             from atlas.engine.config import load_legacy_home_config
             return (load_legacy_home_config().get("sessions") or {}).get(key)
-        except Exception:
+        except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as exc:
+            logger.debug("routed %s setting unavailable: %s", key, exc)
             return None
     return os.environ.get(env_var)
 

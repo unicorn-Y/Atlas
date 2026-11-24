@@ -44,6 +44,8 @@ def test_run_usage_budget_reserves_by_request_and_writes_safe_deduplicated_audit
                             "estimated_input_tokens": 70,
                             "budget_input_tokens": 80,
                             "budget_usage_unknown": False,
+                            "budget_estimated_cost_usd": "0",
+                            "budget_cost_usage_unknown": False,
                             "budget_id": "scene-08",
                         }]
 
@@ -65,7 +67,8 @@ def test_run_usage_budget_release_audits_unknown_usage_fail_closed(tmp_path) -> 
         "model": "summary-id", "wire_model": "summary-wire", "request_count": 1,
         "usage_available": False, "input_tokens": None,
         "estimated_input_tokens": 37, "budget_input_tokens": 37,
-        "budget_usage_unknown": True, "budget_id": "scene-12",
+        "budget_usage_unknown": True, "budget_estimated_cost_usd": "0",
+        "budget_cost_usage_unknown": False, "budget_id": "scene-12",
     }]
     assert not budget.reserve("next", 1)
 

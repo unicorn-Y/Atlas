@@ -258,7 +258,8 @@ def _win32_error(api: str, code: int, detail: str = "") -> OSError:
     """
     try:
         system = ctypes.FormatError(code).strip()
-    except Exception:  # noqa: BLE001 - formatting must never mask the failure
+    except (OSError, ValueError, TypeError):
+        # formatting must never mask the failure
         system = ""
     message = f"{api} failed with Win32 error {code}"
     if system:
@@ -1210,7 +1211,8 @@ def free_sid_best_effort(
         freed = ptr_address(_kernel32.LocalFree(ctypes.c_void_p(pointer)))
         if freed:
             raise _last_error_error("LocalFree", label)
-    except BaseException as exc:  # noqa: BLE001 - reported via the failures list
+    except (OSError, RuntimeError, ValueError, TypeError, AttributeError) as exc:
+        # reported via the failures list
         failures.append(exc)
 
 
@@ -2266,7 +2268,8 @@ class AclWriteGrant:
         for path in self._revocable_paths:
             try:
                 revoke_write(path, self._sid_ptr)
-            except BaseException as exc:  # noqa: BLE001 - every step is attempted
+            except (OSError, RuntimeError, ValueError, TypeError, AttributeError) as exc:
+                # every step is attempted
                 failures.append(exc)
         for label, pointer in (
             ("write SID", self._sid_ptr),
@@ -2275,7 +2278,7 @@ class AclWriteGrant:
         ):
             try:
                 _local_free(pointer, label)
-            except BaseException as exc:  # noqa: BLE001
+            except (OSError, RuntimeError, ValueError, TypeError, AttributeError) as exc:
                 failures.append(exc)
         self._sid_ptr = self._low_label_sid = self._world_sid = 0
         self._revocable_paths = []
@@ -2329,7 +2332,8 @@ class _Drain:
                 if read.value == 0:
                     return
                 self._chunks.append(buffer.raw[: read.value])
-        except BaseException as exc:  # noqa: BLE001 - reported by result()
+        except (OSError, RuntimeError, ValueError, TypeError, AttributeError) as exc:
+            # reported by result()
             self._error = exc
         finally:
             _close_best_effort(self._handle)
@@ -2605,7 +2609,7 @@ class AclSandbox:
         for path, sid in self._granted_paths:
             try:
                 revoke_write(path, sid)
-            except BaseException as exc:  # noqa: BLE001
+            except (OSError, RuntimeError, ValueError, TypeError, AttributeError) as exc:
                 failures.append(exc)
         for label, pointer in (
             ("workspace write SID", self._write_sid_ptr),
@@ -2637,7 +2641,7 @@ class AclSandbox:
             return
         try:
             _rmtree(directory)
-        except BaseException as exc:  # noqa: BLE001
+        except (OSError, RuntimeError, ValueError, TypeError, AttributeError) as exc:
             failures.append(exc)
 
     # -- spawn -------------------------------------------------------------
@@ -2748,7 +2752,7 @@ class AclSandbox:
             for path, sid in self._granted_paths:
                 try:
                     revoke_write(path, sid)
-                except BaseException as exc:  # noqa: BLE001
+                except (OSError, RuntimeError, ValueError, TypeError, AttributeError) as exc:
                     failures.append(exc)
         for label, pointer in (
             ("workspace write SID", self._write_sid_ptr),
@@ -2758,7 +2762,7 @@ class AclSandbox:
         if self._token:
             try:
                 _close(self._token, "restricted token")
-            except BaseException as exc:  # noqa: BLE001
+            except (OSError, RuntimeError, ValueError, TypeError, AttributeError) as exc:
                 failures.append(exc)
         for pointer in self._sid_allocations:
             free_sid_best_effort(pointer, "init SID allocation", failures)
@@ -2850,7 +2854,8 @@ def windows_acl_available() -> bool:
         _local_free(low, "probe Low label SID")
         _local_free(world, "probe world SID")
         return True
-    except Exception:  # noqa: BLE001 - a probe answers yes/no
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
+        # a probe answers yes/no
         return False
     finally:
         _close_best_effort(token)
@@ -3243,7 +3248,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                     sys.stderr.write(f"{RUNNER_SIGNATURE}: cleanup: {exc}\n")
     except RunnerFailure:
         return RUNNER_FAILURE_EXIT
-    except BaseException as error:  # noqa: BLE001 - every failure is 127 + signature
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError,
+            ImportError, AssertionError) as error:
+        # every failure is 127 + signature
         sys.stderr.write(
             f"{RUNNER_SIGNATURE}: {type(error).__name__}: {error}\n"
         )

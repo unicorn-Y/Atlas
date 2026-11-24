@@ -32,12 +32,31 @@ const isWin = process.platform === 'win32';
 const python = path.join(root, 'core', '.venv', isWin ? 'Scripts/python.exe' : 'bin/python');
 const npm = isWin ? 'npm.cmd' : 'npm';
 
+// cmd.exe needs the whole command line as one /c argument (the same shape Node's
+// own `shell: true` produced), but doing it explicitly with shell:false avoids
+// DEP0190 ("passing args to a child process with shell option true").
+const quoteCmdToken = (value) => {
+  const text = String(value);
+  return /[\s"&<>|^]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+};
+
 function sh(command, commandArgs, options = {}) {
   log(`$ ${command} ${commandArgs.join(' ')}`);
-  const output = execFileSync(command, commandArgs, {
+  const base = {
     cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
-    shell: isWin && command.endsWith('.cmd'), maxBuffer: 64 * 1024 * 1024, ...options,
-  });
+    maxBuffer: 64 * 1024 * 1024, shell: false,
+  };
+  const isBatch = isWin && /\.(cmd|bat)$/i.test(command);
+  let output;
+  if (isBatch) {
+    const comspec = process.env.ComSpec || process.env.COMSPEC || 'cmd.exe';
+    const line = [command, ...commandArgs].map(quoteCmdToken).join(' ');
+    output = execFileSync(comspec, ['/d', '/s', '/c', `"${line}"`], {
+      ...base, windowsVerbatimArguments: true, ...options,
+    });
+  } else {
+    output = execFileSync(command, commandArgs, { ...base, ...options });
+  }
   if (output.trim()) log(output.trim().split('\n').slice(-15).join('\n'));
   return output.trim();
 }
@@ -138,7 +157,13 @@ function mergePending() {
 // What the last successful rebuild was built from; changes are measured against it, so a
 // first switch to source mode, a failed build or a manual pull are all caught up.
 const stampFile = path.join(root, 'data', 'build-stamp.json');
-const readStamp = () => { try { return JSON.parse(fs.readFileSync(stampFile, 'utf8')).commit; } catch { return null; } };
+const readStamp = () => {
+  try {
+    // PowerShell 5.1 writes UTF-8 *with BOM*; JSON.parse would reject it and every
+    // launch would look like "no baseline" and trigger an unnecessary full rebuild.
+    return JSON.parse(fs.readFileSync(stampFile, 'utf8').replace(/^\uFEFF/, '')).commit;
+  } catch { return null; }
+};
 
 function rebuild() {
   const head = sh('git', ['rev-parse', 'HEAD']);

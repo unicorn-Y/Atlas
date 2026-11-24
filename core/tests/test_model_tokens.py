@@ -59,7 +59,7 @@ def test_estimate_tokens_falls_back_to_atlas_estimator_without_tiktoken(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setitem(__import__("sys").modules, "tiktoken", None)  # import raises ImportError
-    from agent.model_metadata import estimate_request_tokens_rough
+    from atlas.engine.agent.model_metadata import estimate_request_tokens_rough
 
     sample = _MIXED_SAMPLES[0]
     expected = estimate_request_tokens_rough([{"role": "user", "content": sample}])
@@ -71,7 +71,7 @@ def test_estimate_tokens_falls_back_to_atlas_estimator_without_tiktoken(
 def test_fallback_estimator_stays_within_15_percent_of_tiktoken(sample: str) -> None:
     """中英文混合样本与 tiktoken 误差 ±15%（taskbook H4 §6.4）；fallback 估算器是
     Hermes 的 CJK 感知实现（CJK ≈1 token/字，其余 UTF-8 字节÷4），非「字符数÷4」。"""
-    from agent.model_metadata import estimate_request_tokens_rough
+    from atlas.engine.agent.model_metadata import estimate_request_tokens_rough
 
     reference = len(tiktoken.get_encoding("cl100k_base").encode(sample))
     estimate = estimate_request_tokens_rough([{"role": "user", "content": sample}])
@@ -83,7 +83,7 @@ def test_estimate_never_waits_for_the_tokenizer_download(monkeypatch: pytest.Mon
     import threading
     import time
 
-    from agent.model_metadata import estimate_request_tokens_rough
+    from atlas.engine.agent.model_metadata import estimate_request_tokens_rough
 
     real_encoding = tiktoken.get_encoding("cl100k_base")
     release = threading.Event()

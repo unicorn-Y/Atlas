@@ -45,7 +45,7 @@ def _load_model() -> Any:
             _model = TextEmbedding(model_name="BAAI/bge-small-zh-v1.5", cache_dir=str(cache))
             _last_failed_at = None
             _warned = False
-        except Exception as exc:  # noqa: BLE001 - missing package, download and model-load failures all disable vectors.
+        except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as exc:  # noqa: BLE001 - missing package, download and model-load failures all disable vectors.
             _last_failed_at = time.monotonic()
             _warn_unavailable(exc)
     return _model
@@ -59,6 +59,6 @@ def embed_texts(texts: list[str]) -> list[list[float]] | None:
         return None
     try:
         return [list(map(float, vector)) for vector in model.embed(texts)]
-    except Exception as exc:  # noqa: BLE001 - inference failures fall back to keyword search.
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as exc:  # noqa: BLE001 - inference failures fall back to keyword search.
         _warn_unavailable(exc)
         return None

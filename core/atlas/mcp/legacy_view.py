@@ -132,7 +132,7 @@ def _legacy_types() -> tuple[Any, Any] | None:
         from atlas.tools.mcp_client import MCPServerConfig, ToolInfo
 
         return MCPServerConfig, ToolInfo
-    except Exception:  # noqa: BLE001 - the view must survive a broken legacy module
+    except (ImportError, OSError, ValueError, TypeError, AttributeError, RuntimeError):
         log.warning("mcp.legacy_view_legacy_module_unavailable")
         return None
 
@@ -330,7 +330,7 @@ class McpManagerSessionProxy:
             return None
         try:
             state = self._manager.status_for(self.server_name).get("state")
-        except Exception:  # noqa: BLE001 - status is diagnostic, not authority
+        except (KeyError, RuntimeError, ValueError, TypeError, AttributeError):
             return None
         return SimpleNamespace(resources=SimpleNamespace()) if state == "running" else None
 
@@ -414,7 +414,7 @@ class McpManagerLegacyView:
             try:
                 if self._manager.status_for(name).get("state") == "running":
                     names.append(name)
-            except Exception as exc:  # noqa: BLE001 - a vanished record is not a read failure
+            except (KeyError, RuntimeError, ValueError, TypeError, AttributeError) as exc:
                 log.debug(
                     "mcp.legacy_view_status_missing",
                     server=name,
@@ -438,7 +438,7 @@ class McpManagerLegacyView:
             return []
         try:
             state = self._manager.status_for(server_name).get("state")
-        except Exception:  # noqa: BLE001
+        except (KeyError, RuntimeError, ValueError, TypeError, AttributeError):
             return []
         if state != "running":
             return []
@@ -502,7 +502,7 @@ class McpManagerLegacyView:
                 continue
             try:
                 status = self._manager.status_for(name)
-            except Exception:  # noqa: BLE001 - status must stay renderable
+            except (KeyError, RuntimeError, ValueError, TypeError, AttributeError):
                 status = {}
             state = str(status.get("state") or "not_started")
             connected = state == "running"
@@ -539,7 +539,7 @@ class McpManagerLegacyView:
                     node_blocker = str(
                         node_status.get("blocking_reason") or "Node.js runtime is unavailable",
                     )
-            except Exception:  # noqa: BLE001 - an optional probe cannot break status
+            except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
                 node_blocker = None
         return {
             "available": not failed and node_blocker is None,
@@ -579,7 +579,7 @@ class McpManagerLegacyView:
         summary = spec.public_config()
         try:
             status = self._manager.status_for(server_name)
-        except Exception:  # noqa: BLE001
+        except (KeyError, RuntimeError, ValueError, TypeError, AttributeError):
             status = {}
         values = {
             "name": server_name,

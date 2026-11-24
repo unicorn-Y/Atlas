@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import multiprocessing
 import os
 import time
@@ -19,6 +20,16 @@ from atlas.tools.computer_use import COMPUTER_TOOLS, ComputerUseRuntime
 def _desktop_target(connection: Connection) -> None:
     """Keep a real Tk target in its own message-pumping process."""
     import tkinter as tk
+
+    # The runtime injects at virtual-desktop physical pixels, so the Tk target
+    # must report geometry in the same space. Without per-monitor DPI awareness
+    # (the spawned interpreter starts DPI-unaware) Tk virtualizes a scaled
+    # display and every synthesized click lands at the wrong physical point.
+    if os.name == "nt":
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        except (AttributeError, OSError):
+            pass
 
     root = tk.Tk()
     root.title("Atlas P18B isolated Computer Use test")
@@ -115,18 +126,40 @@ def _target_snapshot(connection: Connection) -> dict[str, Any]:
     raise AssertionError("the isolated desktop target stopped responding")
 
 
+async def _grant(runtime: ComputerUseRuntime, run_id: str) -> str:
+    """Approve Computer Use for a run and return the run-bound grant token.
+
+    D029/D112: every action tool requires the ``grant_id`` minted by an approved
+    ``computer_request_access`` in the same run. ``full_access`` auto-approves,
+    so this is the same one-step the model takes in production.
+    """
+    granted = await runtime.call_tool(
+        "computer_request_access",
+        {"reason": "automated Computer Use test", "scope": "desktop"},
+        run_id=run_id,
+    )
+    assert not granted["is_error"], granted
+    assert granted["data"]["status"] == "approved"
+    return granted["data"]["grant_id"]
+
+
+EXPOSED_TOOL_NAMES = {
+    "computer_request_access",
+    "computer_stop",
+    "computer_observe",
+    "computer_window",
+    "computer_mouse",
+    "computer_keyboard",
+    "computer_clipboard",
+}
+
+
 def test_computer_use_defaults_to_full_access_and_exposes_native_tools() -> None:
     runtime = ComputerUseRuntime(artifact_dir=Path("data") / "computer-use-tests")
 
     assert get_config().computer_use_permission_mode == "full_access"
     assert runtime.permission_mode == "full_access"
-    assert {item["function"]["name"] for item in COMPUTER_TOOLS} == {
-        "computer_observe",
-        "computer_window",
-        "computer_mouse",
-        "computer_keyboard",
-        "computer_clipboard",
-    }
+    assert {item["function"]["name"] for item in COMPUTER_TOOLS} == EXPOSED_TOOL_NAMES
 
 
 def test_native_focus_denial_remains_an_explicit_failure(monkeypatch) -> None:
@@ -153,19 +186,19 @@ async def test_targeted_keyboard_uses_cua_background_and_keeps_thin_tool_surface
 
     cua = Cua()
     runtime = ComputerUseRuntime(cua_backend=cua)
+    run_id = "run-targeted-keyboard"
+    grant_id = await _grant(runtime, run_id)
     result = await runtime.call_tool("computer_keyboard", {
         "action": "type", "text": "Targeted text", "pid": 22, "window_id": 33,
-    })
+        "grant_id": grant_id,
+    }, run_id=run_id)
 
     assert not result["is_error"]
     assert cua.calls == [("type_text", {
         "text": "Targeted text", "pid": 22, "window_id": 33,
         "delivery_mode": "background",
     })]
-    assert {item["function"]["name"] for item in runtime.get_tools_for_llm()} == {
-        "computer_observe", "computer_window", "computer_mouse",
-        "computer_keyboard", "computer_clipboard",
-    }
+    assert {item["function"]["name"] for item in runtime.get_tools_for_llm()} == EXPOSED_TOOL_NAMES
 
 
 @pytest.mark.asyncio
@@ -179,10 +212,12 @@ async def test_targeted_text_uses_semantic_cua_value_action_for_snapshot_element
 
     cua = Cua()
     runtime = ComputerUseRuntime(cua_backend=cua)
+    run_id = "run-targeted-semantic"
+    grant_id = await _grant(runtime, run_id)
     result = await runtime.call_tool("computer_keyboard", {
         "action": "type", "text": "Document content", "pid": 22, "window_id": 33,
-        "element_token": "s12345678:0",
-    })
+        "element_token": "s12345678:0", "grant_id": grant_id,
+    }, run_id=run_id)
 
     assert not result["is_error"]
     assert cua.calls == [("set_value", {
@@ -209,9 +244,11 @@ async def test_targeted_text_falls_back_to_pywinauto_for_cached_uia_element(monk
             return {"text": "Cua UIA set_value failed", "is_error": True}
 
     runtime = ComputerUseRuntime(cua_backend=Cua())
+    run_id = "run-pywinauto-fallback"
+    grant_id = await _grant(runtime, run_id)
     observed = await runtime.call_tool("computer_observe", {
-        "target": "window", "pid": 22, "window_id": 33,
-    })
+        "target": "window", "pid": 22, "window_id": 33, "grant_id": grant_id,
+    }, run_id=run_id)
     assert not observed["is_error"]
     fallback = []
     monkeypatch.setattr(
@@ -221,8 +258,8 @@ async def test_targeted_text_falls_back_to_pywinauto_for_cached_uia_element(monk
 
     result = await runtime.call_tool("computer_keyboard", {
         "action": "type", "text": "UIA fallback", "pid": 22, "window_id": 33,
-        "element_token": "s12345678:0",
-    })
+        "element_token": "s12345678:0", "grant_id": grant_id,
+    }, run_id=run_id)
 
     assert not result["is_error"]
     assert result["data"]["backend"] == "pywinauto_uia"
@@ -246,10 +283,12 @@ async def test_targeted_keyboard_escalates_only_when_explicitly_permitted() -> N
 
     cua = Cua()
     runtime = ComputerUseRuntime(cua_backend=cua)
+    run_id = "run-escalate-permitted"
+    grant_id = await _grant(runtime, run_id)
     result = await runtime.call_tool("computer_keyboard", {
         "action": "type", "text": "Targeted text", "pid": 22, "window_id": 33,
-        "delivery_mode": "foreground",
-    })
+        "delivery_mode": "foreground", "grant_id": grant_id,
+    }, run_id=run_id)
 
     assert not result["is_error"]
     assert [args["delivery_mode"] for _, args in cua.calls] == ["background", "foreground"]
@@ -274,10 +313,12 @@ async def test_targeted_keyboard_escalates_on_cua_uia_unavailable_diagnostic() -
 
     cua = Cua()
     runtime = ComputerUseRuntime(cua_backend=cua)
+    run_id = "run-escalate-uia"
+    grant_id = await _grant(runtime, run_id)
     result = await runtime.call_tool("computer_keyboard", {
         "action": "hotkey", "keys": ["CTRL", "A"], "pid": 22, "window_id": 33,
-        "delivery_mode": "foreground",
-    })
+        "delivery_mode": "foreground", "grant_id": grant_id,
+    }, run_id=run_id)
 
     assert not result["is_error"]
     assert [args["delivery_mode"] for _, args in cua.calls] == ["background", "foreground"]

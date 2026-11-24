@@ -106,7 +106,8 @@ class ToolResultFinalizers:
         for name, finalizer in list(self._entries):
             try:
                 candidate = finalizer(current, view)
-            except Exception as exc:  # noqa: BLE001 - a plugin must not break a call
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+                    ImportError, AssertionError, TimeoutError) as exc:  # a plugin must not break a call
                 log.warning("tool_finalizer_failed", finalizer=name, tool=view.name,
                             reason=f"{type(exc).__name__}: {exc}")
                 current.rejected.append((name, f"{type(exc).__name__}: {exc}"))

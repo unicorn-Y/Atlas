@@ -36,14 +36,32 @@ def _mgr_with_catalog(ctx: Context) -> Any:
         return None
     try:
         empty = not mgr.list_skills()
-    except Exception:  # noqa: BLE001
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        RuntimeError,
+        ImportError,
+        AssertionError,
+    ):
         return mgr
     if empty:
         scanner = getattr(mgr, "scan_skills_sync", None) or getattr(mgr, "scan_skills", None)
         if callable(scanner):
             try:
                 scanner()
-            except Exception:  # noqa: BLE001 - a failed scan still leaves a usable manager
+            except (
+                OSError,
+                ValueError,
+                TypeError,
+                KeyError,
+                AttributeError,
+                RuntimeError,
+                ImportError,
+                AssertionError,
+            ):
                 # Deliberately swallowed: this is a best-effort catalog refresh on a
                 # read-only path. Reporting the failure as an introspection error
                 # would replace a useful (if smaller) answer with none at all.
@@ -60,7 +78,16 @@ def _list(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
         return {"count": 0, "skills": [], "note": "skill_mgr 没有 list_skills()。"}
     try:
         rows = list(lister())
-    except Exception as exc:  # noqa: BLE001
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        RuntimeError,
+        ImportError,
+        AssertionError,
+    ) as exc:
         return {"count": 0, "skills": [], "error": f"{type(exc).__name__}: {exc}"}
 
     wanted = str(args.get("filter") or "").strip().lower()
@@ -95,7 +122,17 @@ def _list(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     if count is not None:
         try:
             detail["total"] = count() if callable(count) else count
-        except Exception:  # noqa: BLE001 - a count is a nicety, never a failure
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            KeyError,
+            AttributeError,
+            RuntimeError,
+            ImportError,
+            AssertionError,
+        ) as exc:
+            _log.debug("introspect.skills.count_failed", error_type=type(exc).__name__)
             detail["total"] = len(rows)
     else:
         detail["total"] = len(rows)
@@ -111,7 +148,16 @@ def _categories(ctx: Context, _args: dict[str, Any]) -> dict[str, Any]:
     value = getattr(mgr, "categories", None)
     try:
         cats = value() if callable(value) else value
-    except Exception as exc:  # noqa: BLE001
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        RuntimeError,
+        ImportError,
+        AssertionError,
+    ) as exc:
         return {"error": f"{type(exc).__name__}: {exc}"}
     if cats is None:
         return {"categories": []}
@@ -154,7 +200,16 @@ def _preflight(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
             return {"name": name, "note": "skill_mgr 没有 preflight_dependencies()。"}
         try:
             findings = preflight(name)
-        except Exception as exc:  # noqa: BLE001
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            KeyError,
+            AttributeError,
+            RuntimeError,
+            ImportError,
+            AssertionError,
+        ) as exc:
             return {"name": name, "error": f"{type(exc).__name__}: {exc}"}
         findings = list(findings or [])
         if not findings:
@@ -166,7 +221,20 @@ def _preflight(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
             if callable(known):
                 try:
                     exists = known(name) is not None
-                except Exception:  # noqa: BLE001
+                except (
+                    OSError,
+                    ValueError,
+                    TypeError,
+                    KeyError,
+                    AttributeError,
+                    RuntimeError,
+                    ImportError,
+                    AssertionError,
+                ) as exc:
+                    _log.debug(
+                        "introspect.skills.exists_check_failed",
+                        error_type=type(exc).__name__,
+                    )
                     exists = True
             if not exists:
                 return {
@@ -187,7 +255,16 @@ def _preflight(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
         return {"note": "skill_mgr 不支持批量预检。"}
     try:
         names = [getattr(row, "name", "") for row in lister()]
-    except Exception as exc:  # noqa: BLE001
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        RuntimeError,
+        ImportError,
+        AssertionError,
+    ) as exc:
         return {"error": f"{type(exc).__name__}: {exc}"}
     blocked: list[dict[str, Any]] = []
     for one in names:
@@ -195,7 +272,16 @@ def _preflight(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
             continue
         try:
             findings = list(preflight(one) or [])
-        except Exception as exc:  # noqa: BLE001 - one bad skill must not hide the rest
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            KeyError,
+            AttributeError,
+            RuntimeError,
+            ImportError,
+            AssertionError,
+        ) as exc:
             blocked.append({"name": one, "error": f"{type(exc).__name__}: {exc}"})
             continue
         blockers = _blocking(findings)
@@ -217,7 +303,16 @@ def _plugin_patches(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     wanted = str(args.get("plugin") or "").strip()
     try:
         names = [item["name"] for item in runtime.discover()]
-    except Exception as exc:  # noqa: BLE001
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        RuntimeError,
+        ImportError,
+        AssertionError,
+    ) as exc:
         return {"error": f"{type(exc).__name__}: {exc}"}
     if wanted:
         names = [name for name in names if name == wanted]
@@ -227,7 +322,16 @@ def _plugin_patches(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     for name in names:
         try:
             listing = runtime.list_patches(name)
-        except Exception as exc:  # noqa: BLE001 - one broken plugin must not hide the rest
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            KeyError,
+            AttributeError,
+            RuntimeError,
+            ImportError,
+            AssertionError,
+        ) as exc:
             rows.append({"plugin": name, "error": f"{type(exc).__name__}: {exc}"})
             continue
         if listing.get("count"):

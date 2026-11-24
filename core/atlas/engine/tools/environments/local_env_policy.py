@@ -96,8 +96,7 @@ def _build_adapter_secret_env() -> frozenset:
     than dropping its secrets from the policy."""
     try:
         from atlas.engine.config import (
-            CORE_DECLARED_ENV_NAMES, OPTIONAL_ENV_VARS, PLATFORM_SECRET_ENV_SUFFIXES,
-            platform_manifest_secret_envs)
+            CORE_DECLARED_ENV_NAMES, OPTIONAL_ENV_VARS, platform_manifest_secret_envs)
     except ImportError:
         return frozenset({"MSGRAPH_CLIENT_SECRET", "MSGRAPH_WEBHOOK_CLIENT_STATE", "QQ_STT_API_KEY"})
     # Read in code only, declared nowhere else: the Microsoft Graph app secret and webhook
@@ -295,7 +294,7 @@ def _static_gate_env_prefixes() -> frozenset:
     try:
         from atlas.engine.config import CORE_DECLARED_ENV_NAMES
         names.update(name.split("_", 1)[0] for name in CORE_DECLARED_ENV_NAMES if "_" in name)
-    except Exception:
+    except (ImportError, AttributeError, TypeError, ValueError):
         pass
     return frozenset(str(n).upper().replace("-", "_") for n in names if n)
 
@@ -335,7 +334,7 @@ def _plugin_terminal_env_strip_keys() -> frozenset:
         from atlas.engine.agent.terminal_env_registry import plugin_strip_env_keys
 
         return plugin_strip_env_keys()
-    except Exception:
+    except (ImportError, AttributeError, TypeError, ValueError, RuntimeError):
         return frozenset()
 
 

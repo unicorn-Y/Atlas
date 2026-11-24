@@ -1093,7 +1093,7 @@ class AtlasRuntime:
                         return
                     try:
                         error = done.exception()
-                    except Exception:
+                    except asyncio.InvalidStateError:
                         return
                     if error is not None:
                         logger.warning("Atlas kernel automatic title failed: %s", error)

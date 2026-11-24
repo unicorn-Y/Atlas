@@ -236,6 +236,10 @@ let pendingDeepLinks: AtlasDeepLink[] = [];
 let deepLinkSubscriber: Electron.WebContents | null = null;
 process.env.ATLAS_SKILL_CENTER_TOKEN ??= randomBytes(32).toString('base64url');
 let trayRef: Tray | null = null;
+/** 上次构建的托盘菜单/图标签名：状态没变时短路，避免流式 delta 触发每秒十几次重建。 */
+let trayMenuSignature = '';
+let trayIconSignature = '';
+let trayStateTimer: NodeJS.Timeout | null = null;
 let backendAttempt = 0;
 let pendingRetry: NodeJS.Timeout | null = null;
 let trayRefreshTimer: NodeJS.Timeout | null = null;
@@ -397,12 +401,15 @@ function setOpenAtLogin(enabled: boolean): void {
   app.setLoginItemSettings({ openAtLogin: enabled, args: enabled ? ['--background'] : [] });
 }
 
-function buildTrayMenu(): void {
+function buildTrayMenu(force = false): void {
   if (!trayRef) return;
   const busyNote = backendAvailability === 'degraded' ? '（响应慢，仍在运行）' : '';
   const statusText = lastProgress.phase === 'ready' ? `后台：可用${busyNote}`
     : lastProgress.phase === 'failed' ? `后台：启动失败${lastProgress.detail ? `（${lastProgress.detail.slice(0, 60)}）` : ''}`
       : `后台：${lastProgress.detail || '正在启动'}`;
+  const signature = JSON.stringify([statusText, componentStatuses, platformPreferences.safeModeOnNextStart, platformPreferences.openAtLogin]);
+  if (!force && signature === trayMenuSignature) return;
+  trayMenuSignature = signature;
   trayRef.setContextMenu(Menu.buildFromTemplate([
     { label: '打开 Atlas', click: focusAtlasWindow },
     { label: statusText, enabled: false },
@@ -427,29 +434,47 @@ export function createTray(): void {
   trayRef.setToolTip('Atlas · 空闲');
   trayRef.on('double-click', focusAtlasWindow);
   updateRuntimeState(runtimeState);
-  buildTrayMenu();
+  buildTrayMenu(true);
 }
 
-function updateRuntimeState(state: 'running' | 'waiting' | 'idle'): void {
-  runtimeState = state;
-  taskHudData = { ...taskHudData, state, summary: state === 'running' ? (taskHudData.summary || '任务运行中') : state === 'waiting' ? '等待输入' : '空闲' };
-  if (taskHudWindow && !taskHudWindow.isDestroyed()) taskHudWindow.webContents.send('task-hud:data', taskHudData);
-  if (petOverlayWindow && !petOverlayWindow.isDestroyed()) petOverlayWindow.webContents.send('pet-overlay:state', state);
-  const running = state === 'running' && keepAwakeEnabled;
+function syncKeepAwake(): void {
+  const running = runtimeState === 'running' && keepAwakeEnabled;
   if (running && (keepAwakeBlockerId === null || !powerSaveBlocker.isStarted(keepAwakeBlockerId))) {
     keepAwakeBlockerId = powerSaveBlocker.start('prevent-app-suspension');
   } else if (!running && keepAwakeBlockerId !== null) {
     if (powerSaveBlocker.isStarted(keepAwakeBlockerId)) powerSaveBlocker.stop(keepAwakeBlockerId);
     keepAwakeBlockerId = null;
   }
+}
+
+/** 离散状态应用；相同状态重复上报直接短路（渲染进程可能在每次 delta 后上报）。 */
+function updateRuntimeState(state: 'running' | 'waiting' | 'idle'): void {
+  const changed = runtimeState !== state;
+  runtimeState = state;
+  if (changed) {
+    taskHudData = { ...taskHudData, state, summary: state === 'running' ? (taskHudData.summary || '任务运行中') : state === 'waiting' ? '等待输入' : '空闲' };
+    if (taskHudWindow && !taskHudWindow.isDestroyed()) taskHudWindow.webContents.send('task-hud:data', taskHudData);
+    if (petOverlayWindow && !petOverlayWindow.isDestroyed()) petOverlayWindow.webContents.send('pet-overlay:state', state);
+  }
+  syncKeepAwake();
   const label = state === 'running' ? '运行中' : state === 'waiting' ? '等待你处理' : '空闲';
-  if (trayRef) {
+  if (trayRef && trayIconSignature !== state) {
+    trayIconSignature = state;
     const color = state === 'running' ? '#3e63dd' : state === 'waiting' ? '#e2a336' : '#30a46c';
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32"><circle cx="16" cy="16" r="14" fill="#20232b"/><path d="M8 23 15.8 7 24 23h-4l-4.2-8.4L12 23z" fill="white"/><circle cx="25" cy="7" r="5" fill="${color}" stroke="#fff" stroke-width="1.5"/></svg>`;
     trayRef.setImage(nativeImage.createFromDataURL(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`));
     trayRef.setToolTip(`Atlas · ${label}`);
   }
   buildTrayMenu();
+}
+
+/** 150ms 合并连续状态上报；托盘/菜单只应用最终离散状态。 */
+function scheduleRuntimeStateUpdate(): void {
+  if (trayStateTimer !== null) return;
+  trayStateTimer = setTimeout(() => {
+    trayStateTimer = null;
+    updateRuntimeState(aggregateRuntimeState());
+  }, 150);
 }
 
 function toggleTaskHud(): boolean {
@@ -1638,8 +1663,10 @@ ipcMain.on('voice-hud:result', (event, value: unknown) => {
 ipcMain.on('runtime:set-state', (event, state: unknown) => {
   assertTrustedAppSender(event);
   if (state === 'running' || state === 'waiting' || state === 'idle') {
+    if (runtimeStateByWindow.get(event.sender.id) === state) return;
     runtimeStateByWindow.set(event.sender.id, state);
-    updateRuntimeState(aggregateRuntimeState());
+    if (aggregateRuntimeState() === runtimeState) return;
+    scheduleRuntimeStateUpdate();
   }
 });
 ipcMain.handle('task-hud:toggle', (event) => { assertTrustedAppSender(event); return toggleTaskHud(); });
@@ -1664,7 +1691,9 @@ ipcMain.on('task-hud:update', (event, raw: unknown) => {
   if (!raw || typeof raw !== 'object') return;
   const data = raw as Record<string, unknown>;
   if (data.state !== 'running' && data.state !== 'waiting' && data.state !== 'idle') return;
-  taskHudData = { state: data.state, summary: typeof data.summary === 'string' ? data.summary.slice(0, 180) : '任务状态', conversationId: typeof data.conversationId === 'string' ? data.conversationId.slice(0, 128) : '' };
+  const next: typeof taskHudData = { state: data.state, summary: typeof data.summary === 'string' ? data.summary.slice(0, 180) : '任务状态', conversationId: typeof data.conversationId === 'string' ? data.conversationId.slice(0, 128) : '' };
+  if (next.state === taskHudData.state && next.summary === taskHudData.summary && next.conversationId === taskHudData.conversationId) return;
+  taskHudData = next;
   if (taskHudWindow && !taskHudWindow.isDestroyed()) taskHudWindow.webContents.send('task-hud:data', taskHudData);
 });
 ipcMain.on('task-hud:click-through', (event, enabled: unknown) => {
@@ -1682,10 +1711,13 @@ ipcMain.on('app:set-quit-activity', (event, summary: unknown) => {
   if (!summary || typeof summary !== 'object') return;
   const value = summary as Record<string, unknown>;
   const count = (raw: unknown) => typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.min(10000, Math.floor(raw))) : 0;
-  quitActivityByWindow.set(event.sender.id, {
-    runningTasks: count(value.runningTasks), scheduledTasks: count(value.scheduledTasks),
-  });
-  quitActivitySummary = aggregateQuitActivity();
+  const next = { runningTasks: count(value.runningTasks), scheduledTasks: count(value.scheduledTasks) };
+  const previous = quitActivityByWindow.get(event.sender.id);
+  if (previous && previous.runningTasks === next.runningTasks && previous.scheduledTasks === next.scheduledTasks) return;
+  quitActivityByWindow.set(event.sender.id, next);
+  const aggregate = aggregateQuitActivity();
+  if (aggregate.runningTasks === quitActivitySummary.runningTasks && aggregate.scheduledTasks === quitActivitySummary.scheduledTasks) return;
+  quitActivitySummary = aggregate;
 });
 ipcMain.handle('app:quit-request', async (event) => {
   assertTrustedAppSender(event);
@@ -2049,7 +2081,7 @@ ipcMain.handle('shell:open-external', async (event, target?: unknown) => {
   return true;
 });
 
-ipcMain.handle('speech:synthesize', (event, rawText: unknown, rawVoice: unknown, rawRate: unknown) => {
+ipcMain.handle('speech:synthesize', async (event, rawText: unknown, rawVoice: unknown, rawRate: unknown) => {
   assertTrustedAppSender(event);
   if (process.platform !== 'win32') throw new Error('可路由的本机语音输出目前只支持 Windows System.Speech。');
   if (typeof rawText !== 'string' || !rawText.trim() || rawText.length > 6000
@@ -2073,14 +2105,49 @@ ipcMain.handle('speech:synthesize', (event, rawText: unknown, rawVoice: unknown,
     '} finally { $synth.Dispose(); Remove-Item -LiteralPath ([string]$data.outputPath) -Force -ErrorAction SilentlyContinue }',
   ].join('\n');
   const encoded = Buffer.from(script, 'utf16le').toString('base64');
-  const result = spawnSync('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
-    windowsHide: true, encoding: 'utf8', timeout: 30_000, maxBuffer: 16 * 1024 * 1024,
-  });
-  if (result.error || result.status !== 0 || !result.stdout?.trim()) {
+  // 异步 spawn：30 秒语音合成不再同步冻结 Electron 主进程事件循环。
+  try {
+    return await new Promise<string>((resolve, reject) => {
+      const child = spawn('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
+        windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      let stdout = '';
+      let stderr = '';
+      let settled = false;
+      let timedOut = false;
+      const finish = (error: Error | null, value?: string) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeout);
+        if (error) { rmSync(temporaryWave, { force: true }); reject(error); }
+        else resolve(value ?? '');
+      };
+      const timeout = setTimeout(() => {
+        timedOut = true;
+        child.kill();
+      }, 30_000);
+      child.stdout?.setEncoding('utf8');
+      child.stderr?.setEncoding('utf8');
+      child.stdout?.on('data', (chunk: string) => {
+        stdout += chunk;
+        // 与 spawnSync 的 maxBuffer 对齐：超限立即终止，避免无界内存。
+        if (stdout.length > 16 * 1024 * 1024) { timedOut = false; child.kill(); finish(new Error('Windows 语音合成输出超过 16 MB 上限。')); }
+      });
+      child.stderr?.on('data', (chunk: string) => { stderr += chunk; if (stderr.length > 1_000_000) stderr = stderr.slice(-1_000_000); });
+      child.once('error', (error) => finish(new Error(`Windows 语音合成失败：${error.message}`)));
+      child.once('close', (code) => {
+        if (timedOut) { finish(new Error('Windows 语音合成超时（30 秒）。')); return; }
+        if (code !== 0 || !stdout.trim()) {
+          finish(new Error(`Windows 语音合成失败：${(stderr || `PowerShell exit ${code}`).trim().slice(-500)}`));
+          return;
+        }
+        finish(null, stdout.trim());
+      });
+    });
+  } catch (error) {
     rmSync(temporaryWave, { force: true });
-    throw new Error(`Windows 语音合成失败：${result.error?.message ?? (result.stderr || `PowerShell exit ${result.status}`).trim().slice(-500)}`);
+    throw error;
   }
-  return result.stdout.trim();
 });
 
 ipcMain.handle('editor:open-message', async (event, rawText?: unknown) => {

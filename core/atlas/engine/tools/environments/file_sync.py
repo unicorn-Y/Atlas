@@ -154,7 +154,7 @@ def _credential_host_paths() -> set[str]:
     try:
         from atlas.engine.tools.credential_files import get_credential_file_mounts
         mounts = get_credential_file_mounts()
-    except Exception:
+    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
         return set()
     return {
         _resolve_host_path_str(entry["host_path"])
@@ -255,7 +255,8 @@ class FileSyncManager:
                 self._pushed_hashes.pop(p, None)
             self._synced_files = new_files
             self._last_sync_time = _monotonic()
-        except Exception as exc:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, ImportError,
+                AssertionError) as exc:
             self._synced_files = prev_files
             self._pushed_hashes = prev_hashes
             # Do NOT advance _last_sync_time: bumping the rate-limit clock on failure would
@@ -322,7 +323,8 @@ class FileSyncManager:
             try:
                 self._sync_back_once(lock_path)
                 return
-            except Exception as exc:
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+                    ImportError, AssertionError) as exc:
                 last_exc = exc
                 if attempt < _SYNC_BACK_MAX_RETRIES - 1:
                     delay = _SYNC_BACK_BACKOFF[attempt]
@@ -383,7 +385,8 @@ class FileSyncManager:
         # Cache file mapping once to avoid O(n*m) from repeated iteration
         try:
             file_mapping = list(self._get_files_fn())
-        except Exception:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+                ImportError):
             file_mapping = []
 
         # A hard kill bypasses the finally below. Reclaim only old entries carrying our

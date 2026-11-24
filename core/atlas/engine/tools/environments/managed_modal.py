@@ -14,7 +14,7 @@ import requests
 import shlex
 import time
 import uuid
-from typing import Any, Dict, Optional
+from typing import Any, Optional
 
 from atlas.engine.tools.environments.base import BaseEnvironment
 from atlas.engine.tools.interrupt import is_interrupted
@@ -57,7 +57,7 @@ class ManagedModalEnvironment(BaseEnvironment):
         # Managed Modal does not sync or mount host credential files.
         try:
             from atlas.engine.tools.credential_files import get_credential_file_mounts
-        except Exception:
+        except (ImportError, AttributeError, TypeError, ValueError, OSError, RuntimeError):
             get_credential_file_mounts = None
         if get_credential_file_mounts is not None and get_credential_file_mounts():
             raise ValueError(
@@ -95,7 +95,7 @@ class ManagedModalEnvironment(BaseEnvironment):
         try:
             response = self._request("POST", f"/v1/sandboxes/{self._sandbox_id}/execs", json=payload, timeout=10)
             body = response.json() if response.status_code < 400 else None
-        except Exception as exc:
+        except (requests.RequestException, OSError, ValueError) as exc:
             return _result(f"Managed Modal exec failed: {exc}")
         if body is None:
             return _result(self._format_error("Managed Modal exec failed", response))
@@ -113,7 +113,7 @@ class ManagedModalEnvironment(BaseEnvironment):
             try:
                 if (result := self._poll_exec(exec_id)) is not None:
                     return result
-            except Exception as exc:
+            except (requests.RequestException, OSError, ValueError) as exc:
                 return _result(f"Managed Modal exec failed: {exc}")
             if time.monotonic() >= deadline:
                 self._cancel_exec(exec_id)
@@ -123,8 +123,8 @@ class ManagedModalEnvironment(BaseEnvironment):
             try:
                 from atlas.engine.tools.environments.base import touch_activity_if_due
                 touch_activity_if_due(_activity_state, "modal command running")
-            except Exception:
-                pass
+            except (ImportError, AttributeError, RuntimeError, TypeError, ValueError) as exc:
+                logger.debug("Managed Modal activity touch failed: %s", exc)
             time.sleep(0.25)
 
     @staticmethod
@@ -137,7 +137,7 @@ class ManagedModalEnvironment(BaseEnvironment):
         try:
             response = self._request("GET", f"/v1/sandboxes/{self._sandbox_id}/execs/{exec_id}",
                                      timeout=(self._CONNECT_TIMEOUT_SECONDS, self._POLL_READ_TIMEOUT_SECONDS))
-        except Exception as exc:
+        except (requests.RequestException, OSError, ValueError) as exc:
             return _result(f"Managed Modal exec poll failed: {exc}")
         if response.status_code == 404:
             return _result("Managed Modal exec not found")
@@ -149,7 +149,7 @@ class ManagedModalEnvironment(BaseEnvironment):
         try:
             self._request("POST", f"/v1/sandboxes/{self._sandbox_id}/execs/{exec_id}/cancel",
                           timeout=(self._CONNECT_TIMEOUT_SECONDS, self._CANCEL_READ_TIMEOUT_SECONDS))
-        except Exception as exc:
+        except (requests.RequestException, OSError, ValueError) as exc:
             logger.warning("Managed Modal exec cancel failed: %s", exc)
 
     def cleanup(self):
@@ -158,7 +158,7 @@ class ManagedModalEnvironment(BaseEnvironment):
         try:
             self._request("POST", f"/v1/sandboxes/{self._sandbox_id}/terminate",
                           json={"snapshotBeforeTerminate": self._persistent}, timeout=60)
-        except Exception as exc:
+        except (requests.RequestException, OSError, ValueError) as exc:
             logger.warning("Managed Modal cleanup failed: %s", exc)
         finally:
             self._sandbox_id = None
@@ -199,7 +199,7 @@ class ManagedModalEnvironment(BaseEnvironment):
                 if isinstance(message, str) and message:
                     return f"{prefix}: {message}"
                 return f"{prefix}: {json.dumps(payload, ensure_ascii=False)}"
-        except Exception:
+        except (ValueError, TypeError, KeyError, AttributeError):
             pass
         text = response.text.strip()
         return f"{prefix}: {text}" if text else f"{prefix}: HTTP {response.status_code}"

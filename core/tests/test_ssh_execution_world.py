@@ -322,6 +322,12 @@ class _DelayedRemoteProcess:
         await self.exited.wait()
         return SimpleNamespace(exit_status=self.exit_status)
 
+    async def wait_closed(self) -> None:
+        # AsyncSSH's channel surface: the watcher observes closure without
+        # consuming stdio, which the reader tasks own.
+        await self.exited.wait()
+        self.exit_status = self.exit_status if self.exit_status is not None else 0
+
 
 class _DelayedRemoteClient:
     def __init__(self) -> None:
@@ -361,7 +367,8 @@ async def test_ssh_cancel_intent_applies_to_late_process_handle(cancel_mode):
     )
     manager = SSHWorkspaceManager()
 
-    async def _connect(_host: str) -> _Connection:
+    async def _connect(_host: str, *, expected_authority_id: str | None = None) -> _Connection:
+        assert expected_authority_id in (None, authority.id)
         return connection
 
     manager._connect = _connect
@@ -951,10 +958,11 @@ async def test_kernel_exec_manager_ssh_start_disconnect_is_unknown_without_retry
     remote = SSHWorkspaceManager()
     remote._pool[authority.id] = connection
 
-    async def connect(_host):
+    async def connect(_host, *, expected_authority_id: str | None = None):
+        assert expected_authority_id in (None, authority.id)
         return connection
 
-    async def process_command(_host, _cwd, _arguments):
+    async def process_command(_host, _cwd, _arguments, *, expected_authority_id=None):
         return "python -c side_effect()"
 
     remote._connect = connect

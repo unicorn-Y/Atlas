@@ -49,7 +49,7 @@ def _startup(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     errors = tracker.error_snapshot() if hasattr(tracker, "error_snapshot") else {}
     try:
         core_ready = bool(tracker.core_ready)
-    except Exception:  # noqa: BLE001 - core_ready is a threading.Event in some builds
+    except (AttributeError, TypeError, ValueError, RuntimeError):
         core_ready = bool(getattr(tracker, "core_ready", False))
     failed = sorted(name for name, state in snapshot.items() if state == "failed")
     pending = sorted(name for name, state in snapshot.items() if state == "starting")
@@ -273,25 +273,23 @@ def _tts(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
 
 
 def _spill(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
-    """How much spilled tool output is sitting on disk, and what pruning would free.
+    """How much spilled tool output is sitting on disk.
 
-    Oversized tool results are written to a content-addressed file so the model
-    can be handed a path instead of 190 MB of text. Nothing ever enumerated those
-    files afterwards, so the only way to learn the cost was to go look on disk.
-    This defaults to ``dry_run``: reporting the cost is safe, deleting evidence a
-    live session might still reference is not.
+    Introspection is read-only by contract: reporting the cost is safe, deleting
+    files is not. This used to call ``spill_store.prune(dry_run=True)`` by
+    default, and only skipped the call when the caller passed ``dry_run=false``
+    — backwards, and a read-only surface must not depend on a caller remembering
+    that flag. Deletion lives in ``atlas logs spill`` / the maintenance job;
+    this method only inventories.
     """
     from atlas import spill_store
 
     state = spill_store.inventory()
     state["sentence"] = spill_store.describe()
-    if bool(args.get("dry_run", True)):
-        plan = spill_store.prune(
-            keep_days=int(args.get("keep_days", spill_store.DEFAULT_KEEP_DAYS)),
-            dry_run=True,
-        )
-        state["prunable_count"] = plan["removed_count"]
-        state["prunable_bytes"] = plan["freed_bytes"]
+    state["read_only"] = True
+    state["note"] = (
+        "只读统计。实际清理请运行 `atlas logs spill`（支持 --dry-run）。"
+    )
     return state
 
 
@@ -304,9 +302,8 @@ def _projections(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     because a cache that is always cold looks identical to a working one from the
     outside.
     """
-    from atlas.engine.state.projections import _SHARED, shared_for
-
     from atlas.config import DATA_ROOT
+    from atlas.engine.state.projections import _SHARED, shared_for
 
     path = DATA_ROOT / "engine" / "state.db"
     caches = list(_SHARED.values())
@@ -464,16 +461,8 @@ PROVIDER = Provider(
         ),
         Method(
             name="spill",
-            summary="溢出的工具输出在磁盘上占了多少、按保留策略能清掉多少。",
-            input_schema=object_schema(
-                {
-                    "dry_run": {
-                        "type": "boolean",
-                        "description": "只算不删，默认 true；设为 false 才会真的删文件。",
-                    },
-                    "keep_days": {"type": "integer", "description": "保留天数，默认 14。"},
-                }
-            ),
+            summary="溢出的工具输出在磁盘上占了多少（只读统计，实际清理走 atlas logs spill）。",
+            input_schema=object_schema(),
             run=_spill,
         ),
         Method(

@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from atlas.api.app_services import AppServices
 from atlas.api.dependencies import get_app_services
@@ -43,28 +43,25 @@ _MAX_DOCUMENT_BYTES = 64 * 1024
 
 
 class SettingsDocument(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     format: Literal["atlas-settings"]
     version: Literal[1]
     settings: dict[str, Any]
     exported_at: str | None = Field(default=None, max_length=64)
 
-    class Config:
-        extra = "forbid"
-
 
 class ImportPreviewRequest(BaseModel):
-    document: SettingsDocument
+    model_config = ConfigDict(extra="forbid")
 
-    class Config:
-        extra = "forbid"
+    document: SettingsDocument
 
 
 class ImportApplyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     document: SettingsDocument
     preview_hash: str = Field(min_length=64, max_length=64)
-
-    class Config:
-        extra = "forbid"
 
 
 def _server() -> Any:

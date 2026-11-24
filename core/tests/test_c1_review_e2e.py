@@ -67,9 +67,14 @@ async def test_bound_file_tools_keep_pagination_regex_and_replace_all(tmp_path, 
     target = tmp_path / "sample.txt"
     target.write_bytes(b"first\ncat cat\nthird\n")
     events, requests, _ = await run_script(tmp_path, monkeypatch, [
-        ToolCall("read_file", {"path": str(target), "offset": 2, "limit": 1}),
-        ToolCall("search_files", {"path": str(tmp_path), "pattern": "c.t", "target": "content"}),
-        ToolCall("patch", {"path": str(target), "old_string": "cat", "new_string": "dog", "replace_all": True}),
+        ToolCall("read_file", {"path": str(target), "offset": 1, "limit": 1}),
+        # The kernel exposes the native grep/edit primitives; the Hermes
+        # search_files/patch aliases are no longer in the model-facing catalog.
+        ToolCall("grep", {"path": str(tmp_path), "pattern": "c.t"}),
+        # The kernel edit gate requires a full read before mutation; the
+        # paginated read above only proves pagination.
+        ToolCall("read_file", {"path": str(target)}),
+        ToolCall("edit", {"path": str(target), "old_string": "cat", "new_string": "dog", "replace_all": True}),
         Text("done"),
     ])
     assert target.read_bytes() == b"first\ndog dog\nthird\n"

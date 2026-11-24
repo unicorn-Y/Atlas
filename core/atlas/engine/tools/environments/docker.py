@@ -11,7 +11,6 @@ import json
 import logging
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -415,7 +414,7 @@ def _resolve_host_user_spec() -> Optional[str]:
         return None
     try:
         return f"{get_uid()}:{get_gid()}"
-    except Exception:  # pragma: no cover - defensive
+    except (AttributeError, OSError, ValueError):  # pragma: no cover - defensive
         return None
 
 
@@ -443,7 +442,7 @@ def _cgroup_limits_available(image: str) -> bool:
             [docker_exe, "run", "--rm", "--cpus", "0.5", "--memory", "64m", "--pids-limit", "32",
              image, "sleep", "0"],
             timeout=60)
-    except Exception as e:
+    except (OSError, subprocess.SubprocessError, TimeoutError, ValueError) as e:
         logger.warning("Cgroup limit probe failed; containers run without "
                        "CPU/memory/PID limits until a probe succeeds: %s", e)
         return False
@@ -544,7 +543,8 @@ def _readonly_skill_mount_args() -> list[str]:
                     continue
                 args.extend(["-v", f"{entry['host_path']}:{entry['container_path']}:ro"])
                 logger.info("Docker: mounting %s %s -> %s", noun, entry["host_path"], entry["container_path"])
-    except Exception as e:
+    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError,
+            RuntimeError) as e:
         logger.debug("Docker: could not load credential file mounts: %s", e)
     return args
 
@@ -1138,7 +1138,7 @@ class DockerEnvironment(BaseEnvironment):
         try:
             self._snapshot_ready = False
             self.init_session()
-        except Exception as e:
+        except (OSError, RuntimeError, subprocess.SubprocessError, TimeoutError) as e:
             logger.error("Recovery: init_session failed in new container: %s", e)
             return False
 
@@ -1184,7 +1184,7 @@ class DockerEnvironment(BaseEnvironment):
             elif "storage" in (probe.stderr or "").lower():
                 _storage_opt_ok = False  # daemon rejected --storage-opt: a host property
             # else: pull/daemon failure unrelated to storage-opt; not cached, retried next spawn
-        except Exception:
+        except (OSError, subprocess.SubprocessError, TimeoutError, ValueError):
             return False  # TimeoutExpired, missing binary; transient, retried next spawn
         logger.debug("Docker --storage-opt support: %s", _storage_opt_ok)
         return _storage_opt_ok or False

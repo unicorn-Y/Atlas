@@ -185,42 +185,96 @@ def test_cooldown_expiry_recovery(isolated) -> None:
 
 
 # ---------------------------------------------------------------------------
-# ③ 协议兼容：真实 hermes recover_with_credential_pool 走 429 路径换 key
+# ③ 现网协议：AtlasKernel 401 凭据池轮换（原 hermes agent 恢复函数已删除）
 # ---------------------------------------------------------------------------
 
-def test_atlas_recover_with_credential_pool_swaps_key(isolated) -> None:
-    from agent.agent_runtime_helpers import recover_with_credential_pool
-    from agent.credential_pool import credential_pool_matches_provider
+@pytest.mark.asyncio
+async def test_atlas_kernel_credential_pool_swaps_key_on_401(
+    isolated, tmp_path, monkeypatch,
+) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from atlas.agent import AgentOrchestrator
+    from atlas.config import AtlasConfig
+    from atlas.memory import MemoryStore
+    from atlas.models.router import ModelRouter
+    from atlas.tools.local_execution import LocalExecutionRuntime
+    from tests.fakes.fake_llm_provider import Error, FakeLLMServer, Text, write_atlas_home
 
     pool, clock, _store = make_pool(["k1", "k2"])
-    agent = StubAgent(
-        pool, api_key="sk-secret-k1", provider=PID,
-        base_url="https://api.deepseek.com/v1", model="deepseek-chat",
-    )
-    # agent 构造期（hermes agent_init._finalize_routing）用同一谓词校验池归属
-    assert credential_pool_matches_provider(pool, agent.provider, base_url=agent.base_url)
+    with FakeLLMServer(
+        [Error(401, "credential rejected"), Text("rotated answer")],
+        api_key=["sk-secret-k1", "sk-secret-k2"],
+    ) as fake:
+        data_root = tmp_path / "atlas-data"
+        monkeypatch.setenv("ATLAS_DATA_DIR", str(data_root))
+        monkeypatch.setattr("atlas.config.DATA_ROOT", data_root)
+        monkeypatch.setattr("atlas.config._config", AtlasConfig({
+            "tools": {"servers": {}, "auto_start": []},
+            "agent": {"verify_before_stop": False},
+            "memory": {"db_path": str(tmp_path / "store.db")},
+        }))
+        home = data_root / "engine"
+        write_atlas_home(home, fake.base_url)
+        monkeypatch.setenv("HERMES_HOME", str(home))
 
-    recovered, has_retried_429 = recover_with_credential_pool(
-        agent, status_code=429, has_retried_429=True, error_context={"message": "rate limited"},
-    )
-    assert recovered is True and has_retried_429 is False
-    assert agent.api_key == "sk-secret-k2"
-    assert agent._credential_pool_entry_id == "k2"
-    k1 = entry(pool, "k1")
-    # 带 model 的 429：只冷却 (key, model)，凭据级状态不动
-    assert k1.last_status is None and k1.cooldown_until is None
-    assert k1.model_cooldowns["deepseek-chat"] == clock() + EXHAUSTED_TTL_429_SECONDS
+        models = SimpleNamespace(
+            current_model="parent-model",
+            current_litellm_model="deepseek/deepseek-chat",
+            gateway_base_url=fake.base_url,
+            _api_key="sk-secret-k1",
+            list_models=lambda: [{
+                "id": "parent-model", "provider": PID, "atlas_provider": PID,
+                "litellm_model": "deepseek/deepseek-chat", "native_model": "deepseek-chat",
+                "max_output_tokens": 256, "context_window": 128000,
+            }],
+        )
+        models._find_model = lambda model_id: next(
+            (item for item in models.list_models() if item.get("id") == model_id), None,
+        )
+        models.output_tokens_for_model = lambda model, requested, default=None: (
+            requested or default or 256
+        )
+        models.provider_config = lambda _pid: {
+            "base_url": fake.base_url, "keys": [{"id": "k1"}, {"id": "k2"}],
+        }
+        models.resolve_api_key = lambda _pid: "sk-secret-k1"
+        models.credential_pool = lambda _pid: pool
+        models.get_api_mode_override = lambda _pid: None
+        models.get_api_mode_probe = lambda _pid: None
+        models.set_api_mode_probe = lambda *_args: None
+        models.model_router = ModelRouter(models)
 
-    # 第二次失败（model 置空走凭据级路径）：k2 整条进入 1h 冷却，池耗尽返回 None
-    agent.model = None
-    recovered2, _ = recover_with_credential_pool(
-        agent, status_code=429, has_retried_429=True, error_context={"message": "rate limited"},
-    )
-    assert recovered2 is False
-    k2 = entry(pool, "k2")
-    assert k2.last_status == "exhausted"
-    assert k2.cooldown_until == clock() + EXHAUSTED_TTL_429_SECONDS
-    assert not pool.has_available()
+        memory = MemoryStore(db_path=tmp_path / "memory.sqlite3")
+        await memory.init()
+        mcp = MagicMock()
+        mcp.get_tools_for_llm.return_value = []
+        mcp.list_tools.return_value = []
+        mcp.tool_count = 0
+        local = LocalExecutionRuntime()
+        agent = AgentOrchestrator(models, memory, mcp_client=mcp, local_execution=local)
+        try:
+            events = [event async for event in agent.run(
+                "answer after credential rotation", "credential-session",
+                model="parent-model", workspace=str(tmp_path),
+            )]
+        finally:
+            await local.shutdown()
+            await memory.close()
+
+        auths = [
+            request["auth"] for request in fake.requests if request["kind"] == "main"
+        ]
+        assert auths == ["Bearer sk-secret-k1", "Bearer sk-secret-k2"]
+        chunks = "".join(
+            str(event.get("content") or "") for event in events if event.get("type") == "chunk"
+        )
+        assert chunks == "rotated answer"
+        assert any(event.get("type") == "done" for event in events)
+        k1 = entry(pool, "k1")
+        assert k1.last_status == "exhausted"
+        assert k1.cooldown_until == clock() + EXHAUSTED_TTL_401_SECONDS
 
 
 # ---------------------------------------------------------------------------

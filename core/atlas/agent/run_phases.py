@@ -30,6 +30,7 @@ import inspect
 import json
 import os
 import re
+import sqlite3
 import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import aclosing
@@ -390,7 +391,8 @@ async def _apply_agent_preset_capabilities(agent, request: RunRequest, runtime) 
             return f"Agent preset skill {name!r} cannot be activated safely."
         try:
             content = await activator(name)
-        except Exception as exc:
+        except (ImportError, AttributeError, TypeError, ValueError, RuntimeError,
+                OSError, KeyError) as exc:
             return f"Agent preset skill {name!r} activation failed: {exc}"
         if not isinstance(content, str) or not content.strip():
             return f"Agent preset skill {name!r} is unavailable."
@@ -568,7 +570,7 @@ def _idle_maintenance_callback():
             try:
                 with SessionDB() as db:
                     return db.maybe_auto_prune_and_vacuum()
-            except Exception as exc:  # noqa: BLE001 — maintenance must never raise into the kernel
+            except (sqlite3.Error, OSError, RuntimeError) as exc:
                 log.info("agent.idle_maintenance_failed", error=str(exc))
                 return {"skipped": True, "error": str(exc)}
 
@@ -841,7 +843,8 @@ async def _merge_library_recall(context: Any, message: str) -> Any:
                 relevant_loaded=bool(recall.get("relevant")),
             )
         bundle_memory = await asyncio.to_thread(_loaded_bundle_memory, library)
-    except Exception as exc:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+            ImportError) as exc:
         log.warning("memory.library.recall_failed", error=str(exc), error_type=type(exc).__name__)
         return context
     return _apply_recall(context, recall, bundle_memory)
@@ -862,7 +865,8 @@ async def _merge_library_recall_resident(context: Any) -> Any:
             return context
         recall = await asyncio.to_thread(library.recall_resident)
         bundle_memory = await asyncio.to_thread(_loaded_bundle_memory, library)
-    except Exception as exc:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+            ImportError) as exc:
         log.warning("memory.library.recall_resident_failed", error=str(exc),
                     error_type=type(exc).__name__)
         return context
@@ -923,7 +927,8 @@ def _loaded_bundle_memory(library: Any) -> dict[str, Any]:
             used += min(len(part), remaining)
             refs.append(rel)
         return {"text": "".join(parts), "refs": refs}
-    except Exception as exc:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+            ImportError) as exc:
         log.warning("agent.scenario_bundle_memory_load_failed", error=str(exc), error_type=type(exc).__name__)
         return {"text": "", "refs": []}
 
@@ -959,7 +964,8 @@ def _schedule_library_write(agent: Any, state: _RunState, full_response: Any) ->
                         clean = str(value).strip()[:1000]
                         if clean:
                             await agent._projects.add_project_memory(project_id, clean)
-                except Exception as exc:
+                except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+                        ImportError, AssertionError) as exc:
                     log.warning("agent.project_memory_write_failed", error=str(exc), project_id=project_id)
             asyncio.create_task(write_project_memories())
             return
@@ -976,7 +982,8 @@ def _schedule_library_write(agent: Any, state: _RunState, full_response: Any) ->
                           if hasattr(getattr(state.runtime, "started_at", None), "isoformat")
                           else str(getattr(state.runtime, "started_at", "") or "")),
         )
-    except Exception as exc:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+            ImportError, AssertionError) as exc:
         log.warning("memory.library.schedule_failed", error=str(exc), error_type=type(exc).__name__)
 
 
@@ -1019,8 +1026,8 @@ def _note_tool_step(state: _RunState, event: dict[str, Any]) -> None:
                 )
             result_note = " ".join(str(content or "").split())[:200]
             found["note"] = " ".join(filter(None, [found.get("note", ""), result_note]))[:200]
-    except Exception:
-        pass
+    except (AttributeError, TypeError, ValueError, KeyError, OSError):
+        log.debug("agent.tool_step_note_failed", exc_info=True)
 
 
 async def _phase_context(agent, state: _RunState) -> AsyncIterator[dict[str, Any]]:

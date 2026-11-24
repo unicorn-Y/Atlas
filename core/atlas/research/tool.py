@@ -41,7 +41,8 @@ def _research_model(agent: Any) -> str:
         from atlas.config import load_user_settings
 
         settings = load_user_settings() or {}
-    except Exception:  # noqa: BLE001 - settings are optional here
+    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError):
+        # settings are optional here
         settings = {}
     chosen = str(settings.get("research_model") or "").strip()
     return chosen or str(agent._model_mgr.current_model)

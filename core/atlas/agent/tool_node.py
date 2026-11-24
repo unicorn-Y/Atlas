@@ -59,6 +59,19 @@ if TYPE_CHECKING:
 log = structlog.get_logger()
 
 
+# Hermes-facing tool names that the Atlas tool node executes natively. The
+# MCP fallback below is only for tools that really belong to an MCP server;
+# without this normalization a local file/shell request would be sent to MCP
+# (or fail on a non-MCP agent), and write aliases would skip ask_writes.
+_HERMES_TOOL_ALIASES: dict[str, tuple[str, str | None]] = {
+    "terminal": ("local_shell", None),
+"process_manage": ("local_process", None),
+    # File aliases (read_file/write_file/search_files/patch) are deliberately
+    # NOT rewritten here: their approval callback and event names are part of
+    # the existing contract, and the engine fallback registration owns them.
+}
+
+
 def _record_tool_trace(ctx, tc_id: str, fn_name: str, fn_args: dict[str, Any],
                        result: dict[str, Any], started_at: str,
                        started_mono: float) -> None:
@@ -75,7 +88,7 @@ def _record_tool_trace(ctx, tc_id: str, fn_name: str, fn_args: dict[str, Any],
 
     try:
         arguments_chars = len(json.dumps(fn_args, ensure_ascii=False, default=str))
-    except Exception:  # noqa: BLE001 - exotic args must not break the trace
+    except (TypeError, ValueError, OverflowError):  # exotic args must not break the trace
         arguments_chars = 0
     result_chars = 0
     error_text = ""
@@ -329,7 +342,8 @@ async def _service_approval_choice(
             inferred_risk, inferred_operation = classify_risk(
                 tool_name, public, workspace=str(workspace) if workspace else None,
             )
-        except Exception:  # noqa: BLE001 - default grading still applies inside the service
+        except (ImportError, AttributeError, TypeError, ValueError, KeyError,
+                RuntimeError, OSError):
             pass
         if risk is None:
             risk = inferred_risk
@@ -361,7 +375,8 @@ async def _service_approval_choice(
         # asking anyone; there is no prompt to publish.
         try:
             return _normalize_approval_choice(task.result())
-        except Exception:  # noqa: BLE001 - surface as a closed denial
+        except (ImportError, AttributeError, TypeError, ValueError, KeyError,
+                RuntimeError, OSError):
             return "deny:审批服务不可用，操作未执行。"
 
     request = holder.get("request")
@@ -565,8 +580,10 @@ async def execute_tools_node(
     }
 
     for tc in last.tool_calls:
-        fn_name = tc["name"]
+        fn_name, alias_action = _HERMES_TOOL_ALIASES.get(str(tc["name"]), (str(tc["name"]), None))
         fn_args = tc["args"]
+        if alias_action is not None:
+            fn_args = {**fn_args, "action": alias_action}
         tc_id = tc["id"]
         call_started_at = datetime.now(UTC).isoformat(timespec="milliseconds")
         call_started_mono = time.monotonic()
@@ -962,7 +979,8 @@ async def execute_tools_node(
                         fn_name, public_args, workspace=workspace,
                     )
                     risk_value = risk.value
-                except Exception:  # noqa: BLE001 - grading must never block the gate
+                except (ImportError, AttributeError, TypeError, ValueError, KeyError,
+                        RuntimeError, OSError):
                     risk_value, operation = "medium", "tool_call"
                 events.append({
                     "type": "approval_required",

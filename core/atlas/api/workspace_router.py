@@ -39,6 +39,41 @@ from atlas.api.dependencies import get_app_services
 
 router = APIRouter()
 _sandbox_previews: dict[str, tuple[Path, float]] = {}
+# Windows Sandbox preview jobs keep a temp tree and a WSB file on disk until the
+# client polls the result. A client that never polls left both forever, so a
+# background sweeper expires records independently of the GET route.
+_SANDBOX_PREVIEW_TTL_S = 180.0
+_SANDBOX_PREVIEW_SWEEP_S = 60.0
+_sandbox_preview_sweeper: asyncio.Task[None] | None = None
+
+
+async def _sweep_sandbox_previews() -> None:
+    loop = asyncio.get_running_loop()
+    now = loop.time()
+    stale = [job_id for job_id, (_root, started) in list(_sandbox_previews.items())
+             if now - started > _SANDBOX_PREVIEW_TTL_S]
+    for job_id in stale:
+        root, _started = _sandbox_previews.pop(job_id, (None, 0.0))
+        if root is not None:
+            await asyncio.to_thread(shutil.rmtree, root, True)
+
+
+async def _sandbox_preview_sweeper_loop() -> None:
+    try:
+        while True:
+            await asyncio.sleep(_SANDBOX_PREVIEW_SWEEP_S)
+            await _sweep_sandbox_previews()
+    except asyncio.CancelledError:
+        raise
+
+
+def _ensure_sandbox_preview_sweeper() -> None:
+    global _sandbox_preview_sweeper
+    if _sandbox_preview_sweeper is not None and not _sandbox_preview_sweeper.done():
+        return
+    _sandbox_preview_sweeper = asyncio.get_running_loop().create_task(
+        _sandbox_preview_sweeper_loop()
+    )
 
 
 @router.get("/api/ide/status")
@@ -108,6 +143,16 @@ def _service(name: str, services: AppServices) -> Any:
     if value is None:
         value = getattr(_server(), name, None)
     return value
+
+
+def _validate_branch_name(value: Any, *, field: str = "branch name") -> str:
+    """Keep a request-supplied branch from becoming a git option (`--orphan`, `-D`, ...)."""
+    name = str(value or "").strip()
+    if not name or name.startswith("-"):
+        raise HTTPException(status_code=422, detail=f"{field} must be a non-empty name not starting with '-'")
+    if any(char in name for char in ("\x00", "\r", "\n", "\t", " ")):
+        raise HTTPException(status_code=422, detail=f"{field} contains invalid characters")
+    return name
 
 
 _DASHBOARD_MAX_BYTES = 256 * 1024
@@ -596,6 +641,22 @@ async def save_workspace_file(
     return {"path": target.relative_to(base).as_posix(), "sha256": hashlib.sha256(encoded).hexdigest()}
 
 
+_RAW_STREAM_CHUNK_BYTES = 256 * 1024
+
+
+async def _raw_file_chunks(handle: Any) -> Any:
+    """Yield file bytes and guarantee the descriptor is closed on disconnect/error."""
+    try:
+        while True:
+            chunk = await asyncio.to_thread(handle.read, _RAW_STREAM_CHUNK_BYTES)
+            if not chunk:
+                break
+            yield chunk
+    finally:
+        with suppress(OSError):
+            await asyncio.to_thread(handle.close)
+
+
 @router.get("/api/workspace/raw")
 async def workspace_raw(
     services: Annotated[AppServices, Depends(get_app_services)],
@@ -630,7 +691,11 @@ async def workspace_raw(
         headers["Content-Security-Policy"] = (
             "sandbox allow-scripts allow-forms allow-popups allow-modals"
         )
-    return StreamingResponse(target.open("rb"), media_type=content_type, headers=headers)
+    try:
+        handle = await asyncio.to_thread(target.open, "rb")
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail="Workspace file could not be opened") from exc
+    return StreamingResponse(_raw_file_chunks(handle), media_type=content_type, headers=headers)
 
 
 _OFFICE_SANDBOX_HEADERS = {
@@ -727,7 +792,9 @@ async def start_workspace_sandbox_preview(
     input_root = job_root / "input"
     output_root = job_root / "output"
     input_root.mkdir(); output_root.mkdir()
-    (input_root / ("input" + suffix)).write_bytes(source.read_bytes())
+    await asyncio.to_thread(
+        (input_root / ("input" + suffix)).write_bytes, await asyncio.to_thread(source.read_bytes),
+    )
     python_root = Path(sys.base_prefix).resolve()
     python_exe = python_root / "python.exe"
     if not python_exe.is_file():
@@ -751,12 +818,16 @@ async def start_workspace_sandbox_preview(
         xml_escape(command) + "&quot;</Command></LogonCommand></Configuration>", encoding="utf-8",
     )
     try:
-        subprocess.Popen([sandbox_exe, str(wsb)], cwd=str(job_root), env={k: os.environ[k] for k in ("SYSTEMROOT", "WINDIR", "PATH") if os.environ.get(k)},
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        await asyncio.to_thread(
+            subprocess.Popen, [sandbox_exe, str(wsb)], cwd=str(job_root),
+            env={k: os.environ[k] for k in ("SYSTEMROOT", "WINDIR", "PATH") if os.environ.get(k)},
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
     except OSError as exc:
         shutil.rmtree(job_root, ignore_errors=True)
         raise HTTPException(status_code=503, detail=f"无法启动 Windows Sandbox：{exc}") from exc
     _sandbox_previews[job_id] = (job_root, asyncio.get_running_loop().time())
+    _ensure_sandbox_preview_sweeper()
     return {"id": job_id, "status": "running", "message": "Windows Sandbox 已启动；渲染输出会在虚拟机内完成后回传。"}
 
 
@@ -766,8 +837,9 @@ async def get_workspace_sandbox_preview(job_id: str) -> dict[str, Any]:
     if not record:
         raise HTTPException(status_code=404, detail="Windows Sandbox preview job not found")
     job_root, started = record
-    if asyncio.get_running_loop().time() - started > 180:
-        _sandbox_previews.pop(job_id, None); shutil.rmtree(job_root, ignore_errors=True)
+    if asyncio.get_running_loop().time() - started > _SANDBOX_PREVIEW_TTL_S:
+        _sandbox_previews.pop(job_id, None)
+        await asyncio.to_thread(shutil.rmtree, job_root, True)
         raise HTTPException(status_code=504, detail="Windows Sandbox preview timed out; isolated child-process preview remains available")
     output = job_root / "output" / "result.json"
     if not output.is_file():
@@ -780,7 +852,8 @@ async def get_workspace_sandbox_preview(job_id: str) -> dict[str, Any]:
     except (OSError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=f"Windows Sandbox returned an unreadable result: {exc}") from exc
     finally:
-        _sandbox_previews.pop(job_id, None); shutil.rmtree(job_root, ignore_errors=True)
+        _sandbox_previews.pop(job_id, None)
+        await asyncio.to_thread(shutil.rmtree, job_root, True)
 
 
 def _history_checkpoint_manifest(store: Any, checkpoint_id: str) -> tuple[dict[str, Any], Path]:
@@ -863,22 +936,27 @@ async def workspace_history(
     else:
         base, _ = _server()._workspace_path(root, normalized)
         if orchestrator is not None:
-            store = orchestrator.checkpoints
-            for item in store.list_checkpoints(str(base)):
-                manifest, snapshot = _history_checkpoint_manifest(store, item["id"])
-                entry = next((file for file in manifest.get("files", [])
-                              if file.get("path") == normalized and not file.get("directory")), None)
-                if entry is None:
-                    continue
-                saved = snapshot / "files" / normalized
-                versions.append({
-                    "id": f"checkpoint:{item['id']}",
-                    "run_id": manifest.get("run_id"),
-                    "conversation_id": manifest.get("conversation_id"),
-                    "created_at": manifest.get("created_at", ""),
-                    "bytes": saved.stat().st_size if entry.get("exists") and saved.is_file() else 0,
-                    "source": "checkpoint",
-                })
+            def _checkpoint_versions() -> list[dict[str, Any]]:
+                rows: list[dict[str, Any]] = []
+                store = orchestrator.checkpoints
+                for item in store.list_checkpoints(str(base)):
+                    manifest, snapshot = _history_checkpoint_manifest(store, item["id"])
+                    entry = next((file for file in manifest.get("files", [])
+                                  if file.get("path") == normalized and not file.get("directory")), None)
+                    if entry is None:
+                        continue
+                    saved = snapshot / "files" / normalized
+                    rows.append({
+                        "id": f"checkpoint:{item['id']}",
+                        "run_id": manifest.get("run_id"),
+                        "conversation_id": manifest.get("conversation_id"),
+                        "created_at": manifest.get("created_at", ""),
+                        "bytes": saved.stat().st_size if entry.get("exists") and saved.is_file() else 0,
+                        "source": "checkpoint",
+                    })
+                return rows
+
+            versions.extend(await asyncio.to_thread(_checkpoint_versions))
         versions.extend(await _git_history(base, normalized))
     versions.sort(key=lambda item: item["created_at"], reverse=True)
     return {"versions": versions}
@@ -888,6 +966,10 @@ async def _history_bytes(
     services: Annotated[AppServices, Depends(get_app_services)],
     root: str, path: str, version: str,
 ) -> tuple[bytes, bool]:
+    relative = Path(path)
+    if relative.is_absolute() or ".." in relative.parts:
+        raise HTTPException(status_code=400, detail="path escapes workspace root")
+    path = relative.as_posix()
     orchestrator = _service("orchestrator", services)
     if version.startswith("checkpoint:"):
         checkpoint_id = version.removeprefix("checkpoint:")
@@ -909,15 +991,19 @@ async def _history_bytes(
         base, _ = _server()._workspace_path(root, path)
         if orchestrator is None:
             raise HTTPException(status_code=503, detail="Checkpoint service is unavailable")
-        manifest, snapshot = _history_checkpoint_manifest(
-            orchestrator.checkpoints, checkpoint_id,
-        )
-        entry = next((file for file in manifest.get("files", [])
-                      if file.get("path") == path and not file.get("directory")), None)
-        if entry is None:
-            raise HTTPException(status_code=404, detail="File is absent from this version")
-        saved = snapshot / "files" / path
-        return (saved.read_bytes() if entry.get("exists") and saved.is_file() else b""), bool(entry.get("exists"))
+
+        def _read_snapshot() -> tuple[bytes, bool]:
+            manifest, snapshot = _history_checkpoint_manifest(
+                orchestrator.checkpoints, checkpoint_id,
+            )
+            entry = next((file for file in manifest.get("files", [])
+                          if file.get("path") == path and not file.get("directory")), None)
+            if entry is None:
+                raise HTTPException(status_code=404, detail="File is absent from this version")
+            saved = snapshot / "files" / path
+            return (saved.read_bytes() if entry.get("exists") and saved.is_file() else b""), bool(entry.get("exists"))
+
+        return await asyncio.to_thread(_read_snapshot)
     if version.startswith("git:"):
         if root.startswith("ssh://"):
             raise HTTPException(status_code=404, detail="Git history is unavailable for SSH workspaces")
@@ -999,17 +1085,22 @@ async def restore_workspace_history(
         base, target = _server()._workspace_path(root, normalized)
         if orchestrator is None:
             raise HTTPException(status_code=503, detail="Checkpoint service is unavailable")
-        checkpoint = orchestrator.checkpoints.create_checkpoint(
-            base, [normalized], run_id=checkpoint_id,
-        )
-        checkpoint_id = checkpoint["id"]
-        if exists:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(raw)
-        elif target.is_file():
-            target.unlink()
-        elif target.is_dir():
-            raise HTTPException(status_code=409, detail="Cannot restore a file over a directory")
+
+        def _restore_local() -> str:
+            checkpoint = orchestrator.checkpoints.create_checkpoint(
+                base, [normalized], run_id=checkpoint_id,
+            )
+            restored_id = checkpoint["id"]
+            if exists:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(raw)
+            elif target.is_file():
+                target.unlink()
+            elif target.is_dir():
+                raise HTTPException(status_code=409, detail="Cannot restore a file over a directory")
+            return restored_id
+
+        checkpoint_id = await asyncio.to_thread(_restore_local)
     return {"restored": True, "checkpoint_id": checkpoint_id}
 
 
@@ -1024,6 +1115,53 @@ def _is_subsequence(needle: str, haystack: str) -> bool:
     return pos == len(needle)
 
 
+def _search_paths_without_git(base: Path) -> list[str]:
+    """rglob + .gitignore fallback used when git is unavailable (worker-thread only)."""
+    paths = [p.relative_to(base).as_posix() for p in base.rglob("*") if p.is_file()]
+    patterns = []
+    for ignore_file in base.rglob(".gitignore"):
+        if any(part in _server()._WORKSPACE_IGNORES for part in ignore_file.relative_to(base).parts[:-1]):
+            continue
+        try:
+            patterns.extend((ignore_file.parent, line.strip()) for line in ignore_file.read_text("utf-8").splitlines()
+                            if line.strip() and not line.lstrip().startswith("#"))
+        except OSError:
+            continue
+    filtered = []
+    for rel in paths:
+        ignored = False
+        rel_path = Path(rel)
+        for ignore_dir, pattern in patterns:
+            negated = pattern.startswith("!")
+            value = pattern[1:] if negated else pattern
+            target = (ignore_dir / value).relative_to(base).as_posix().lstrip("./")
+            candidate = rel_path.as_posix()
+            if (candidate == target or candidate.startswith(target.rstrip("/") + "/")
+                    or ("/" not in value and fnmatch.fnmatch(rel_path.name, value))):
+                ignored = not negated
+        if not ignored:
+            filtered.append(rel)
+    return filtered
+
+
+def _rank_search_hits(paths: list[str], needle: str, limit: int) -> list[dict[str, Any]]:
+    ignores = _server()._WORKSPACE_IGNORES
+    hits = []
+    for rel in paths:
+        parts = Path(rel).parts
+        if any(part in ignores for part in parts):
+            continue
+        name = Path(rel).name
+        candidate = name.casefold()
+        if needle not in candidate and not _is_subsequence(needle, candidate):
+            continue
+        score = (0 if candidate.startswith(needle) else 1 if needle in candidate else 2,
+                 len(candidate) - len(needle), rel.casefold())
+        hits.append((score, {"path": Path(rel).as_posix(), "name": name, "type": "file"}))
+    hits.sort(key=lambda row: row[0])
+    return [item for _, item in hits[:limit]]
+
+
 @router.get("/api/workspace/search")
 async def workspace_search(
     services: Annotated[AppServices, Depends(get_app_services)],
@@ -1031,12 +1169,12 @@ async def workspace_search(
 ) -> dict[str, Any]:
     if limit < 1 or limit > 200:
         raise HTTPException(status_code=422, detail="limit must be between 1 and 200")
-    base, _ = _server()._workspace_path(root)
-    if not base.is_dir():
-        raise HTTPException(status_code=404, detail="Workspace directory not found")
     needle = q.strip().casefold()
     if not needle:
         return {"files": []}
+    # SSH roots have no local directory; checking them BEFORE _workspace_path
+    # keeps the remote branch reachable (the old order resolved a local path
+    # first and made the ssh branch dead code).
     if root.startswith("ssh://"):
         host, base = ssh_workspaces.parse_workspace(root)
         try:
@@ -1047,6 +1185,9 @@ async def workspace_search(
             return {"files": files}
         except Exception as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
+    base, _ = _server()._workspace_path(root)
+    if not base.is_dir():
+        raise HTTPException(status_code=404, detail="Workspace directory not found")
     try:
         listing = await asyncio.to_thread(
             subprocess.run,
@@ -1061,45 +1202,8 @@ async def workspace_search(
         git_listing_ok = False
         paths = []
     if not git_listing_ok:
-        paths = [p.relative_to(base).as_posix() for p in base.rglob("*") if p.is_file()]
-        patterns = []
-        for ignore_file in base.rglob(".gitignore"):
-            if any(part in _server()._WORKSPACE_IGNORES for part in ignore_file.relative_to(base).parts[:-1]):
-                continue
-            try:
-                patterns.extend((ignore_file.parent, line.strip()) for line in ignore_file.read_text("utf-8").splitlines()
-                                if line.strip() and not line.lstrip().startswith("#"))
-            except OSError:
-                continue
-        filtered = []
-        for rel in paths:
-            ignored = False
-            rel_path = Path(rel)
-            for ignore_dir, pattern in patterns:
-                negated = pattern.startswith("!")
-                value = pattern[1:] if negated else pattern
-                target = (ignore_dir / value).relative_to(base).as_posix().lstrip("./")
-                candidate = rel_path.as_posix()
-                if (candidate == target or candidate.startswith(target.rstrip("/") + "/")
-                        or ("/" not in value and fnmatch.fnmatch(rel_path.name, value))):
-                    ignored = not negated
-            if not ignored:
-                filtered.append(rel)
-        paths = filtered
-    hits = []
-    for rel in paths:
-        parts = Path(rel).parts
-        if any(part in _server()._WORKSPACE_IGNORES for part in parts):
-            continue
-        name = Path(rel).name
-        candidate = name.casefold()
-        if needle not in candidate and not _is_subsequence(needle, candidate):
-            continue
-        score = (0 if candidate.startswith(needle) else 1 if needle in candidate else 2,
-                 len(candidate) - len(needle), rel.casefold())
-        hits.append((score, {"path": Path(rel).as_posix(), "name": name, "type": "file"}))
-    hits.sort(key=lambda row: row[0])
-    return {"files": [item for _, item in hits[:limit]]}
+        paths = await asyncio.to_thread(_search_paths_without_git, base)
+    return {"files": await asyncio.to_thread(_rank_search_hits, paths, needle, limit)}
 
 
 @router.get("/api/git/branches")
@@ -1110,9 +1214,15 @@ async def git_branches(
     base, _ = _server()._workspace_path(root)
     if not (base / ".git").exists():
         raise HTTPException(status_code=400, detail="workspace is not a git repository")
+
+    def _branches() -> tuple[str, list[str]]:
+        worktrees = _server()._worktrees()
+        current = worktrees._git(base, "branch", "--show-current")
+        branches = worktrees._git(base, "branch", "--list", "--format=%(refname:short)").splitlines()
+        return current, branches
+
     try:
-        current = _server()._worktrees()._git(base, "branch", "--show-current")
-        branches = _server()._worktrees()._git(base, "branch", "--list", "--format=%(refname:short)").splitlines()
+        current, branches = await asyncio.to_thread(_branches)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"current": current, "branches": branches}
@@ -1157,8 +1267,10 @@ async def get_git_pr(
 ) -> dict[str, Any]:
     base, _ = _server()._workspace_path(root)
     try:
-        data = _gh_json(base, "pr", "view", "--json",
-                        "number,title,url,state,isDraft,baseRefName,headRefName,statusCheckRollup,autoMergeRequest")
+        data = await asyncio.to_thread(
+            _gh_json, base, "pr", "view", "--json",
+            "number,title,url,state,isDraft,baseRefName,headRefName,statusCheckRollup,autoMergeRequest",
+        )
     except HTTPException as exc:
         if exc.status_code == 502 and "no pull requests found" in str(exc.detail).lower():
             return {"pr": None}
@@ -1175,28 +1287,34 @@ async def create_git_pr(
     title, body = req.get("title"), req.get("body")
     if not isinstance(title, str) or not title.strip() or not isinstance(body, str):
         raise HTTPException(status_code=422, detail="title and body are required")
-    try:
-        auth = subprocess.run(["gh", "auth", "status"], cwd=base, capture_output=True,
-                             text=True, encoding="utf-8", errors="replace", timeout=15)
-    except OSError as exc:
-        raise HTTPException(status_code=503, detail="GitHub CLI (gh) is unavailable") from exc
-    if auth.returncode:
-        raise HTTPException(status_code=503, detail="GitHub CLI is not authenticated")
-    pushed = subprocess.run(["git", "push", "-u", "origin", "HEAD"], cwd=base,
-                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-    if pushed.returncode:
-        raise HTTPException(status_code=502, detail=pushed.stderr.strip())
-    command = ["gh", "pr", "create", "--title", title, "--body", body]
-    if req.get("base"):
-        command.extend(["--base", str(req["base"])])
-    if req.get("draft") is True:
-        command.append("--draft")
-    created = subprocess.run(command, cwd=base, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
-    if created.returncode:
-        raise HTTPException(status_code=502, detail=created.stderr.strip())
-    result = _gh_json(base, "pr", "view", "--json",
-                      "number,title,url,state,isDraft,baseRefName,headRefName,statusCheckRollup,autoMergeRequest")
-    return {"pr": _pr_shape(result)}
+    base_branch = _validate_branch_name(req["base"], field="base branch") if req.get("base") else ""
+
+    def _create() -> dict[str, Any]:
+        try:
+            auth = subprocess.run(["gh", "auth", "status"], cwd=base, capture_output=True,
+                                  text=True, encoding="utf-8", errors="replace", timeout=15)
+        except OSError as exc:
+            raise HTTPException(status_code=503, detail="GitHub CLI (gh) is unavailable") from exc
+        if auth.returncode:
+            raise HTTPException(status_code=503, detail="GitHub CLI is not authenticated")
+        pushed = subprocess.run(["git", "push", "-u", "origin", "HEAD"], cwd=base,
+                                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+        if pushed.returncode:
+            raise HTTPException(status_code=502, detail=pushed.stderr.strip())
+        command = ["gh", "pr", "create", "--title", title, "--body", body]
+        if base_branch:
+            command.extend(["--base", base_branch])
+        if req.get("draft") is True:
+            command.append("--draft")
+        created = subprocess.run(command, cwd=base, capture_output=True, text=True,
+                                 encoding="utf-8", errors="replace", timeout=60)
+        if created.returncode:
+            raise HTTPException(status_code=502, detail=created.stderr.strip())
+        result = _gh_json(base, "pr", "view", "--json",
+                          "number,title,url,state,isDraft,baseRefName,headRefName,statusCheckRollup,autoMergeRequest")
+        return {"pr": _pr_shape(result)}
+
+    return await asyncio.to_thread(_create)
 
 
 @router.post("/api/git/pr/auto-merge")
@@ -1204,41 +1322,36 @@ async def set_git_pr_auto_merge(
     services: Annotated[AppServices, Depends(get_app_services)], req: dict[str, Any],
 ) -> dict[str, Any]:
     """Enable/disable GitHub's native auto-merge for the current PR."""
-    base = _git_workspace(str(req.get("root", "")))
+    base = await asyncio.to_thread(_git_workspace, str(req.get("root", "")))
     enabled = req.get("enabled")
     if not isinstance(enabled, bool):
         raise HTTPException(status_code=422, detail="enabled must be a boolean")
     method = str(req.get("method", "squash"))
     if method not in {"squash", "merge", "rebase"}:
         raise HTTPException(status_code=422, detail="method must be squash, merge or rebase")
-    command = ["gh", "pr", "merge", "--auto", f"--{method}"] if enabled else ["gh", "pr", "merge", "--disable-auto"]
-    try:
-        result = subprocess.run(command, cwd=base, capture_output=True, text=True,
-                                encoding="utf-8", errors="replace", timeout=60)
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise HTTPException(status_code=503, detail="Unable to run gh pr merge") from exc
-    if result.returncode:
-        raise HTTPException(status_code=502, detail=result.stderr.strip() or "gh pr merge failed")
-    try:
+
+    def _set() -> dict[str, Any]:
+        command = ["gh", "pr", "merge", "--auto", f"--{method}"] if enabled else ["gh", "pr", "merge", "--disable-auto"]
+        try:
+            result = subprocess.run(command, cwd=base, capture_output=True, text=True,
+                                    encoding="utf-8", errors="replace", timeout=60)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise HTTPException(status_code=503, detail="Unable to run gh pr merge") from exc
+        if result.returncode:
+            raise HTTPException(status_code=502, detail=result.stderr.strip() or "gh pr merge failed")
         data = _gh_json(base, "pr", "view", "--json", "autoMergeRequest")
-    except HTTPException:
-        raise
-    return {"enabled": bool(data.get("autoMergeRequest")), "auto_merge": data.get("autoMergeRequest"), "method": method}
+        return {"enabled": bool(data.get("autoMergeRequest")),
+                "auto_merge": data.get("autoMergeRequest"), "method": method}
+
+    return await asyncio.to_thread(_set)
 
 
-@router.post("/api/git/pr/wizard")
-async def run_git_pr_wizard(
-    services: Annotated[AppServices, Depends(get_app_services)], req: dict[str, Any],
-) -> dict[str, Any]:
-    """Run the editable PR wizard's commit → push → create steps with phase-specific errors."""
-    base = _git_workspace(str(req.get("root", "")))
+def _run_git_pr_wizard_sync(base: Path, req: dict[str, Any], base_branch: str) -> dict[str, Any]:
+    """The wizard's blocking commit → push → create sequence (worker thread only)."""
     paths, message = req.get("paths"), req.get("message")
     title, body = req.get("title"), req.get("body")
     branch = req.get("branch")
-    if not isinstance(paths, list) or not paths or any(not isinstance(p, str) for p in paths):
-        raise HTTPException(status_code=422, detail="至少选择一个要提交的文件。")
-    if not isinstance(message, str) or not message.strip() or not isinstance(title, str) or not title.strip() or not isinstance(body, str):
-        raise HTTPException(status_code=422, detail="提交说明、PR 标题和说明都必须先填写。")
+
     def run(args: list[str], phase: str, timeout: int = 120) -> subprocess.CompletedProcess[str]:
         try:
             result = subprocess.run(args, cwd=base, capture_output=True, text=True,
@@ -1248,6 +1361,7 @@ async def run_git_pr_wizard(
         if result.returncode:
             raise HTTPException(status_code=502, detail=f"{phase}失败：{result.stderr.strip() or result.stdout.strip()}")
         return result
+
     status = run(["git", "status", "--porcelain", "--", *paths], "读取所选改动").stdout
     available = {line[3:].strip().strip('"') for line in status.splitlines() if len(line) >= 4}
     chosen = list(dict.fromkeys(paths))
@@ -1269,6 +1383,9 @@ async def run_git_pr_wizard(
         raise HTTPException(status_code=409, detail="当前处于 detached HEAD，请在向导中指定分支后重试。")
     if current == default or current in {"main", "master"} and not branch:
         target = str(branch or f"atlas/{__import__('datetime').datetime.now().strftime('%Y%m%d-%H%M%S')}").strip()
+    _validate_branch_name(target, field="branch")
+    if base_branch:
+        _validate_branch_name(base_branch, field="base branch")
     if target != current:
         exists = subprocess.run(["git", "show-ref", "--verify", "--quiet", f"refs/heads/{target}"], cwd=base)
         run(["git", "switch", target] if exists.returncode == 0 else ["git", "switch", "-c", target], "切换/创建分支")
@@ -1279,8 +1396,8 @@ async def run_git_pr_wizard(
         commit = run(["git", "commit", "-m", message.strip()], "创建提交")
     run(["git", "push", "-u", "origin", "HEAD"], "推送分支")
     args = ["gh", "pr", "create", "--title", title.strip(), "--body", body]
-    if req.get("base"):
-        args.extend(["--base", str(req["base"])])
+    if base_branch:
+        args.extend(["--base", base_branch])
     if req.get("draft") is True:
         args.append("--draft")
     try:
@@ -1293,19 +1410,41 @@ async def run_git_pr_wizard(
     return {"commit": commit.stdout.strip().splitlines()[-1] if commit.stdout.strip() else "已提交", "branch": target, "pr": _pr_shape(existing)}
 
 
+@router.post("/api/git/pr/wizard")
+async def run_git_pr_wizard(
+    services: Annotated[AppServices, Depends(get_app_services)], req: dict[str, Any],
+) -> dict[str, Any]:
+    """Run the editable PR wizard's commit → push → create steps with phase-specific errors."""
+    paths, message = req.get("paths"), req.get("message")
+    title, body = req.get("title"), req.get("body")
+    if not isinstance(paths, list) or not paths or any(not isinstance(p, str) for p in paths):
+        raise HTTPException(status_code=422, detail="至少选择一个要提交的文件。")
+    if not isinstance(message, str) or not message.strip() or not isinstance(title, str) or not title.strip() or not isinstance(body, str):
+        raise HTTPException(status_code=422, detail="提交说明、PR 标题和说明都必须先填写。")
+    if req.get("branch"):
+        _validate_branch_name(req["branch"], field="branch")
+    base_branch = _validate_branch_name(req["base"], field="base branch") if req.get("base") else ""
+    base = await asyncio.to_thread(_git_workspace, str(req.get("root", "")))
+    return await asyncio.to_thread(_run_git_pr_wizard_sync, base, req, base_branch)
+
+
 @router.post("/api/git/pr/draft")
 async def draft_git_pr(
     services: Annotated[AppServices, Depends(get_app_services)], req: dict[str, Any],
 ) -> dict[str, str]:
-    base = _git_workspace(str(req.get("root", "")))
+    base = await asyncio.to_thread(_git_workspace, str(req.get("root", "")))
     paths = req.get("paths")
     if not isinstance(paths, list) or not paths or any(not isinstance(p, str) for p in paths):
         raise HTTPException(status_code=422, detail="至少选择一个要提交的文件。")
-    diff = subprocess.run(["git", "diff", "--", *paths], cwd=base, capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", timeout=30)
-    staged = subprocess.run(["git", "diff", "--cached", "--", *paths], cwd=base, capture_output=True, text=True,
-                            encoding="utf-8", errors="replace", timeout=30)
-    summary = (diff.stdout + "\n" + staged.stdout)[:18000]
+
+    def _diff_text() -> str:
+        diff = subprocess.run(["git", "diff", "--", *paths], cwd=base, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=30)
+        staged = subprocess.run(["git", "diff", "--cached", "--", *paths], cwd=base, capture_output=True, text=True,
+                                encoding="utf-8", errors="replace", timeout=30)
+        return (diff.stdout + "\n" + staged.stdout)[:18000]
+
+    summary = await asyncio.to_thread(_diff_text)
     if not summary.strip():
         summary = "所选文件为新增文件；文件名：" + ", ".join(paths)
     model_mgr = services.model_mgr
@@ -1333,17 +1472,21 @@ async def git_pr_check_log(
     check_name: str, root: str,
 ) -> dict[str, Any]:
     base, _ = _server()._workspace_path(root)
-    checks = _gh_json(base, "pr", "checks", "--json", "name,state,link")
-    match = next((item for item in checks if item.get("name") == check_name), None) \
-        if isinstance(checks, list) else None
-    if not match or str(match.get("state", "")).upper() not in {"FAILURE", "CANCELLED", "ERROR"}:
-        raise HTTPException(status_code=404, detail="failed check not found")
-    result = subprocess.run(["gh", "run", "view", str(match["link"]), "--log-failed"],
-                            cwd=base, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
-    if result.returncode:
-        raise HTTPException(status_code=502, detail=result.stderr.strip())
-    raw = result.stdout.encode("utf-8")[-65536:].decode("utf-8", errors="replace")
-    return {"name": check_name, "log": raw}
+
+    def _failed_log() -> dict[str, Any]:
+        checks = _gh_json(base, "pr", "checks", "--json", "name,state,link")
+        match = next((item for item in checks if item.get("name") == check_name), None) \
+            if isinstance(checks, list) else None
+        if not match or str(match.get("state", "")).upper() not in {"FAILURE", "CANCELLED", "ERROR"}:
+            raise HTTPException(status_code=404, detail="failed check not found")
+        result = subprocess.run(["gh", "run", "view", str(match["link"]), "--log-failed"],
+                                cwd=base, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+        if result.returncode:
+            raise HTTPException(status_code=502, detail=result.stderr.strip())
+        raw = result.stdout.encode("utf-8")[-65536:].decode("utf-8", errors="replace")
+        return {"name": check_name, "log": raw}
+
+    return await asyncio.to_thread(_failed_log)
 
 
 def _git_workspace(root: str) -> Path:
@@ -1381,23 +1524,34 @@ def _git_status(base: Path) -> list[dict[str, str]]:
 
 @router.get("/api/git/workspace")
 async def get_git_workspace(services: Annotated[AppServices, Depends(get_app_services)], root: str) -> dict[str, Any]:
-    base = _git_workspace(root)
-    return {"current": _git_run(base, "branch", "--show-current"),
-            "branches": _git_run(base, "branch", "--list", "--format=%(refname:short)").splitlines(),
-            "status": _git_status(base)}
+    def _snapshot() -> dict[str, Any]:
+        base = _git_workspace(root)
+        return {"current": _git_run(base, "branch", "--show-current"),
+                "branches": _git_run(base, "branch", "--list", "--format=%(refname:short)").splitlines(),
+                "status": _git_status(base)}
+
+    return await asyncio.to_thread(_snapshot)
 
 
 @router.post("/api/git/branch")
 async def update_git_branch(services: Annotated[AppServices, Depends(get_app_services)], req: dict[str, Any]) -> dict[str, Any]:
     root = str(req.get("root", ""))
-    base = _git_workspace(root)
     name = req.get("name")
     create = req.get("create") is True
     if not isinstance(name, str) or not name.strip():
         raise HTTPException(status_code=422, detail="branch name is required")
-    name = name.strip()
-    _git_run(base, "check-ref-format", "--branch", name)
-    _git_run(base, "switch", *( ["-c", name] if create else [name] ), timeout=60)
+    # Reject `-x` before it reaches `git switch` (which would parse it as an option).
+    name = _validate_branch_name(name)
+
+    def _switch() -> dict[str, Any]:
+        base = _git_workspace(root)
+        _git_run(base, "check-ref-format", "--branch", name)
+        _git_run(base, "switch", *( ["-c", name] if create else [name] ), timeout=60)
+        return {"current": _git_run(base, "branch", "--show-current"),
+                "branches": _git_run(base, "branch", "--list", "--format=%(refname:short)").splitlines(),
+                "status": _git_status(base)}
+
+    snapshot = await asyncio.to_thread(_switch)
     conversation_id = req.get("conversation_id")
     if isinstance(conversation_id, str) and conversation_id:
         memory = _service("memory", services)
@@ -1408,14 +1562,11 @@ async def update_git_branch(services: Annotated[AppServices, Depends(get_app_ser
                 conversation_root, _ = _server()._workspace_path(str(conversation["worktree_path"]))
                 if os.path.normcase(str(workspace.resolve())) == os.path.normcase(str(conversation_root.resolve())):
                     await memory.update_conversation(conversation_id, worktree_branch=name)
-    return {"current": _git_run(base, "branch", "--show-current"),
-            "branches": _git_run(base, "branch", "--list", "--format=%(refname:short)").splitlines(),
-            "status": _git_status(base)}
+    return snapshot
 
 
 @router.post("/api/git/commit")
 async def commit_git_changes(services: Annotated[AppServices, Depends(get_app_services)], req: dict[str, Any]) -> dict[str, Any]:
-    base = _git_workspace(str(req.get("root", "")))
     message = req.get("message")
     paths = req.get("paths")
     if not isinstance(message, str) or not message.strip():
@@ -1423,38 +1574,49 @@ async def commit_git_changes(services: Annotated[AppServices, Depends(get_app_se
     if not isinstance(paths, list) or not paths or any(not isinstance(path, str) for path in paths):
         raise HTTPException(status_code=422, detail="select at least one changed file")
     selected = list(dict.fromkeys(paths))
-    available = {item["path"] for item in _git_status(base)}
-    if not set(selected).issubset(available):
-        raise HTTPException(status_code=409, detail="selected files changed; refresh Git status and try again")
-    _git_run(base, "add", "--", *selected, timeout=60)
-    _git_run(base, "commit", "-m", message.strip(), timeout=120)
-    return {"commit": _git_run(base, "rev-parse", "--short", "HEAD"), "status": _git_status(base)}
+
+    def _commit() -> dict[str, Any]:
+        base = _git_workspace(str(req.get("root", "")))
+        available = {item["path"] for item in _git_status(base)}
+        if not set(selected).issubset(available):
+            raise HTTPException(status_code=409, detail="selected files changed; refresh Git status and try again")
+        _git_run(base, "add", "--", *selected, timeout=60)
+        _git_run(base, "commit", "-m", message.strip(), timeout=120)
+        return {"commit": _git_run(base, "rev-parse", "--short", "HEAD"), "status": _git_status(base)}
+
+    return await asyncio.to_thread(_commit)
 
 
 @router.post("/api/git/push")
 async def push_git_branch(services: Annotated[AppServices, Depends(get_app_services)], req: dict[str, Any]) -> dict[str, Any]:
-    base = _git_workspace(str(req.get("root", "")))
-    branch = _git_run(base, "branch", "--show-current")
-    if not branch:
-        raise HTTPException(status_code=409, detail="cannot push a detached HEAD")
-    _git_run(base, "push", "-u", "origin", "HEAD", timeout=120)
-    return {"pushed": branch, "status": _git_status(base)}
+    def _push() -> dict[str, Any]:
+        base = _git_workspace(str(req.get("root", "")))
+        branch = _git_run(base, "branch", "--show-current")
+        if not branch:
+            raise HTTPException(status_code=409, detail="cannot push a detached HEAD")
+        _git_run(base, "push", "-u", "origin", "HEAD", timeout=120)
+        return {"pushed": branch, "status": _git_status(base)}
+
+    return await asyncio.to_thread(_push)
 
 
 @router.get("/api/git/history")
 async def get_git_history(
     services: Annotated[AppServices, Depends(get_app_services)], root: str, limit: int = Query(default=80, ge=1, le=200),
 ) -> dict[str, Any]:
-    base = _git_workspace(root)
-    graph = _git_run(base, "log", "--graph", "--decorate", "--all", "--date-order", "--oneline", f"-n{limit}")
-    formatted = _git_run(base, "log", "--all", "--date-order", "--format=%H%x1f%P%x1f%s%x1f%an%x1f%ad", "--date=short", f"-n{limit}")
-    commits = []
-    for line in formatted.splitlines():
-        fields = line.split("\x1f", 4)
-        if len(fields) == 5:
-            commits.append({"hash": fields[0], "parents": fields[1].split(), "subject": fields[2], "author": fields[3], "date": fields[4]})
-    nodes = _parse_git_graph(graph.splitlines(), commits)
-    return {"graph": graph.splitlines(), "commits": commits, "nodes": nodes}
+    def _history() -> dict[str, Any]:
+        base = _git_workspace(root)
+        graph = _git_run(base, "log", "--graph", "--decorate", "--all", "--date-order", "--oneline", f"-n{limit}")
+        formatted = _git_run(base, "log", "--all", "--date-order", "--format=%H%x1f%P%x1f%s%x1f%an%x1f%ad", "--date=short", f"-n{limit}")
+        commits = []
+        for line in formatted.splitlines():
+            fields = line.split("\x1f", 4)
+            if len(fields) == 5:
+                commits.append({"hash": fields[0], "parents": fields[1].split(), "subject": fields[2], "author": fields[3], "date": fields[4]})
+        nodes = _parse_git_graph(graph.splitlines(), commits)
+        return {"graph": graph.splitlines(), "commits": commits, "nodes": nodes}
+
+    return await asyncio.to_thread(_history)
 
 
 def _parse_git_graph(lines: list[str], commits: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1492,7 +1654,10 @@ async def get_git_commit_detail(
     commit_hash: str,
     root: str = Query(),
 ) -> dict[str, Any]:
-    return _git_commit_detail(_git_workspace(root), commit_hash)
+    def _detail() -> dict[str, Any]:
+        return _git_commit_detail(_git_workspace(root), commit_hash)
+
+    return await asyncio.to_thread(_detail)
 
 
 def _git_commit_detail(base: Path, commit_hash: str) -> dict[str, Any]:
@@ -1558,23 +1723,30 @@ def _pr_timeline(base: Path) -> list[dict[str, str]]:
 
 @router.get("/api/git/pr/timeline")
 async def get_git_pr_timeline(services: Annotated[AppServices, Depends(get_app_services)], root: str) -> dict[str, Any]:
-    return {"items": _pr_timeline(_git_workspace(root))}
+    def _timeline() -> dict[str, Any]:
+        return {"items": _pr_timeline(_git_workspace(root))}
+
+    return await asyncio.to_thread(_timeline)
 
 
 @router.post("/api/git/pr/comment")
 async def comment_git_pr(services: Annotated[AppServices, Depends(get_app_services)], req: dict[str, Any]) -> dict[str, Any]:
-    base = _git_workspace(str(req.get("root", "")))
+    base = await asyncio.to_thread(_git_workspace, str(req.get("root", "")))
     body = req.get("body")
     if not isinstance(body, str) or not body.strip():
         raise HTTPException(status_code=422, detail="comment body is required")
-    try:
-        result = subprocess.run(["gh", "pr", "comment", "--body", body.strip()], cwd=base,
-                                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise HTTPException(status_code=503, detail=f"Unable to run gh: {exc}") from exc
-    if result.returncode:
-        raise HTTPException(status_code=502, detail=result.stderr.strip() or "gh pr comment failed")
-    return {"ok": True, "items": _pr_timeline(base)}
+
+    def _comment() -> dict[str, Any]:
+        try:
+            result = subprocess.run(["gh", "pr", "comment", "--body", body.strip()], cwd=base,
+                                    capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise HTTPException(status_code=503, detail=f"Unable to run gh: {exc}") from exc
+        if result.returncode:
+            raise HTTPException(status_code=502, detail=result.stderr.strip() or "gh pr comment failed")
+        return {"ok": True, "items": _pr_timeline(base)}
+
+    return await asyncio.to_thread(_comment)
 
 
 @router.get("/api/ssh/hosts")
@@ -1606,8 +1778,10 @@ async def conversation_worktree(
     if not conv or not conv.get("worktree_path"):
         raise HTTPException(status_code=404, detail="Conversation worktree not found")
     try:
-        return _server()._worktrees().status(Path(conv["workspace"]), Path(conv["worktree_path"]),
-                                   conv["worktree_branch"], conv["base_branch"])
+        return await asyncio.to_thread(
+            _server()._worktrees().status, Path(conv["workspace"]), Path(conv["worktree_path"]),
+            conv["worktree_branch"], conv["base_branch"],
+        )
     except (OSError, ValueError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
@@ -1623,9 +1797,11 @@ async def merge_conversation_worktree(
     if not conv or not conv.get("worktree_path"):
         raise HTTPException(status_code=404, detail="Conversation worktree not found")
     try:
-        _server()._worktrees().merge(Path(conv["workspace"]), Path(conv["worktree_path"]),
-                           conv["worktree_branch"], conv["base_branch"],
-                           str(req.get("strategy", "merge")), req.get("message"))
+        await asyncio.to_thread(
+            _server()._worktrees().merge, Path(conv["workspace"]), Path(conv["worktree_path"]),
+            conv["worktree_branch"], conv["base_branch"],
+            str(req.get("strategy", "merge")), req.get("message"),
+        )
     except FileExistsError as exc:
         raise HTTPException(status_code=409, detail={"conflicts": str(exc).splitlines()}) from exc
     except RuntimeError as exc:
@@ -1641,8 +1817,6 @@ async def sync_conversation_worktree(
     conversation_id: str, req: dict[str, Any],
 ) -> dict[str, Any]:
     """Fetch and integrate the recorded base branch into this conversation worktree."""
-    import subprocess
-
     memory = _service("memory", services)
     assert memory is not None
     conv = await memory.get_conversation(conversation_id)
@@ -1655,38 +1829,44 @@ async def sync_conversation_worktree(
     branch = str(conv.get("base_branch") or "")
     if not branch:
         raise HTTPException(status_code=409, detail="This worktree has no recorded base branch")
+    # A stored/derived base branch must not become a git option in `rebase <target>`.
+    branch = _validate_branch_name(branch, field="base branch")
 
-    def git(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
-        result = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True,
-                                encoding="utf-8", errors="replace", timeout=120, check=False)
-        if check and result.returncode:
-            raise RuntimeError((result.stderr or result.stdout or "git command failed").strip())
-        return result
+    def _sync() -> dict[str, Any]:
+        def git(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+            result = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True,
+                                    encoding="utf-8", errors="replace", timeout=120, check=False)
+            if check and result.returncode:
+                raise RuntimeError((result.stderr or result.stdout or "git command failed").strip())
+            return result
 
-    try:
-        status = git("status", "--porcelain").stdout
-        dirty = bool(status.strip())
-        if dirty:
-            raise HTTPException(status_code=409, detail={"message": "Worktree has uncommitted changes; commit or stash them before syncing.", "dirty": True})
-        git("fetch", "--all", "--prune")
-        remote = git("config", "--get", "branch." + branch + ".remote", check=False).stdout.strip()
-        if remote:
-            target = f"{remote}/{branch}"
-        else:
-            target = branch
-        if git("rev-parse", "--verify", target, check=False).returncode:
-            raise HTTPException(status_code=409, detail=f"Fetched base ref was not found: {target}")
-        result = git(strategy, target, check=False)
-        if result.returncode:
-            conflicts = git("diff", "--name-only", "--diff-filter=U", check=False).stdout.splitlines()
-            raise HTTPException(status_code=409, detail={"message": (result.stderr or result.stdout).strip(),
-                                                         "conflicts": conflicts, "operation": strategy})
-        return {"status": "synced", "strategy": strategy, "base": target,
-                "commit": git("rev-parse", "--short", "HEAD").stdout.strip()}
-    except subprocess.TimeoutExpired as exc:
-        raise HTTPException(status_code=504, detail="Git sync timed out") from exc
-    except (OSError, RuntimeError) as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        try:
+            status = git("status", "--porcelain").stdout
+            dirty = bool(status.strip())
+            if dirty:
+                raise HTTPException(status_code=409, detail={"message": "Worktree has uncommitted changes; commit or stash them before syncing.", "dirty": True})
+            git("fetch", "--all", "--prune")
+            remote = git("config", "--get", "branch." + branch + ".remote", check=False).stdout.strip()
+            if remote:
+                target = f"{remote}/{branch}"
+            else:
+                target = branch
+            _validate_branch_name(target, field="base branch")
+            if git("rev-parse", "--verify", target, check=False).returncode:
+                raise HTTPException(status_code=409, detail=f"Fetched base ref was not found: {target}")
+            result = git(strategy, target, check=False)
+            if result.returncode:
+                conflicts = git("diff", "--name-only", "--diff-filter=U", check=False).stdout.splitlines()
+                raise HTTPException(status_code=409, detail={"message": (result.stderr or result.stdout).strip(),
+                                                             "conflicts": conflicts, "operation": strategy})
+            return {"status": "synced", "strategy": strategy, "base": target,
+                    "commit": git("rev-parse", "--short", "HEAD").stdout.strip()}
+        except subprocess.TimeoutExpired as exc:
+            raise HTTPException(status_code=504, detail="Git sync timed out") from exc
+        except (OSError, RuntimeError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    return await asyncio.to_thread(_sync)
 
 
 @router.post("/api/conversations/{conversation_id}/worktree/sync/{action}")
@@ -1695,8 +1875,6 @@ async def resolve_worktree_sync(
     conversation_id: str, action: str,
 ) -> dict[str, Any]:
     """Continue or abort an in-progress merge/rebase after conflict resolution."""
-    import subprocess
-
     if action not in {"continue", "abort"}:
         raise HTTPException(status_code=404, detail="Unknown sync action")
     memory = _service("memory", services)
@@ -1704,28 +1882,33 @@ async def resolve_worktree_sync(
     conv = await memory.get_conversation(conversation_id)
     if not conv or not conv.get("worktree_path"):
         raise HTTPException(status_code=404, detail="Conversation worktree not found")
-    def git_path(name: str) -> Path | None:
-        probe = subprocess.run(["git", "rev-parse", "--git-path", name], cwd=conv["worktree_path"],
-                               capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
-        if probe.returncode:
-            return None
-        value = Path(probe.stdout.strip())
-        return value if value.is_absolute() else Path(conv["worktree_path"]) / value
+    worktree = str(conv["worktree_path"])
 
-    rebasing = any(path and path.exists() for path in (git_path("rebase-merge"), git_path("rebase-apply")))
-    merging = bool(git_path("MERGE_HEAD") and git_path("MERGE_HEAD").exists())
-    if not (rebasing or merging):
-        raise HTTPException(status_code=409, detail="No merge or rebase is in progress")
-    args = (["git", "rebase", "--continue"] if rebasing else ["git", "merge", "--continue"]) if action == "continue" else (
-        ["git", "rebase", "--abort"] if rebasing else ["git", "merge", "--abort"])
-    env = {**os.environ, "GIT_EDITOR": "true"} if action == "continue" else None
-    result = subprocess.run(args, cwd=conv["worktree_path"], capture_output=True, text=True,
-                            encoding="utf-8", errors="replace", env=env, timeout=120, check=False)
-    if result.returncode:
-        conflicts = subprocess.run(["git", "diff", "--name-only", "--diff-filter=U"], cwd=conv["worktree_path"],
-                                   capture_output=True, text=True, encoding="utf-8", errors="replace", check=False).stdout.splitlines()
-        raise HTTPException(status_code=409, detail={"message": (result.stderr or result.stdout).strip(), "conflicts": conflicts})
-    return {"status": "continued" if action == "continue" else "aborted"}
+    def _resolve() -> dict[str, Any]:
+        def git_path(name: str) -> Path | None:
+            probe = subprocess.run(["git", "rev-parse", "--git-path", name], cwd=worktree,
+                                   capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+            if probe.returncode:
+                return None
+            value = Path(probe.stdout.strip())
+            return value if value.is_absolute() else Path(worktree) / value
+
+        rebasing = any(path and path.exists() for path in (git_path("rebase-merge"), git_path("rebase-apply")))
+        merging = bool(git_path("MERGE_HEAD") and git_path("MERGE_HEAD").exists())
+        if not (rebasing or merging):
+            raise HTTPException(status_code=409, detail="No merge or rebase is in progress")
+        args = (["git", "rebase", "--continue"] if rebasing else ["git", "merge", "--continue"]) if action == "continue" else (
+            ["git", "rebase", "--abort"] if rebasing else ["git", "merge", "--abort"])
+        env = {**os.environ, "GIT_EDITOR": "true"} if action == "continue" else None
+        result = subprocess.run(args, cwd=worktree, capture_output=True, text=True,
+                                encoding="utf-8", errors="replace", env=env, timeout=120, check=False)
+        if result.returncode:
+            conflicts = subprocess.run(["git", "diff", "--name-only", "--diff-filter=U"], cwd=worktree,
+                                       capture_output=True, text=True, encoding="utf-8", errors="replace", check=False).stdout.splitlines()
+            raise HTTPException(status_code=409, detail={"message": (result.stderr or result.stdout).strip(), "conflicts": conflicts})
+        return {"status": "continued" if action == "continue" else "aborted"}
+
+    return await asyncio.to_thread(_resolve)
 
 
 @router.delete("/api/conversations/{conversation_id}/worktree")
@@ -1739,8 +1922,10 @@ async def delete_conversation_worktree(
     if not conv or not conv.get("worktree_path"):
         raise HTTPException(status_code=404, detail="Conversation worktree not found")
     try:
-        _server()._worktrees().remove(Path(conv["workspace"]), Path(conv["worktree_path"]),
-                            conv["worktree_branch"], force=force, keep_branch=keep_branch)
+        await asyncio.to_thread(
+            _server()._worktrees().remove, Path(conv["workspace"]), Path(conv["worktree_path"]),
+            conv["worktree_branch"], force=force, keep_branch=keep_branch,
+        )
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
@@ -1749,7 +1934,7 @@ async def delete_conversation_worktree(
     try:
         from atlas.lsp import release_workspace
 
-        release_workspace(str(conv["worktree_path"]))
+        await asyncio.to_thread(release_workspace, str(conv["worktree_path"]))
     except (ImportError, OSError, RuntimeError) as exc:
         log.debug("lsp.workspace_release_failed", path=str(conv["worktree_path"]), error=str(exc))
     await memory.update_conversation(conversation_id, worktree_path="", worktree_branch="", base_branch="")
@@ -1852,7 +2037,7 @@ async def list_checkpoints(
     assert orchestrator is not None
     if workspace and workspace.startswith("ssh://"):
         return await ssh_workspaces.list_checkpoints(workspace, run_id=run_id)
-    items = orchestrator.checkpoints.list_checkpoints(workspace, run_id=run_id)
+    items = await asyncio.to_thread(orchestrator.checkpoints.list_checkpoints, workspace, run_id=run_id)
     return [{key: item[key] for key in
              ("id", "workspace", "created_at", "run_id", "files")} for item in items]
 
@@ -2055,14 +2240,14 @@ def _reject_run_hunk(item: dict[str, Any], diff_hash: str, hunk_index: int,
 async def _collect_run_changes(run_id: str) -> dict[str, Any]:
     run = _server().runtime_mgr.runs.get(run_id)
     if not run:
-        return _server()._run_changes(run_id)
+        return await asyncio.to_thread(_server()._run_changes, run_id)
     roots = [*([run.workspace] if run.workspace else []), *run.extra_roots]
     combined = []
     for index, root in enumerate(dict.fromkeys(roots)):
         if root.startswith("ssh://"):
             data = await ssh_workspaces.changes(root, run_id)
         else:
-            data = _server()._run_changes(run_id, workspace=root)
+            data = await asyncio.to_thread(lambda root=root: _server()._run_changes(run_id, workspace=root))
         for item in data.get("files", []):
             entry = {**item, "root": root, "relative_path": item.get("path", "")}
             if index > 0:
@@ -2079,7 +2264,7 @@ async def get_run_changes(
     run_id: str,
 ) -> dict[str, Any]:
     result = await _collect_run_changes(run_id)
-    stored = _read_run_hunk_reviews(run_id)
+    stored = await asyncio.to_thread(_read_run_hunk_reviews, run_id)
     review_lookup = {
         (item["hunk_id"], item["diff_hash"]): item["status"]
         for item in stored
@@ -2101,41 +2286,46 @@ async def get_workspace_git_diff(workspace: str = Query(..., min_length=1)) -> d
     root = Path(workspace).expanduser().resolve()
     if not root.is_dir():
         raise HTTPException(status_code=404, detail="工作区目录不存在")
-    def git(*args: str) -> subprocess.CompletedProcess[str]:
-        try:
-            result = subprocess.run(["git", "-C", str(root), *args], capture_output=True,
-                                    text=True, encoding="utf-8", errors="replace", timeout=20)
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            raise HTTPException(status_code=503, detail=f"无法读取工作区 Git 状态：{exc}") from exc
-        if result.returncode:
-            raise HTTPException(status_code=400, detail=result.stderr.strip() or "工作区不是可用的 Git 仓库")
-        return result
-    status = git("status", "--porcelain=v1", "-z", "--untracked-files=all").stdout
-    tracked = git("diff", "HEAD", "--no-ext-diff", "--binary").stdout
-    rows: list[dict[str, Any]] = []
-    names = [item for item in status.split("\0") if item]
-    for item in names:
-        code, relative = item[:2], item[3:]
-        if " -> " in relative: relative = relative.rsplit(" -> ", 1)[1]
-        if "?" not in code: continue
-        target = (root / relative).resolve()
-        if root not in target.parents or not target.is_file(): continue
-        try:
-            content = target.read_bytes()
-        except OSError as exc:
-            rows.append({"path": relative, "status": "untracked", "error": str(exc), "diff": ""})
-            continue
-        if b"\0" in content:
-            rows.append({"path": relative, "status": "untracked", "binary": True,
-                         "diff": f"Binary file {relative} ({len(content)} bytes)"})
-            continue
-        text = content.decode("utf-8", errors="replace")
-        patch = "".join(__import__("difflib").unified_diff([], text.splitlines(keepends=True),
-                    fromfile="/dev/null", tofile=f"b/{relative}"))
-        rows.append({"path": relative, "status": "untracked", "diff": patch[:200_000],
-                     "truncated": len(patch) > 200_000})
-    return {"workspace": str(root), "source": "git-worktree", "tracked_diff": tracked[:1_000_000],
-            "tracked_truncated": len(tracked) > 1_000_000, "untracked": rows}
+
+    def _read_diff() -> dict[str, Any]:
+        def git(*args: str) -> subprocess.CompletedProcess[str]:
+            try:
+                result = subprocess.run(["git", "-C", str(root), *args], capture_output=True,
+                                        text=True, encoding="utf-8", errors="replace", timeout=20)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                raise HTTPException(status_code=503, detail=f"无法读取工作区 Git 状态：{exc}") from exc
+            if result.returncode:
+                raise HTTPException(status_code=400, detail=result.stderr.strip() or "工作区不是可用的 Git 仓库")
+            return result
+
+        status = git("status", "--porcelain=v1", "-z", "--untracked-files=all").stdout
+        tracked = git("diff", "HEAD", "--no-ext-diff", "--binary").stdout
+        rows: list[dict[str, Any]] = []
+        names = [item for item in status.split("\0") if item]
+        for item in names:
+            code, relative = item[:2], item[3:]
+            if " -> " in relative: relative = relative.rsplit(" -> ", 1)[1]
+            if "?" not in code: continue
+            target = (root / relative).resolve()
+            if root not in target.parents or not target.is_file(): continue
+            try:
+                content = target.read_bytes()
+            except OSError as exc:
+                rows.append({"path": relative, "status": "untracked", "error": str(exc), "diff": ""})
+                continue
+            if b"\0" in content:
+                rows.append({"path": relative, "status": "untracked", "binary": True,
+                             "diff": f"Binary file {relative} ({len(content)} bytes)"})
+                continue
+            text = content.decode("utf-8", errors="replace")
+            patch = "".join(__import__("difflib").unified_diff([], text.splitlines(keepends=True),
+                        fromfile="/dev/null", tofile=f"b/{relative}"))
+            rows.append({"path": relative, "status": "untracked", "diff": patch[:200_000],
+                         "truncated": len(patch) > 200_000})
+        return {"workspace": str(root), "source": "git-worktree", "tracked_diff": tracked[:1_000_000],
+                "tracked_truncated": len(tracked) > 1_000_000, "untracked": rows}
+
+    return await asyncio.to_thread(_read_diff)
 
 
 @router.get("/api/runs/{run_id}/rollout")
@@ -2154,14 +2344,19 @@ async def get_run_rollout(run_id: str) -> dict[str, Any]:
     if not matches:
         return {"run_id": run_id, "exists": False, "path": None, "events": [], "error": "归档文件不存在"}
     path = max(matches, key=lambda value: value.stat().st_mtime)
-    try:
+
+    def _load_archive() -> tuple[list[dict[str, Any]], int]:
         with open_run_log(path) as stream:
             raw = stream.read()
         events = [json.loads(line) for line in raw.splitlines() if line.strip()]
+        return events, path.stat().st_size
+
+    try:
+        events, size_bytes = await asyncio.to_thread(_load_archive)
     except (OSError, json.JSONDecodeError) as exc:
         raise HTTPException(status_code=500, detail=f"无法读取运行归档：{exc}") from exc
     return {"run_id": run_id, "exists": True, "path": str(path), "events": events,
-            "event_count": len(events), "size_bytes": path.stat().st_size}
+            "event_count": len(events), "size_bytes": size_bytes}
 
 
 @router.post("/api/runs/{run_id}/changes/hunks/review")
@@ -2206,8 +2401,11 @@ async def review_run_hunk(
     if not hunks[hunk_index]["reviewable"]:
         raise HTTPException(status_code=409, detail="This hunk cannot be reviewed")
     if action == "reject":
-        _reject_run_hunk(target, diff_hash, hunk_index, _service("orchestrator", services), run_id)
-    _write_run_hunk_review(run_id, hunk_id, diff_hash, action)
+        await asyncio.to_thread(
+            _reject_run_hunk, target, diff_hash, hunk_index,
+            _service("orchestrator", services), run_id,
+        )
+    await asyncio.to_thread(_write_run_hunk_review, run_id, hunk_id, diff_hash, action)
     return {"run_id": run_id, "workspace": workspace, "path": relative_path,
             "hunk_id": hunk_id, "status": "accepted" if action == "accept" else "rejected"}
 
@@ -2222,7 +2420,7 @@ async def get_run_diagnostics(
     count 为 0 也返回——"没有新问题"是有意义的状态；单文件诊断失败按 0 计；
     SSH 工作目录不探测，直接返回空列表。
     """
-    changes = _server()._run_changes(run_id)
+    changes = await asyncio.to_thread(_server()._run_changes, run_id)
     run = _server().runtime_mgr.runs.get(run_id)
     if run is not None and run.workspace and str(run.workspace).startswith("ssh://"):
         return {"run_id": run_id, "files": []}
@@ -2231,26 +2429,30 @@ async def get_run_diagnostics(
     except ImportError as exc:
         log.warning("C6 诊断路由的 LSP 模块不可用", error=str(exc))
         return {"run_id": run_id, "files": []}
-    files: list[dict[str, Any]] = []
-    seen: set[tuple[str, str]] = set()
-    for item in changes["files"]:
-        workspace = str(item.get("workspace", ""))
-        relative = str(item.get("path", ""))
-        key = (workspace, relative)
-        if not relative or key in seen:
-            continue
-        seen.add(key)
-        count = 0
-        diagnostics: list[dict[str, Any]] = []
-        for diag in diagnostics_for(str(Path(workspace) / relative)):
-            count += 1
-            diagnostics.append({
-                "line": diag.line, "column": diag.column,
-                "severity": diag.severity, "code": diag.code,
-                "message": diag.message,
-            })
-        files.append({"path": relative, "count": count, "diagnostics": diagnostics})
-    return {"run_id": run_id, "files": files}
+
+    def _collect_diagnostics() -> list[dict[str, Any]]:
+        files: list[dict[str, Any]] = []
+        seen: set[tuple[str, str]] = set()
+        for item in changes["files"]:
+            workspace = str(item.get("workspace", ""))
+            relative = str(item.get("path", ""))
+            key = (workspace, relative)
+            if not relative or key in seen:
+                continue
+            seen.add(key)
+            count = 0
+            diagnostics: list[dict[str, Any]] = []
+            for diag in diagnostics_for(str(Path(workspace) / relative)):
+                count += 1
+                diagnostics.append({
+                    "line": diag.line, "column": diag.column,
+                    "severity": diag.severity, "code": diag.code,
+                    "message": diag.message,
+                })
+            files.append({"path": relative, "count": count, "diagnostics": diagnostics})
+        return files
+
+    return {"run_id": run_id, "files": await asyncio.to_thread(_collect_diagnostics)}
 
 
 @router.get("/api/lsp/status")

@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Optional
 
 from atlas.engine.utils import is_truthy_value
 
@@ -82,7 +82,7 @@ def _scoped_credential(name: str) -> str:
     try:
         from atlas.engine.agent.secret_scope import get_secret
         return (get_secret(name, "") or "").strip()
-    except Exception:  # pragma: no cover — secret_scope is in-repo
+    except (ImportError, AttributeError, TypeError, ValueError, RuntimeError, OSError):  # pragma: no cover — secret_scope is in-repo
         return (os.getenv(name, "") or "").strip()
 
 
@@ -91,7 +91,7 @@ def _dotenv_value(env_var: str) -> str:
     try:
         from atlas.engine.config import load_env
         return str(load_env().get(env_var) or "").strip()
-    except Exception:  # pragma: no cover — config is in-repo
+    except (ImportError, OSError, ValueError, TypeError, KeyError):  # pragma: no cover — config is in-repo
         return ""
 
 
@@ -119,8 +119,8 @@ def resolve_provider_secret(env_var: str, provider_id: str, config_value: str = 
         from atlas.engine.agent.secret_scope import is_multiplex_active
         if is_multiplex_active():
             return ""
-    except Exception:  # pragma: no cover — secret_scope is in-repo
-        pass
+    except (ImportError, AttributeError, TypeError, RuntimeError) as exc:  # pragma: no cover — secret_scope is in-repo
+        logger.debug("secret scope unavailable while resolving %s: %s", env_var, exc)
     if not env_suppressed:
         key = str(env_getter(env_var) or "").strip() if env_getter else _dotenv_value(env_var)
     # Atlas has no Hermes credential-pool store; absence is an explicit empty result.
@@ -142,7 +142,7 @@ def prefers_gateway(config_section: str) -> bool:
         from atlas.engine.config import load_config
         section = (load_config() or {}).get(config_section)
         return isinstance(section, dict) and is_truthy_value(section.get("use_gateway"))
-    except Exception:
+    except (ImportError, OSError, ValueError, TypeError, KeyError):
         return False
 
 
@@ -164,7 +164,7 @@ def _raw_section(section: str) -> dict[str, Any] | None:
         cfg = read_raw_config() or {}
         raw = cfg.get(section) if isinstance(cfg, dict) else None
         return raw if isinstance(raw, dict) else None
-    except Exception:
+    except (ImportError, OSError, ValueError, TypeError, KeyError):
         return None
 
 

@@ -31,6 +31,7 @@ import asyncio
 import json
 import os
 import signal
+import sqlite3
 import subprocess
 import uuid
 import zoneinfo
@@ -45,6 +46,21 @@ from atlas.automation.store import AutomationStore, normalize_record
 from atlas.engine.tools.child_process_env import child_process_env
 
 log = structlog.get_logger()
+
+
+def _automation_control_errors() -> tuple[type[Exception], ...]:
+    """pause/cancel/resume touch the store and DBOS; one failure must not stop the batch."""
+    try:
+        from dbos._error import DBOSException
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError):
+        dbos_error: type[Exception] = RuntimeError
+    else:
+        dbos_error = DBOSException
+    return (
+        dbos_error, ExceptionGroup, OSError, ValueError, TypeError, KeyError,
+        AttributeError, RuntimeError, ImportError, AssertionError, sqlite3.Error,
+        TimeoutError,
+    )
 
 
 async def _terminate_process_tree(proc: Any) -> None:
@@ -721,7 +737,7 @@ class AutomationEngine:
                     cancelled = await self.cancel(aid)
                     state["affected"].append({"id": aid, "name": record.get("name", aid),
                                               "cancelled": len(cancelled.get("cancelled", [])), "error": None})
-                except Exception as exc:
+                except _automation_control_errors() as exc:
                     state["affected"].append({"id": aid, "name": record.get("name", aid),
                                               "cancelled": 0, "error": str(exc)})
             state["updated_at"] = __import__("time").time()
@@ -749,7 +765,7 @@ class AutomationEngine:
                     continue
                 try:
                     await self.resume(str(aid), emergency_resume=True); resumed.append(str(aid))
-                except Exception as exc:
+                except _automation_control_errors() as exc:
                     failures.append({"id": aid, "error": str(exc)})
             state.update({"paused": False, "resume_ids": [], "resumed": resumed, "failures": failures})
             manifest.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")

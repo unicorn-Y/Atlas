@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { observeLocalizedCopy, readLocale, registerLocaleNamespace, saveLocale, t, tn } from './i18n';
+import { isLocaleMessagesLoaded, loadLocaleMessages, observeLocalizedCopy, readLocale, registerLocaleNamespace, saveLocale, t, tn } from './i18n';
 import { messages as enUS } from './locales/en-US';
 
 describe('renderer locale resources', () => {
@@ -12,16 +12,20 @@ describe('renderer locale resources', () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
-  it('persists locale and translates catalog copy in English', () => {
+  it('persists locale and translates catalog copy in English', async () => {
+    expect(isLocaleMessagesLoaded('en-US')).toBe(false);
     saveLocale('en-US');
+    await loadLocaleMessages('en-US');
+    expect(isLocaleMessagesLoaded('en-US')).toBe(true);
     expect(readLocale()).toBe('en-US');
     expect(documentStub.documentElement.lang).toBe('en-US');
     expect(t('通知级别')).toBe('Notification level');
   });
 
-  it('resolves a namespace override before the legacy locale catalog', () => {
+  it('resolves a namespace override before the legacy locale catalog', async () => {
     registerLocaleNamespace('settings', 'en-US', { '通知级别': 'Settings notification level' });
     saveLocale('en-US');
+    await loadLocaleMessages('en-US');
     expect(tn('settings', '通知级别')).toBe('Settings notification level');
     expect(tn('settings', '展开')).toBe(t('展开'));
     expect(tn('updates', '查看说明')).toBe('View details');
@@ -37,8 +41,9 @@ describe('renderer locale resources', () => {
     expect(tn('wave3-one', '已加入 5 项', 'en-US')).toBe('5 entries are ready');
   });
 
-  it('provides namespaced copy for mandatory update policy', () => {
+  it('provides namespaced copy for mandatory update policy', async () => {
     saveLocale('en-US');
+    await loadLocaleMessages('en-US');
     expect(tn('updates', '必须更新 Atlas')).toBe('Atlas update required');
     expect(tn('updates', '下载并安装受支持版本')).toBe('Download and install a supported version');
     expect(tn('updates', '当前版本 2.1.0 已停止支持。最低支持版本为 2.3.0，请安装 2.4.0 后继续使用。'))
@@ -51,8 +56,9 @@ describe('renderer locale resources', () => {
     expect(t('A user supplied label')).toBe('A user supplied label');
   });
 
-  it('translates interpolated renderer copy and preserves runtime values', () => {
+  it('translates interpolated renderer copy and preserves runtime values', async () => {
     saveLocale('en-US');
+    await loadLocaleMessages('en-US');
     expect(t('Atlas 3.0 已更新。')).toBe('Atlas 3.0 has been updated.');
     expect(t('已加入 4 张截图')).toBe('Added 4 screenshots');
     expect(t('收到用户输入：private value')).toBe('收到用户输入：private value');

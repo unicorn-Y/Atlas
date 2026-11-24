@@ -538,7 +538,7 @@ class GatewayBridge:
             try:
                 await self.manager.send(handoff["source_channel"], handoff["source_chat"], text,
                                         account=handoff["source_account"], reply_to=handoff["source_thread"])
-            except Exception as exc:
+            except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as exc:
                 await self._reply(event, f"人工回复投递失败：{str(exc)[:MAX_FAILURE_CHARS]}")
             else:
                 await self._reply(event, f"已回传到原渠道（接管 {parts[1]}）。")

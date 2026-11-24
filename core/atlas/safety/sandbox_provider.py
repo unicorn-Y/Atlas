@@ -38,7 +38,6 @@ import posixpath
 import sys
 import tempfile
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
 from typing import Any
 
 from atlas.safety.fs_sandbox import (
@@ -347,7 +346,8 @@ def acl_backend_available() -> bool:
         from atlas.safety.windows_acl_sandbox import windows_acl_available
 
         return bool(windows_acl_available())
-    except Exception:  # noqa: BLE001 - an unimportable backend is unavailable
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError):
+        # an unimportable backend is unavailable
         return False
 
 

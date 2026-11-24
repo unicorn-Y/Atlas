@@ -232,10 +232,10 @@ class AtlasConfig:
         if plaintext:
             return plaintext
         try:
-            from atlas.config_migrations import GLOBAL_GATEWAY_KEY, _keyring
+            from atlas.config_migrations import GLOBAL_GATEWAY_KEY, _credential_errors, _keyring
 
             return str(_keyring().get(GLOBAL_GATEWAY_KEY) or "")
-        except Exception:
+        except _credential_errors():
             return ""
 
     @property

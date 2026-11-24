@@ -31,6 +31,8 @@ from __future__ import annotations
 import socket
 from typing import Any
 
+import psutil
+
 __all__ = ["probe", "describe", "PortProbe"]
 
 
@@ -106,11 +108,9 @@ def _owner_pids(port: int) -> list[int]:
 def _looks_like_atlas(pid: int) -> bool:
     """Does this PID look like an Atlas process? Used to sharpen the message."""
     try:
-        import psutil
-
         proc = psutil.Process(pid)
         blob = " ".join([proc.name() or "", " ".join(proc.cmdline() or [])]).lower()
-    except Exception:  # noqa: BLE001 - a vanished or protected process is not an error
+    except (psutil.Error, OSError, ValueError, TypeError, AttributeError):  # noqa: BLE001 - a vanished or protected process is not an error
         return False
     return "atlas" in blob
 

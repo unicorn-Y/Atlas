@@ -31,6 +31,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import sqlite3
 import time
 from functools import partial
 from typing import Annotated, Any
@@ -127,7 +128,8 @@ def _build_settled(runtime: Any, profile: str, name: str,
         return
     try:
         runtime.approve_builds([name], profile=profile)
-    except Exception:  # noqa: BLE001, S110 - the installer reports its own failure
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError, AttributeError,
+            ImportError):  # the installer reports its own failure
         pass
 
 
@@ -374,7 +376,8 @@ async def _publish_run_response(
         env = run.next_envelope("approval.responded", data)
         await manager.persist_run(run)
         await manager.send_run(run, env)
-    except Exception:  # noqa: BLE001 - the decision already landed in the tool gate
+    except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, AttributeError,
+            RuntimeError):  # the decision already landed in the tool gate
         return
 
 

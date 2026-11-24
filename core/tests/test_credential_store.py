@@ -88,8 +88,8 @@ def icacls(path: Path, *arguments: str) -> bool:
     completed = subprocess.run(
         ["icacls", str(path), *arguments],
         capture_output=True,
-        text=True,
-        errors="replace",  # icacls speaks the ANSI code page, not UTF-8
+        text=True, encoding="utf-8",
+        errors="replace",  # never inherit the host code page; invalid bytes are replaced
         check=False,
         timeout=20,
     )

@@ -4,6 +4,26 @@ import base64, io, json, re, threading, time, uuid
 from pathlib import Path
 from typing import Any
 
+try:
+    from _ctypes import COMError
+except ImportError:  # non-Windows builds have no COM/UIA layer
+    COMError = OSError
+
+
+def _gui_errors() -> tuple[type[Exception], ...]:
+    """Best-effort UIA/capture helpers degrade to empty values on any failure."""
+    extra: tuple[type[Exception], ...] = ()
+    try:
+        from mss.exception import ScreenShotError
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError):
+        pass
+    else:
+        extra = (ScreenShotError,)
+    return (
+        COMError, ImportError, OSError, ValueError, TypeError, RuntimeError,
+        AttributeError, KeyError, *extra,
+    )
+
 
 _LOCK = threading.RLock()
 _SESSION: dict[str, Any] | None = None
@@ -38,7 +58,7 @@ def _window() -> dict[str, str]:
                 proc = Path(buffer.value).name
             ctypes.windll.kernel32.CloseHandle(handle)
         return {"title": title_buffer.value[:300], "process": proc, "pid": str(pid_value.value or "")}
-    except Exception: return {"title": "", "process": "", "pid": ""}
+    except _gui_errors(): return {"title": "", "process": "", "pid": ""}
 
 def _password_focused() -> bool:
     try:
@@ -49,10 +69,10 @@ def _password_focused() -> bool:
         try:
             if bool(element.CurrentIsPassword):
                 return True
-        except Exception:
+        except _gui_errors():
             pass
         return bool(_SENSITIVE.search(" ".join([str(info.name or ""), str(info.automation_id or "")])))
-    except Exception: return False
+    except _gui_errors(): return False
 
 
 _SENSITIVE_WINDOW_CACHE: dict[int, tuple[float, bool]] = {}
@@ -73,21 +93,21 @@ def _window_has_sensitive_field() -> bool:
             info = control.element_info
             try:
                 is_password = bool(info.element.CurrentIsPassword)
-            except Exception:
+            except _gui_errors():
                 is_password = False
             if is_password or _SENSITIVE.search(str(info.name or "")):
                 found = True
                 break
         _SENSITIVE_WINDOW_CACHE[hwnd] = (time.time(), found)
         return found
-    except Exception: return False
+    except _gui_errors(): return False
 
 def _cursor_anchor() -> str:
     try:
         from pynput import mouse
         x,y = mouse.Controller().position
         return _anchor(int(x),int(y))
-    except Exception: return ""
+    except _gui_errors(): return ""
 
 def _anchor(x: int, y: int) -> str:
     try:
@@ -98,7 +118,7 @@ def _anchor(x: int, y: int) -> str:
             image = Image.frombytes("RGB", shot.size, shot.rgb)
             output = io.BytesIO(); image.save(output, format="PNG")
             return base64.b64encode(output.getvalue()).decode("ascii")
-    except Exception: return ""
+    except _gui_errors(): return ""
 
 def _anchor_matches(encoded: str, x: int, y: int) -> bool:
     if not encoded: return False
@@ -110,7 +130,7 @@ def _anchor_matches(encoded: str, x: int, y: int) -> bool:
             shot=screen.grab({"left":max(0,x-48),"top":max(0,y-36),"width":96,"height":72})
             actual=Image.frombytes("RGB",shot.size,shot.rgb)
         return sum(ImageStat.Stat(ImageChops.difference(expected,actual)).mean)/3 <= 30
-    except Exception: return False
+    except _gui_errors(): return False
 
 def _append(action: str, **data: Any) -> None:
     with _LOCK:
@@ -178,7 +198,7 @@ def start() -> dict[str, Any]:
         ml = mouse.Listener(on_click=on_click); kl = keyboard.Listener(on_press=on_press, on_release=on_release)
         ml.start(); kl.start(); _LISTENERS = [ml, kl]
         _THREAD = threading.Thread(target=_window_watcher, args=(state["stop_event"],), daemon=True); _THREAD.start()
-    except Exception as exc:
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError) as exc:
         state["recording"] = False
         raise RuntimeError(f"桌面事件采集依赖不可用：{exc}") from exc
     return snapshot()
@@ -197,7 +217,7 @@ def stop() -> dict[str, Any]:
         listeners, _LISTENERS = _LISTENERS, []
     for listener in listeners:
         try: listener.stop()
-        except Exception: pass
+        except (OSError, RuntimeError, ValueError, TypeError, AttributeError): pass
     return snapshot()
 
 def correct(steps: list[dict[str, Any]]) -> dict[str, Any]:
@@ -280,7 +300,7 @@ def _activate(hwnd: int) -> bool:
     try:
         from pywinauto.controls.hwndwrapper import HwndWrapper
         HwndWrapper(hwnd).set_focus()
-    except Exception:
+    except (ImportError, OSError, RuntimeError, ValueError, AttributeError):
         import ctypes
         ctypes.windll.user32.SetForegroundWindow(hwnd)
     time.sleep(.3)
@@ -348,6 +368,6 @@ def replay() -> dict[str, Any]:
                 results.append({**row,"ok":_window_matches(expected,_window()) if expected else True,"error":"" if not expected or _window_matches(expected,_window()) else "输入后目标窗口丢失"})
             else:
                 results.append({**row,"ok":True,"skipped":True,"reason":"敏感输入不会自动重放，运行技能时由用户提供"})
-        except Exception as exc:
+        except _gui_errors() as exc:
             results.append({**row,"ok":False,"error":str(exc)})
     return {"results":results,"ok":all(item["ok"] for item in results)}

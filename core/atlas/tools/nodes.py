@@ -79,7 +79,10 @@ def register_node_tools(
                 ), loop)
                 value = future.result(timeout=125)
                 return json.dumps(value, ensure_ascii=False, default=str)
-            except Exception as exc:  # surfaced as a tool result, never hidden
+            except (
+                OSError, ValueError, TypeError, KeyError, AttributeError,
+                RuntimeError, ImportError, AssertionError,
+            ) as exc:  # surfaced as a tool result, never hidden
                 return json.dumps({"error": str(exc)}, ensure_ascii=False)
 
         register(name=name, toolset=toolset, schema={"name": name, "description": description, "parameters": parameters},

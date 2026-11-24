@@ -378,6 +378,8 @@ async def test_fork_persists_parent_and_message_link(tmp_path: Path, monkeypatch
     from tests.fakes.session_store import save_memory_fixture_message
 
     message_id = await save_memory_fixture_message(store, parent, "user", "question")
+    # A fork may only cut through a completed turn; the reply closes this one.
+    await save_memory_fixture_message(store, parent, "assistant", "answer")
     monkeypatch.setattr(server, "memory", store)
     # H5: fork_conversation lives on the conversations router now; its store
     # seam is still resolved through atlas.server.

@@ -261,6 +261,13 @@ async def test_kernel_lsp_tool_and_read_file_diagnostics_forward_ssh_workspace(m
                          exclude_roots=[], wait_timeout=1.0)
     monkeypatch.setattr("atlas.lsp.get_service", lambda: service)
     monkeypatch.setattr("atlas.ssh.ssh_workspaces.make_lsp_workspace", make_world)
+
+    async def read_workspace_file(_workspace, _path, **_kwargs):
+        return "remote file contents"
+
+    monkeypatch.setattr(
+        "atlas.ssh.ssh_workspaces.read_workspace_file", read_workspace_file,
+    )
     try:
         result = await kernel._dispatch(
             object(), runtime, "lsp-1", "lsp_hover",

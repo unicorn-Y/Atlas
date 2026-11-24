@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import sqlite3
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -228,7 +229,7 @@ async def _refresh_loop(handle: Any, interval: float) -> None:
         await asyncio.sleep(interval)
         try:
             await asyncio.to_thread(handle.refresh)
-        except Exception:  # pragma: no cover - DB gone; lease will expire naturally
+        except (sqlite3.Error, OSError, RuntimeError, ValueError, TimeoutError):  # pragma: no cover - DB gone; lease will expire naturally
             return
 
 

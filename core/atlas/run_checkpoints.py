@@ -111,7 +111,7 @@ def _read_only_tools() -> frozenset[str]:
         from atlas.engine.kernel.tools import READ_ONLY_TOOLS  # noqa: PLC0415
 
         return READ_ONLY_TOOLS
-    except Exception:  # pragma: no cover - defensive: never break a checkpoint
+    except (ImportError, AttributeError, RuntimeError, OSError, ValueError, TypeError):  # pragma: no cover - defensive: never break a checkpoint
         log.exception("run_checkpoints.read_only_tools_unavailable")
         return frozenset()
 
@@ -121,7 +121,7 @@ def _edit_tool_names() -> frozenset[str]:
         from atlas.engine.kernel.tools import EDIT_TOOL_NAMES  # noqa: PLC0415
 
         return EDIT_TOOL_NAMES
-    except Exception:  # pragma: no cover
+    except (ImportError, AttributeError, RuntimeError, OSError, ValueError, TypeError):  # pragma: no cover
         return frozenset()
 
 
@@ -233,7 +233,8 @@ def require_checkpoint(
             "atlas.run_checkpoint.write",
             {"checkpoint.kind": kind, "checkpoint.phase": phase},
         )
-    except Exception:  # noqa: BLE001 - telemetry setup must not affect durability
+    except (ImportError, AttributeError, RuntimeError, OSError, ValueError, TypeError):
+        # telemetry setup must not affect durability
         from contextlib import nullcontext
 
         span_context = nullcontext(None)
@@ -252,14 +253,15 @@ def require_checkpoint(
                 sequence=sequence,
                 payload=payload,
             )
-        except Exception as exc:
+        except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as exc:
             write_error = exc
         if current is not None:
             try:
                 current.set_attribute("checkpoint.persisted", bool(persisted))
                 if write_error is not None:
                     current.set_attribute("checkpoint.error_type", type(write_error).__name__)
-            except Exception:  # noqa: BLE001 - span attributes are best-effort
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
+                # span attributes are best-effort
                 pass
     if write_error is not None:
         exc = write_error

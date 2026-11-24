@@ -40,7 +40,7 @@ def _cfg_vision(key: str, default=None):
     try:
         from atlas.engine.config import cfg_get, load_config
         return cfg_get(load_config(), "vision", key, default=default)
-    except Exception:
+    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError):
         return default
 
 

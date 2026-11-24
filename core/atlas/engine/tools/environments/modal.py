@@ -264,17 +264,17 @@ class ModalEnvironment(BaseEnvironment):
                 return (await self._sandbox.snapshot_filesystem.aio(ttl=None)).object_id
             try:
                 snapshot_id = self._worker.run_coroutine(_snapshot(), timeout=60)
-            except Exception:
+            except (RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError, ImportError):
                 snapshot_id = None  # snapshot errors are non-fatal; the sandbox is still terminated
             if snapshot_id:
                 try:
                     _store_direct_snapshot(self._task_id, snapshot_id)
                     logger.info("Modal: saved filesystem snapshot %s for task %s", snapshot_id[:20], self._task_id)
-                except Exception as e:
+                except (OSError, ValueError, TypeError, KeyError) as e:
                     logger.warning("Modal: filesystem snapshot failed: %s", e)
         try:
             self._worker.run_coroutine(self._sandbox.terminate.aio(), timeout=15)
-        except Exception:
+        except (RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError, ImportError):
             pass
         finally:
             self._worker.stop()

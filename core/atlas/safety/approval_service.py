@@ -1058,7 +1058,9 @@ class ApprovalService:
             if pending.on_settled is not None:
                 try:
                     pending.on_settled(outcome)
-                except Exception:  # noqa: BLE001, S110 - external hook must not fail settlement
+                except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+                        ImportError, AssertionError):
+                    # external hook must not fail settlement
                     pass
         return outcome
 
@@ -1115,7 +1117,9 @@ class ApprovalService:
                     sink(dict(record))
                 else:
                     sink.record(dict(record))
-            except Exception:  # noqa: BLE001, S110 - audit must never fail an approval
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+                    ImportError, AssertionError):
+                # audit must never fail an approval
                 pass
         for queue in tuple(self._subscribers):
             try:

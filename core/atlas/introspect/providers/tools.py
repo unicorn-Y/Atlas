@@ -45,7 +45,7 @@ def _is_exposed(entry: Any) -> bool:
         return True
     try:
         return bool(check())
-    except Exception:  # noqa: BLE001 - a broken gate closes the tool, never 500s
+    except (OSError, ValueError, TypeError, AttributeError, RuntimeError, ImportError):
         return False
 
 

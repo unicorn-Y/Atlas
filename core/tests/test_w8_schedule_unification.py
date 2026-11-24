@@ -86,7 +86,8 @@ def _write(path: Path, text: str) -> Path:
 
 
 def _run_cli(argv: list[str], *, timeout: float = 120.0) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+    return subprocess.run(argv, capture_output=True, text=True,
+        encoding="utf-8", errors="replace", timeout=timeout)
 
 
 # ---------------------------------------------------------------------------
@@ -372,6 +373,7 @@ def test_advisory_lock_is_cross_process_and_loses_no_state(tmp_path) -> None:
         subprocess.Popen(
             [sys.executable, "-I", str(worker), "store", str(state_path), f"w{index}", "10"],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                encoding="utf-8", errors="replace",
         )
         for index in range(4)
     ]
@@ -390,6 +392,7 @@ def test_advisory_lock_is_cross_process_and_loses_no_state(tmp_path) -> None:
         subprocess.Popen(
             [sys.executable, "-I", str(worker), "jobs", str(jobs_root), f"j{index}", "5"],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                encoding="utf-8", errors="replace",
         )
         for index in range(4)
     ]
@@ -404,6 +407,7 @@ def test_advisory_lock_is_cross_process_and_loses_no_state(tmp_path) -> None:
     holder = subprocess.Popen(
         [sys.executable, "-I", str(worker), "hold", str(target), "3.0"],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            encoding="utf-8", errors="replace",
     )
     assert holder.stdout is not None
     assert holder.stdout.readline().strip() == "held"

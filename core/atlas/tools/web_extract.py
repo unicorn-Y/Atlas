@@ -583,6 +583,9 @@ def extract_html_title(html: str, fallback: str = "") -> str:
 
 def _extract_main_text(html: str) -> str:
     """CPU-bound: caller must run this in a thread, never on the event loop."""
+    # Navigation is boilerplate on every page; trafilatura 2.3 keeps a bare
+    # <nav> on very short documents, which leaked menu text into the body.
+    html = re.sub(r"(?is)<nav\b[^>]*>.*?</nav>", " ", html)
     try:
         import trafilatura
         text = trafilatura.extract(html, include_comments=False, include_tables=True) or ""

@@ -163,30 +163,11 @@ class IsolatedBackend:
 
     async def close(self):
         await self.http.aclose()
-        import psutil
+        from tests.support.process_cleanup import terminate_process_tree
 
-        try:
-            children = psutil.Process(self.process.pid).children(recursive=True)
-        except psutil.NoSuchProcess:
-            children = []
-        self.process.terminate()
-        try:
-            await asyncio.to_thread(self.process.wait, 15)
-        except subprocess.TimeoutExpired:
-            self.process.kill()
-            await asyncio.to_thread(self.process.wait, 5)
-        for child in reversed(children):
-            try:
-                child.terminate()
-            except psutil.NoSuchProcess:
-                pass
-        _, alive = await asyncio.to_thread(psutil.wait_procs, children, timeout=3)
-        for child in alive:
-            try:
-                child.kill()
-            except psutil.NoSuchProcess:
-                pass
-        self.log.close()
+        await asyncio.to_thread(
+            terminate_process_tree, self.process, log_stream=self.log, timeout=3.0,
+        )
 
 
 @pytest.fixture()

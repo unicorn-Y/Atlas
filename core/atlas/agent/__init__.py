@@ -7,22 +7,18 @@
 from __future__ import annotations
 
 import asyncio
-import copy
 from datetime import date
-import fnmatch
-import inspect
 import json
 import os
 import re
-import time
-import tempfile
-import uuid
+import sqlite3
 from collections.abc import AsyncIterator, Callable
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import httpx
 import structlog
 from langchain_core.messages import (
     AIMessage,
@@ -45,37 +41,49 @@ from atlas.agent.enrichment import (
     TrajectoryReviewer,
 )
 from atlas.agent.todo_state import TodoStore
-from atlas.agent.results import externalize_tool_output, frame_delegate_result_data, frame_subagent_result
-from atlas.agent.error_classifier import classify_api_error
-from atlas.agent.fallback_cooldown import cool as cool_model
-from atlas.agent.fallback_cooldown import is_cooling
-from atlas.agent.retry_utils import jittered_backoff
-from atlas.agent.verification_stop import is_verification_command, requires_verification
-from atlas.safety.checkpoints import protect_targets
+from atlas.agent.results import (
+    externalize_tool_output as externalize_tool_output,
+    frame_delegate_result_data as frame_delegate_result_data,
+    frame_subagent_result as frame_subagent_result,
+)
+from atlas.agent.error_classifier import classify_api_error as classify_api_error
+from atlas.agent.fallback_cooldown import cool
+from atlas.agent.fallback_cooldown import is_cooling as is_cooling
+from atlas.agent.retry_utils import jittered_backoff as jittered_backoff
+from atlas.agent.verification_stop import (
+    is_verification_command as is_verification_command,
+    requires_verification as requires_verification,
+)
+from atlas.safety.checkpoints import protect_targets as protect_targets
 from atlas.safety.policy import (
-    append_log as append_safety_log, evaluate_rules as evaluate_safety_rules,
-    get_settings as get_safety_settings, record_decision as record_safety_decision,
-    review_enabled as safety_review_enabled,
+    append_log, evaluate_rules, get_settings, record_decision, review_enabled,
 )
-from atlas.safety.smart import review_tool_input
-from atlas.safety.threats import scan_for_threats
+# Public orchestrator aliases for the safety policy surface (pre-date the
+# direct imports; kept importable as ``atlas.agent.append_safety_log`` etc.).
+append_safety_log = append_log
+evaluate_safety_rules = evaluate_rules
+get_safety_settings = get_settings
+record_safety_decision = record_decision
+safety_review_enabled = review_enabled
+from atlas.safety.smart import review_tool_input as review_tool_input
+from atlas.safety.threats import scan_for_threats as scan_for_threats
 from atlas.agent.prompt_caching import (
-    build_prompt_cache_plan,
-    envelope_tool_part_cache_markers_supported,
+    build_prompt_cache_plan as build_prompt_cache_plan,
+    envelope_tool_part_cache_markers_supported as envelope_tool_part_cache_markers_supported,
 )
-from atlas.agent.planning import TaskPlan, requires_plan
+from atlas.agent.planning import TaskPlan, requires_plan as requires_plan
 from atlas.engine.kernel.inbox import DurableInbox
-from atlas.checks import parse_test_summary, run_checks
+from atlas.checks import parse_test_summary as parse_test_summary, run_checks as run_checks
 from atlas.config import get_config, load_user_settings
 from atlas.memory import MemoryStore
 from atlas.models import ModelManager
 from atlas.models.router import ModelRouter
 from atlas.runtime.hooks import run_user_hook
 from atlas.office import (
-    create_document,
-    create_presentation,
-    create_spreadsheet,
-    read_office,
+    create_document as create_document,
+    create_presentation as create_presentation,
+    create_spreadsheet as create_spreadsheet,
+    read_office as read_office,
 )
 from atlas.ssh import ssh_workspaces
 if TYPE_CHECKING:  # O1 (H8): annotations are strings (PEP 563), so these are
@@ -85,7 +93,11 @@ if TYPE_CHECKING:  # O1 (H8): annotations are strings (PEP 563), so these are
     from atlas.tools.computer_use import ComputerUseRuntime
     from atlas.tools.local_execution import LocalExecutionRuntime
     from atlas.tools.mcp_client import MCPClient
-    from atlas.tools.web_extract import extract_web
+    from atlas.tools.web_extract import extract_web as extract_web
+
+# Historical public alias: ``atlas.agent.cool_model`` predates the direct
+# ``cool`` name and is still part of the orchestrator surface.
+cool_model = cool
 
 # PEP 562: keep the historical ``atlas.agent.<name>`` re-exports resolvable
 # (attribute access and ``from atlas.agent import MCPClient`` importers).
@@ -550,7 +562,7 @@ class AgentOrchestrator:
             source_data = await self._projects.get_sources(project.project_id)
             if source_data and source_data.get("instructions"):
                 knowledge.append(("项目资料指令", str(source_data["instructions"])))
-        except Exception as exc:
+        except (sqlite3.Error, OSError, ValueError, TypeError, KeyError) as exc:
             from atlas.diagnostic_alerts import record_alert
             record_alert("project-index", "项目指令读取失败", str(exc), target="project-sources", dedupe_key=f"project-instructions:{project.project_id}")
         if project.workspace_path and not project.workspace_path.startswith("ssh://"):
@@ -576,7 +588,7 @@ class AgentOrchestrator:
                 for hit in source_hits:
                     label = str(hit.get("path") or hit.get("title") or "项目资料")
                     knowledge.append((label, str(hit.get("snippet") or "")))
-            except Exception as exc:
+            except (sqlite3.Error, OSError, ValueError, TypeError, KeyError) as exc:
                 from atlas.diagnostic_alerts import record_alert
                 record_alert("project-index", "项目资料索引查询失败", str(exc), target="project-sources", dedupe_key=f"project-search:{project.project_id}")
                 state_parts.append(f"Project knowledge index error: {exc}")
@@ -628,7 +640,8 @@ class AgentOrchestrator:
             from atlas.library.runtime import ensure_skill
 
             await ensure_skill(self._skills, name)
-        except Exception as exc:
+        except (httpx.HTTPError, OSError, ValueError, TypeError, KeyError, RuntimeError,
+                ImportError, AttributeError) as exc:
             log.warning("agent.use_skill.fetch_failed", name=name, error=str(exc))
         try:
             # Keep test/integration adapters that only expose ``activate`` working;

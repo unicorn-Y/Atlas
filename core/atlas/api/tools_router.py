@@ -15,6 +15,7 @@ from pydantic import BaseModel
 
 from atlas.api.app_services import AppServices
 from atlas.api.dependencies import get_app_services
+from collections import OrderedDict
 from datetime import UTC, datetime
 import asyncio
 import os
@@ -23,9 +24,13 @@ from pathlib import Path
 
 from fastapi import Request, WebSocket, WebSocketDisconnect
 
+from atlas.mcp.manager_errors import McpError
 from atlas.skills.dependencies import dependency_preflight
 router = APIRouter()
-_terminal_buffers: dict[str, str] = {}
+# Bounded LRU: a long-lived desktop keeps one entry per terminal tab and each
+# entry may hold 200k characters, so an unbounded dict grows without limit.
+_TERMINAL_BUFFER_MAX_ENTRIES = 64
+_terminal_buffers: OrderedDict[str, str] = OrderedDict()
 
 
 @router.put("/api/terminal/buffer")
@@ -35,6 +40,9 @@ async def update_terminal_buffer(payload: dict[str, Any]) -> dict[str, bool]:
     if not tab_id or not isinstance(text, str):
         raise HTTPException(status_code=422, detail="tab_id and text are required")
     _terminal_buffers[tab_id] = text[-200_000:]
+    _terminal_buffers.move_to_end(tab_id)
+    while len(_terminal_buffers) > _TERMINAL_BUFFER_MAX_ENTRIES:
+        _terminal_buffers.popitem(last=False)
     return {"saved": True}
 log = structlog.get_logger(__name__)
 
@@ -51,6 +59,19 @@ def _service(name: str, services: AppServices) -> Any:
     if value is None:
         value = getattr(_server(), name, None)
     return value
+
+
+def _ssh_terminal_errors() -> tuple[type[Exception], ...]:
+    """Failures an SSH terminal can raise; asyncssh stays lazily imported."""
+    base: tuple[type[Exception], ...] = (
+        WebSocketDisconnect, OSError, RuntimeError, ValueError, KeyError, AttributeError,
+        ImportError,
+    )
+    try:
+        import asyncssh
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError):
+        return base
+    return (asyncssh.Error, *base)
 
 
 
@@ -228,11 +249,11 @@ async def _ws_terminal_ssh(ws: WebSocket, workspace: str) -> None:
                     raise
             except Exception:
                 raise
-    except Exception as exc:  # noqa: BLE001 — do not echo SSH configuration or credential details
+    except _ssh_terminal_errors() as exc:  # do not echo SSH configuration or credential details
         try:
             await ws.send_json({"type": "error", "error": f"SSH terminal unavailable ({type(exc).__name__})"})
             await ws.close(code=1011)
-        except Exception:
+        except (OSError, RuntimeError, WebSocketDisconnect):
             pass
     finally:
         tasks = [task for task in (output_task, input_task) if task is not None]
@@ -244,7 +265,7 @@ async def _ws_terminal_ssh(ws: WebSocket, workspace: str) -> None:
         if session is not None:
             try:
                 await asyncio.wait_for(asyncio.shield(session.close()), timeout=3.0)
-            except Exception:
+            except (*_ssh_terminal_errors(), TimeoutError):
                 # The manager retains unresolved terminal leases until transport shutdown.
                 pass
 
@@ -693,7 +714,9 @@ async def reconnect_failed_mcp_servers(
                 return {"name": name, "ok": bool(status.get("connected")),
                         "state": status.get("state", "unknown"), "tool_count": len(tools),
                         "reason": status.get("blocking_reason") or (None if status.get("connected") else "Server did not reach connected state")}
-            except Exception as exc:  # MCP transports may raise transport-specific exception groups
+            except (McpError, OSError, TimeoutError, ValueError, KeyError, TypeError,
+                    RuntimeError, AttributeError, ExceptionGroup) as exc:
+                # MCP transports may raise transport-specific exception groups.
                 status = next((item for item in mcp_client.get_runtime_status().get("servers", [])
                                if item.get("name") == name), {})
                 return {"name": name, "ok": False, "state": status.get("state", "failed"),

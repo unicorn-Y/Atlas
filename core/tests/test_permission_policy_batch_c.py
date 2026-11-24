@@ -203,10 +203,16 @@ async def test_sandbox_escalation_without_approval_channel_is_unavailable():
 
 @pytest.mark.unit
 def test_process_owner_fence_rejects_a_different_run():
-    assert _process_owner_allowed(SimpleNamespace(owner_run_id="run-a"), "run-a")
-    assert not _process_owner_allowed(SimpleNamespace(owner_run_id="run-a"), "run-b")
-    assert not _process_owner_allowed(SimpleNamespace(owner_run_id="run-a"), None)
-    assert _process_owner_allowed(SimpleNamespace(owner_run_id=None), "run-b")
+    def record(owner_run_id, terminal_owner_id=None):
+        return SimpleNamespace(owner_run_id=owner_run_id, terminal_owner_id=terminal_owner_id)
+
+    assert _process_owner_allowed(record("run-a"), "run-a")
+    assert not _process_owner_allowed(record("run-a"), "run-b")
+    assert not _process_owner_allowed(record("run-a"), None)
+    assert _process_owner_allowed(record(None), "run-b")
+    # A process started for a terminal session is never shared with a run.
+    assert not _process_owner_allowed(record(None, "terminal-1"), "run-b")
+    assert not _process_owner_allowed(record("run-b", "terminal-1"), "run-b")
 
 
 @pytest.mark.unit

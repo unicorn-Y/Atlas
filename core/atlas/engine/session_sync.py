@@ -19,6 +19,7 @@ SessionDB 以 ``conversation_id`` 为会话身份；本模块不持有 task_id �
 from __future__ import annotations
 
 import asyncio
+import atexit
 import base64
 import hashlib
 import json
@@ -28,6 +29,8 @@ import re
 import sqlite3
 import tempfile
 import shutil
+import threading
+from collections import OrderedDict
 from contextlib import closing, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -138,12 +141,60 @@ async def wait_for_session_migration(home: str | Path) -> None:
 
 
 def _open_db(home: str | Path):
+    """Borrow the process-wide shared SessionDB for *home* (registry refcount).
+
+    A bare ``SessionDB`` per call minted a new writer connection and ran its
+    close-time WAL checkpoint on every transcript operation: one agent turn
+    opens/closes the writer 8-10 times (append, readback, projection cache,
+    events, usage...). The registry keeps ONE writer per resolved state.db
+    alive for as long as this process uses the home, so every operation shares
+    the same connection. ``with _open_db(...)`` still releases the per-call
+    reference on exit and the registry tears the connection down only when the
+    pinned reference (or the last holder) is released.
+    """
     _require_migration_settled(home)
     root = Path(home).expanduser().resolve()
     root.mkdir(parents=True, exist_ok=True)
-    from atlas.engine.state.atlas_state import SessionDB
+    from atlas.engine.state.atlas_state_registry import acquire
 
-    return SessionDB(db_path=root / "state.db")
+    _pin_shared_db(root)
+    return acquire(root / "state.db")
+
+
+# Pin at most this many homes: production keeps one, while a test session that
+# builds a temporary home per test must not accumulate open state.db handles.
+_MAX_PINNED_HOMES = 8
+_PINNED_LOCK = threading.Lock()
+_PINNED_DBS: OrderedDict[Path, Any] = OrderedDict()
+
+
+def _pin_shared_db(root: Path) -> Any:
+    """Hold one registry reference per home so the shared writer is not closed between calls."""
+    from atlas.engine.state.atlas_state_registry import acquire, release
+
+    with _PINNED_LOCK:
+        db = _PINNED_DBS.pop(root, None)
+        if db is None:
+            while len(_PINNED_DBS) >= _MAX_PINNED_HOMES:
+                _stale_root, stale = _PINNED_DBS.popitem(last=False)
+                release(stale)
+            db = acquire(root / "state.db")
+        _PINNED_DBS[root] = db
+        return db
+
+
+def _release_pinned_session_dbs() -> None:
+    """Release the pinned registry references (interpreter shutdown / tests)."""
+    from atlas.engine.state.atlas_state_registry import release
+
+    with _PINNED_LOCK:
+        dbs = list(_PINNED_DBS.values())
+        _PINNED_DBS.clear()
+    for db in dbs:
+        release(db)
+
+
+atexit.register(_release_pinned_session_dbs)
 
 
 def _message_for_atlas(message: dict[str, Any]) -> dict[str, Any]:
@@ -602,7 +653,8 @@ def record_failed_attempt(
                 "model": model,
                 "run_id": run_id,
             })
-    except Exception:  # noqa: BLE001 - never turn a failure report into a new failure
+    except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, RuntimeError):
+        # never turn a failure report into a new failure
         return None
 
 
@@ -764,7 +816,9 @@ def _turn_process_is_alive(payload: dict[str, Any]) -> bool:
         import psutil
 
         return abs(psutil.Process(pid).create_time() - float(started)) < 0.01
-    except Exception as exc:
+    except ImportError:
+        return False
+    except (psutil.Error, OSError, ValueError, TypeError) as exc:
         # Access denied is not evidence that the owner died; missing and reused PIDs are.
         if type(exc).__name__ == "AccessDenied":
             return True
@@ -1486,8 +1540,10 @@ def _has_open_turn(messages: list[dict[str, Any]]) -> bool:
     """Whether a transcript prefix ends before its assistant turn is complete.
 
     Tool calls are paired by call id because multiple calls can be outstanding in
-    one assistant message and their results can arrive in any order. A completed
-    turn also needs an assistant response after the last user/tool result.
+    one assistant message and their results can arrive in any order. A trailing
+    ``user`` message is a valid fork boundary (the branch starts at that prompt
+    and has no assistant answer yet); a trailing ``tool`` result without a
+    closing assistant answer, or an unanswered tool call, is not.
     """
     pending: set[str] = set()
     last_role: str | None = None
@@ -1510,7 +1566,7 @@ def _has_open_turn(messages: list[dict[str, Any]]) -> bool:
                 pending.discard(call_id)
         if role not in {"system", "developer"}:
             last_role = role
-    return bool(pending) or last_role != "assistant"
+    return bool(pending) or last_role == "tool"
 
 
 def list_branch_tree(home: str | Path, conversation_id: str) -> list[dict[str, Any]]:

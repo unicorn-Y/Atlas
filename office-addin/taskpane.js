@@ -217,16 +217,17 @@
 
   if (window.Office?.onReady) {
     Office.onReady(async (info) => {
-      if (info.host === Office.HostType.Word || info.host === Office.HostType.Excel) {
-        officeHost = info.host === Office.HostType.Word ? 'Word' : 'Excel';
+      const host = info.host;
+      if (host === Office.HostType.Word || host === Office.HostType.PowerPoint || host === Office.HostType.Excel) {
+        officeHost = host === Office.HostType.Word ? 'Word' : host === Office.HostType.PowerPoint ? 'PowerPoint' : 'Excel';
         await refreshDocumentInfo(); await restorePairing();
       } else {
-        connection.textContent = '等待 Word/Excel';
-        pairMessage.textContent = '请从 Word 或 Excel 中打开 Atlas 加载项。';
+        connection.textContent = '等待 Word/PowerPoint/Excel';
+        pairMessage.textContent = '请从 Word、PowerPoint 或 Excel 中打开 Atlas 加载项。';
       }
     });
   } else {
     connection.textContent = 'Office.js 未加载';
-    pairMessage.textContent = 'Office.js 未连接；请在 Word/Excel 桌面应用的加载项窗格中打开。';
+    pairMessage.textContent = 'Office.js 未连接；请在 Word/PowerPoint/Excel 桌面应用的加载项窗格中打开。';
   }
 })();

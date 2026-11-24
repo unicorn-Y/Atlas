@@ -98,7 +98,8 @@ def lease_probe(home: Path, conversation_id: str, tag: str, out_dir: Path) -> di
     proc = subprocess.run(
         [sys.executable, str(SCRIPT_DIR / "w4_z3_lease_probe.py"),
          str(home), conversation_id, tag, str(out_path)],
-        capture_output=True, text=True, timeout=120, cwd=str(SCRIPT_DIR.parent))
+        capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=120, cwd=str(SCRIPT_DIR.parent))
     try:
         return json.loads(out_path.read_text(encoding="utf-8"))
     except Exception:

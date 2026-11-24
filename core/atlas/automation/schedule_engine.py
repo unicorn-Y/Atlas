@@ -1887,7 +1887,9 @@ class ScheduleEngine:
             result = await self.dispatch(payload)
         except asyncio.CancelledError:
             raise
-        except Exception as exc:  # noqa: BLE001 - a dispatch failure is run history, not a crash
+        except (OSError, ValueError, TypeError, KeyError, AttributeError,
+                RuntimeError, ImportError, AssertionError, ExceptionGroup) as exc:
+            # a dispatch failure is run history, not a crash
             return False, "", f"{type(exc).__name__}: {exc}"[:_MAX_ERROR_CHARS]
         error = _failure_summary(result)
         return not error, _session_from_result(result), error

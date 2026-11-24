@@ -340,7 +340,7 @@ async def _run_ollama_pull(job_id: str, name: str) -> None:
         if not seen:
             raise RuntimeError("本机 Ollama 未返回下载结果。")
         job.update(status="completed", detail="模型已下载。", percent=100)
-    except Exception as exc:  # noqa: BLE001 — report local daemon errors to the initiating UI
+    except (httpx.HTTPError, OSError, ValueError, TypeError, KeyError, RuntimeError) as exc:  # report local daemon errors to the initiating UI
         job.update(status="failed", detail=str(exc)[:500])
 
 

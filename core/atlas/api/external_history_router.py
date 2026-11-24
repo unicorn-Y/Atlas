@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -150,7 +151,8 @@ async def import_external_history(
                     "key": key, "status": status,
                     "conversation_id": conversation_id, "messages_imported": added,
                 })
-            except Exception as exc:
+            except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, AttributeError,
+                    RuntimeError) as exc:
                 skipped += 1
                 imported_messages += added
                 results.append({

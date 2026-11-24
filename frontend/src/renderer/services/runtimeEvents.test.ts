@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { applyRuntimeEvent, normalizeRuntimeEvent, reduceAttemptText } from './runtimeEvents';
+import { applyRuntimeEvent, MAX_RUN_EVENTS, normalizeRuntimeEvent, reduceAttemptText } from './runtimeEvents';
 import { useAtlasStore } from '../store/useAtlasStore';
 import ConversationActivity from '../components/ConversationActivity';
 
@@ -207,5 +207,34 @@ describe('run event retention', () => {
     const repaired = applyRuntimeEvent(run, at(2));
     expect(repaired.events.map((event) => event.sequence)).toEqual([1, 2, 3]);
     expect(repaired.lastEventSequence).toBe(3);
+  });
+
+  it('trims a run above the 2,000 event cap and reports the real dropped count', () => {
+    let run = baseRun();
+    const total = 2_500;
+    for (let sequence = 1; sequence <= total; sequence++) {
+      run = applyRuntimeEvent(run, at(sequence, sequence === 900 ? 'tool.started' : 'message.delta'));
+    }
+    const completed = applyRuntimeEvent(run, at(total + 1, 'run.completed'));
+    expect(completed.eventsTruncated).toBe(true);
+    expect(completed.droppedEventCount).toBeGreaterThan(0);
+    expect(completed.events.length).toBeLessThanOrEqual(MAX_RUN_EVENTS);
+    expect(completed.events[0].sequence).toBe(1);
+    expect(completed.events.at(-1)?.sequence).toBe(total + 1);
+    expect(completed.events.some((event) => event.type === 'run.completed')).toBe(true);
+    // 中段关键的非 delta 事件优先保留，只丢流式 delta。
+    expect(completed.events.some((event) => event.type === 'tool.started')).toBe(true);
+    expect(completed.droppedEventCount).toBe(total + 1 - completed.events.length);
+    expect(completed.events.map((event) => event.sequence)).toEqual([...completed.events.map((event) => event.sequence)].sort((a, b) => a - b));
+  });
+
+  it('keeps trimming bounded on every further delta without reordering events', () => {
+    let run = baseRun();
+    for (let sequence = 1; sequence <= MAX_RUN_EVENTS + 40; sequence++) run = applyRuntimeEvent(run, at(sequence));
+    for (let sequence = MAX_RUN_EVENTS + 41; sequence <= MAX_RUN_EVENTS + 60; sequence++) run = applyRuntimeEvent(run, at(sequence));
+    expect(run.events.length).toBeLessThanOrEqual(MAX_RUN_EVENTS);
+    expect(run.events).toHaveLength(MAX_RUN_EVENTS);
+    expect(run.events.at(-1)?.sequence).toBe(MAX_RUN_EVENTS + 60);
+    expect(run.droppedEventCount).toBe(60);
   });
 });

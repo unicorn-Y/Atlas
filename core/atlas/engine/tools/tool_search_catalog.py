@@ -9,7 +9,7 @@ import re
 import threading
 from collections import Counter
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Optional
 
 import snowballstemmer
 
@@ -66,7 +66,7 @@ def _registry_entry(name: str) -> Any:
     try:
         from atlas.engine.tools.registry import registry
         return registry.get_entry(name)
-    except Exception:
+    except (ImportError, AttributeError, TypeError, ValueError, RuntimeError, KeyError, OSError):
         return None
 
 

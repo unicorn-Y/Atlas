@@ -12,8 +12,8 @@ import errno
 import re
 import sys
 import time
-from datetime import datetime, timezone, UTC
-from typing import Any, Optional, Tuple
+from datetime import datetime, UTC
+from typing import Any, Optional
 
 from atlas.engine.state.timefmt import safe_strftime
 
@@ -85,7 +85,7 @@ def coerce_message_timestamp(ts_value: Any, tz=None) -> Optional[float]:
     if hasattr(ts_value, "timestamp"):
         try:
             return float(ts_value.timestamp())
-        except Exception:
+        except (ValueError, TypeError, OverflowError, OSError):
             return None
     text = ts_value.strip() if isinstance(ts_value, str) else ""
     if not text:

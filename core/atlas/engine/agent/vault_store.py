@@ -239,7 +239,7 @@ class VaultStore:
             from atlas.engine.config import _secure_dir
 
             _secure_dir(self._base)
-        except Exception:
+        except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
             try:
                 os.chmod(self._base, 0o700)
             except OSError:
@@ -421,7 +421,8 @@ class VaultStore:
         try:
             with self._locked():
                 return bool(self._read_all())
-        except Exception:
+        except (VaultError, ImportError, OSError, ValueError, TypeError, KeyError,
+                AttributeError, RuntimeError, TimeoutError):
             return False
 
     def remove_item(self, item_id: str) -> bool:

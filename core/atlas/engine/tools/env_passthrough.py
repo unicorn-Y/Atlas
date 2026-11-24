@@ -54,7 +54,7 @@ def _is_atlas_provider_credential(name: str) -> bool:
     try:
         from atlas.engine.tools.environments.local_env_policy import (
             _is_legacy_internal_secret, _is_provider_env_blocklisted)
-    except Exception as e:
+    except (ImportError, AttributeError, TypeError, ValueError, RuntimeError, OSError) as e:
         logger.warning(
             "env passthrough: provider credential blocklist import failed; "
             "failing closed and refusing passthrough registration for %r: %s", name, e)
@@ -118,7 +118,7 @@ def _load_config_passthrough() -> frozenset[str]:
             "sandbox's credential scrubbing; see "
             "GHSA-rhgp-j443-p4rf."
         )))
-    except Exception as e:
+    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         logger.debug("Could not read tools.env_passthrough from config: %s", e)
     _config_passthrough[home_key] = frozenset(result)
     return _config_passthrough[home_key]

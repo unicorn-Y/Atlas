@@ -4,7 +4,6 @@
 Per-tool resolution: pinned > config overrides > registry > default."""
 
 from dataclasses import dataclass, field
-from typing import Dict
 
 from atlas.engine.agent.model_metadata import CHARS_PER_TOKEN
 
@@ -39,7 +38,7 @@ def _configured_mcp_result_size() -> int:
         raw = block.get("mcp_result_size_chars") if isinstance(block, dict) else None
         if raw is not None and int(raw) > 0:
             return int(raw)
-    except Exception:
+    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError):
         pass
     return DEFAULT_MCP_RESULT_SIZE_CHARS
 

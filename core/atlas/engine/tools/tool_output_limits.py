@@ -6,7 +6,7 @@ raises, so behaviour is unchanged when the section is absent or malformed."""
 
 from __future__ import annotations
 
-from typing import Any, Dict
+from typing import Any
 
 from atlas.engine.atlas_constants import atlas_home_key
 
@@ -42,7 +42,7 @@ def get_tool_output_limits() -> dict[str, int]:
         from atlas.engine.config import load_config
         cfg = load_config() or {}
         section = cfg.get("tool_output") if isinstance(cfg, dict) else None
-    except Exception:
+    except (ImportError, OSError, ValueError, TypeError, KeyError):
         section = None
     if not isinstance(section, dict):
         section = {}

@@ -5,12 +5,14 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated, Any
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from atlas.api.app_services import AppServices
@@ -71,7 +73,7 @@ async def clear_storage(category: str, request: dict[str, Any], services: Annota
                 await services.memory.delete_conversation(conversation["id"])
         try:
             await services.memory._db.execute("VACUUM")
-        except Exception: pass
+        except (sqlite3.Error, OSError, ValueError, RuntimeError): pass
         result = {"category": category, "released_bytes": max(0, released - sum(_size(path) for path in paths[category]))}
         from atlas.diagnostic_store import record_audit_event
         record_audit_event("storage", "clear", details={"category": category, "released_bytes": result["released_bytes"]})
@@ -177,7 +179,7 @@ async def _rewrite_highlights(commit_lines: list[str]) -> list[dict[str, str]]:
         models = [str(settings.get("compression_model") or ""), str(getattr(model_mgr, "current_model", "") or ""),
                   *[str(item) for item in (settings.get("fallback_chain") or [])]]
         models = [item for index, item in enumerate(models) if item and item not in models[:index]]
-    except Exception:
+    except (ImportError, AttributeError, OSError, ValueError, KeyError, TypeError, RuntimeError):
         return []
     if router_client is None:
         return []
@@ -192,7 +194,8 @@ async def _rewrite_highlights(commit_lines: list[str]) -> list[dict[str, str]]:
         try:
             result = await router_client.complete_for(model, "whatsnew", [{"role": "user", "content": prompt}],
                                                       max_tokens=1200, temperature=0.2)
-        except Exception:
+        except (httpx.HTTPError, OSError, ValueError, TypeError, KeyError, AttributeError,
+                RuntimeError, TimeoutError, AssertionError, ExceptionGroup):
             continue
         text = str(getattr(result, "text", "")).strip()
         start, end = text.find("["), text.rfind("]")
@@ -224,7 +227,7 @@ async def run_retention(services: Annotated[AppServices, Depends(get_app_service
         if settings.get("conversation_retention_exclude_projects", True) and services.projects:
             try:
                 if await services.projects.find_by_conversation(item["id"]): continue
-            except Exception: pass
+            except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, RuntimeError): pass
         if settings.get("conversation_retention_action", "archive") == "delete": await memory.delete_conversation(item["id"])
         else: await memory.update_conversation(item["id"], archived=True)
         affected += 1
@@ -297,7 +300,8 @@ async def generate_suggestions(
         try:
             result = await router_client.complete_for(model, "suggestions", [{"role": "user", "content": prompt}],
                                                       max_tokens=260, temperature=0.35)
-        except Exception:  # 建议是可选的：这个模型不可用就试下一个，全失败就不显示。
+        except (httpx.HTTPError, OSError, ValueError, TypeError, KeyError, AttributeError,
+                RuntimeError, TimeoutError, AssertionError, ExceptionGroup):  # 建议是可选的：这个模型不可用就试下一个，全失败就不显示。
             continue
         raw = str(getattr(result, "text", "")).strip()
         start, end = raw.find("["), raw.rfind("]")

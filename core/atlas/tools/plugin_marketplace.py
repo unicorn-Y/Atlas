@@ -65,7 +65,10 @@ async def execute_plugin_manager_tool(
                 decision = approve(name, dict(arguments))
                 if hasattr(decision, "__await__"):
                     decision = await decision
-            except Exception as exc:
+            except (
+                OSError, ValueError, TypeError, KeyError, AttributeError,
+                RuntimeError, ImportError, AssertionError, subprocess.SubprocessError,
+            ) as exc:
                 return {"content": f"Plugin management approval failed: {exc}", "is_error": True,
                         "outcome": "denied"}
             if normalize_approval(decision) != ALLOWED:

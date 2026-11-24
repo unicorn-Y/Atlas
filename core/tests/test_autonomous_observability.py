@@ -1,17 +1,10 @@
-"""Read-only observability for scheduled triggers and Hermes-owned goals."""
+"""Read-only observability for scheduled triggers and Atlas-owned goals."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
 import httpx
-import pytest
-
-# The CLI goals view belonged to the standalone Hermes install; Atlas has no
-# equivalent module, so this lane is skipped instead of reported as broken.
-hermes_goals = pytest.importorskip(
-    "hermes_cli.goals", reason="CLI goals view belonged to the Hermes install"
-)
 
 from atlas import config, server
 from atlas.engine.session_sync import (
@@ -62,14 +55,13 @@ async def test_observability_snapshot_is_ordered_and_preserves_audit_provenance(
         await scheduler.add_task(_goal_task(task_id))
         set_goal(home, _goal_session_id(task_id), "Review the project.")
 
-    monkeypatch.setattr(
-        hermes_goals,
-        "judge_goal",
-        lambda *_args, **_kwargs: (
-            "blocked", "provider unavailable", False, None, False,
-        ),
+    # GoalManager.evaluate_after_turn takes the completion judge as its current
+    # production seam (the removed hermes_cli.goals.judge_goal had no call site
+    # left in atlas/).
+    evaluate_goal_after_turn(
+        home, _goal_session_id("a-review"), "Unable to proceed.",
+        judge=lambda _goal, _response, _state: ("blocked", "provider unavailable"),
     )
-    evaluate_goal_after_turn(home, _goal_session_id("a-review"), "Unable to proceed.")
     record_goal_event(
         home, _goal_session_id("a-review"), "execution.error",
         {"detail": "provider unavailable"},

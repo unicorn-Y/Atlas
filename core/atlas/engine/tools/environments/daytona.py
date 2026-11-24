@@ -18,6 +18,11 @@ from atlas.engine.tools.environments.file_sync import (
     FileSyncManager, iter_sync_files, quoted_mkdir_command, quoted_rm_command, unique_parent_dirs)
 from atlas.engine.tools.environments.remote_common import ensure_lazy_dep
 
+try:  # optional extra: importing this module must not require the Daytona SDK
+    from daytona import DaytonaError as _DAYTONA_ERROR
+except ImportError:  # pragma: no cover - ensure_lazy_dep() reports the missing extra
+    _DAYTONA_ERROR = OSError
+
 logger = logging.getLogger(__name__)
 
 
@@ -55,7 +60,7 @@ class DaytonaEnvironment(BaseEnvironment):
                 self._sandbox = self._daytona.get(sandbox_name)
                 self._sandbox.start()
                 logger.info("Daytona: resumed sandbox %s for task %s", self._sandbox.id, task_id)
-            except Exception as e:
+            except (DaytonaError, OSError, ValueError, RuntimeError) as e:
                 if not isinstance(e, DaytonaError):  # DaytonaError == not found: silently fall through
                     logger.warning("Daytona: failed to resume sandbox for task %s: %s", task_id, e)
                 self._sandbox = None
@@ -66,7 +71,7 @@ class DaytonaEnvironment(BaseEnvironment):
                     if self._sandbox is not None:
                         self._sandbox.start()
                         logger.info("Daytona: resumed legacy sandbox %s for task %s", self._sandbox.id, task_id)
-                except Exception as e:
+                except (DaytonaError, OSError, ValueError, RuntimeError) as e:
                     logger.debug("Daytona: no legacy sandbox found for task %s: %s", task_id, e)
                     self._sandbox = None
         if self._sandbox is None:
@@ -193,7 +198,7 @@ class DaytonaEnvironment(BaseEnvironment):
                 logger.info("Daytona: syncing files from sandbox...")
                 try:
                     self._sync_manager.sync_back()
-                except Exception as e:
+                except (OSError, ValueError, TypeError, KeyError, RuntimeError) as e:
                     logger.warning("Daytona: sync_back failed: %s", e)
             try:
                 if self._persistent:
@@ -202,6 +207,6 @@ class DaytonaEnvironment(BaseEnvironment):
                 else:
                     self._daytona.delete(self._sandbox)
                     logger.info("Daytona: deleted sandbox %s", self._sandbox.id)
-            except Exception as e:
+            except (_DAYTONA_ERROR, OSError, ValueError, RuntimeError) as e:
                 logger.warning("Daytona: cleanup failed: %s", e)
             self._sandbox = None

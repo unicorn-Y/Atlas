@@ -25,7 +25,7 @@ from .index import MemoryIndex
 from .forget import purge_history
 from .queue import TurnQueue
 from .store import (
-    DIARY, EPISODES, ME, NOW, PEOPLE, RESIDENT_PAGES, SELF, SRC_EDITED, SRC_EPISODE, SRC_SAID, THINGS, Entry,
+    DIARY, EPISODES, ME, NOW, PEOPLE, RESIDENT_PAGES, SELF, SRC_EDITED, SRC_EPISODE, THINGS, Entry,
     MemoryStore, Page, is_expired, new_id, safe_name, tombstone_hashes,
 )
 from .supersede import KIND_RETRACT, KIND_SUPERSEDE, SupersedeLedger
@@ -67,7 +67,7 @@ def _now(config: Any = None) -> datetime:
     try:
         from atlas.time_context import now_local
         return now_local(config)
-    except Exception:
+    except (ImportError, AttributeError, OSError, ValueError, TypeError, RuntimeError):
         return datetime.now().astimezone()
 
 
@@ -89,7 +89,7 @@ def _skip_reason(workspace: str, user_text: str, config: Any = None) -> str:
             for pattern in patterns:
                 re.compile(pattern)
             return patterns
-        except Exception:
+        except (re.error, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
             return defaults
 
     try:
@@ -120,6 +120,9 @@ class MemoryLibrary:
         self._turn_lock = asyncio.Lock()
         self._ready = False
         self._tasks: set[asyncio.Task[Any]] = set()
+        # One lease identity per library instance/process; the queue refuses to
+        # hand the same pending turn to another live owner.
+        self._queue_owner = f"{os.getpid()}:{id(self):x}"
 
     # ---------- lifecycle ----------
     def ready(self) -> None:
@@ -131,7 +134,7 @@ class MemoryLibrary:
     def _cfg(self, key: str, default: Any) -> Any:
         try:
             return self.config.get(f"memory.library.{key}", default) if self.config else default
-        except Exception:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
             return default
 
     def _skip_reason(self, workspace: str, user_text: str) -> str:
@@ -409,25 +412,38 @@ class MemoryLibrary:
     async def _drain(self, model_mgr: Any) -> None:
         self.ready()
         async with self._turn_lock:
-            for row in self.queue.pending():
+            for row in self.queue.claim(self._queue_owner):
                 try:
+                    if not self.queue.refresh(row["id"], self._queue_owner):
+                        # Another process claimed the row after our lease lapsed.
+                        log.info("memory.library.turn_lease_lost", session=row["session"])
+                        continue
                     now = datetime.fromisoformat(row["created"])
-                    ref = self._turn_source_ref(str(row["session"]), str(row.get("user_text") or ""),
-                                                row.get("turn_started") or now.isoformat(timespec="seconds"))
-                    if not ref:
-                        raise ValueError("source user message is unavailable; refusing to save memory without a source ref")
                     if row["stage"] == "new":
+                        # The diary is this turn's own record, so it is written even
+                        # when the transcript lookup fails: its meta keeps an empty
+                        # ref rather than inventing one. Memory extraction below
+                        # still refuses to persist facts without a real source ref.
+                        ref = self._turn_source_ref(
+                            str(row["session"]), str(row.get("user_text") or ""),
+                            row.get("turn_started") or now.isoformat(timespec="seconds"))
                         await asyncio.to_thread(self._write_diary, now, row["user_text"],
                                                 row["assistant_text"], row["session"], row["mode"], ref)
                         self.queue.stage_diary_done(row["id"])
+                    if model_mgr is None:
+                        raise ModelUnavailable("no memory writer model available")
                     result = await self.observe_turn(row, model_mgr, now)
                     self.queue.remove(row["id"])
                     log.info("memory.library.turn", session=row["session"], added=len(result.added),
                              changed=len(result.changed), ended=len(result.ended),
                              forgotten=len(result.forgotten), rejected=result.rejected)
-                except ModelUnavailable:
-                    log.info("memory.library.turn_deferred", session=row["session"], reason="no_model")
-                except Exception as exc:
+                except ModelUnavailable as exc:
+                    # Durable, not failed: release the lease so the row is due again
+                    # and keep attempts at zero while its content stays intact.
+                    self.queue.defer(row["id"], reason=str(exc))
+                    log.info("memory.library.turn_deferred", session=row["session"],
+                             reason="no_model", stage=row.get("stage"))
+                except (OSError, subprocess.SubprocessError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, ImportError, AssertionError) as exc:
                     self.queue.fail(row["id"], str(exc))
                     log.warning("memory.library.turn_failed", session=row["session"],
                                 error=str(exc), error_type=type(exc).__name__)
@@ -507,8 +523,16 @@ class MemoryLibrary:
     def _write_diary(self, now: datetime, user_text: str, assistant_text: str,
                      session: str, mode: str, ref: str = "") -> None:
         self.ready()
-        meta = '{"session":"%s","ref":"%s"%s}' % (re.sub(r"[^\w-]", "", session)[:64], ref,
-                                       ',"mode":"expert"' if mode == "expert" else "")
+        meta_value: dict[str, Any] = {
+            "session": re.sub(r"[^\w-]", "", session)[:64],
+            "ref": ref,
+        }
+        if mode == "expert":
+            meta_value["mode"] = "expert"
+        # json.dumps escapes quotes/backslashes in the ref; %-formatting used to
+        # produce invalid JSON (and lost the metadata) whenever a session id or
+        # ref contained one.
+        meta = json.dumps(meta_value, ensure_ascii=False, separators=(",", ":"))
         reply = " ".join((assistant_text or "").split())[:1500]
         block = (f"## {now.strftime('%H:%M')}\n<!-- {meta} -->\n"
                  f"你：{user_text[:2000]}\n\n它：{reply or '（无文字回复）'}")
@@ -522,7 +546,7 @@ class MemoryLibrary:
         try:
             from atlas.config import load_user_settings
             settings = load_user_settings() or {}
-        except Exception:
+        except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
             settings = {}
         models = model_mgr.list_models()
         for candidate in (configured, settings.get("memory_model"),
@@ -826,7 +850,7 @@ class MemoryLibrary:
         # undo that or hide it, so report it instead of raising.
         try:
             return purge_history(self.store, needles)
-        except Exception as exc:
+        except (OSError, subprocess.SubprocessError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as exc:
             log.warning("memory.library.purge_failed", error=str(exc), error_type=type(exc).__name__)
             return {"rewritten": False, "commits": 0, "error": str(exc)}
 
@@ -960,7 +984,7 @@ def get_library() -> MemoryLibrary | None:
     config = get_config()
     try:
         enabled = bool(config.get("memory.library.enabled", True))
-    except Exception:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
         enabled = True
     if not enabled:
         return None

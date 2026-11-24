@@ -148,16 +148,11 @@ class Backend:
         raise AssertionError(f"backend not healthy after {HEALTH_TIMEOUT}s: {last}")
 
     def stop(self) -> None:
-        if self.proc is not None and self.proc.poll() is None:
-            self.proc.terminate()
-            try:
-                self.proc.wait(timeout=30)
-            except subprocess.TimeoutExpired:
-                self.proc.kill()
-                self.proc.wait(timeout=10)
+        from tests.support.process_cleanup import terminate_process_tree
+
+        log = getattr(self, "_log", None)
+        terminate_process_tree(self.proc, log_stream=log, timeout=3.0)
         self.proc = None
-        if hasattr(self, "_log"):
-            self._log.close()
 
 
 @pytest.fixture

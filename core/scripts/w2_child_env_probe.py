@@ -38,6 +38,7 @@ def main() -> None:
         observed = subprocess.run(
             [sys.executable, "-c", "import os; print(os.environ['BRAVE_API_KEY'])"],
             env=mcp_env, check=True, capture_output=True, text=True,
+                encoding="utf-8", errors="replace",
         )
         assert observed.stdout.strip() == "brave-secret-sentinel"
         configured = mcp_child_process_env({"W2_FIXTURE_COLOR": "configured"})

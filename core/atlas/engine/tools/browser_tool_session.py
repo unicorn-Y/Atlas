@@ -13,7 +13,7 @@ import shutil
 import subprocess
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Optional
 
 from atlas.engine.tools.computer_use._platform import windows_hide_flags
 from atlas.engine.tools.browser_tool_origin import origin as _bt
@@ -348,13 +348,14 @@ def _create_cloud_session_or_fallback(task_id: str, provider) -> dict[str, Any]:
             session_info = dict(session_info)
             session_info["cdp_url"] = _cdp._resolve_cdp_override(str(session_info["cdp_url"]))
         return session_info
-    except Exception as e:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, ImportError,
+            AssertionError) as e:
         provider_name = type(provider).__name__
         _bt.logger.warning("Cloud provider %s failed (%s); attempting fallback to local Chromium for task %s",
                            provider_name, e, task_id, exc_info=True)
         try:
             session_info = _create_local_session(task_id)
-        except Exception as local_error:
+        except (RuntimeError, ValueError, OSError) as local_error:
             raise RuntimeError(f"Cloud provider {provider_name} failed ({e}) and local "
                                f"fallback also failed ({local_error})") from e
         if isinstance(session_info, dict):  # mark degraded for observability
@@ -898,7 +899,8 @@ def _dispatch_browser_command(
     try:
         result = _unwrap_batch_result(
             _spawn_and_collect(task_id, session_info, cmd_parts, command, engine, timeout, stdin_payload), command)
-    except Exception as e:
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError,
+            RuntimeError, TimeoutError) as e:
         _bt.logger.warning("browser '%s' exception: %s", command, e, exc_info=True)
         result = {"success": False, "error": str(e)}
     return engine, result
@@ -926,7 +928,8 @@ def _run_browser_command(
     for attempt in range(2):
         try:
             session_info = _get_session_info(task_id)
-        except Exception as e:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, ImportError,
+                AssertionError) as e:
             _bt.logger.warning("Failed to create browser session for task=%s: %s", task_id, e)
             return {"success": False, "error": f"Failed to create browser session: {e!s}"}
         engine, result = run_fenced_pair(session_info, lambda: _dispatch_browser_command(

@@ -132,7 +132,8 @@ def _plugin_registry_lookup(env_type: str, fn_name: str, default, *args):
         from atlas.engine.agent import terminal_env_registry as reg
 
         return getattr(reg, fn_name)(env_type, *args)
-    except Exception:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, ImportError,
+            AssertionError):
         return default
 
 

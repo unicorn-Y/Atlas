@@ -158,7 +158,7 @@ class PortForward:
         try:
             proc = open_stream(self.env, ["python3", "-c", _TCP_RELAY, self.remote_host, str(self.remote_port)],
                                user=self.user)
-        except Exception:
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
             conn.close()
             return
 

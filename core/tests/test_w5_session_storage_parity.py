@@ -6,8 +6,13 @@ test uses real reader connections in threads, and the search tests run the
 real FTS5/LIKE routes.
 """
 
-from __future__ import annotations
+from __future__ import annotations  # noqa: I001 - atlas must precede sqlite3
 
+# Importing atlas first installs its verified vendored SQLite DLL before the
+# stdlib ``sqlite3`` module binds the interpreter's older copy; a bare
+# ``import sqlite3`` here (collection order) used to pin the vulnerable 3.49
+# engine and made the WAL test fail when this file ran first.
+import atlas  # noqa: F401  (side effect: SQLite runtime selection)
 import base64
 import hashlib
 import json
@@ -125,7 +130,7 @@ def test_crash_recovery_keeps_committed_messages_and_drops_uncommitted(tmp_path:
     child = _CRASH_CHILD.format(core=str(_CORE_ROOT))
     result = subprocess.run(
         [sys.executable, "-c", child, str(db_path)],
-        capture_output=True, text=True, timeout=180, env=env,
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180, env=env,
     )
     assert result.returncode == 9, result.stderr
 

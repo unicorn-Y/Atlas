@@ -42,7 +42,8 @@ def _payload() -> dict[str, Any]:
     if proxy_configured:
         try:
             proxy_url = _credential_store().get(_PROXY_CREDENTIAL_KEY)
-        except Exception:  # noqa: BLE001 — do not expose OS credential-store details
+        except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError,
+                KeyError):  # do not expose OS credential-store details
             proxy_url = None
             proxy_status = "unavailable"
         if proxy_url:
@@ -105,7 +106,8 @@ def update_model_network_settings(req: ModelNetworkSettingsUpdate) -> dict[str, 
     previous_proxy_configured = network.get("proxy_configured") is True
     try:
         previous_proxy = store.get(_PROXY_CREDENTIAL_KEY) if previous_proxy_configured else None
-    except Exception:  # noqa: BLE001 — replacement/clear can still repair an unreadable setting
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError,
+            KeyError):  # replacement/clear can still repair an unreadable setting
         previous_proxy = None
     proxy_changed = False
     try:
@@ -135,7 +137,8 @@ def update_model_network_settings(req: ModelNetworkSettingsUpdate) -> dict[str, 
                     store.set(_PROXY_CREDENTIAL_KEY, previous_proxy)
                 else:
                     store.delete(_PROXY_CREDENTIAL_KEY)
-            except Exception:  # noqa: BLE001 — retain the original save failure
+            except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError,
+                    KeyError):  # retain the original save failure
                 pass
         raise HTTPException(status_code=500, detail="无法保存模型网络设置。") from exc
     return _payload()

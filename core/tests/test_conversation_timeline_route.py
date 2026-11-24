@@ -62,8 +62,16 @@ async def test_timeline_passes_bounds_and_returns_projection(monkeypatch, tmp_pa
         def __exit__(self, *exc):
             return None
 
+    # Patch the module object the route's lazy ``from ... import SessionDB``
+    # resolves through sys.modules. A legacy ``hermes_state`` alias import can
+    # leave the parent-package attribute pointing at a different module object,
+    # so a string-target patch is not reliably the import target in a full run.
+    import sys
+
+    import atlas.engine.state.atlas_state  # noqa: F401 - populate sys.modules
+
     monkeypatch.setattr(
-        "atlas.engine.state.atlas_state.SessionDB", _FakeSessionDB
+        sys.modules["atlas.engine.state.atlas_state"], "SessionDB", _FakeSessionDB,
     )
     monkeypatch.setattr("atlas.config.DATA_ROOT", tmp_path)
     (tmp_path / "engine").mkdir(exist_ok=True)

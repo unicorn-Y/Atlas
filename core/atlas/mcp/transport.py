@@ -16,9 +16,12 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import os
+import shutil
 import tempfile
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
+from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 import structlog
@@ -171,7 +174,7 @@ def to_plain(value: Any) -> Any:
         except TypeError:
             try:
                 return to_plain(dump())
-            except Exception:  # noqa: BLE001 - fall through to the generic paths
+            except (ValueError, TypeError, KeyError, AttributeError, RuntimeError):  # noqa: BLE001 - fall through to the generic paths
                 log.debug("mcp.result_dump_failed", error_type=type(value).__name__)
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         return to_plain(dataclasses.asdict(value))
@@ -384,10 +387,173 @@ def _pagination(cursor: Any) -> Any:
     return mcp_types.PaginatedRequestParams(cursor=str(cursor))
 
 
+# ---------------------------------------------------------------------------
+# SSRF-guarded HTTP client (MCP SDK imports httpx2, so guard that client)
+# ---------------------------------------------------------------------------
+
+
+class _GuardedAsyncBackend:
+    """Connect-time DNS validation over the MCP SDK's ``httpcore2`` backend.
+
+    The policy (public addresses only, plus an explicit loopback exception for
+    local MCP servers) is the same one :mod:`atlas.tools.ssrf_transport` applies
+    to Atlas' own httpx clients. The MCP SDK vendors a different httpx major
+    (``httpx2``), so this adapter wraps its backend rather than reusing the
+    httpx-specific helper; the decision itself is imported, not re-implemented.
+    """
+
+    def __init__(self, backend: Any, allow_local: bool) -> None:
+        self._backend = backend
+        self._allow_local = bool(allow_local)
+
+    async def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: Any = None,
+    ) -> Any:
+        from atlas.tools.ssrf_transport import SSRFConnectionBlocked, _resolved_connect_ips
+
+        last_error: BaseException | None = None
+        for address in await asyncio.to_thread(
+            _resolved_connect_ips, host, port, self._allow_local,
+        ):
+            try:
+                # Keep the original hostname on the request so Host/TLS SNI stay right.
+                return await self._backend.connect_tcp(
+                    address, port, timeout=timeout, local_address=local_address,
+                    socket_options=socket_options,
+                )
+            except Exception as exc:  # noqa: BLE001 - narrowed to connect errors below
+                import httpcore2
+
+                if not isinstance(exc, (httpcore2.ConnectError, httpcore2.ConnectTimeout)):
+                    raise
+                last_error = exc
+        if last_error is not None:
+            raise last_error
+        raise SSRFConnectionBlocked("DNS returned no usable IP addresses")
+
+    async def connect_unix_socket(self, *args: Any, **kwargs: Any) -> Any:
+        from atlas.tools.ssrf_transport import SSRFConnectionBlocked
+
+        raise SSRFConnectionBlocked("Unix sockets are not allowed for MCP HTTP servers")
+
+    async def sleep(self, seconds: float) -> None:
+        await self._backend.sleep(seconds)
+
+
+def _guard_http_client(client: Any, *, allow_local: bool) -> Any:
+    """Install the SSRF guard on an httpx2 client's default + proxy transports."""
+    from atlas.tools.ssrf_transport import SSRFConnectionBlocked
+
+    transports: list[Any] = []
+    default = getattr(client, "__dict__", {}).get("_transport")
+    if default is not None:
+        transports.append(default)
+    mounts = getattr(client, "__dict__", {}).get("_mounts")
+    for mount in getattr(mounts, "_mounts", {}).values():
+        if mount is not None:
+            transports.append(mount)
+    for transport in transports:
+        state = getattr(transport, "__dict__", {})
+        if state.get("_atlas_ssrf_guarded", False):
+            continue
+        pool = state.get("_pool")
+        if pool is None or not hasattr(pool, "_network_backend"):
+            # Not an httpx2 default transport (custom/proxy shim); refuse rather
+            # than silently downgrade the guard.
+            raise SSRFConnectionBlocked("Unsupported MCP HTTP transport cannot be made SSRF-safe")
+        pool._network_backend = _GuardedAsyncBackend(pool._network_backend, allow_local)
+        transport._atlas_ssrf_guarded = True
+    return client
+
+
+def _ssrf_safe_http_client_factory(
+    *, allow_local: bool = True,
+) -> Callable[..., Any]:
+    """Return an ``httpx_client_factory`` the MCP SDK's HTTP transports accept.
+
+    ``allow_local`` keeps loopback MCP servers (``http://localhost:...``) working;
+    LAN/metadata/private targets are still refused at connect time.
+    """
+
+    def factory(*, headers: Any = None, timeout: Any = None, auth: Any = None) -> Any:
+        from mcp.client.streamable_http import create_mcp_http_client
+
+        # Build with the SDK's own defaults (redirects + SSE-friendly timeouts)
+        # and guard the resulting transports, so only the SSRF policy changes.
+        client = create_mcp_http_client(headers=headers, timeout=timeout, auth=auth)
+        return _guard_http_client(client, allow_local=allow_local)
+
+    return factory
+
+
+def _stdio_environment(explicit: Mapping[str, str] | None) -> dict[str, str]:
+    """Parent-inheriting environment for an MCP stdio child.
+
+    Mirrors the legacy client (:func:`atlas.engine.tools.child_process_env.
+    mcp_child_process_env`): the host environment is inherited, explicit config
+    entries win, and a ``None`` value removes one inherited name. Handing the
+    SDK the raw config dict instead meant a server configured without ``env``
+    received an *empty* environment — no PATH, so ``npx``/``node`` launchers
+    that worked before the manager migration could not start.
+    """
+    from atlas.engine.tools.child_process_env import mcp_child_process_env
+
+    return mcp_child_process_env(explicit)
+
+
+def _with_bundled_node(command: str, env: dict[str, str]) -> dict[str, str]:
+    """Prefer Atlas' bundled Node for node/npm/npx stdio launchers."""
+    basename = Path(str(command or "")).name.lower()
+    for suffix in (".cmd", ".exe", ".bat"):
+        basename = basename.removesuffix(suffix)
+    if basename not in {"node", "npm", "npx"}:
+        return env
+    try:
+        from atlas.tools.node_runtime import resolve_node_runtime
+
+        runtime = resolve_node_runtime()
+    except (ImportError, OSError, ValueError, TypeError, RuntimeError, AttributeError):  # noqa: BLE001 - runtime probing must never block a connection
+        log.warning("mcp.node_runtime_probe_failed", command=str(command))
+        return env
+    if not (runtime.bundled and runtime.executable):
+        return env
+    node_directory = str(runtime.executable.parent)
+    env["PATH"] = os.pathsep.join(
+        value for value in (node_directory, env.get("PATH", "")) if value
+    )
+    return env
+
+
 class StdioTransport(_SdkSessionTransport):
-    """Stdio MCP server adapter; the subprocess starts in :meth:`start`."""
+    """Stdio MCP server adapter; the subprocess starts in :meth:`start`.
+
+    A missing launcher is a *configuration* failure: the old path was deleted,
+    the module is not installed, or the command is not on PATH. Retrying such a
+    spawn six times only delays the inevitable and blocks every healthy server
+    behind it, so :meth:`start` preflights the command and turns the SDK's
+    generic failure into :class:`TransportConfigError` (``permanent = True``).
+    """
 
     transport_name = "stdio"
+
+    #: stderr markers that mean the launcher itself cannot ever start.
+    _PERMANENT_STDERR_MARKERS = (
+        "enoent",
+        "cannot find module",
+        "err_module_not_found",
+        "module_not_found",
+        "no such file or directory",
+        "command not found",
+        "is not recognized as an internal or external command",
+        "not a valid win32 application",
+        "permission denied",
+        "eacces",
+    )
 
     def __init__(
         self,
@@ -406,6 +572,89 @@ class StdioTransport(_SdkSessionTransport):
         self.env = dict(env or {})
         self.cwd = cwd
         self._errlog = errlog
+        self._owned_errlog: Any | None = None
+
+    def _effective_env(self) -> dict[str, str]:
+        return _with_bundled_node(self.command, _stdio_environment(self.env))
+
+    def _preflight_command(self) -> None:
+        """Reject a launcher that cannot possibly be executed.
+
+        ``shutil.which`` follows the same PATH/PATHEXT rules the OS uses, and a
+        path-shaped command is checked relative to the configured ``cwd`` so a
+        repo-relative script is validated without spawning anything.
+        """
+        env = self._effective_env()
+        command = self.command
+        base = Path(self.cwd) if self.cwd else None
+        looks_like_path = os.path.dirname(command) != "" or base is not None
+        candidate: Path | None = None
+        if looks_like_path:
+            candidate = Path(command).expanduser()
+            if not candidate.is_absolute() and base is not None:
+                candidate = base / candidate
+            if candidate.exists():
+                if candidate.is_dir():
+                    raise TransportConfigError(
+                        f"stdio command is a directory, not an executable: {command}"
+                    )
+                return
+            if os.path.dirname(command):
+                raise TransportConfigError(f"stdio command not found: {command}")
+        path_value = env.get("PATH")
+        if shutil.which(command, path=path_value) is None:
+            raise TransportConfigError(f"stdio command not found on PATH: {command}")
+
+    def _stderr_excerpt(self, limit: int = 4096) -> str:
+        """Read the tail of the child's stderr without keeping the handle open."""
+        file = self._owned_errlog
+        if file is None:
+            return ""
+        try:
+            file.flush()
+            file.seek(0)
+            data = file.read(limit)
+        except (OSError, ValueError):
+            return ""
+        if isinstance(data, bytes):
+            return data.decode("utf-8", errors="replace")
+        return str(data or "")
+
+    def _permanent_stderr_reason(self) -> str | None:
+        excerpt = self._stderr_excerpt().lower()
+        if not excerpt:
+            return None
+        for marker in self._PERMANENT_STDERR_MARKERS:
+            if marker in excerpt:
+                return marker
+        return None
+
+    async def start(self) -> None:
+        self._preflight_command()
+        try:
+            await super().start()
+        except TransportError:
+            raise
+        except (FileNotFoundError, NotADirectoryError, IsADirectoryError, PermissionError) as exc:
+            raise TransportConfigError(
+                f"stdio launcher could not be started ({type(exc).__name__}): {self.command}",
+                cause=exc,
+            ) from exc
+        except Exception as exc:
+            marker = self._permanent_stderr_reason()
+            if marker is not None:
+                raise TransportConfigError(
+                    "stdio launcher exited permanently "
+                    f"(stderr matched {marker!r}): {self.command}",
+                    cause=exc,
+                ) from exc
+            raise
+
+    async def close(self) -> None:
+        await super().close()
+        owned, self._owned_errlog = self._owned_errlog, None
+        if owned is not None:
+            owned.close()
 
     def _open_wire(self) -> AbstractAsyncContextManager[Any]:
         from mcp import StdioServerParameters
@@ -414,22 +663,23 @@ class StdioTransport(_SdkSessionTransport):
         @asynccontextmanager
         async def wire() -> AsyncIterator[Any]:
             errlog = self._errlog
-            owned = None
             if errlog is None:
-                owned = tempfile.TemporaryFile(mode="w+b")
-                errlog = owned
-            try:
-                parameters = StdioServerParameters(
-                    command=self.command,
-                    args=self.args,
-                    env=self.env,
-                    cwd=self.cwd,
-                )
-                async with stdio_client(parameters, errlog=errlog) as streams:
-                    yield streams
-            finally:
-                if owned is not None:
-                    owned.close()
+                if self._owned_errlog is None:
+                    self._owned_errlog = tempfile.TemporaryFile(mode="w+b")
+                else:
+                    # A reconnect must not let old stderr taint the classification
+                    # of the new attempt.
+                    self._owned_errlog.seek(0)
+                    self._owned_errlog.truncate()
+                errlog = self._owned_errlog
+            parameters = StdioServerParameters(
+                command=self.command,
+                args=self.args,
+                env=self._effective_env(),
+                cwd=self.cwd,
+            )
+            async with stdio_client(parameters, errlog=errlog) as streams:
+                yield streams
 
         return wire()
 
@@ -458,11 +708,11 @@ class StreamableHttpTransport(_SdkSessionTransport):
         self.auth = auth
 
     def _open_wire(self) -> AbstractAsyncContextManager[Any]:
-        from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
+        from mcp.client.streamable_http import streamable_http_client
 
         @asynccontextmanager
         async def wire() -> AsyncIterator[Any]:
-            async with create_mcp_http_client(
+            async with _ssrf_safe_http_client_factory()(
                 headers=self.headers or None,
                 auth=self.auth,
             ) as client:
@@ -499,6 +749,7 @@ class SseTransport(_SdkSessionTransport):
                 self.url,
                 headers=self.headers or None,
                 auth=self.auth,
+                httpx_client_factory=_ssrf_safe_http_client_factory(),
             ) as streams:
                 yield streams
 

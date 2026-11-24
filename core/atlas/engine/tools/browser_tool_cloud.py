@@ -126,7 +126,7 @@ def _resolve_cloud_provider_uncached() -> Optional[CloudBrowserProvider]:
                 return None
     except ValueError:
         raise
-    except Exception as e:
+    except (ImportError, OSError, TypeError, KeyError, AttributeError, RuntimeError) as e:
         # Config may be temporarily unreadable; still try auto-detect (env/managed creds). Don't pin cache.
         _bt.logger.debug("Could not read cloud_provider from config: %s", e)
 

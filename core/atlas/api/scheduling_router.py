@@ -79,7 +79,7 @@ def _legacy_embed_fallback(services: AppServices) -> Any:
     if scheduler is None:
         try:
             scheduler = getattr(_server(), "scheduler", None)
-        except Exception:  # noqa: BLE001 - a bare embed may not import atlas.server
+        except (ImportError, OSError, RuntimeError):  # a bare embed may not import atlas.server
             return None
     if scheduler is not None:
         log.warning(
@@ -165,7 +165,7 @@ async def _goal_payload(task: Any) -> dict[str, Any]:
         # and the UI. A malformed row must degrade to "no gate", never raise.
         try:
             needs_plan = GoalState.from_json(json.dumps(state)).needs_plan()
-        except Exception:  # noqa: BLE001 - a corrupt row must not break /api/schedules
+        except (KeyError, TypeError, ValueError, AttributeError):  # a corrupt row must not break /api/schedules
             needs_plan = False
         progress = {
             "turns_used": state.get("turns_used", 0),

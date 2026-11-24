@@ -8,16 +8,17 @@ from tests.fakes.fake_llm_provider import Text, ToolCall
 async def test_native_write_emits_restorable_checkpoint_and_failed_read_is_error(tmp_path, monkeypatch):
     target = tmp_path / "fixture.txt"
     target.write_text("before", encoding="utf-8")
-    events, _, ctx = await run_script(tmp_path, monkeypatch, [
+    events, _, _ = await run_script(tmp_path, monkeypatch, [
         ToolCall("read_file", {"path": str(target)}),
-        ToolCall("write_file", {"path": str(target), "content": "after"}),
+        # The kernel's native edit family is write/edit/apply_patch; the old
+        # write_file alias is not a kernel tool (it has no handler branch).
+        ToolCall("write", {"path": str(target), "content": "after"}),
         ToolCall("read_file", {"path": str(tmp_path / "absent.txt")}),
         Text("finished"),
     ])
-    queued = []
-    while not ctx.event_queue.empty():
-        queued.append(ctx.event_queue.get_nowait())
-    checkpoints = [item for item in queued if item["type"] == "checkpoint_created"]
+    # The kernel owns its per-run queue and yields these events from
+    # run_turn; reading the outer context queue would miss them.
+    checkpoints = [item for item in events if item.get("type") == "checkpoint_created"]
     assert checkpoints
     assert target.read_text(encoding="utf-8") == "after"
     from atlas.agent.checkpoints import ShadowGitCheckpointStore

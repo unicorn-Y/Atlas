@@ -120,7 +120,7 @@ class ScheduleFacade:
         path: Path | None = None
         try:
             path = default_legacy_schedules_path()
-        except Exception:  # noqa: BLE001 - a broken config must not break the facade
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):  # a broken config must not break the facade
             path = None
         return cls(services, legacy_toml_path=path)
 

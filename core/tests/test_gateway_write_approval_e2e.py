@@ -4,8 +4,10 @@ No ``atlas.server`` import (the app factory belongs to another owner): the
 ``ChannelManager`` + ``GatewayBridge`` pair is wired to a *real* AtlasRuntime
 turn through the same seam production uses — ``_handle_run_start``'s
 approval callback forwards into :meth:`GatewayBridge.request_approval` when
-``bridge.owns_run(run_id)``. The model genuinely calls ``write_file`` under the
-default ``ask_writes`` permission mode, the approval request lands back on the
+``bridge.owns_run(run_id)``. The model genuinely calls the kernel's native write
+surface (``local_file`` with ``action=write``, the write tool AtlasKernel
+advertises to models) under the default ``ask_writes`` permission mode, the
+approval request lands back on the
 originating channel, and only the channel/desktop decision unblocks the write:
 
 - 回复「允许」→ file written → completion receipt on the channel;
@@ -163,8 +165,15 @@ class GatewayHarness:
                         approval_callback=approval_callback,
                     ),
                 )]
-                result = events[-1].get("result") if isinstance(events[-1], dict) else {}
-                self.answer["text"] = str((result or {}).get("final_response") or "")
+                # ``run_turn`` may append transport-only events (session.title)
+                # after the final ``atlas.result`` envelope; the answer is the
+                # last event that actually carries one.
+                result: dict[str, Any] = {}
+                for envelope in reversed(events):
+                    if isinstance(envelope, dict) and isinstance(envelope.get("result"), dict):
+                        result = envelope["result"]
+                        break
+                self.answer["text"] = str(result.get("final_response") or "")
                 run.status = "completed"
 
             run.task = asyncio.create_task(execute())
@@ -196,13 +205,38 @@ def atlas_env(tmp_path, monkeypatch):
         home = tmp_path / "engine"
         write_atlas_home(home, fake.base_url)
         monkeypatch.setenv("HERMES_HOME", str(home))
-        monkeypatch.setattr("atlas.config.get_config",
-                            lambda: {"tools.servers": {}, "tools.auto_start": []})
+
+        class FixtureConfig(dict):
+            db_path = tmp_path / "gateway.db"
+
+            @property
+            def raw(self):
+                return self
+
+        monkeypatch.setattr("atlas.config.get_config", lambda: FixtureConfig({
+            "tools.servers": {}, "tools.auto_start": [], "agent.verify_before_stop": True,
+        }))
         models = SimpleNamespace(
             current_model="fake-model", current_litellm_model="fake-model",
-            gateway_base_url=fake.base_url, _api_key="sk-fake-e2e",
+            gateway_base_url=fake.base_url, gateway_api_key="sk-fake-e2e",
+            _api_key="sk-fake-e2e",
             list_models=lambda: [{"id": "fake-model", "max_output_tokens": 256}],
         )
+        # AtlasKernel resolves the turn model through this manager surface.
+        # A model entry with no provider/base_url must ride the gateway route
+        # (``gateway_base_url`` + ``gateway_api_key``); returning a provider key
+        # for the empty provider id would pick a keyed route with no endpoint.
+        models._find_model = lambda model: next(
+            (item for item in models.list_models() if item.get("id") == model), None,
+        )
+        models.output_tokens_for_model = lambda model, requested, default=None: (
+            requested or default or 256
+        )
+        models.provider_config = lambda _pid: {}
+        models.resolve_api_key = lambda _pid: ""
+        models.credential_pool = lambda _pid: None
+        models.get_api_mode_override = lambda _pid: None
+        models.get_api_mode_probe = lambda _pid: None
         return models
 
     return install
@@ -232,16 +266,17 @@ async def _wait_approval_request(adapter: FakeAdapter) -> None:
 
 
 @pytest.mark.asyncio
-async def test_channel_write_approved_by_channel_reply(tmp_path, hermes_env):
+async def test_channel_write_approved_by_channel_reply(tmp_path, atlas_env):
     """入站任务触发写文件 → 渠道收到审批请求 → 回复允许 → 执行完成并回执."""
     script = [
-        ToolCall("write_file", {"path": str(tmp_path / "workspace/渠道文件.txt"),
+        ToolCall("local_file", {"action": "write",
+                                "path": str(tmp_path / "workspace/渠道文件.txt"),
                                 "content": "渠道批准的写入"}),
         Text("写入完成"),
     ]
     with FakeLLMServer(script) as fake:
         harness = GatewayHarness(tmp_path, fake)
-        _wire_model(harness, hermes_env(fake))
+        _wire_model(harness, atlas_env(fake))
         async with harness:
             await harness.adapter.emit(event("evt-task", "请写入文件"))
             await _wait_approval_request(harness.adapter)
@@ -261,15 +296,16 @@ async def test_channel_write_approved_by_channel_reply(tmp_path, hermes_env):
 
 
 @pytest.mark.asyncio
-async def test_channel_write_denied_by_channel_reply(tmp_path, hermes_env):
+async def test_channel_write_denied_by_channel_reply(tmp_path, atlas_env):
     script = [
-        ToolCall("write_file", {"path": str(tmp_path / "workspace/渠道文件.txt"),
+        ToolCall("local_file", {"action": "write",
+                                "path": str(tmp_path / "workspace/渠道文件.txt"),
                                 "content": "不应写入"}),
         Text("已按您的拒绝取消写入"),
     ]
     with FakeLLMServer(script) as fake:
         harness = GatewayHarness(tmp_path, fake)
-        _wire_model(harness, hermes_env(fake))
+        _wire_model(harness, atlas_env(fake))
         async with harness:
             await harness.adapter.emit(event("evt-task", "请写入文件"))
             await _wait_approval_request(harness.adapter)
@@ -284,15 +320,16 @@ async def test_channel_write_denied_by_channel_reply(tmp_path, hermes_env):
 
 
 @pytest.mark.asyncio
-async def test_channel_write_timeout_denies_and_notifies(tmp_path, hermes_env):
+async def test_channel_write_timeout_denies_and_notifies(tmp_path, atlas_env):
     script = [
-        ToolCall("write_file", {"path": str(tmp_path / "workspace/渠道文件.txt"),
+        ToolCall("local_file", {"action": "write",
+                                "path": str(tmp_path / "workspace/渠道文件.txt"),
                                 "content": "超时也不该写入"}),
         Text("审批超时后的回答"),
     ]
     with FakeLLMServer(script) as fake:
         harness = GatewayHarness(tmp_path, fake, timeout=0.3)
-        _wire_model(harness, hermes_env(fake))
+        _wire_model(harness, atlas_env(fake))
         async with harness:
             await harness.adapter.emit(event("evt-task", "请写入文件"))
             await _wait_approval_request(harness.adapter)
@@ -311,16 +348,17 @@ async def test_channel_write_timeout_denies_and_notifies(tmp_path, hermes_env):
 
 
 @pytest.mark.asyncio
-async def test_desktop_approval_wins_and_channel_gets_receipt(tmp_path, hermes_env):
+async def test_desktop_approval_wins_and_channel_gets_receipt(tmp_path, atlas_env):
     """桌面先批准时渠道收到「已在桌面批准」，写入照常执行。"""
     script = [
-        ToolCall("write_file", {"path": str(tmp_path / "workspace/渠道文件.txt"),
+        ToolCall("local_file", {"action": "write",
+                                "path": str(tmp_path / "workspace/渠道文件.txt"),
                                 "content": "桌面批准的写入"}),
         Text("写入完成"),
     ]
     with FakeLLMServer(script) as fake:
         harness = GatewayHarness(tmp_path, fake)
-        _wire_model(harness, hermes_env(fake))
+        _wire_model(harness, atlas_env(fake))
         async with harness:
             await harness.adapter.emit(event("evt-task", "请写入文件"))
             await _wait_approval_request(harness.adapter)
@@ -346,12 +384,12 @@ async def test_desktop_approval_wins_and_channel_gets_receipt(tmp_path, hermes_e
 
 
 @pytest.mark.asyncio
-async def test_gateway_default_mode_override_skips_channel_approval(tmp_path, hermes_env):
+async def test_gateway_default_mode_override_skips_channel_approval(tmp_path, atlas_env):
     """覆盖配置生效：read_only 网关默认下，写请求被静默拒绝，无审批往返。"""
     script = [Text("只读模式下不能写入")]
     with FakeLLMServer(script) as fake:
         harness = GatewayHarness(tmp_path, fake, default_permission_mode="read_only")
-        _wire_model(harness, hermes_env(fake))
+        _wire_model(harness, atlas_env(fake))
         async with harness:
             await harness.adapter.emit(event("evt-task", "请写入文件"))
             assert await wait_for(

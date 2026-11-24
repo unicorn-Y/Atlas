@@ -17,9 +17,13 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
+import structlog
+
 from atlas.mcp.client import MCPClient
 from atlas.mcp.manager import McpConnection, McpManager, McpOwnerContext
 from atlas.mcp.transport import build_transport
+
+log = structlog.get_logger(__name__)
 
 
 class MCPClientAdapter:
@@ -56,10 +60,63 @@ class MCPClientAdapter:
         return await self.client.read_resource(uri)
 
 
+def _oauth_auth_for(
+    connection: McpConnection, credential_store: Any | None,
+) -> Any:
+    """Attach a persisted OAuth grant to an HTTP connection when one exists.
+
+    ``atlas.mcp.oauth_flow.authorize_mcp_server`` writes the interactive
+    authorization result through ``OAuthCredentialManager`` into the same
+    ``LocalCredentialStore`` record key this function reads. Without this
+    wiring the manager path could complete the flow but never use the grant:
+    servers that require OAuth failed with a generic 401 forever.
+
+    No grant (and no static ``ATLAS_MCP_OAUTH_<NAME>`` ref) means no auth is
+    attached, so static-header servers keep their previous behaviour.
+    """
+    spec = connection.server
+    transport = str(getattr(spec, "transport", "stdio") or "stdio").strip().lower()
+    url = str(getattr(spec, "url", "") or "")
+    if transport == "stdio" or not url:
+        return None
+    from atlas.mcp.oauth import (
+        OAuthCredentialManager,
+        default_credential_ref,
+        local_credential_source,
+    )
+
+    try:
+        manager = OAuthCredentialManager(
+            server_url=url,
+            credential_source=local_credential_source(spec.name, store=credential_store),
+            scope=getattr(spec, "oauth_scope", None),
+            server_name=str(getattr(spec, "name", "") or ""),
+            credential_ref=default_credential_ref(str(getattr(spec, "name", "") or "")),
+        )
+        grant = manager.load()
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        RuntimeError,
+        ImportError,
+    ) as exc:
+        log.warning(
+            "mcp.oauth_grant_unreadable",
+            server=str(getattr(spec, "name", "") or ""),
+            error=type(exc).__name__,
+        )
+        return None
+    return manager if grant is not None else None
+
+
 def build_client(
     connection: McpConnection,
     *,
     approval_service: Any | None = None,
+    credential_store: Any | None = None,
     **client_options: Any,
 ) -> MCPClient:
     """Build the supervised client for one manager connection generation."""
@@ -75,12 +132,17 @@ def build_client(
         "approval_service": approval_service,
         **client_options,
     }
+    if "auth" not in options:
+        auth = _oauth_auth_for(connection, credential_store)
+        if auth is not None:
+            options["auth"] = auth
     return MCPClient(spec.name, transport_factory, **options)
 
 
 def make_client_factory(
     *,
     approval_service: Any | None = None,
+    credential_store: Any | None = None,
     **client_options: Any,
 ) -> Any:
     """Return a ``ClientFactory`` for :class:`McpManager`."""
@@ -89,6 +151,7 @@ def make_client_factory(
             build_client(
                 connection,
                 approval_service=approval_service,
+                credential_store=credential_store,
                 **client_options,
             )
         )
@@ -107,7 +170,11 @@ def build_manager(
 ) -> McpManager:
     """Construct a manager whose servers connect through the Wave 6 client."""
     return McpManager(
-        make_client_factory(approval_service=approval_service, **dict(client_options or {})),
+        make_client_factory(
+            approval_service=approval_service,
+            credential_store=credential_store,
+            **dict(client_options or {}),
+        ),
         context=context,
         credential_store=credential_store,
         max_tools=max_tools,

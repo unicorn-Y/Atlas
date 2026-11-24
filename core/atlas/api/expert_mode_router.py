@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import subprocess
 import tomllib
 from typing import Any, Literal
 
@@ -111,7 +112,7 @@ async def install_item(kind: str, name: str, body: InstallBody) -> dict[str, Any
 async def sync_pack(body: SyncBody) -> dict[str, Any]:
     try:
         result = await asyncio.to_thread(expert_mode.sync, body.prefer)
-    except Exception as exc:  # noqa: BLE001 — git 的各种失败原样告诉用户
+    except (OSError, subprocess.SubprocessError, RuntimeError, ValueError, TypeError) as exc:  # git 的各种失败原样告诉用户
         raise HTTPException(status_code=502, detail=f"同步失败：{exc}") from None
     return {"result": result, "status": await _changed()}
 

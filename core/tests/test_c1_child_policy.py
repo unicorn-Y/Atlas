@@ -43,8 +43,21 @@ async def test_inline_delegate_dispatches_through_atlas_lifecycle(tmp_path, monk
 async def test_native_child_restrictions_block_direct_and_deferred_calls(tmp_path, monkeypatch):
     path = tmp_path / "restricted.txt"
     events, requests, _ = await run_script(tmp_path, monkeypatch, [
-        ToolCall("write_file", {"path": str(path), "content": "forbidden"}),
+        # The kernel's native edit family is write/edit/apply_patch; write_file
+        # is not registered in this dispatch path.
+        ToolCall("write", {"path": str(path), "content": "forbidden"}),
         Text("blocked"),
     ], tool_allow=["read_file"])
     assert not path.exists()
-    assert any("不允许" in str(row.get("content")) for row in requests[1]["messages"] if row["role"] == "tool")
+    tool_rows = [row for row in requests[1]["messages"] if row["role"] == "tool"]
+    assert tool_rows and any(
+        "not allowed" in str(row.get("content")).casefold()
+        or "不允许" in str(row.get("content"))
+        for row in tool_rows
+    )
+    denied = [
+        item for item in events
+        if item.get("type") == "tool_result" and item.get("name") == "write"
+        and item.get("is_error")
+    ]
+    assert denied

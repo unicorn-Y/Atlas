@@ -39,6 +39,7 @@ from atlas.models.credential_grammar import (
     normalize_api_key,
 )
 from atlas.models.credential_store import (
+    CredentialStoreError,
     GrantRecord,
     LocalCredentialStore,
 )
@@ -297,7 +298,8 @@ class ConnectorService:
         if reference:
             try:
                 info = self.store.describe(reference)
-            except Exception:  # noqa: BLE001 - a broken document keeps the record visible
+            except (CredentialStoreError, OSError, ValueError, TypeError, KeyError,
+                    RuntimeError, AttributeError):  # a broken document keeps the record visible
                 info = None
             if info is not None:
                 configured = bool(info.configured)

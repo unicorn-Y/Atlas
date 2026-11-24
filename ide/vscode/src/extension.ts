@@ -33,6 +33,11 @@ function editorContext() {
   };
 }
 
+function fullDocumentRange(document: vscode.TextDocument): vscode.Range {
+  const lastLine = document.lineAt(Math.max(0, document.lineCount - 1));
+  return new vscode.Range(new vscode.Position(0, 0), lastLine.range.end);
+}
+
 async function handle(req: Request): Promise<unknown> {
   switch (req.method) {
     case 'status': return { version: extensionVersion, last_heartbeat: lastHeartbeat, workspace: workspacePath(), pid: process.pid };
@@ -56,8 +61,11 @@ async function handle(req: Request): Promise<unknown> {
       const beforeDoc = await vscode.workspace.openTextDocument(original);
       const afterDoc = await vscode.workspace.openTextDocument(modified);
       const edit = new vscode.WorkspaceEdit();
-      edit.insert(original, new vscode.Position(0, 0), String(p.before ?? ''));
-      edit.insert(modified, new vscode.Position(0, 0), String(p.after ?? ''));
+      // Untitled documents are reused per file name; inserting at (0,0) on a
+      // second request stacked the new contents on top of the old ones. Replace
+      // the whole document so the diff always shows the requested revision.
+      edit.replace(original, fullDocumentRange(beforeDoc), String(p.before ?? ''));
+      edit.replace(modified, fullDocumentRange(afterDoc), String(p.after ?? ''));
       await vscode.workspace.applyEdit(edit);
       await vscode.commands.executeCommand('vscode.diff', beforeDoc.uri, afterDoc.uri, `Atlas: ${file}`);
       return { opened: true };
@@ -78,9 +86,17 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       if (url.searchParams.get('token') !== bridgeToken) { socket.close(1008, 'unauthorized'); return; }
       socket.on('message', async raw => {
         lastHeartbeat = new Date().toISOString();
-        let req: Request;
-        try { req = JSON.parse(raw.toString()) as Request; socket.send(JSON.stringify({ id: req.id, result: await handle(req) })); }
-        catch (error) { socket.send(JSON.stringify({ id: '', error: error instanceof Error ? error.message : String(error) })); }
+        let requestId = '';
+        try {
+          const req = JSON.parse(raw.toString()) as Request;
+          // Capture the caller's id before running the handler: an error
+          // response must echo it, or the bridge client waits out its 5s
+          // timeout before surfacing the failure.
+          requestId = typeof req.id === 'string' ? req.id : '';
+          socket.send(JSON.stringify({ id: requestId, result: await handle(req) }));
+        } catch (error) {
+          socket.send(JSON.stringify({ id: requestId, error: error instanceof Error ? error.message : String(error) }));
+        }
       });
     });
     bridgeServer = server;

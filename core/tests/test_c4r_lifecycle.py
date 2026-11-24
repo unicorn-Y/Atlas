@@ -75,6 +75,22 @@ def _read_payload(tmp_path: Path, name: str) -> dict[str, Any]:
     return json.loads((tmp_path / f"{name}.json").read_text(encoding="utf-8"))
 
 
+def _trust_project_hooks(store: HookStore, cwd: Path) -> None:
+    """Approve the fixture hooks so the fail-closed trust gate lets them run.
+
+    Project hooks require an explicit review record keyed by their exact
+    fingerprint before ``execute`` will spawn them; these tests are about hook
+    dispatch, not the review UI, so they pre-approve their own fixtures.
+    """
+    for hook in store.list_all(str(cwd)):
+        status = store.trust_status(hook)
+        if not status["trusted"]:
+            store.set_hook_trust(
+                str(hook["id"]), True,
+                fingerprint=str(status["trust_fingerprint"]), cwd=str(cwd),
+            )
+
+
 # ---------------------------------------------------------------------------
 # Manual compaction: PreCompact block + PostCompact notification
 # ---------------------------------------------------------------------------
@@ -90,6 +106,7 @@ async def test_precompact_blocks_manual_compact_via_shared_store(tmp_path: Path)
     ))
     _write_project_hooks(tmp_path, "PreCompact", sys.executable, [str(script)])
     store = _store(tmp_path)
+    _trust_project_hooks(store, tmp_path)
     runtime = AtlasRuntime(data_dir=tmp_path / "data", model_manager=MagicMock())
 
     result = await runtime.compact_session(
@@ -111,9 +128,11 @@ async def test_manual_compact_fires_postcompact_with_payload(tmp_path: Path) -> 
     runtime._compact_session_sync = lambda *args, **kwargs: {  # type: ignore[method-assign]
         "compressed": True, "before_tokens": 100, "after_tokens": 40, "summary": "s",
     }
+    post_store = _store(tmp_path)
+    _trust_project_hooks(post_store, tmp_path)
 
     result = await runtime.compact_session(
-        conversation_id="conv-post", workspace=str(tmp_path), hook_store=_store(tmp_path),
+        conversation_id="conv-post", workspace=str(tmp_path), hook_store=post_store,
     )
 
     assert result["compressed"] is True
@@ -178,6 +197,7 @@ async def _install_delete_fixtures(
 ) -> MemoryStore:
     script = _dump_payload_hook(tmp_path, "sessionend")
     _write_project_hooks(tmp_path, "SessionEnd", sys.executable, [str(script)])
+    _trust_project_hooks(_store(tmp_path), tmp_path)
     store = MemoryStore(tmp_path / "memory.db")
     await store.init()
     # Shared-state note: the delete endpoint resolves memory from the shared

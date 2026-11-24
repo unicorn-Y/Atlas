@@ -26,10 +26,25 @@ from __future__ import annotations
 
 import inspect
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Callable, Iterable
 
 __all__ = ["ServiceRegistry", "ServiceEntry", "ServiceNotRegistered"]
+
+#: Disposers are arbitrary plugin callbacks, so unregister has to attempt every
+#: one and still finish the teardown. This explicit tuple is the widest safe
+#: set: BaseException would swallow KeyboardInterrupt/SystemExit.
+_DISPOSER_ERRORS: tuple[type[Exception], ...] = (
+    OSError,
+    ValueError,
+    TypeError,
+    KeyError,
+    AttributeError,
+    RuntimeError,
+    ImportError,
+    AssertionError,
+    LookupError,
+)
 
 
 class ServiceNotRegistered(LookupError):
@@ -189,7 +204,7 @@ class ServiceRegistry:
         if entry.disposer is not None:
             try:
                 entry.disposer()
-            except Exception:  # noqa: BLE001 - teardown must not mask the unregister
+            except _DISPOSER_ERRORS:  # teardown must not mask the unregister
                 pass
         return True
 
@@ -236,7 +251,7 @@ class ServiceRegistry:
                 result = entry.disposer()
                 if inspect.isawaitable(result):
                     await result
-            except Exception as exc:  # finish releasing siblings before surfacing failures
+            except _DISPOSER_ERRORS as exc:  # finish releasing siblings before surfacing failures
                 errors.append(exc)
         if errors:
             raise ExceptionGroup(

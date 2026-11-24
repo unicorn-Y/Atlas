@@ -379,7 +379,9 @@ class GoalCycleRunner:
                     task_id, session, run_tag, ok=False, turns=turns, error=detail,
                     status="active", verdict="turn_unavailable",
                 )
-            except Exception as exc:  # noqa: BLE001 - the goal record carries the failure
+            except (OSError, ValueError, TypeError, KeyError, AttributeError,
+                    RuntimeError, ImportError, AssertionError, ExceptionGroup) as exc:
+                # the goal record carries the failure
                 detail = f"Goal execution raised {type(exc).__name__}: {exc}"[:500]
                 log.warning("goal.execution_failed", task_id=task_id, error=detail)
                 if self._record_events:

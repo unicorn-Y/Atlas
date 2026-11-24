@@ -424,7 +424,16 @@ class ComputerUseRuntime:
             return await action_task
         except asyncio.CancelledError:
             return self._error("Computer Use action was stopped.")
-        except Exception as exc:
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            KeyError,
+            AttributeError,
+            RuntimeError,
+            ImportError,
+            AssertionError,
+        ) as exc:
             message = f"{name} failed: {exc}"
             lowered = str(exc).lower()
             if name == "computer_observe" and any(value in lowered for value in ("access is denied", "access denied", "screen capture", "capture permission")):
@@ -506,15 +515,30 @@ class ComputerUseRuntime:
         return self._error(f"Computer Use access request {request_id} {request['status']}.")
 
     def _run_sync(self, run_id: str, action: Any, args: dict[str, Any]) -> dict[str, Any]:
-        self._thread_state.run_stop = self._run_stops[run_id]
+        state = self._thread_state_or_create()
+        state.run_stop = self._run_stops[run_id]
         try:
             self._check_stop()
             return action(args)
         finally:
-            self._thread_state.run_stop = None
+            state.run_stop = None
+
+    def _thread_state_or_create(self) -> threading.local:
+        """Per-thread stop latch, created lazily.
+
+        Instances built via ``__new__`` (tests, unpickling) have no ``__init__``
+        and therefore no ``_thread_state``; a missing latch must mean "not
+        stopped", never an AttributeError that masks the real action result.
+        """
+        state = getattr(self, "_thread_state", None)
+        if state is None:
+            state = threading.local()
+            self._thread_state = state
+        return state
 
     def _check_stop(self) -> None:
-        event = getattr(self._thread_state, "run_stop", None)
+        state = getattr(self, "_thread_state", None)
+        event = getattr(state, "run_stop", None) if state is not None else None
         if event is not None and event.is_set():
             raise InterruptedError("Computer Use was stopped for this run")
 
@@ -553,7 +577,7 @@ class ComputerUseRuntime:
             if callable(stop_driver):
                 try:
                     driver_cancelled = bool(await stop_driver())
-                except Exception:
+                except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
                     driver_cancelled = False
         self._run_grants.pop(run_id, None)
         return {
@@ -636,7 +660,16 @@ class ComputerUseRuntime:
 
         try:
             result = await self.cua_backend.call(cua_name, cua_args)
-        except Exception:
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            KeyError,
+            AttributeError,
+            RuntimeError,
+            ImportError,
+            AssertionError,
+        ):
             if name == "computer_observe" and os.name == "nt" and self._user32 is not None:
                 return await asyncio.to_thread(
                     self._observe, {"target": "window", "window_id": window_id},
@@ -669,7 +702,15 @@ class ComputerUseRuntime:
                         self._pywinauto_set_value, pid, window_id, element,
                         str(args.get("text", "")),
                     )
-                except Exception:
+                except (
+                    ImportError,
+                    OSError,
+                    RuntimeError,
+                    ValueError,
+                    TypeError,
+                    KeyError,
+                    AttributeError,
+                ):
                     updated = False
                 if updated:
                     return self._success({

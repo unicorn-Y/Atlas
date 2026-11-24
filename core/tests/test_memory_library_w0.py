@@ -42,9 +42,13 @@ def add_fact(lib, *, key, value, text, quote, now=None):
     return result
 
 
-def test_m01_edited_keyed_value_is_replaced_and_old_text_moves_to_history(tmp_path):
+def test_m01_edited_keyed_value_is_replaced_and_old_text_moves_to_history(tmp_path, monkeypatch):
     lib = MemoryLibrary(tmp_path)
     lib.ready()
+    # The turn's user message lives in the engine transcript in production; the
+    # library refuses to write a memory entry it cannot point back to, so supply
+    # the source ref the transcript lookup would return.
+    monkeypatch.setattr(lib, "_turn_source_ref", lambda *_args, **_kwargs: "s1@test-message")
     add_fact(lib, key="user.home_city", value="杭州", text="住在杭州", quote="我住杭州")
     entry = lib.store.read(ME).current[0]
     lib.edit_entry(entry.id, "住在北京")
@@ -117,6 +121,9 @@ def test_m03_pending_turn_survives_library_restart(tmp_path, monkeypatch):
                       mode="expert", model_mgr=model_mgr)
 
     restarted = MemoryLibrary(tmp_path)
+    # The restarted worker re-resolves its source from the transcript; stand in
+    # for the persisted user message the original turn produced.
+    monkeypatch.setattr(restarted, "_turn_source_ref", lambda *_args, **_kwargs: "s2@test-message")
     asyncio.run(restarted._drain(model_mgr))
 
     assert len(restarted.store.diary_pages()) == 1
@@ -170,7 +177,7 @@ def test_m06_filtering_resident_hits_happens_before_search_limit(tmp_path):
     lib.store.write(person)
     lib.index.sync()
 
-    relevant, _ = lib._relevant_block("琥珀象限共同词")
+    relevant, _refs, _source_paths = lib._relevant_block("琥珀象限共同词")
     assert "琥珀象限共同词林的项目" in relevant
 
 

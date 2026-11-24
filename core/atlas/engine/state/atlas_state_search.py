@@ -10,7 +10,7 @@ import logging
 import re
 import sqlite3
 import time
-from typing import Any, Callable, Collection, Dict, List, Optional, Tuple
+from typing import Any, Callable, Collection, Optional
 
 from atlas.engine.agent.skill_commands import describe_skill_invocation
 from atlas.engine.state.atlas_state_errors import is_malformed_db_error
@@ -302,7 +302,8 @@ class SessionSearchMixin:
             return
         try:
             self._merge_fts_incrementally(max_pages=self._FTS_MERGE_MAX_PAGES_PER_INDEX)
-        except Exception as exc:
+        except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, AttributeError,
+                RuntimeError, ImportError, AssertionError, SystemError) as exc:
             # The canonical write is already committed before this cadence runs. No maintenance failure —
             # including the bare SystemError the CPython sqlite3 layer can raise under cross-thread errmsg
             # scrambling — may escape and make the caller replay an ambiguous, possibly-durable write
@@ -711,7 +712,7 @@ class SessionSearchMixin:
                 # :meth:`logical_size_bytes`, which is truthful immediately regardless of readers. See
                 # #45383.
                 self._conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
-        except Exception as exc:
+        except (sqlite3.Error, OSError, AttributeError) as exc:
             logger.debug("WAL checkpoint (PASSIVE) after optimize VACUUM failed: %s", exc)
         return vacuum_ok
 
@@ -1005,7 +1006,7 @@ class SessionSearchMixin:
             if self._fts_cjk_available and not self._has_lone_cjk_run(raw):
                 return "fts_cjk"
             return "trigram" if self._trigram_route_ok(raw) else "like_scan"
-        except Exception:
+        except (ValueError, TypeError, KeyError, IndexError, AttributeError):
             return "unknown"
 
     # ── Query builders / runners ───────────────────────────────────────────
@@ -1126,14 +1127,15 @@ class SessionSearchMixin:
                         rows = conn.execute(sql, list(contexts)).fetchall()
                     for row in rows:
                         contexts[row["match_id"]].append(row)
-                except Exception:
+                except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, IndexError,
+                        AttributeError):
                     contexts = {}
                 for match in batch:
                     try:
                         match["context"] = [
                             {"role": row["role"], "content": _flatten_text(self._decode_content(row["content"]))[:200]}
                             for row in contexts.get(match["id"], [])]
-                    except Exception:
+                    except (ValueError, TypeError, KeyError, IndexError, AttributeError):
                         match["context"] = []
         # No route selects full content; the pop guards any future one that does.
         for match in matches:

@@ -10,6 +10,8 @@ import re
 import uuid
 from typing import Any
 
+import httpx
+
 _JOBS: dict[str, dict[str, Any]] = {}
 
 
@@ -74,7 +76,10 @@ async def _complete_resilient(orchestrator: Any, model: str, messages: list[dict
                 await asyncio.sleep(delay)
             try:
                 return await orchestrator._model_router.complete_for(candidate, "planning", messages, max_tokens=max_tokens)
-            except Exception as exc:  # noqa: BLE001 - provider errors vary by transport
+            except (
+                httpx.HTTPError, OSError, ValueError, TypeError, KeyError, AttributeError,
+                RuntimeError, ImportError, AssertionError,
+            ) as exc:  # provider errors vary by transport
                 last_error = exc
     assert last_error is not None
     raise last_error
@@ -173,7 +178,10 @@ async def _research_and_plan(orchestrator: Any, job: dict[str, Any], model: str)
         job["evidence"] = json.dumps(results, ensure_ascii=False, default=str)
         job["model"] = model
         await _synthesize(orchestrator, job, model)
-    except Exception as exc:
+    except (
+        httpx.HTTPError, OSError, ValueError, TypeError, KeyError, AttributeError,
+        RuntimeError, ImportError, AssertionError,
+    ) as exc:
         job.update({"status": "failed", "error": _friendly_error(exc)})
 
 
@@ -191,7 +199,10 @@ async def replan(job_id: str, orchestrator: Any) -> dict[str, Any]:
     async def run() -> None:
         try:
             await _synthesize(orchestrator, job, str(job.get("model") or ""))
-        except Exception as exc:
+        except (
+            httpx.HTTPError, OSError, ValueError, TypeError, KeyError, AttributeError,
+            RuntimeError, ImportError, AssertionError,
+        ) as exc:
             job.update({"status": "failed", "error": _friendly_error(exc)})
 
     asyncio.create_task(run(), name=f"ultraplan-replan-{job_id}")
@@ -263,7 +274,10 @@ async def execute(job_id: str, orchestrator: Any) -> dict[str, Any]:
                     job["steps"][index].update({"status": "failed", "error": str(event.get("detail") or "执行失败")})
                     failed = True
                     break
-        except Exception as exc:
+        except (
+            httpx.HTTPError, OSError, ValueError, TypeError, KeyError, AttributeError,
+            RuntimeError, ImportError, AssertionError,
+        ) as exc:
             job["steps"][index].update({"status": "failed", "error": f"{type(exc).__name__}: {exc}"})
             failed = True
         if failed:

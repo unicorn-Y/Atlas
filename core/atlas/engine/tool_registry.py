@@ -88,9 +88,17 @@ _ALIAS_OUTPUT_DESCRIPTIONS = {
 }
 
 
-def _alias_output_schema(name: str) -> dict[str, Any]:
-    """Return the output shape declared for one Atlas alias registration."""
-    description = _ALIAS_OUTPUT_DESCRIPTIONS[name]
+def _alias_output_schema(name: str) -> dict[str, Any] | None:
+    """Return the output shape declared for one Atlas alias registration.
+
+    Returns ``None`` for tool names that are not Atlas aliases (for example the
+    synthesized ``build_repo_map`` schema): the registry accepts an absent
+    output contract, and forcing a lookup here used to raise ``KeyError`` for
+    every such tool during ``bind_atlas_tools``.
+    """
+    description = _ALIAS_OUTPUT_DESCRIPTIONS.get(name)
+    if description is None:
+        return None
     if name == "read_file":
         return {
             "title": "read_file output",
@@ -128,6 +136,8 @@ def alias_output_schema(name: str) -> dict[str, Any] | None:
     if key is None:
         return None
     schema = _alias_output_schema(key)
+    if schema is None:
+        return None
     if name == key:
         return schema
     schema = dict(schema)
@@ -596,7 +606,8 @@ def bind_atlas_tools(agent: Any, runtime: Any, loop: asyncio.AbstractEventLoop) 
                                 max_tokens=args.get("max_tokens", 2048),
                             )
                             is_error = False
-                        except Exception as exc:
+                        except (OSError, ValueError, TypeError, KeyError, AttributeError,
+                                RuntimeError, ImportError, AssertionError) as exc:
                             result, is_error = f"{type(exc).__name__}: {exc}", True
                     result = str(result)
                     if event_queue is not None:

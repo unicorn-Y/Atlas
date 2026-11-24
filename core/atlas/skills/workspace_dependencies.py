@@ -214,7 +214,9 @@ def _skill_dependency_items(
         return []
     try:
         items = manager.preflight_dependencies(skill_name)
-    except Exception as exc:  # noqa: BLE001 - probe returns diagnostics, never raises
+    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError,
+            RuntimeError) as exc:
+        # probe returns diagnostics, never raises
         errors.append(f"skill dependency preflight failed: {type(exc).__name__}: {exc}")
         return []
     result: list[dict[str, Any]] = []

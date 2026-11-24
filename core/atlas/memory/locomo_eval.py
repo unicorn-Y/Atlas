@@ -11,6 +11,8 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any, Callable
 
+import httpx
+
 from atlas.memory.aml_adapter import MemoryAMLAdapter
 from atlas.memory.library import MemoryLibrary
 
@@ -158,7 +160,7 @@ def run_locomo(
                         correct = _decode_judgment(raw)
                         last_exc = None
                         break
-                    except Exception as exc:
+                    except (httpx.HTTPError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, ImportError, AssertionError) as exc:
                         # 判分调用偶发超时/连接失败（实测 87 次挂 1 次）。把它当"答错"
                         # 会让基础设施抖动直接污染分数，所以重试；三次都失败才记 error。
                         last_exc = exc

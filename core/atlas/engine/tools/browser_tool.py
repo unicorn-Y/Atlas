@@ -14,11 +14,9 @@ import json
 import logging
 import os
 import subprocess
-import sys
-import tempfile
 import threading
 import time
-from typing import Dict, Any, Optional, Union
+from typing import Any, Optional
 from pathlib import Path
 from atlas.engine.agent.redact import redact_cdp_url
 from atlas.engine.atlas_constants import get_atlas_home, atlas_home_key
@@ -80,7 +78,7 @@ def _build_browser_env() -> dict:
 
 try:
     from atlas.engine.tools.website_policy import check_website_access
-except Exception:
+except (ImportError, AttributeError, TypeError, ValueError, RuntimeError, OSError):
     check_website_access = lambda url: None
 
 try:
@@ -90,7 +88,7 @@ try:
         is_always_blocked_url as _is_always_blocked_url,
         normalize_url_for_request as _normalize_url_for_request,
     )
-except Exception:
+except (ImportError, AttributeError, TypeError, ValueError, RuntimeError, OSError):
     _is_declared_fake_ip = lambda ip: False
     _is_safe_url = lambda url: False
     _is_always_blocked_url = lambda url: True
@@ -194,7 +192,7 @@ def _browser_cfg(key: str, default, parse, log_label: str):
         browser_cfg = read_raw_config().get("browser", {})
         if isinstance(browser_cfg, dict) and key in browser_cfg:
             return parse(browser_cfg[key])
-    except Exception as e:
+    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as e:
         logger.debug("Could not read %s: %s", log_label, e)
     return default
 
@@ -310,7 +308,7 @@ def _url_is_private(url: str) -> bool:
         except socket.gaierror:
             return False
         return any(private(sockaddr[0]) for *_, sockaddr in addr_info)
-    except Exception as exc:
+    except (OSError, ValueError, TypeError, AttributeError) as exc:
         logger.debug("URL-privacy check failed for %s: %s", url, exc)
         return False
 
@@ -736,7 +734,8 @@ def _attach_auto_snapshot(response: dict[str, Any], nav_session_key: str) -> Non
         if snap_result.get("success"):
             response.update(_snapshot_fields(snap_result))
             _merge_fallback_warning(response, snap_result)
-    except Exception as e:
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError,
+            subprocess.SubprocessError) as e:
         logger.debug("Auto-snapshot after navigate failed: %s", e)
 
 
@@ -815,12 +814,12 @@ def _explain_navigation_error(error: str) -> str:
     try:
         from atlas.config import load_user_settings
         proxy_configured = bool(((load_user_settings().get("browser") or {}).get("proxy") or "").strip())
-    except Exception:
+    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
         proxy_configured = False
     try:
         import urllib.request
         system_proxy_configured = bool(urllib.request.getproxies())
-    except Exception:
+    except (ImportError, OSError, ValueError, TypeError, AttributeError):
         system_proxy_configured = False
     if any(term in lowered for term in ("name_not_resolved", "name not resolved", "enotfound", "dns_probe", "nxdomain")):
         return f"DNS lookup failed: {error}. Check the hostname, DNS settings, and VPN/network connection."
@@ -885,7 +884,7 @@ def browser_snapshot(
             _sv_snap = _supervisor.snapshot()
             if _sv_snap.active:
                 response.update(_snapshot._redact_browser_output(_sv_snap.to_dict()))
-    except Exception as _sv_exc:
+    except (ImportError, AttributeError, TypeError, ValueError, KeyError, RuntimeError, OSError) as _sv_exc:
         logger.debug("supervisor snapshot merge failed: %s", _sv_exc)
 
     return _dumps(response)
@@ -1103,7 +1102,7 @@ def _eval_supervisor_fast_path(effective_task_id: str, expression: str) -> Optio
         logger.debug("browser_eval: supervisor path unavailable (%s), falling back to subprocess", err)
     except ImportError:
         pass
-    except Exception as exc:  # pragma: no cover — defensive
+    except (ImportError, AttributeError, TypeError, ValueError, KeyError, RuntimeError, OSError) as exc:  # pragma: no cover — defensive
         logger.debug("browser_eval: supervisor path errored (%s), falling back", exc)
     return None
 
@@ -1177,7 +1176,7 @@ def _camofox_eval(expression: str, task_id: Optional[str] = None) -> str:
                 return _blocked_private_page_json(_blocked_url, _EVAL_NAVIGATED_WHY)
 
         return _dumps(_eval_ok_response(parsed), default=str)
-    except Exception as e:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         if any(code in str(e) for code in ("404", "405", "501")):  # server without eval support
             return json.dumps(_err("JavaScript evaluation is not supported by this Camofox server. "
                                    "Use browser_snapshot or browser_vision to inspect page state."))
@@ -1205,7 +1204,8 @@ def _maybe_start_recording(task_id: str):
             logger.info("Auto-recording browser session %s to %s", task_id, recording_path)
         else:
             logger.debug("Could not start auto-recording: %s", result.get("error"))
-    except Exception as e:
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError,
+            subprocess.SubprocessError) as e:
         logger.debug("Auto-recording setup failed: %s", e)
 
 
@@ -1218,7 +1218,8 @@ def _maybe_stop_recording(task_id: str):
         result = _session._run_browser_command(task_id, "record", ["stop"])
         if result.get("success"):
             logger.info("Saved browser recording for session %s: %s", task_id, result.get("data", {}).get("path", ""))
-    except Exception as e:
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError,
+            subprocess.SubprocessError) as e:
         logger.debug("Could not stop recording for %s: %s", task_id, e)
     finally:
         with _cleanup_lock:
@@ -1273,7 +1274,7 @@ def _capture_vision_screenshot(effective_task_id: str, annotate: bool, screensho
             try:
                 _session.fetch_sandbox_file(str((result.get("data") or {}).get("path") or remote_path), screenshot_path)
                 result.setdefault("data", {})["path"] = str(screenshot_path)
-            except Exception as exc:
+            except (OSError, RuntimeError, ValueError) as exc:
                 logger.warning("could not fetch the sandbox screenshot %s: %s", remote_path, exc)
     if not result.get("success"):
         return result, screenshot_path, _json_with_fallback(_err(

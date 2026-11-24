@@ -47,7 +47,8 @@ async def _run_shutdown_actions(registry: Any, actions: dict[str, Callable[[], A
             result = action()
             if inspect.isawaitable(result):
                 await result
-        except Exception as exc:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+                ImportError, AssertionError) as exc:
             errors.append(exc)
     if errors:
         raise ExceptionGroup(f"{len(errors)} lifespan shutdown action(s) failed", errors)
@@ -70,7 +71,8 @@ async def shutdown_lifespan_components(app: Any, state: dict[str, Any], route_co
     errors: list[Exception] = []
     try:
         await _stop_background_startup_tasks(app)
-    except Exception as exc:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+            ImportError, AssertionError) as exc:
         errors.append(exc)
 
     def resource(name: str) -> Any:
@@ -183,7 +185,7 @@ async def shutdown_lifespan_components(app: Any, state: dict[str, Any], route_co
     finally:
         try:
             restore_lifespan_routes(app, route_count)
-        except Exception as exc:
+        except (AttributeError, TypeError, IndexError, ValueError, OSError, RuntimeError) as exc:
             errors.append(exc)
     if errors:
         raise ExceptionGroup(f"{len(errors)} lifespan cleanup operation(s) failed", errors)
@@ -291,6 +293,24 @@ async def run_deferred_startup(
             log.error("startup.deferred_branch_error", error=str(result))
 
 
+def _dbos_start_worker(durable: Any, data_dir: Any) -> tuple[dict[str, Any], bool]:
+    """Run the blocking DBOS warm-start checks off the event loop.
+
+    Everything here touches SQLite or imports the (large) ``dbos`` package:
+    the version record read, the migration ladder, the post-start record write
+    and the process-global singleton fetch. Doing any of it on the loop right
+    after uvicorn binds is what made the first ``/api/health`` probe wait ~3s.
+    """
+    from atlas.api.dbos_startup import migrations_current, record_started
+
+    skip_migrations = migrations_current(data_dir)
+    status = durable.start(run_migrations=not skip_migrations)
+    if status.get("started"):
+        record_started(data_dir, started=True)
+        _fetch_dbos_instance()
+    return status, skip_migrations
+
+
 async def _start_dbos(services: Any) -> None:
     """S2.1 + S5: launch DBOS, skipping migrations when nothing changed.
 
@@ -298,18 +318,16 @@ async def _start_dbos(services: Any) -> None:
     heavy; running it on a worker thread lets the CPU-bound mcp-chain import
     proceed on the loop concurrently instead of serializing behind it.
     """
-    from atlas.api.dbos_startup import migrations_current, record_started
     from atlas.config import get_config
 
     durable = services.durable
     data_dir = get_config().db_path.parent
-    skip_migrations = migrations_current(data_dir)
     start_task = asyncio.create_task(
-        asyncio.to_thread(lambda: durable.start(run_migrations=not skip_migrations)),
+        asyncio.to_thread(_dbos_start_worker, durable, data_dir),
         name="startup-dbos-worker",
     )
     try:
-        status = await asyncio.shield(start_task)
+        status, skip_migrations = await asyncio.shield(start_task)
     except asyncio.CancelledError:
         cancel_start = getattr(durable, "cancel_pending_start", None)
         if callable(cancel_start):
@@ -318,12 +336,10 @@ async def _start_dbos(services: Any) -> None:
             lambda task: task.exception() if not task.cancelled() else None,
         )
         raise
-    record_started(data_dir, started=bool(status.get("started")))
     if not status.get("started"):
         raise RuntimeError(f"dbos start failed: {status.get('start_error')}")
     if skip_migrations:
         log.info("dbos.migrations_skipped", reason="version_unchanged")
-    _fetch_dbos_instance()
 
 
 def _fetch_dbos_instance() -> None:
@@ -377,7 +393,7 @@ async def _await_mcp_autostart(
         if not task.cancelled():
             try:
                 task.exception()
-            except Exception:  # noqa: BLE001 - the task already logged its failure
+            except (RuntimeError, asyncio.InvalidStateError):  # the task already logged its failure
                 pass
         return
     try:
@@ -386,7 +402,7 @@ async def _await_mcp_autostart(
         log.warning("startup.mcp_manager_autostart_wait_timeout", timeout=timeout)
     except asyncio.CancelledError:
         raise
-    except Exception as exc:  # noqa: BLE001 - manager failures are non-fatal
+    except (RuntimeError, OSError, ValueError, TypeError, AttributeError) as exc:
         log.warning(
             "startup.mcp_manager_autostart_wait_failed",
             error_type=type(exc).__name__,
@@ -504,7 +520,13 @@ async def _start_skills_plugins(
     try:
         from atlas import expert_mode
 
-        await asyncio.to_thread(expert_mode.ensure_pack)
+        # The expert pack is a mutable external git checkout. Cloning it on
+        # every boot regardless of the switch made startup depend on GitHub and
+        # blocked the skills branch for up to 180s in offline/test environments;
+        # ``runtime_selection`` (and therefore every consumer below) is empty
+        # while the switch is off, so the fetch is only needed when it is on.
+        if expert_mode.is_enabled():
+            await asyncio.to_thread(expert_mode.ensure_pack)
         expert_mode.prime_runtime(services)
     except Exception:  # noqa: BLE001 — 专家目录出问题不能拖住启动
         log.exception("expert_mode.prime_failed")
@@ -658,6 +680,15 @@ async def _start_automation(services: Any, components: StartupComponents) -> Non
     if automation_engine is None or dbos_instance is None:
         raise RuntimeError("automation engine not started: DBOS instance unavailable")
     await automation_engine.start_async(dbos_instance)
+    # Event-trigger lifecycle (W4): the manager owns the watchdog observer for
+    # ``trigger.kind="event"`` automations and the webhook path reuses
+    # ``engine.trigger_event``. Attach it here, on the loop, after the engine is
+    # started; ``AutomationEngine.shutdown`` (wired into the quiesce actions
+    # above) stops it. Creating it in the API layer instead would mean one
+    # observer per request (and none at all until the first CRUD call).
+    from atlas.automation.triggers import attach_triggers
+
+    attach_triggers(automation_engine)
     await _reconcile_agent_heartbeats(services.persistent_agents, automation_engine)
 
 
@@ -672,6 +703,14 @@ async def _start_scheduler(services: Any) -> None:
         scheduler = AtlasScheduler(agent_callback=_scheduled_goal)
         await scheduler.start()
         server_module.scheduler = scheduler
+        # AppServices is the per-app service graph; routes read ``services.scheduler``
+        # (diagnostics/schedules/integrations) and previously could only see the
+        # process-global. Leaving it unset made every schedule endpoint report
+        # "scheduler unavailable" even though the scheduler was running.
+        try:
+            services.scheduler = scheduler
+        except (AttributeError, TypeError):
+            log.warning("startup.scheduler_bind_failed")
 
 
 async def _start_telegram(services: Any) -> None:

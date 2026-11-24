@@ -10,7 +10,7 @@ import re
 import sqlite3
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Optional, Sequence
 
 from atlas.engine.agent.session_activity import (
     ActivityProvenance, bound_activity_description, normalize_activity_provenance,
@@ -605,7 +605,7 @@ class SessionSessionsMixin:
                 f"OR end_reason IN ({_RECOVERABLE_END_REASONS_SQL}))",
                 (now, reason, session_id), session_id, reason,
             )))
-        except Exception:
+        except (sqlite3.Error, OSError, RuntimeError, ValueError, TypeError):
             return False
 
     def update_session_cwd(
@@ -1019,7 +1019,7 @@ class SessionSessionsMixin:
             return False
         try:
             row = self.get_session(session_id)
-        except Exception:
+        except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, IndexError):
             return False
         if not row or not row.get("archived"):
             return False
@@ -1029,8 +1029,10 @@ class SessionSessionsMixin:
             tip_id = self.get_compression_tip(session_id) or session_id
             if tip_id != session_id:
                 tip = self.get_session(tip_id) or row
-        except Exception:
-            pass
+        except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, IndexError,
+                RuntimeError) as exc:
+            logger.debug("unarchive_recoverable_session: compression tip lookup failed for %s: %s",
+                         session_id, exc)
         if (tip.get("end_reason") or "") not in self.RECOVERABLE_END_REASONS:
             return False
         if not self.set_session_archived(session_id, False):
@@ -1941,7 +1943,8 @@ class SessionSessionsMixin:
                 logger.info(
                     "state.db auto-archive: archived %d session(s) idle >= %s days", archived, idle_days,
                 )
-        except Exception as exc:
+        except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, AttributeError,
+                RuntimeError, ImportError, AssertionError) as exc:
             logger.warning("state.db auto-archive failed: %s", exc)
             result["error"] = str(exc)
         return result

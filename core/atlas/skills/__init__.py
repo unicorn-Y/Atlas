@@ -221,7 +221,8 @@ def parse_skill_document(path: Path) -> SkillDocument:
     except UnicodeDecodeError as exc:
         log.warning("skill.decode_error", path=str(path), error=str(exc))
         return SkillDocument(path=path, error_code="decode_error", error=str(exc))
-    except Exception as exc:  # noqa: BLE001 - damaged files are isolated, never fatal
+    except (OSError, ValueError) as exc:
+        # damaged files are isolated, never fatal
         log.warning("skill.read_error", path=str(path), error=str(exc))
         return SkillDocument(path=path, error_code="read_error", error=str(exc))
 

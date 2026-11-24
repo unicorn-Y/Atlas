@@ -3,9 +3,7 @@
 
 Split out of ``tools/browser_tool.py``. Facade-owned state is read through ``_bt`` (``tools.browser_tool``, resolved per call) — no import cycle."""
 
-import contextlib
 import os
-from typing import Tuple
 
 from atlas.engine.agent.proxy_bypass import loopback_request_kwargs
 from atlas.engine.tools.browser_tool_origin import origin_module as _origin
@@ -38,7 +36,7 @@ def _resolve_cdp_override(cdp_url: str) -> str:
         response = requests.get(version_url, timeout=10, **loopback_request_kwargs(version_url))
         response.raise_for_status()
         payload = response.json()
-    except Exception as exc:
+    except (OSError, ValueError, TypeError, AttributeError) as exc:
         _bt.logger.warning("Failed to resolve CDP endpoint %s via %s: %s", san(raw), san(version_url), san(exc))
         return raw
     ws_url = str(payload.get("webSocketDebuggerUrl") or "").strip()
@@ -96,7 +94,7 @@ def _get_dialog_policy_config() -> tuple[str, float]:
         except (TypeError, ValueError):
             timeout_s = DEFAULT_DIALOG_TIMEOUT_S
         return policy, timeout_s
-    except Exception:
+    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
         return DEFAULT_DIALOG_POLICY, DEFAULT_DIALOG_TIMEOUT_S
 
 
@@ -122,7 +120,7 @@ def _ensure_cdp_supervisor(task_id: str) -> None:
         from atlas.engine.tools.browser_supervisor import SUPERVISOR_REGISTRY  # type: ignore[import-not-found]
         policy, timeout_s = _get_dialog_policy_config()
         SUPERVISOR_REGISTRY.get_or_start(task_id=task_id, cdp_url=cdp_url, dialog_policy=policy, dialog_timeout_s=timeout_s)
-    except Exception as exc:
+    except (ImportError, AttributeError, TypeError, ValueError, KeyError, RuntimeError, OSError) as exc:
         _bt.logger.debug("CDP supervisor attach for task=%s failed (non-fatal): %s", task_id, exc)
 
 
@@ -131,7 +129,7 @@ def _stop_cdp_supervisor(task_id: str) -> None:
     try:
         from atlas.engine.tools.browser_supervisor import SUPERVISOR_REGISTRY  # type: ignore[import-not-found]
         SUPERVISOR_REGISTRY.stop(task_id)
-    except Exception as exc:
+    except (ImportError, AttributeError, TypeError, ValueError, KeyError, RuntimeError, OSError) as exc:
         _origin().logger.debug("CDP supervisor stop for task=%s failed (non-fatal): %s", task_id, exc)
 
 

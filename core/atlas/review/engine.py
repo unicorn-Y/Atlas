@@ -24,6 +24,7 @@ import shlex
 import subprocess
 from typing import Any
 
+import httpx
 from fastapi import HTTPException, Request
 
 # Diff text is capped so a huge branch cannot blow the child's context; the note tells the
@@ -385,7 +386,8 @@ async def _semantic_dedupe(manager: Any, model: str, findings: list[dict[str, An
         if sorted(flat) != list(range(len(findings))):
             return findings
         return [_merge_group([findings[index] for index in group]) for group in groups]
-    except Exception:
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, IndexError,
+            AttributeError, httpx.HTTPError):
         return findings
 
 

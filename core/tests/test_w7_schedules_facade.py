@@ -8,6 +8,7 @@ history), duplicate/validation errors, legacy DTO shape, and the HTTP surface.
 from __future__ import annotations
 
 import shutil
+import tempfile
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -26,7 +27,9 @@ from atlas.api.schedules_router import (
 from atlas.automation.schedule_engine import ScheduleEngine
 from atlas.automation.schedule_store import ScheduleStore
 
-_W7_TMP = Path("D:/Atlas/.tmp/w7-5")
+# Keep the fixture outside the repository but portable: the old D:\Atlas path
+# only existed on the machine that originally produced the baseline.
+_W7_TMP = Path(tempfile.gettempdir()) / "atlas-w7-schedules"
 
 _DTO_FIELDS = {
     "id", "name", "description", "trigger_type", "trigger_args", "action",

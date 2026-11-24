@@ -17,7 +17,7 @@ import json
 import logging
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Optional
 from urllib.parse import parse_qs, urlparse
 
 # Logger-name parity with the origin module (records must look unchanged).
@@ -148,9 +148,10 @@ class DialogSupervisionMixin:
     async def _cdp_quiet(self, method: str, params: dict[str, Any], *, session_id: Optional[str],
                          timeout: float, what: str) -> None:
         """Best-effort CDP call: failures are logged at debug and swallowed."""
+        from websockets.exceptions import WebSocketException
         try:
             await self._cdp(method, params, session_id=session_id, timeout=timeout)
-        except Exception as e:
+        except (OSError, RuntimeError, ValueError, TypeError, TimeoutError, WebSocketException) as e:
             logger.debug("%s failed (%s): %s", method, what, e)
 
     async def _install_dialog_bridge(self, session_id: str) -> None:
@@ -248,9 +249,11 @@ class DialogSupervisionMixin:
 
     async def _respond_quiet(self, dialog: PendingDialog, *, accept: bool, prompt_text: Optional[str]) -> None:
         """Auto-policy / watchdog response (already archived by the caller); failures logged only."""
+        from websockets.exceptions import WebSocketException
         try:
             await self._respond(dialog, accept=accept, prompt_text=prompt_text)
-        except Exception as e:
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError,
+                TimeoutError, WebSocketException) as e:
             logger.debug("auto response failed for %s: %s", dialog.id, e)
 
     async def _handle_dialog_cdp(self, dialog: PendingDialog, *, accept: bool, prompt_text: str) -> None:

@@ -256,6 +256,9 @@ async def test_local_file_mutation_is_checkpointed_before_write_and_restorable(
         "pending_events": [], "tool_rounds": 0, "runtime": runtime,
     }
     try:
+        # The stale-write guard requires this session to have observed the
+        # current file version before a mutation is allowed.
+        await local.call_tool("local_file", {"action": "read", "path": str(path)})
         await agent._execute_tools_node(state)
         checkpoint_event = await runtime.event_queue.get()
         assert checkpoint_event["type"] == "checkpoint_created"

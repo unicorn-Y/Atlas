@@ -131,12 +131,17 @@ class WorkbenchSession:
 
     async def _open(self, resume_acp_id: str | None, cwd: str) -> None:
         if resume_acp_id and self.info.get("load_session"):
+            from acp.exceptions import RequestError
+
             self.status = "loading"
             self._replaying = True
             try:
                 await self._conn.load_session(cwd=cwd, session_id=resume_acp_id, mcp_servers=[])
                 self.acp_id = resume_acp_id
-            except Exception as exc:  # noqa: BLE001 — 挂件那边找不到旧会话：开新的，记录照旧接着写
+            except (
+                RequestError, OSError, ValueError, TypeError, KeyError, AttributeError,
+                RuntimeError, ImportError,
+            ) as exc:  # 挂件那边找不到旧会话：开新的，记录照旧接着写
                 log.info("workbench.load_session_failed", agent=self.manifest.id, error=_error_text(exc))
             finally:
                 self._replaying = False
@@ -181,6 +186,7 @@ class WorkbenchSession:
         self._task = asyncio.create_task(runner(text))
 
     async def _run_acp(self, text: str) -> None:
+        from acp.exceptions import RequestError
         from acp.schema import TextContentBlock
 
         try:
@@ -188,7 +194,10 @@ class WorkbenchSession:
             self.emit("done", {"stop_reason": getattr(result, "stop_reason", None), "usage": _dump(getattr(result, "usage", None))})
         except asyncio.CancelledError:
             self.emit("done", {"stop_reason": "cancelled"})
-        except Exception as exc:  # noqa: BLE001 — agent errors go to the UI, not the server log
+        except (
+            RequestError, OSError, ValueError, TypeError, KeyError, AttributeError,
+            RuntimeError, ImportError,
+        ) as exc:  # agent errors go to the UI, not the server log
             self.emit("error", {"detail": _error_text(exc)})
         finally:
             self.busy = False
@@ -210,7 +219,9 @@ class WorkbenchSession:
                 }})
             code = await proc.wait()
             self.emit("done", {"stop_reason": "end_turn" if code == 0 else f"exit {code}"})
-        except Exception as exc:  # noqa: BLE001
+        except (
+            OSError, ValueError, TypeError, KeyError, RuntimeError, AttributeError, ImportError,
+        ) as exc:
             self.emit("error", {"detail": _error_text(exc)})
         finally:
             self._command_proc = None

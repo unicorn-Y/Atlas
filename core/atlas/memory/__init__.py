@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import sqlite3
 import uuid
 from pathlib import Path
 from typing import Any
@@ -27,7 +28,9 @@ _DB_INIT_TIMEOUT_S = 20.0
 # whole busy_timeout inside a single C call, and asyncio.wait_for cannot interrupt that
 # (measured: a locked CREATE TABLE took 7.4s to return with the driver default). A short
 # value makes the failure surface before the outer timeout instead of after it.
-_DB_BUSY_TIMEOUT_MS = 2000
+# R2: 5000 ms absorbs the normal cross-process writer bursts (runtime manager + API) that
+# previously surfaced as "database is locked".
+_DB_BUSY_TIMEOUT_MS = 5000
 _FAILED_INIT_CLOSE_S = 0.5
 
 log = structlog.get_logger()
@@ -82,6 +85,11 @@ class MemoryStore:
         self._db.row_factory = aiosqlite.Row
         # Wait on a held write lock rather than failing the statement immediately.
         await self._db.execute(f"PRAGMA busy_timeout = {_DB_BUSY_TIMEOUT_MS}")
+        # WAL lets the runtime manager, Hermes session writers and the API read
+        # concurrently with one writer instead of serialising on a rollback
+        # journal (the source of the dual-process "database is locked" errors).
+        await self._db.execute("PRAGMA journal_mode = WAL")
+        await self._db.execute("PRAGMA synchronous = NORMAL")
         await self._db.execute("PRAGMA foreign_keys = ON")
         try:
             await asyncio.wait_for(self._create_tables(), timeout=_DB_INIT_TIMEOUT_S)
@@ -107,7 +115,7 @@ class MemoryStore:
             return
         try:
             await asyncio.wait_for(db.close(), timeout=_FAILED_INIT_CLOSE_S)
-        except Exception:
+        except (sqlite3.Error, OSError, RuntimeError, TimeoutError, ValueError):
             log.warning("memory.init_close_failed", db=str(self._db_path))
 
     async def _create_tables(self) -> None:
@@ -281,16 +289,45 @@ class MemoryStore:
         )
         return await self.get_conversation(fork_id)
 
-    async def list_conversations(self, limit: int | None = 50) -> list[dict[str, Any]]:
+    async def list_conversations(
+        self, limit: int | None = 50, *, offset: int = 0,
+        archived: bool | None = None, pinned: bool | None = None,
+        workspace: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """List conversation summaries.
+
+        Filters and pagination are applied in SQL: the sidebar used to read the
+        entire table and post-filter N rows in Python on every request, which
+        grew linearly with transcript history. ``limit=None`` keeps the desktop
+        sidebar's "never silently truncate" contract when no page is requested.
+        """
         assert self._db is not None
+        clauses: list[str] = []
+        params: list[Any] = []
+        if archived is not None:
+            clauses.append("archived = ?")
+            params.append(int(archived))
+        if pinned is not None:
+            clauses.append("pinned = ?")
+            params.append(int(pinned))
+        if workspace is not None:
+            clauses.append("workspace = ?")
+            params.append(workspace)
         query = (
             "SELECT id, title, created_at, updated_at, pinned, archived, workspace, "
             "worktree_path, worktree_branch, base_branch, parent_conversation_id, fork_message_id, "
             "permission_mode, allowed_paths, executor, sandbox, extra_roots, source, metadata "
-            "FROM conversations ORDER BY pinned DESC, updated_at DESC"
+            "FROM conversations "
+            + ("WHERE " + " AND ".join(clauses) + " " if clauses else "")
+            + "ORDER BY pinned DESC, updated_at DESC"
         )
-        cursor = await self._db.execute(query if limit is None else query + " LIMIT ?",
-                                        () if limit is None else (limit,))
+        if limit is not None:
+            query += " LIMIT ? OFFSET ?"
+            params.extend([max(0, int(limit)), max(0, int(offset))])
+        elif offset:
+            query += " LIMIT -1 OFFSET ?"
+            params.append(max(0, int(offset)))
+        cursor = await self._db.execute(query, tuple(params))
         rows = await cursor.fetchall()
         return [{**dict(r), "pinned": bool(r["pinned"]),
                  "archived": bool(r["archived"]),

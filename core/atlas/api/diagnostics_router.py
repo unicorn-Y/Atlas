@@ -117,7 +117,7 @@ async def get_diagnostic_alerts(
         for name, state in snapshot.items():
             if str(state).lower() in {"failed", "error"}:
                 record_alert("startup", f"启动组件失败：{name}", "启动检查发现该组件未能就绪。", dedupe_key=f"startup:{name}:failed")
-    except Exception:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
         pass
     try:
         free = shutil.disk_usage(DATA_ROOT).free
@@ -131,7 +131,7 @@ async def get_diagnostic_alerts(
                 if str(item.get("state", "")).lower() in {"error", "failed", "disconnected"}:
                     name = str(item.get("name", "MCP"))
                     record_alert("mcp", f"MCP 服务器异常：{name}", str(item.get("error") or item.get("detail") or item.get("state")), dedupe_key=f"mcp:{name}:{item.get('state')}")
-        except Exception:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
             pass
     for task in services.scheduler.list_tasks() if services.scheduler is not None and hasattr(services.scheduler, "list_tasks") else []:
         latest = task.runs[-1] if getattr(task, "runs", None) else {}
@@ -217,7 +217,7 @@ async def get_diagnostic_tasks(services: Annotated[AppServices, Depends(get_app_
                                  target="diagnostics", dedupe_key=f"mcp:{server_name}:{item.get('state')}")
                 if item.get("state") in {"connected", "ready", "running"}:
                     tasks.append({"id": f"mcp:{server_name}", "kind": "MCP 服务器", "name": server_name, "status": item.get("state"), "stoppable": True})
-        except Exception:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
             pass
     return {"tasks": tasks, "event_queue_length": sum(run.steer_queue.qsize() for run in getattr(manager, "runs", {}).values()),
             "note": "CPU/内存仅对操作系统可枚举子进程提供；当前 Python 运行时未暴露该数据。"}
@@ -263,7 +263,8 @@ async def stop_all_activity(services: AppServices) -> dict[str, Any]:
             continue
         try:
             result = await stop_diagnostic_task(services, str(task["id"]))
-        except Exception as exc:  # one stuck item must not abort the brake for the rest
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+                ImportError, AssertionError) as exc:  # one stuck item must not abort the brake for the rest
             result = {"stopped": False, "reason": str(exc)}
         row = {"id": task["id"], "kind": task.get("kind"), "name": task.get("name")}
         (stopped if result.get("stopped") else failed).append({**row, **({"reason": result.get("reason")} if not result.get("stopped") else {})})
@@ -278,7 +279,8 @@ async def stop_diagnostic_task(services: Annotated[AppServices, Depends(get_app_
         try:
             module._lifecycle._cleanup_single_browser_session(run_id[8:])
             return {"stopped": True}
-        except Exception as exc:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+                ImportError) as exc:
             return {"stopped": False, "reason": str(exc)}
     if run_id.startswith("subagent:"):
         _, parent_id, child_id = run_id.split(":", 2)
@@ -299,7 +301,8 @@ async def stop_diagnostic_task(services: Annotated[AppServices, Depends(get_app_
         try:
             await services.mcp_client.disconnect_server(name)
             return {"stopped": True}
-        except Exception as exc:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+                ImportError, AssertionError) as exc:
             return {"stopped": False, "reason": str(exc)}
     if run_id.startswith("schedule:") and services.scheduler is not None:
         from atlas.scheduler import TaskStatus
@@ -373,7 +376,7 @@ async def get_diagnostics(
     startup = getattr(services, "startup", None)
     try:
         component_snapshot = startup.snapshot() if startup is not None else {}
-    except Exception:  # noqa: BLE001 — diagnostics must not expose internals
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):  # diagnostics must not expose internals
         component_snapshot = {}
     components = {
         str(name): _public_state(state)
@@ -446,7 +449,7 @@ async def get_diagnostics(
     else:
         try:
             model_count = len(model_mgr.list_models())
-        except Exception:  # noqa: BLE001
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
             model_count = 0
         has_key = bool(getattr(model_mgr, "api_key_configured", False))
         from atlas.models import ModelManager

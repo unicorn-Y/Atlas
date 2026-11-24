@@ -55,7 +55,11 @@ def create_server(
         required = set(schema.get("required", []))
 
         async def call_runtime(**arguments: Any) -> str:
-            result = await runtime.call_tool(name, arguments)
+            # MCP fills omitted optional parameters with None. Dropping them
+            # preserves the tool's own defaults instead of passing "None"
+            # through (for example local_file's encoding).
+            payload = {key: value for key, value in arguments.items() if value is not None}
+            result = await runtime.call_tool(name, payload)
             return json.dumps(result, ensure_ascii=False, default=str)
 
         call_runtime.__name__ = f"call_{name}"

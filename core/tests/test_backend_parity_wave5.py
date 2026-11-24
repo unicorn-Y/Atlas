@@ -62,7 +62,13 @@ async def test_parallel_atlas_workers_continue_after_one_failure() -> None:
     assert [item["status"] for item in result["results"]] == [
         "completed", "failed", "completed",
     ]
-    assert len(calls) == 3
+    # A child that crashes before publishing progress gets one bounded restart;
+    # the two healthy workers must each run exactly once and the group must
+    # still finish (that is the property under test).
+    goals = [str(call.get("goal")) for call in calls]
+    assert goals.count("完成甲") == 1
+    assert goals.count("完成丙") == 1
+    assert goals.count("fail") == 2
 
 
 @pytest.mark.asyncio

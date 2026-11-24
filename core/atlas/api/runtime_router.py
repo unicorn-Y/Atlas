@@ -117,7 +117,8 @@ async def resume_subtask(
             status = str(result.get("status") or "failed")
             if status == "cancelled":
                 status = "cancelled"
-        except Exception:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+                ImportError, AssertionError):
             status = "failed"
         finally:
             latest = await manager.get_subtask(run_id, subtask_id) or item

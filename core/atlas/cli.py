@@ -487,19 +487,50 @@ def _desktop_dev_command(repo_root: Path) -> tuple[list[str], Path] | None:
     return ([str(executable), str(main_bundle)], frontend) if executable else None
 
 
+def _cli_launcher_paths() -> set[Path]:
+    """Files that are this CLI itself, not the desktop application.
+
+    ``shutil.which("atlas")`` resolves the console script installed next to the
+    interpreter. Starting that as the desktop app re-runs the CLI (usually the
+    current command) in a detached process, which looks like a successful
+    launch and does nothing.
+    """
+    candidates: set[Path] = set()
+    try:
+        candidates.add(Path(sys.executable).resolve())
+        scripts = Path(sys.executable).resolve().parent
+        for name in ("atlas.exe", "atlas", "atlas-script.py", "atlas-script.pyw"):
+            candidates.add((scripts / name).resolve())
+    except OSError:
+        pass
+    if sys.argv and sys.argv[0]:
+        try:
+            candidates.add(Path(sys.argv[0]).resolve())
+        except OSError:
+            pass
+    return candidates
+
+
+def _is_cli_itself(path: Path) -> bool:
+    try:
+        return Path(path).resolve() in _cli_launcher_paths()
+    except OSError:
+        return False
+
+
 def _packaged_desktop_executable() -> Path | None:
     configured = os.environ.get("ATLAS_DESKTOP_EXECUTABLE", "").strip()
-    if configured and Path(configured).is_file():
+    if configured and Path(configured).is_file() and not _is_cli_itself(Path(configured)):
         return Path(configured)
     on_path = shutil.which("Atlas") or shutil.which("atlas")
-    if on_path:
+    if on_path and not _is_cli_itself(Path(on_path)):
         return Path(on_path)
     if os.name == "nt":
         roots = [Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Atlas" / "Atlas.exe"]
         program_files = os.environ.get("ProgramFiles")
         if program_files:
             roots.append(Path(program_files) / "Atlas" / "Atlas.exe")
-        return next((path for path in roots if path.is_file()), None)
+        return next((path for path in roots if path.is_file() and not _is_cli_itself(path)), None)
     if sys.platform == "darwin":
         candidates = [Path("/Applications/Atlas.app/Contents/MacOS/Atlas"), Path.home() / "Applications/Atlas.app/Contents/MacOS/Atlas"]
     else:
@@ -3033,10 +3064,12 @@ def remote_start(host: str | None, ttl_hours: int, port: int | None) -> None:
         response.raise_for_status()
     except httpx.HTTPError:
         flags = 0x00000008 | 0x00000200 if os.name == "nt" else 0
-        out = open(os.devnull, "ab")
-        subprocess.Popen([sys.executable, "-m", "atlas.cli", "serve", "--port", str(selected_port)],
-                         stdin=subprocess.DEVNULL, stdout=out, stderr=out,
-                         creationflags=flags, start_new_session=os.name != "nt")
+        # The child holds its own duplicated handle; the parent must not leak
+        # one per `atlas remote start` invocation.
+        with open(os.devnull, "ab") as out:
+            subprocess.Popen([sys.executable, "-m", "atlas.cli", "serve", "--port", str(selected_port)],
+                             stdin=subprocess.DEVNULL, stdout=out, stderr=out,
+                             creationflags=flags, start_new_session=os.name != "nt")
         deadline = time.monotonic() + 45
         while time.monotonic() < deadline:
             try:
@@ -3170,6 +3203,35 @@ def logs_maintain(directory: Path | None, max_mb: int, keep_days: int, keep_tota
         click.echo(f"目录：{target}\n超过 {max_mb} MB 的日志：{len(oversized)} 个")
         for line in oversized:
             click.echo(line)
+
+        # The real run also compresses finished session logs; the dry run used
+        # to ignore them entirely (and `--older-than-hours` with them), so it
+        # reported "nothing to do" while the actual run archived files.
+        runs = target / "runs"
+        cutoff = time.time() - max(0, older_than_hours) * 3600
+        scanned = 0
+        archivable: list[tuple[Path, int]] = []
+        if runs.is_dir():
+            for item in sorted(runs.glob("*/*.jsonl")):
+                scanned += 1
+                try:
+                    stat = item.stat()
+                except OSError:
+                    continue
+                if stat.st_mtime < cutoff:
+                    archivable.append((item, stat.st_size))
+        total_mb = sum(size for _, size in archivable) / 1024 / 1024
+        click.echo(
+            f"会话日志：扫描 {scanned} 个，超过 {older_than_hours} 小时可压缩 "
+            f"{len(archivable)} 个（{total_mb:.1f} MB）"
+        )
+        for item, size in archivable:
+            try:
+                shown = item.relative_to(target)
+            except ValueError:
+                shown = item
+            click.echo(f"  {shown}  {size / 1024 / 1024:.1f} MB")
+        click.echo("（dry-run：没有压缩或删除任何文件）")
         return
 
     report = maintain_logs(
@@ -3261,20 +3323,46 @@ def plugins_list() -> None:
 @plugins_group.command("reload")
 @click.argument("name")
 def plugins_reload(name: str) -> None:
-    """重读一个插件的文件，不用重启进程。"""
-    import asyncio
+    """Ask the running backend to re-read one plugin (no fake local reload)."""
+    from urllib.parse import quote
 
-    result = asyncio.run(_plugin_runtime().reload(name))
-    if not result.get("ok"):
-        click.echo(f"重载失败：{result.get('error')}", err=True)
-        raise SystemExit(1)
-    loaded = result.get("loaded") or {}
+    import httpx
+
+    from atlas.config import get_config
+
+    port = os.environ.get("ATLAS_PORT") or str(get_config().server_port)
+    base = f"http://127.0.0.1:{port}"
+    url = f"{base}/api/plugins/{quote(name, safe='')}/reload"
+    try:
+        # Loopback traffic must not follow HTTP(S)_PROXY: on a machine with a
+        # system proxy set, httpx otherwise sends 127.0.0.1 through it and
+        # reports the proxy's 502 as "backend rejected the plugin".
+        response = httpx.post(url, headers=_ws_headers(), timeout=30.0, trust_env=False)
+    except httpx.HTTPError as exc:
+        raise click.ClickException(
+            f"Atlas 后端未运行或不可达（{base}，{type(exc).__name__}）。"
+            "插件只能由持有运行时的后端重载；请先启动 `atlas serve` 或桌面端后重试。"
+        ) from exc
+    detail = ""
+    try:
+        payload = response.json()
+    except ValueError:
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    detail = str(payload.get("detail") or payload.get("error") or "")
+    if not response.is_success:
+        raise click.ClickException(
+            f"后端拒绝重载插件 {name!r}（HTTP {response.status_code}）："
+            f"{detail or response.text[:200]}"
+        )
+    loaded = (payload.get("loaded") if isinstance(payload, dict) else None) or {}
     click.echo(
-        f"已重载 {name}：技能 {len(loaded.get('skills') or [])}"
+        f"已请求运行中的后端重载 {name}：技能 {len(loaded.get('skills') or [])}"
         f" 命令 {len(loaded.get('commands') or [])}"
         f" Hook {loaded.get('hooks', 0)}"
-        f"；清理旧能力 {result.get('capabilities_removed', 0)} 项、"
-        f"旧 Hook {result.get('hooks_cleared', 0)} 个。"
+        f"；清理旧能力 {payload.get('capabilities_removed', 0)} 项、"
+        f"旧 Hook {payload.get('hooks_cleared', 0)} 个。"
     )
 
 

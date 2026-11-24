@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
+import httpx
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel
@@ -143,8 +144,6 @@ async def provider_account_usage(
                 row["status_text"] = "未找到可用于 DeepSeek 官方账户查询的本机 API 密钥。"
             else:
                 try:
-                    import httpx
-
                     async with httpx.AsyncClient(timeout=8.0, follow_redirects=False) as client:
                         response = await client.get(
                             "https://api.deepseek.com/user/balance",
@@ -166,7 +165,7 @@ async def provider_account_usage(
                         "is_available": bool(payload.get("is_available")),
                         "checked_at": datetime.now(timezone.utc).isoformat(),
                     })
-                except Exception as exc:
+                except (httpx.HTTPError, ImportError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as exc:
                     status_code = getattr(getattr(exc, "response", None), "status_code", None)
                     row["status"] = "error"
                     row["status_text"] = (f"官方账户余额读取失败（HTTP {status_code}）。请检查密钥权限或稍后重试。"

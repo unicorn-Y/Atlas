@@ -168,8 +168,8 @@ def _resolve_allow_private_urls() -> bool:
             block = cfg.get(section, {})
             if isinstance(block, dict) and is_truthy_value(block.get("allow_private_urls"), default=False):
                 return True
-    except Exception:
-        pass  # config unavailable (tests, early import) — keep default
+    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as exc:
+        logger.debug("config unavailable while resolving allow_private_urls: %s", exc)  # keep default
     return False
 
 
@@ -193,8 +193,9 @@ def _resolve_fake_ip_ranges() -> tuple:
         from atlas.engine.config import read_raw_config
         block = read_raw_config().get("security", {})
         raw = block.get("fake_ip_ranges") if isinstance(block, dict) else None
-    except Exception:
-        return ()  # config unavailable (tests, early import) — keep the secure default
+    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as exc:
+        logger.debug("config unavailable while resolving fake-ip ranges: %s", exc)  # keep the secure default
+        return ()
     entries = [raw] if isinstance(raw, str) else raw if isinstance(raw, (list, tuple)) else ()
     networks = []
     for entry in entries:
@@ -315,7 +316,7 @@ def is_always_blocked_url(url: str) -> bool:
                 )
                 return True
         return False
-    except Exception as exc:
+    except (ValueError, TypeError, OSError, KeyError, AttributeError, IndexError) as exc:
         # Parse/unexpected errors are not "always blocked"; caller decides fail-open/closed.
         logger.debug("is_always_blocked_url error for %s: %s", url, exc)
         return False
@@ -384,7 +385,7 @@ def is_safe_url(url: str) -> bool:
         elif allow_private_ip:
             logger.debug("Allowing trusted hostname despite private/internal resolution: %s", hostname)
         return True
-    except Exception as exc:
+    except (ValueError, TypeError, OSError, KeyError, AttributeError, IndexError) as exc:
         # Fail closed: parsing edge cases must not become SSRF bypass vectors.
         logger.warning("Blocked request — URL safety check error for %s: %s", url, exc)
         return False

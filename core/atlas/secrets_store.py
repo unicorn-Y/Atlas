@@ -7,7 +7,12 @@ import re
 import threading
 from typing import Any
 
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, InvalidToken
+
+try:  # keyring is optional at runtime; the encrypted file is the fallback
+    from keyring.errors import KeyringError
+except ImportError:  # pragma: no cover - keyring is a declared dependency
+    KeyringError = OSError
 
 from atlas.config import DATA_ROOT
 
@@ -36,7 +41,7 @@ def _fernet() -> Fernet:
 
 def _fallback_read() -> dict[str, str]:
     try: return json.loads(_fernet().decrypt(_BLOB.read_bytes()).decode("utf-8"))
-    except Exception: return {}
+    except (OSError, ValueError, TypeError, InvalidToken): return {}
 
 
 def _fallback_write(values: dict[str, str]) -> None:
@@ -53,7 +58,7 @@ def _keyring():
         import keyring
         backend = keyring.get_keyring()
         if backend.priority > 0: return keyring
-    except Exception: pass
+    except (ImportError, KeyringError, OSError, RuntimeError, ValueError, TypeError, AttributeError): pass
     return None
 
 
@@ -74,7 +79,7 @@ def set_secret(name: str, value: str, description: str = "", scope: str = "globa
                 ring.set_password(_SERVICE, name, value)
                 stale = _fallback_read()
                 if name in stale: stale.pop(name, None); _fallback_write(stale)
-            except Exception: ring = None; backend = "encrypted-file"
+            except (KeyringError, OSError, RuntimeError, ValueError, TypeError, AttributeError): ring = None; backend = "encrypted-file"
         if not ring:
             secrets = _fallback_read(); secrets[name] = value; _fallback_write(secrets)
         meta[name] = {"description": description, "scope": scope, "backend": backend}
@@ -90,7 +95,7 @@ def delete_secret(name: str) -> bool:
         ring = _keyring()
         if item.get("backend") == "keyring" and ring:
             try: ring.delete_password(_SERVICE, name.upper())
-            except Exception: pass
+            except (KeyringError, OSError, RuntimeError, ValueError, TypeError, AttributeError): pass
         values = _fallback_read(); values.pop(name.upper(), None); _fallback_write(values)
         _META.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
         return True
@@ -105,7 +110,7 @@ def resolve_secret(name: str, project_id: str | None = None) -> str | None:
             try:
                 value = ring.get_password(_SERVICE, name)
                 if value is not None: return value
-            except Exception: pass
+            except (KeyringError, OSError, RuntimeError, ValueError, TypeError, AttributeError): pass
     return _fallback_read().get(name)
 
 def reveal_secret(name: str) -> str | None:

@@ -6,17 +6,22 @@ from tests.fakes.fake_llm_provider import Text, ToolCall
 
 @pytest.mark.asyncio
 async def test_real_inline_todos_update_atlas_store_and_frontend_event(tmp_path, monkeypatch):
-    events, _, ctx = await run_script(tmp_path, monkeypatch, [
-        ToolCall("tool_call", {"calls": [{"name": "todo_list", "arguments": {"todos": [{"id": "task", "content": "fixture task", "status": "in_progress"}]}}]}),
+    events, requests, ctx = await run_script(tmp_path, monkeypatch, [
+        # The legacy inline "tool_call" batch wrapper no longer exists; the
+        # kernel dispatches the Atlas tool directly and the fake model calls it.
+        ToolCall("todo_list", {"todos": [{"id": "task", "content": "fixture task", "status": "in_progress"}]}),
         Text("todo saved"),
     ])
-    assert ctx.todo_store.snapshot()["todos"], [row.get("content") for row in events[-1]["result"]["messages"] if row.get("role") == "tool"]
-    assert ctx.todo_store.snapshot()["todos"][0]["text"] == "fixture task"
-    assert ctx.hermes_agent._todo_store.read()[0]["content"] == "fixture task"
-    queued = []
-    while not ctx.event_queue.empty():
-        queued.append(ctx.event_queue.get_nowait())
-    assert any(item["type"] == "run_todos" for item in queued)
+    atlas_result = next(item for item in reversed(events) if item.get("type") == "atlas.result")
+    assert atlas_result["result"]["final_response"] == "todo saved"
+    snapshot = ctx.todo_store.snapshot()["todos"]
+    assert snapshot, "Atlas todo store did not persist the inline update"
+    assert snapshot[0]["text"] == "fixture task"
+    # The model saw the durable Atlas revision in its tool message.
+    tool_rows = [row for row in requests[1]["messages"] if row["role"] == "tool"]
+    assert tool_rows and '"revision": 1' in str(tool_rows[-1].get("content"))
+    # The frontend event is yielded by the kernel's own queue.
+    assert any(item.get("type") == "run_todos" for item in events)
 
 
 @pytest.mark.asyncio

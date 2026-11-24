@@ -141,7 +141,10 @@ def test_scan_claude_manifest_kinds_conflicts_and_item_shape(
 
     history = _by_kind(scan["items"], "history")
     assert len(history) == 1
-    assert history[0]["action"] == "skip" and "只读历史" in history[0]["detail"]
+    # Transcript import is a dedicated, per-session flow; the scan item only
+    # points at it (it replaced the old "read-only, not imported" wording).
+    assert history[0]["action"] == "skip"
+    assert "逐条预览并选择可导入的文本会话" in history[0]["detail"]
 
 
 def test_scan_codex_manifest_kinds(claude_home: Path, codex_home: Path,
@@ -309,7 +312,14 @@ def test_codex_import_lands_mcp_rules_commands_model(
 
     config = tomllib.loads((atlas_root / "config" / "atlas.toml").read_text(encoding="utf-8"))
     assert config["tools"]["servers"]["docs"]["command"] == "uvx"
-    assert config["tools"]["servers"]["docs"]["env"] == {"DOCS_KEY": "x"}
+    # Credential-looking env values never land in atlas.toml in plaintext: the
+    # importer moves them into the local secret vault and stores the handle.
+    env = config["tools"]["servers"]["docs"]["env"]
+    assert set(env) == {"DOCS_KEY"}
+    assert env["DOCS_KEY"].startswith("{{secret:IMPORT_")
+    from atlas.secrets_store import resolve_handles
+
+    assert resolve_handles(env["DOCS_KEY"]) == "x"
     assert "先写测试。" in (workspace / "AGENTS.md").read_text(encoding="utf-8")
     assert (atlas_root / "data" / "commands" / "review.md").is_file()
     settings = json.loads((atlas_root / "data" / "user-settings.json").read_text(encoding="utf-8"))

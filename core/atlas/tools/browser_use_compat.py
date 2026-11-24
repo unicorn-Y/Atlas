@@ -45,6 +45,19 @@ def _error(message: str, code: str = "browser_use_error", **fields: Any) -> dict
     return {"success": False, "error": str(message), "code": code, **fields}
 
 
+def _optional_backend_errors() -> tuple[type[Exception], ...]:
+    """Failures optional browser/SSH backends can raise; asyncssh stays lazily imported."""
+    base: tuple[type[Exception], ...] = (
+        OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, ImportError,
+        AssertionError,
+    )
+    try:
+        import asyncssh
+    except ImportError:
+        return base
+    return (asyncssh.Error, *base)
+
+
 def _as_result(value: Any) -> dict[str, Any]:
     """Normalize X2's ``{data, content, is_error}`` and Hermes CLI results."""
     if not isinstance(value, dict):
@@ -112,7 +125,15 @@ def _descriptor(runtime: Any = None) -> dict[str, Any]:
             session_id = browser_tool._last_session_key(str(current_context().session_id or "default"))
             supervisor = SUPERVISOR_REGISTRY.get(session_id)
             dialog_available = bool(supervisor and supervisor.snapshot().active)
-        except Exception:
+        except (
+            ImportError,
+            AttributeError,
+            OSError,
+            RuntimeError,
+            TypeError,
+            ValueError,
+            KeyError,
+        ):
             dialog_available = False
     capabilities = {
         "runtime.list": item(True), "runtime.get": item(True),
@@ -219,7 +240,15 @@ def _redact(value: Any) -> Any:
         from atlas.engine.tools.browser_tool_snapshot import _redact_browser_output
 
         return _redact_browser_output(value)
-    except Exception:  # noqa: BLE001 - redaction helper is optional in embedded installs
+    except (
+        ImportError,
+        AttributeError,
+        TypeError,
+        ValueError,
+        RuntimeError,
+        OSError,
+        KeyError,
+    ):  # redaction helper is optional in embedded installs
         return value
 
 
@@ -349,7 +378,7 @@ async def _screenshot(browser_tool: Any, session_module: Any, session_id: str,
                 "session_id": ctx.session_id,
             })
         return _ok(response)
-    except Exception as exc:  # noqa: BLE001 - optional backend can fail independently
+    except (*_optional_backend_errors(),) as exc:  # optional backend can fail independently
         return _error(f"Browser screenshot unavailable: {exc}", "capability_unavailable")
 
 
@@ -537,7 +566,15 @@ async def _browser_use_call_impl(
             browser_tool, session_module, session_id = _backend_context(rt, task_id)
         except _Unsupported as exc:
             return _error(str(exc), "capability_unsupported")
-        except Exception as exc:  # noqa: BLE001
+        except (
+            ImportError,
+            AttributeError,
+            OSError,
+            RuntimeError,
+            TypeError,
+            ValueError,
+            KeyError,
+        ) as exc:
             return _error(f"Atlas X2 browser runtime is unavailable: {exc}", "backend_unavailable")
 
         tab_id = str(args.get("tab_id") or args.get("id") or "").strip()
@@ -693,7 +730,15 @@ async def _browser_use_call_impl(
                 if snapshot is not None and snapshot.active:
                     return _ok({"frames": _redact(snapshot.to_dict().get("frame_tree") or {}),
                                 "source": "cdp-supervisor"})
-            except Exception:
+            except (
+                ImportError,
+                AttributeError,
+                RuntimeError,
+                TypeError,
+                ValueError,
+                KeyError,
+                OSError,
+            ):
                 pass
             expr = "JSON.stringify(Array.from(document.querySelectorAll('iframe,frame')).map((f,i)=>({index:i,name:f.name||'',id:f.id||'',src:f.src||'',title:f.title||''})))"
             result = await _x2_call(rt, "browser_console", {"expression": expr, "task_id": task_id})
@@ -751,7 +796,15 @@ async def _browser_use_call_impl(
                 policy_error = eval_policy._enforce_browser_eval_policy(expression)
                 if policy_error:
                     return _error(policy_error, "policy_denied")
-            except Exception as exc:  # noqa: BLE001
+            except (
+                ImportError,
+                AttributeError,
+                RuntimeError,
+                TypeError,
+                ValueError,
+                KeyError,
+                OSError,
+            ) as exc:
                 return _error(f"Browser evaluation policy unavailable: {exc}", "policy_unavailable")
             result = await asyncio.to_thread(_cli_call, browser_tool, session_module, session_id,
                                              "wait", ["--fn", expression], read=True, timeout=4)
@@ -788,7 +841,7 @@ async def _browser_use_call_impl(
                 from atlas.engine.tools.browser_supervisor import SUPERVISOR_REGISTRY
 
                 supervisor = SUPERVISOR_REGISTRY.get(session_id)
-            except Exception:
+            except (ImportError, AttributeError, RuntimeError, TypeError, ValueError, KeyError):
                 supervisor = None
             if supervisor is None or not supervisor.snapshot().active:
                 return _error("No active CDP dialog supervisor is available for this session.",
@@ -881,7 +934,7 @@ async def browser_use_call(
         return _error(str(exc), "capability_unsupported")
     except (TypeError, ValueError) as exc:
         return _error(str(exc), "invalid_arguments")
-    except Exception as exc:  # noqa: BLE001 - optional browser backends fail independently
+    except (*_optional_backend_errors(),) as exc:  # optional browser backends fail independently
         log.exception("browser_use_compat operation failed", extra={"operation": operation})
         return _error(f"Browser Use operation failed: {exc}", "browser_use_error")
 
@@ -896,7 +949,15 @@ async def _focus_tab(runtime: Any, task_id: str, tab_id: str) -> dict[str, Any]:
         return _ok(result.get("data") if isinstance(result.get("data"), dict) else {"tab_id": tab_id})
     except _Unsupported as exc:
         return _error(str(exc), "capability_unsupported")
-    except Exception as exc:  # noqa: BLE001
+    except (
+        ImportError,
+        AttributeError,
+        OSError,
+        RuntimeError,
+        TypeError,
+        ValueError,
+        KeyError,
+    ) as exc:
         return _error(f"Could not focus browser tab: {exc}", "backend_unavailable")
 
 

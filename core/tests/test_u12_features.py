@@ -72,19 +72,20 @@ def test_process_card_stdin_reaches_live_child_process(tmp_path: Path) -> None:
 
 def test_question_and_sidechat_recovery_contracts() -> None:
     root = Path(__file__).resolve().parents[2]
-    question = (root / "frontend/src/renderer/components/ConversationActivity.tsx").read_text(encoding="utf-8")
+    question = (root / "frontend/src/renderer/components/interaction/pendingQuestion.ts").read_text(encoding="utf-8")
+    question_bound = (root / "frontend/src/renderer/components/interaction/PendingQuestionBound.tsx").read_text(encoding="utf-8")
     side_chat = (root / "frontend/src/renderer/components/SideChat.tsx").read_text(encoding="utf-8")
     app = (root / "frontend/src/renderer/App.tsx").read_text(encoding="utf-8")
     tool_card = (root / "frontend/src/renderer/components/tool-cards/ToolExecutionCard.tsx").read_text(encoding="utf-8")
-    compaction = (root / "core/atlas/kernel/loop.py").read_text(encoding="utf-8")
+    compaction = (root / "core/atlas/engine/kernel/loop.py").read_text(encoding="utf-8")
     timeline = (root / "frontend/src/renderer/components/timeline.ts").read_text(encoding="utf-8")
     shortcuts = (root / "frontend/src/renderer/pages/ShortcutsPanel.tsx").read_text(encoding="utf-8")
-    assert "atlas.question-draft." in question and "localStorage.setItem(draftKey" in question
-    assert "multi_select" in question and "submitAll" in question
+    assert "atlas.question-draft." in question and "saveQuestionDraft" in question
+    assert "multi_select" in question and "dispatch({ type: 'submit' })" in question_bound
     assert "SIDE_COMMANDS" in side_chat and "旁聊只支持" in side_chat
     assert "安排插话" in app and "停止当前运行，优先处理这条" in app
     assert "Reviewing · 正在审查" in app
     assert "/api/processes/${encodeURIComponent(processId)}/stdin" in tool_card
-    assert '"duration_ms": round((time.monotonic() - compaction_started) * 1000)' in compaction
+    assert 'duration_ms=round((time.monotonic() - compaction_started) * 1000)' in compaction
     assert "上下文整理完成" in timeline and "run.compaction.progress" in timeline
     assert "在输入框下方显示按键提示" in shortcuts

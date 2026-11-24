@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import * as XLSX from 'xlsx';
+import ExcelJS from 'exceljs';
 import { ExcelBody } from './ExcelBody';
 import { convertExcel, excelFormat, mapWorkbook, parseExcel } from './convert';
 import { convertDelimited, decodeDelimitedText, parseDelimited } from './delimited';
@@ -53,23 +53,21 @@ describe('delimited parsing', () => {
 });
 
 describe('workbook parsing', () => {
-  function workbookBytes(): Uint8Array {
-    const sheet = XLSX.utils.aoa_to_sheet([
-      ['Name', 'Qty', 'Sum', 'When'],
-      ['Apple', 3, null, new Date(Date.UTC(2024, 0, 2))],
-    ]);
-    sheet.C2 = { t: 'n', v: 5, f: 'B2+2', w: '5' };
-    const formulaOnly = XLSX.utils.aoa_to_sheet([['x'], [null]]);
-    formulaOnly.B2 = { t: 'n', f: 'A1+1' };
-    formulaOnly['!ref'] = 'A1:B2';
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, sheet, 'Data');
-    XLSX.utils.book_append_sheet(workbook, formulaOnly, 'Formulas');
-    return new Uint8Array(XLSX.write(workbook, { type: 'array', bookType: 'xlsx', cellDates: true }) as ArrayBuffer);
+  async function workbookBytes(): Promise<Uint8Array> {
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet('Data');
+    sheet.addRow(['Name', 'Qty', 'Sum', 'When']);
+    sheet.addRow(['Apple', 3, null, new Date(Date.UTC(2024, 0, 2))]);
+    sheet.getCell('C2').value = { formula: 'B2+2', result: 5 };
+    const formulaOnly = workbook.addWorksheet('Formulas');
+    formulaOnly.addRow(['x']);
+    formulaOnly.getCell('B2').value = { formula: 'A1+1' };
+    const buffer = await workbook.xlsx.writeBuffer();
+    return new Uint8Array(buffer as ArrayBuffer);
   }
 
   it('maps values, dates, and formulas without recalculating them', async () => {
-    const preview = await convertExcel(workbookBytes(), 'xlsx', LIMITS);
+    const preview = await convertExcel(await workbookBytes(), 'xlsx', LIMITS);
     expect(preview.sheets.map((sheet) => sheet.name)).toEqual(['Data', 'Formulas']);
     const data = preview.sheets[0];
     expect(data?.rows[0]?.map((cell) => cell.text)).toEqual(['Name', 'Qty', 'Sum', 'When']);
@@ -83,10 +81,12 @@ describe('workbook parsing', () => {
   });
 
   it('enforces file and matrix limits with explicit errors or truncation', async () => {
-    await expect(parseExcel(workbookBytes(), 'xlsx', { ...LIMITS, maxBytes: 10 })).rejects.toMatchObject({ code: 'tooLarge' });
-    const preview = await parseExcel(workbookBytes(), 'xlsx', { ...LIMITS, maxCells: 4, maxRows: 2 });
+    await expect(parseExcel(await workbookBytes(), 'xlsx', { ...LIMITS, maxBytes: 10 })).rejects.toMatchObject({ code: 'tooLarge' });
+    const preview = await parseExcel(await workbookBytes(), 'xlsx', { ...LIMITS, maxCells: 4, maxRows: 2 });
     expect(preview.truncated).toBe(true);
     expect(preview.sheets[0]?.rowCount).toBeLessThanOrEqual(2);
+    // 旧二进制 xls 不再由前端解析，明确拒绝而不是交给停更的 SheetJS。
+    await expect(parseExcel(await workbookBytes(), 'xls', LIMITS)).rejects.toMatchObject({ code: 'invalid' });
   });
 
   it('detects formats by suffix and rejects unknown ones', () => {
@@ -97,12 +97,14 @@ describe('workbook parsing', () => {
   });
 
   it('maps an in-memory workbook through the shared mapper and reports missing formula caches', async () => {
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([[1, 2]]), 'One');
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet('One');
+    sheet.addRow([1, 2]);
     const preview = await mapWorkbook(workbook, LIMITS);
     expect(preview.sheets[0]?.rows[0]?.map((cell) => cell.text)).toEqual(['1', '2']);
-    const pending = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(pending, { '!ref': 'A1:B2', B2: { t: 'n', f: 'A1+1' } } as XLSX.WorkSheet, 'F');
+    const pending = new ExcelJS.Workbook();
+    const pendingSheet = pending.addWorksheet('F');
+    pendingSheet.getCell('B2').value = { formula: 'A1+1' };
     const missing = await mapWorkbook(pending, LIMITS);
     expect(missing.formulaCount).toBe(1);
     expect(missing.missingFormulaResults).toBe(1);

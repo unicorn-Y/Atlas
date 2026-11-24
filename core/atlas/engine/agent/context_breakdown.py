@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Optional, Sequence
 
 _SKILLS_BLOCK_RE = re.compile(r"<available_skills>.*?</available_skills>", re.DOTALL)
 _SUBAGENT_TOOL_NAMES = frozenset({"delegate_task"})
@@ -162,7 +162,7 @@ def _memory_blocks(agent: Any) -> tuple[str, str]:
             memory_block = store.format_for_system_prompt("memory") or ""
         if store is not None and getattr(agent, "_user_profile_enabled", True):
             user_block = store.format_for_system_prompt("user") or ""
-    except Exception:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
         pass
     return memory_block, user_block
 
@@ -259,9 +259,6 @@ def compute_context_details(agent: Any) -> dict[str, Any]:
     Reuses the ``hermes prompt-size`` attribution (index-line bytes from the
     live skills block; schema bytes via the registry's tool→toolset map).
     """
-    prompt_builder = getattr(agent, "_build_system_prompt", None)
-    prompt = str(prompt_builder(None) if callable(prompt_builder) else getattr(agent, "system_prompt", "") or "")
-    skills_block = _skills_block(prompt)
     tools = list(getattr(agent, "tools", None) or [])
     toolsets: dict[str, list[Any]] = {}
     for tool in tools:

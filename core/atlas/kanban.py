@@ -14,49 +14,88 @@ from typing import Any
 
 STATUSES = {"todo", "running", "blocked", "review", "done"}
 _SCHEMA_LOCK = threading.Lock()
-_MIGRATION_LOCK = threading.Lock()
 _INITIALIZED_DATABASES: set[str] = set()
+
+_SCHEMA_SQL = """
+    CREATE TABLE IF NOT EXISTS kanban_boards (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE TABLE IF NOT EXISTS kanban_tasks (
+        id TEXT PRIMARY KEY, board_id TEXT NOT NULL REFERENCES kanban_boards(id) ON DELETE CASCADE,
+        title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', assignee TEXT NOT NULL DEFAULT '',
+        dependencies TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'todo',
+        output TEXT NOT NULL DEFAULT '', run_id TEXT NOT NULL DEFAULT '',
+        attempts INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL DEFAULT 3,
+        timeout_seconds INTEGER NOT NULL DEFAULT 1800,
+        revision INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS kanban_tasks_board_status ON kanban_tasks(board_id, status);
+"""
 
 
 class KanbanStore:
-    def __init__(self, database: Path) -> None:
+    def __init__(self, database: Path, *, legacy_database: Path | None = None) -> None:
         self.database = Path(database).resolve()
         self.database.parent.mkdir(parents=True, exist_ok=True)
+        # Schema creation + legacy import are deferred to the first connection,
+        # which every read/write enters from its worker thread. Constructing a
+        # store must never block the event loop while another connection holds
+        # the database lock.
+        self._legacy_database = (
+            Path(legacy_database).resolve() if legacy_database is not None else None
+        )
+
+    def _ensure_initialized(self, db: sqlite3.Connection) -> None:
+        """Create the schema and import legacy boards exactly once per database."""
         key = str(self.database).casefold()
         with _SCHEMA_LOCK:
-            if key not in _INITIALIZED_DATABASES:
-                with self._connect() as db:
-                    db.executescript("""
-                        CREATE TABLE IF NOT EXISTS kanban_boards (
-                            id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-                        );
-                        CREATE TABLE IF NOT EXISTS kanban_tasks (
-                            id TEXT PRIMARY KEY, board_id TEXT NOT NULL REFERENCES kanban_boards(id) ON DELETE CASCADE,
-                            title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', assignee TEXT NOT NULL DEFAULT '',
-                            dependencies TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'todo',
-                            output TEXT NOT NULL DEFAULT '', run_id TEXT NOT NULL DEFAULT '',
-                            attempts INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL DEFAULT 3,
-                            timeout_seconds INTEGER NOT NULL DEFAULT 1800,
-                            revision INTEGER NOT NULL DEFAULT 1,
-                            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-                        );
-                        CREATE INDEX IF NOT EXISTS kanban_tasks_board_status ON kanban_tasks(board_id, status);
-                    """)
-                    columns = {row[1] for row in db.execute("PRAGMA table_info(kanban_tasks)")}
-                    if "attempts" not in columns:
-                        db.execute("ALTER TABLE kanban_tasks ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
-                    if "max_attempts" not in columns:
-                        db.execute("ALTER TABLE kanban_tasks ADD COLUMN max_attempts INTEGER NOT NULL DEFAULT 3")
-                    if "timeout_seconds" not in columns:
-                        db.execute("ALTER TABLE kanban_tasks ADD COLUMN timeout_seconds INTEGER NOT NULL DEFAULT 1800")
-                    if "revision" not in columns:
-                        db.execute("ALTER TABLE kanban_tasks ADD COLUMN revision INTEGER NOT NULL DEFAULT 1")
-                    db.execute("CREATE TABLE IF NOT EXISTS kanban_task_runs (id TEXT PRIMARY KEY, task_id TEXT NOT NULL, status TEXT NOT NULL, output TEXT NOT NULL DEFAULT '', started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, finished_at TEXT)")
-                _INITIALIZED_DATABASES.add(key)
+            if key in _INITIALIZED_DATABASES:
+                return
+            db.executescript(_SCHEMA_SQL)
+            columns = {row[1] for row in db.execute("PRAGMA table_info(kanban_tasks)")}
+            if "attempts" not in columns:
+                db.execute("ALTER TABLE kanban_tasks ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
+            if "max_attempts" not in columns:
+                db.execute("ALTER TABLE kanban_tasks ADD COLUMN max_attempts INTEGER NOT NULL DEFAULT 3")
+            if "timeout_seconds" not in columns:
+                db.execute("ALTER TABLE kanban_tasks ADD COLUMN timeout_seconds INTEGER NOT NULL DEFAULT 1800")
+            if "revision" not in columns:
+                db.execute("ALTER TABLE kanban_tasks ADD COLUMN revision INTEGER NOT NULL DEFAULT 1")
+            db.execute("CREATE TABLE IF NOT EXISTS kanban_task_runs (id TEXT PRIMARY KEY, task_id TEXT NOT NULL, status TEXT NOT NULL, output TEXT NOT NULL DEFAULT '', started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, finished_at TEXT)")
+            db.execute("CREATE TABLE IF NOT EXISTS atlas_migrations (id TEXT PRIMARY KEY)")
+            migrated = db.execute(
+                "SELECT 1 FROM atlas_migrations WHERE id='kanban-from-atlas-db-v1'"
+            ).fetchone()
+            legacy = self._legacy_database
+            if not migrated and legacy is not None and legacy != self.database:
+                if legacy.exists():
+                    with sqlite3.connect(legacy, timeout=15) as source:
+                        tables = {row[0] for row in source.execute(
+                            "SELECT name FROM sqlite_master WHERE type='table'"
+                        )}
+                        if {"kanban_boards", "kanban_tasks"} <= tables:
+                            db.executemany(
+                                "INSERT OR IGNORE INTO kanban_boards(id,name,created_at) VALUES(?,?,?)",
+                                source.execute("SELECT id,name,created_at FROM kanban_boards"),
+                            )
+                            db.executemany(
+                                "INSERT OR IGNORE INTO kanban_tasks "
+                                "(id,board_id,title,description,assignee,dependencies,status,output,"
+                                "run_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                                source.execute(
+                                    "SELECT id,board_id,title,description,assignee,dependencies,"
+                                    "status,output,run_id,created_at,updated_at FROM kanban_tasks"
+                                ),
+                            )
+                db.execute("INSERT INTO atlas_migrations(id) VALUES('kanban-from-atlas-db-v1')")
+                db.commit()
+            _INITIALIZED_DATABASES.add(key)
 
     def _connect(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.database, timeout=15)
         db.execute("PRAGMA busy_timeout=15000")
+        self._ensure_initialized(db)
         return db
 
     def boards(self) -> list[dict[str, Any]]:
@@ -231,39 +270,18 @@ def available_role_profiles() -> list[str]:
 
 
 def atlas_kanban_store() -> KanbanStore:
-    """Use a dedicated SQLite file so live run/session writes cannot block board updates."""
+    """Use a dedicated SQLite file so live run/session writes cannot block board updates.
+
+    Construction is deliberately inert: the schema and the one-time legacy
+    import happen on the first connection, which every operation opens from its
+    caller's worker thread. A synchronous factory here used to run DDL against
+    a possibly locked database directly on the event loop.
+    """
     from atlas.config import get_config
 
     legacy_database = Path(get_config().db_path).resolve()
     database = legacy_database.with_name("kanban.db")
-    store = KanbanStore(database)
-    if database == legacy_database:
-        return store
-    with _MIGRATION_LOCK, sqlite3.connect(database, timeout=15) as target:
-        target.execute("CREATE TABLE IF NOT EXISTS atlas_migrations (id TEXT PRIMARY KEY)")
-        migrated = target.execute(
-            "SELECT 1 FROM atlas_migrations WHERE id='kanban-from-atlas-db-v1'"
-        ).fetchone()
-        if migrated:
-            return store
-        if legacy_database.exists():
-            with sqlite3.connect(legacy_database, timeout=15) as source:
-                tables = {row[0] for row in source.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table'"
-                )}
-                if {"kanban_boards", "kanban_tasks"} <= tables:
-                    target.executemany(
-                        "INSERT OR IGNORE INTO kanban_boards(id,name,created_at) VALUES(?,?,?)",
-                        source.execute("SELECT id,name,created_at FROM kanban_boards"),
-                    )
-                    target.executemany(
-                        "INSERT OR IGNORE INTO kanban_tasks "
-                        "(id,board_id,title,description,assignee,dependencies,status,output,run_id,created_at,updated_at) "
-                        "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                        source.execute(
-                            "SELECT id,board_id,title,description,assignee,dependencies,status,output,run_id,created_at,updated_at "
-                            "FROM kanban_tasks"
-                        ),
-                    )
-        target.execute("INSERT INTO atlas_migrations(id) VALUES('kanban-from-atlas-db-v1')")
-    return store
+    return KanbanStore(
+        database,
+        legacy_database=None if database == legacy_database else legacy_database,
+    )

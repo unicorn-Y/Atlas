@@ -20,6 +20,17 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+
+
+def _urlopen_loopback(url: str, data: Any = None, timeout: float | None = None):
+    """Open a loopback URL without the host's HTTP_PROXY.
+
+    This machine exports a system proxy; urllib honours it even for
+    127.0.0.1, and the proxy answers 502 for loopback. The OAuth callback
+    listener is a real loopback socket, so the test must dial it directly.
+    """
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    return opener.open(url, data=data, timeout=timeout)
 from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, urlsplit
 
@@ -454,7 +465,7 @@ def test_loopback_callback_validates_state_and_binds_loopback() -> None:
 
             def fetch(url: str) -> tuple[int, bytes]:
                 try:
-                    with urllib.request.urlopen(url, timeout=5.0) as response:
+                    with _urlopen_loopback(url, timeout=5.0) as response:
                         return response.status, response.read()
                 except urllib.error.HTTPError as exc:
                     return exc.code, exc.read()
@@ -507,7 +518,7 @@ def test_loopback_callback_timeout_and_cleanup() -> None:
         # mint another listener without leaking the first socket.
         with pytest.raises(OSError):
             await asyncio.to_thread(
-                urllib.request.urlopen,
+                _urlopen_loopback,
                 f"http://127.0.0.1:{port}/mcp/oauth/callback?state=state&code=x",
                 None,
                 1.0,
@@ -548,7 +559,7 @@ def test_authorization_cancellation_closes_the_loopback_listener() -> None:
             # a listener holding a random port until process exit.
             with pytest.raises(OSError):
                 await asyncio.to_thread(
-                    urllib.request.urlopen,
+                    _urlopen_loopback,
                     f"{redirect}?state=late&code=late",
                     None,
                     1.0,
@@ -564,7 +575,7 @@ def test_authorization_cancellation_closes_the_loopback_listener() -> None:
 
 def _opener_using_urllib(url: str) -> bytes:
     """Stand-in browser: follow the AS redirect and read the callback page."""
-    with urllib.request.urlopen(url, timeout=10.0) as response:
+    with _urlopen_loopback(url, timeout=10.0) as response:
         return response.read()
 
 

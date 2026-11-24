@@ -90,6 +90,10 @@ async def test_stdio_session_shutdown_exits_its_real_child(tmp_path: Path) -> No
             patch("atlas.tools.mcp_client.stdio_client", side_effect=record_stdio_owner),
         ):
             await client.start()
+            # ``start`` launches each server on its own task so a slow handshake
+            # never blocks the first conversation; the real child exists only
+            # once those tasks finish.
+            await asyncio.gather(*list(client._startup_tasks), return_exceptions=True)
             assert client.get_server_names() == ["lifecycle-test"], client.get_runtime_status()
             assert _matching_children(server_script)
 
@@ -133,9 +137,16 @@ async def test_cancelled_mcp_discovery_stops_its_real_stdio_child(tmp_path: Path
             start_task = asyncio.create_task(client.start())
             await asyncio.wait_for(discovery_started.wait(), timeout=5)
             assert _matching_children(server_script)
-            start_task.cancel()
+            await start_task
+            # Cancelling the launcher is a no-op now that startup is a task per
+            # server; the per-server discovery task is what MCPClient.stop() (and
+            # a shutdown supervisor) cancels. Cancel it and require the same
+            # guarantee: the real stdio child must not survive.
+            startup_task = next(iter(client._startup_tasks))
+            startup_task.cancel()
             with pytest.raises(asyncio.CancelledError):
-                await start_task
+                await startup_task
+            await client.stop()
 
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline and _matching_children(server_script):
@@ -172,6 +183,7 @@ async def test_cancelled_owner_does_not_skip_other_server_cleanup(tmp_path: Path
     try:
         with patch("atlas.tools.mcp_client._parse_server_configs", return_value=configs):
             await client.start()
+            await asyncio.gather(*list(client._startup_tasks), return_exceptions=True)
         assert len(_matching_children(first_script)) >= 1
         assert len(_matching_children(second_script)) >= 1
 

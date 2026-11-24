@@ -212,18 +212,24 @@ def _new_scoped_http_client(
 
     from atlas.engine.agent.proxy_bypass import loopback_request_kwargs
 
+    loopback_direct = loopback_request_kwargs(base_url).get("trust_env") is False
     kwargs: dict[str, Any] = {
         "verify": verify,
         "timeout": timeout or httpx.Timeout(connect=15.0, read=None, write=15.0, pool=10.0),
         "limits": httpx.Limits(max_keepalive_connections=20, max_connections=100, keepalive_expiry=20.0),
-        "trust_env": (settings.trust_env if settings.trust_env is not None
-                      else not loopback_request_kwargs(base_url).get("trust_env") is False),
+        # A loopback endpoint must never inherit a host/system proxy: the model
+        # network settings describe egress for remote providers, and a proxy
+        # cannot reach 127.0.0.1. Without this, HTTP(S)_PROXY in the host
+        # environment silently sends local FakeLLM/loopback requests through
+        # the proxy and they hang or return 502.
+        "trust_env": False if loopback_direct else (
+            settings.trust_env if settings.trust_env is not None else True),
     }
     if kwargs["trust_env"]:
         # httpx parses NO_PROXY during __init__ and raises on bracketed IPv6
         # entries; repair them first so the client can be constructed at all.
         normalize_no_proxy_env()
-    if settings.proxy_url:
+    if settings.proxy_url and not loopback_direct:
         kwargs["proxy"] = settings.proxy_url
     client_type = httpx.AsyncClient if async_mode else httpx.Client
     return client_type(**kwargs)
@@ -252,7 +258,7 @@ def build_tool_httpx_client(
     import httpx
     from atlas.engine.agent.proxy_bypass import loopback_request_kwargs
     kwargs = loopback_request_kwargs(base_url)
-    if settings.trust_env is not None:
+    if settings.trust_env is not None and "trust_env" not in kwargs:
         kwargs["trust_env"] = settings.trust_env
     if kwargs.get("trust_env", True):
         normalize_no_proxy_env()

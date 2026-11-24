@@ -63,6 +63,7 @@ def test_anchor_does_not_mutate_input_nodes():
 
 SESSION_QUERY_TOOLS = {
     "session_event_search", "session_trace", "session_event_trace", "session_event_read",
+    "session_context_search", "session_context_read",
 }
 
 

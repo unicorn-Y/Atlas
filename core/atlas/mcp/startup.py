@@ -35,6 +35,7 @@ from typing import Any
 import structlog
 
 from atlas.mcp.manager import McpConnection, McpManager, McpOwnerContext, McpServerSpec
+from atlas.mcp.manager_errors import McpError
 from atlas.mcp.resources import McpResourceChange, json_safe
 
 log = structlog.get_logger()
@@ -211,7 +212,7 @@ def load_server_specs(
                 on_collision=str(raw.get("on_collision", "refuse") or "refuse"),
                 expose_resources=bool(raw.get("expose_resources", True)),
             )
-        except Exception as exc:  # noqa: BLE001 - one bad table must not stop startup
+        except (ValueError, TypeError, KeyError, AttributeError, OSError) as exc:  # noqa: BLE001 - one bad table must not stop startup
             loaded.skipped[str(name)] = f"invalid: {type(exc).__name__}: {exc}"
             continue
         loaded.specs.append(spec)
@@ -389,7 +390,7 @@ class McpResourceEventBridge:
             for conn_id in list(getattr(runtime, "connections", {})):
                 try:
                     await send(conn_id, envelope)
-                except Exception as exc:  # noqa: BLE001 - a dead socket is not a startup bug
+                except (OSError, RuntimeError, TimeoutError) as exc:  # noqa: BLE001 - a dead socket is not a startup bug
                     log.debug(
                         "mcp.resource_broadcast_failed",
                         conn_id=conn_id,
@@ -465,22 +466,46 @@ async def autostart_mcp_manager(
                     report.skipped[spec.name] = f"already_{state}"
                     continue
             manager.add_server(spec, replace_existing=True)
-        except Exception as exc:  # noqa: BLE001 - one spec, one row
+        except (McpError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as exc:  # noqa: BLE001 - one spec, one row
             report.failed[spec.name] = f"{type(exc).__name__}: {exc}"
 
     async def start_one(name: str) -> None:
         try:
             status = await manager.start_server(name)
-        except Exception as exc:  # noqa: BLE001 - a broken server degrades
+        except asyncio.CancelledError:
+            raise
+        except (McpError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as exc:  # noqa: BLE001 - a broken server degrades
             report.failed[name] = f"{type(exc).__name__}: {exc}"
             return
         report.started[name] = status
 
+    try:
+        limit = int(_config_value(config, "mcp.manager.startup_concurrency", 8) or 8)
+    except (TypeError, ValueError):
+        limit = 8
+    semaphore = asyncio.Semaphore(max(1, min(32, limit)))
+
     async def start_all() -> None:
-        for spec in loaded.specs:
-            if spec.name in report.skipped or spec.name in report.failed:
-                continue
-            await start_one(spec.name)
+        # Servers are independent processes. A stdio server that is missing or
+        # slow must not add its full connect timeout to every server after it,
+        # so the whole table starts under one bounded fan-out. The per-server
+        # timeout inside the manager still bounds each connect attempt.
+        pending = [
+            spec.name
+            for spec in loaded.specs
+            if spec.name not in report.skipped and spec.name not in report.failed
+        ]
+
+        async def bounded(name: str) -> None:
+            async with semaphore:
+                await start_one(name)
+
+        results = await asyncio.gather(*(bounded(name) for name in pending), return_exceptions=True)
+        for result in results:
+            if isinstance(result, BaseException):
+                if isinstance(result, asyncio.CancelledError):
+                    raise result
+                report.error = report.error or f"{type(result).__name__}: {result}"
 
     try:
         if timeout is None:
@@ -489,7 +514,7 @@ async def autostart_mcp_manager(
             await asyncio.wait_for(start_all(), timeout=max(0.1, float(timeout)))
     except TimeoutError:
         report.error = "startup_timeout"
-    except Exception as exc:  # noqa: BLE001 - never block the lifespan
+    except (McpError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, ImportError) as exc:  # noqa: BLE001 - never block the lifespan
         report.error = f"{type(exc).__name__}: {exc}"
 
     if registry is None:
@@ -498,7 +523,7 @@ async def autostart_mcp_manager(
         registry = registry_singleton
     try:
         report.registered = manager.register_all(registry)
-    except Exception as exc:  # noqa: BLE001 - tool registration is auxiliary
+    except (McpError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, ImportError) as exc:  # noqa: BLE001 - tool registration is auxiliary
         report.error = report.error or f"register_failed: {type(exc).__name__}: {exc}"
 
     if install_bridge and getattr(manager, "resource_change_handler", None) is None:
@@ -519,7 +544,7 @@ async def autostart_mcp_manager(
 
             bind_manager_legacy_view(services, manager)
             report.legacy_view_bound = True
-        except Exception as exc:  # noqa: BLE001 - a view failure must not stop MCP
+        except (ImportError, AttributeError, TypeError, ValueError, RuntimeError, OSError) as exc:  # noqa: BLE001 - a view failure must not stop MCP
             log.warning(
                 "mcp.legacy_view_bind_failed",
                 error_type=type(exc).__name__,

@@ -103,7 +103,11 @@ async def test_production_lifespan_survives_dbos_mcp_and_channel_failures(
 
             assert response.status_code == 200
             body = response.json()
-            assert body["status"] == "starting"
+            # The health contract splits chat readiness from optional startup
+            # progress: once the lifespan has marked the core ready, the
+            # endpoint reports ``ok`` even when deferred integrations failed.
+            # Their failures stay visible (and actionable) in components/errors.
+            assert body["status"] == "ok"
             for name in ("dbos", "mcp", "channels"):
                 assert body["components"][name] == "failed"
             assert "injected DBOS start failure" in body["component_errors"]["dbos"]

@@ -228,7 +228,7 @@ class HookBus:
                             **errors[-1])
         try:
             await _flush()
-        except Exception as exc:  # noqa: BLE001 - gather already isolates handlers
+        except (RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
             errors.append(_hook_error(_flush, exc))
 
         self.last_payload = current
@@ -510,7 +510,8 @@ class CodeActRuntime:
                     + response_body
                 )
                 await writer.drain()
-            except Exception as exc:
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+                    ImportError, AssertionError) as exc:
                 if step is not None and step.get("status") == "running":
                     step.update({"status": "failed", "error": type(exc).__name__})
                     await emit({"type": "code_mode_step", **step})

@@ -15,7 +15,7 @@ import sqlite3
 import tempfile
 import time
 import uuid
-from typing import Dict, List, Optional, Sequence
+from typing import Optional, Sequence
 
 
 from atlas.engine.atlas_constants import get_atlas_home
@@ -23,7 +23,7 @@ from atlas.engine.state.startup_watchdog import report_startup_progress
 from atlas.engine.utils import safe_json_loads
 from atlas.engine.state.atlas_state_common import (
     DEFERRED_INDEX_SQL, FTS_CJK_STALE_KEY, FTS_REBUILD_DEFERRAL_KEY, FTS_STALE_KEY, FTS_SQL,
-    FTS_STORAGE_VERSION, FTS_TOOL_CONTENT_PREFIX_CHARS, FTS_TRIGRAM_SQL, LEGACY_FTS_SQL,
+    FTS_STORAGE_VERSION, FTS_TRIGRAM_SQL, LEGACY_FTS_SQL,
     LEGACY_FTS_TRIGRAM_SQL, SCHEMA_SQL,
     SCHEMA_VERSION, _FTS_CJK_TRIGGERS, _FTS_TRIGGERS, _ephemeral_child_sql, _sql_json_extract, fts_rebuild_admission,
 )
@@ -1054,7 +1054,7 @@ class SessionSchemaMixin:
                 # Backfill display_name / origin_json / expiry_finalized from sessions.json so pre-migration
                 # gateway sessions are discoverable from state.db without the JSON index. See #9006.
                 self._backfill_gateway_metadata_from_sessions_json(cursor)
-            except Exception as exc:
+            except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
                 logger.debug("v18 gateway metadata backfill skipped: %s", exc)
         if current_version < 20:
             # v20: seed session_model_usage from sessions aggregates (OR IGNORE: newer rows win).

@@ -130,7 +130,7 @@ def _redact_enabled() -> bool:
             raw = None if cfg_val is None else str(cfg_val)
         if raw is not None:
             enabled = str(raw).strip().lower() in {"1", "true", "yes", "on"}
-    except Exception:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, ImportError, RuntimeError):
         enabled = True  # unreadable policy: keep the secure default
     with _REDACT_ENABLED_LOCK:
         _REDACT_ENABLED_BY_HOME[home_key] = enabled
@@ -1165,7 +1165,8 @@ def redact_for_egress(text: str) -> str:
     text = str(text or "")
     try:
         text = redact_sensitive_text(text, force=True)
-    except Exception:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError,
+            RuntimeError, ImportError, AssertionError, ExceptionGroup):
         return REDACTION_UNAVAILABLE
     if "earer" in text:
         text = _BEARER_RESIDUE_RE.sub("Bearer [redacted]", text)

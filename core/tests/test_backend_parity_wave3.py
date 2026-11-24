@@ -56,6 +56,9 @@ async def test_wave3_fork_and_duplicate_keep_original_workspace(
     from tests.fakes.session_store import save_memory_fixture_message
 
     message_id = await save_memory_fixture_message(store, conversation_id, "user", "task")
+    # A fork may only cut through a completed turn: an unanswered user message
+    # is an open turn and fork_session_through_turn refuses it.
+    await save_memory_fixture_message(store, conversation_id, "assistant", "done")
     fork = await fork_conversation(
         types.SimpleNamespace(memory=None), conversation_id, {"through_message_id": message_id})
     assert fork["workspace"] == r"D:\Atlas"
@@ -305,6 +308,11 @@ async def test_wave3_ssh_mock_file_write_read_and_command(tmp_path: Path, monkey
         async def write(self, data):
             self.buffer.write(data)
 
+    class SFTPNoSuchFile(Exception):
+        pass
+
+    directories = {"/", "/work"}
+
     class SFTP:
         async def __aenter__(self):
             return self
@@ -333,13 +341,23 @@ async def test_wave3_ssh_mock_file_write_read_and_command(tmp_path: Path, monkey
             return None
 
         async def stat(self, path):
-            return types.SimpleNamespace(size=len(files[path]))
+            return await self.lstat(path)
+
+        async def realpath(self, path, check=None):
+            return path
+
+        async def lstat(self, path):
+            if path in directories:
+                return types.SimpleNamespace(size=0, permissions=0o040755)
+            if path in files:
+                return types.SimpleNamespace(size=len(files[path]), permissions=0o100644)
+            raise SFTPNoSuchFile(path)
 
     class Client:
         def start_sftp_client(self):
             return SFTP()
 
-        async def run(self, command, check=False):
+        async def run(self, command, check=False, timeout=None):
             return types.SimpleNamespace(
                 exit_status=0, stdout="linux\n" if command == "uname -s" else "ok", stderr=""
             )
@@ -353,8 +371,24 @@ async def test_wave3_ssh_mock_file_write_read_and_command(tmp_path: Path, monkey
     async def connect(*_args, **_kwargs):
         return Client()
 
-    monkeypatch.setitem(sys.modules, "asyncssh", types.SimpleNamespace(connect=connect))
+    monkeypatch.setitem(
+        sys.modules, "asyncssh",
+        types.SimpleNamespace(connect=connect, FXRP_STAT_ALWAYS=1),
+    )
     manager = SSHWorkspaceManager(str(tmp_path / "config"))
+    from atlas.ssh import SSHAuthority
+
+    async def authority(_alias: str):
+        return (
+            SSHAuthority(
+                alias="host", hostname="host", port=22, username="tester",
+                identity_files=(), host_key_alias="host", known_hosts=(),
+                config_digest="test",
+            ),
+            None,
+        )
+
+    monkeypatch.setattr(manager, "_resolve_authority_options", authority)
     written = await manager.call_tool(
         "local_file", {"action": "write", "path": "a.txt", "content": "hello"}, "ssh://host/work"
     )
@@ -414,7 +448,7 @@ async def test_wave3_ssh_command_reconnects_once_after_disconnect(
         def __init__(self, fail: bool) -> None:
             self.fail = fail
 
-        async def run(self, _command: str, check: bool = False):
+        async def run(self, _command: str, check: bool = False, timeout: float | None = None):
             if self.fail:
                 self.fail = False
                 raise OSError("connection lost")
@@ -437,6 +471,19 @@ async def test_wave3_ssh_command_reconnects_once_after_disconnect(
         ),
     )
     manager = SSHWorkspaceManager(str(tmp_path / "config"))
+    from atlas.ssh import SSHAuthority
+
+    async def authority(_alias: str):
+        return (
+            SSHAuthority(
+                alias="host", hostname="host", port=22, username="tester",
+                identity_files=(), host_key_alias="host", known_hosts=(),
+                config_digest="test",
+            ),
+            None,
+        )
+
+    monkeypatch.setattr(manager, "_resolve_authority_options", authority)
     result = await manager.run_result("host", "echo ok")
     assert result["stdout"] == "reconnected"
     assert connects == 2
@@ -681,7 +728,7 @@ async def test_wave3_ssh_detects_windows_when_default_shell_is_cmd(monkeypatch):
     manager = SSHWorkspaceManager()
     connection = types.SimpleNamespace(client=Client(), os_name=None, last_used=0.0)
 
-    async def connect(_host):
+    async def connect(_host, *, expected_authority_id=None):
         return connection
 
     monkeypatch.setattr(manager, "_connect", connect)

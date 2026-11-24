@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -42,9 +43,14 @@ def test_node_release_manifest_pins_official_binary_and_sha256():
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
 
     assert manifest["version"] == NODE_VERSION.removeprefix("v")
-    assert manifest["archive"] == "node-v22.23.3-win-x64.zip"
-    assert manifest["source"].startswith("https://nodejs.org/dist/v22.23.3/")
+    assert manifest["version"] == "24.21.0"
+    assert manifest["archive"] == "node-v24.21.0-win-x64.zip"
+    assert manifest["source"].startswith("https://nodejs.org/dist/v24.21.0/")
+    # The manifest's SHA-256 is pinned to the official archive hash and must
+    # stay equal to the hash the packaged runtime uses; neither side may be
+    # relaxed to "any non-empty value".
     assert manifest["sha256"] == NODE_ARCHIVE_SHA256
+    assert manifest["sha256"] == "158f7685b44de51f6c0df1d153526cbcd3e1bc739a8dfc607721cef75de9e541"
 
 
 def test_npx_uses_bundled_node_when_system_node_is_unavailable(tmp_path, monkeypatch):
@@ -95,6 +101,9 @@ async def test_start_records_runtime_config_discovery_and_restart_state():
         MCPServerConfig(name="filesystem", command="npx", args=["-y", "example"]),
     ]), patch.object(client, "_connect_stdio", side_effect=connect_stdio):
         await client.start()
+        # ``start`` deliberately returns before slow handshakes finish, so a
+        # unit test must wait for the launched startup tasks to settle.
+        await asyncio.gather(*list(client._startup_tasks), return_exceptions=True)
         state = client.get_runtime_status()
         assert state["servers"][0]["configured"] is True
         assert state["servers"][0]["connected"] is True
@@ -112,10 +121,13 @@ async def test_failed_configured_server_blocks_mcp_runtime_without_echoing_argum
         patch("atlas.tools.mcp_client._parse_server_configs", return_value=[
             MCPServerConfig(name="broken", command="node", args=[secret_argument]),
         ]),
-        patch.object(client, "_connect_server", side_effect=RuntimeError(secret_argument)),
+        # Patch the transport, not the supervisor: ``_connect_server`` owns the
+        # failed-state/blocking-reason bookkeeping (start() only launches it).
+        patch.object(client, "_connect_stdio", side_effect=RuntimeError(secret_argument)),
         patch("atlas.tools.mcp_client.get_node_runtime_status", return_value={"available": True}),
     ):
         await client.start()
+        await asyncio.gather(*list(client._startup_tasks), return_exceptions=True)
 
     status = client.get_runtime_status()
     assert status["available"] is False

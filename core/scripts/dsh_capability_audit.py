@@ -49,7 +49,7 @@ def _git_paths(root: Path) -> tuple[str | None, list[str]]:
     try:
         head = subprocess.run(
             ["git", "rev-parse", "HEAD"], cwd=root, check=True,
-            capture_output=True, text=True, timeout=15,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15,
         ).stdout.strip()
         raw = subprocess.run(
             ["git", "ls-files", "-z"], cwd=root, check=True,
@@ -583,7 +583,8 @@ def _typescript_function_contracts(
         completed = subprocess.run(
             ["node", "--max-old-space-size=8192", str(helper), str(typescript_module), str(root)],
             input=json.dumps({"source_paths": paths, "json_configs": json_configs}),
-            capture_output=True, text=True, check=False, timeout=600,
+            capture_output=True, text=True,
+                encoding="utf-8", errors="replace", check=False, timeout=600,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise RuntimeError(f"TypeScript AST extraction could not run ({type(exc).__name__}).") from exc
@@ -617,7 +618,8 @@ def _powershell_function_contracts(root: Path, contents: dict[str, bytes]) -> di
     try:
         completed = subprocess.run(
             [pwsh, "-NoLogo", "-NoProfile", "-NonInteractive", "-File", str(helper), "-Root", str(root)],
-            input=json.dumps(paths), capture_output=True, text=True, check=False, timeout=180,
+            input=json.dumps(paths), capture_output=True, text=True,
+                encoding="utf-8", errors="replace", check=False, timeout=180,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise RuntimeError(f"PowerShell AST extraction could not run ({type(exc).__name__}).") from exc
@@ -648,7 +650,8 @@ def _shell_script_contracts(root: Path, contents: dict[str, bytes]) -> dict[str,
         try:
             completed = subprocess.run(
                 [sys.executable, str(helper), str(root)], input=json.dumps([relative]),
-                capture_output=True, text=True, check=False, timeout=30,
+                capture_output=True, text=True,
+                    encoding="utf-8", errors="replace", check=False, timeout=30,
             )
         except (OSError, subprocess.SubprocessError) as exc:
             results[relative] = {

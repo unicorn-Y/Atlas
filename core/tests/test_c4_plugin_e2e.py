@@ -131,6 +131,23 @@ async def test_installed_plugin_crosses_real_runtime_paths(tmp_path: Path) -> No
         tmp_path / "hooks.toml",
         plugin_hooks=lambda: [hook for item in contributions for hook in item["hooks"]],
     )
+    # Production HookTrust is fail-closed: a hook discovered from a plugin is
+    # "unreviewed" until an operator approves that exact revision. The fixture
+    # grants that approval through the real trust API (fingerprint-pinned), so
+    # this test exercises the hook path without weakening the production check.
+    plugin_hook_records = [
+        hook for hook in store.list_all(cwd=str(tmp_path))
+        if "audit" in str(hook.get("source") or "")
+    ]
+    assert plugin_hook_records, store.list_all(cwd=str(tmp_path))
+    for hook in plugin_hook_records:
+        status = store.trust_status(hook)
+        assert status["trust_state"] == "unreviewed"
+        approved = store.set_hook_trust(
+            str(hook["id"]), True, fingerprint=status["trust_fingerprint"],
+            cwd=str(tmp_path),
+        )
+        assert approved["trusted"] is True
 
     async def user_hook(event_name: str, payload: dict[str, Any]) -> dict[str, Any]:
         return await store.execute(event_name, payload, cwd=str(tmp_path))

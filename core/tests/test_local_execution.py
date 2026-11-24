@@ -57,6 +57,23 @@ async def test_arbitrary_unicode_path_read_write_and_delete(tmp_path: Path) -> N
 
 
 @pytest.mark.asyncio
+async def test_local_file_write_accepts_none_encoding_from_mcp_clients(tmp_path: Path) -> None:
+    """MCP fills omitted optional arguments with null; that must not become "None"."""
+    target = tmp_path / "null-encoding.txt"
+    runtime = LocalExecutionRuntime()
+    written = await runtime.call_tool(
+        "local_file",
+        {"action": "write", "path": str(target), "content": "ok", "encoding": None},
+    )
+    read = await runtime.call_tool(
+        "local_file", {"action": "read", "path": str(target), "encoding": None},
+    )
+    assert written["is_error"] is False, written
+    assert read["is_error"] is False, read
+    assert "ok" in read["data"]["content"]
+
+
+@pytest.mark.asyncio
 async def test_filesystem_copy_move_search_glob_and_stat(tmp_path: Path) -> None:
     runtime = LocalExecutionRuntime()
     root = tmp_path / "directory with spaces"

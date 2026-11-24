@@ -80,7 +80,10 @@ def test_atlas_mcp_http_oauth_config_is_preserved_for_atlas():
             "oauth": {"client_id": "fixture-client", "scopes": ["tools:read"]},
             "enabled": True,
         },
-        "stdio": {"url": "https://must-be-ignored.invalid", "command": "fake", "args": ["server"], "env": {"FAKE": "1"}},
+        "stdio": {
+            "url": "https://must-be-ignored.invalid", "command": "fake",
+            "args": ["server"], "env": {"FAKE": "1"},
+        },
     }, auto_start=["remote"])
 
     assert adapted["remote"] == {
@@ -157,50 +160,67 @@ async def test_atlas_compression_model_setting_uses_route_wire_model(monkeypatch
 
 
 def test_compaction_agent_pins_bare_wire_id_from_host_shaped_config(tmp_path, monkeypatch):
-    """Manual compaction builds its Hermes agent on the bare wire id.
+    """Manual compaction sends the bare wire id, never the prefixed routing label.
 
     ``_compact_session_sync`` used to pass ``settings.current_litellm_model``
     (the prefixed routing label) straight to the agent transport — real relays
-    404 the whole compaction (H10.2-DEFECT-1 residual).
+    404 the whole compaction (H10.2-DEFECT-1 residual). The current path sends
+    the registry id through ``ModelRouter``, which must reach the provider as
+    the bare wire model.
     """
     from types import SimpleNamespace
 
-    history = [{"role": "user", "content": "你好"}, {"role": "assistant", "content": "done"}]
-
-    class FakeSessionDB:
-        def get_messages_as_conversation(self, conversation_id, include_ancestors=True):
-            return list(history)
-
-        def get_session(self, conversation_id):
-            return {"system_prompt": "system-prompt-from-session"}
-
-    built_kwargs: dict = {}
-
-    def fake_agent_factory(**kwargs):
-        built_kwargs.update(kwargs)
-        return SimpleNamespace(
-            context_compressor=None,
-            _session_db=FakeSessionDB(),
-            _compress_context=lambda hist, prompt, **kw: (list(hist), None),
-            close=lambda: None,
-        )
+    from atlas.config import AtlasConfig
+    from atlas.engine.state.atlas_state import SessionDB
+    from atlas.models.router import ModelRouter
+    from tests.fakes.fake_llm_provider import FakeLLMServer, Text
 
     monkeypatch.setattr("atlas.config.load_user_settings", lambda: {})
-    models = SimpleNamespace(
-        current_model="main",
-        current_litellm_model="openai/deepseek-v4.1-flash",
-        list_models=lambda: [
-            {"id": "main", "litellm_model": "openai/deepseek-v4.1-flash"},
-        ],
-    )
-    runtime = AtlasRuntime(
-        data_dir=tmp_path, model_manager=models, agent_factory=fake_agent_factory,
-    )
+    monkeypatch.setattr("atlas.config.get_config", lambda: AtlasConfig({
+        "memory": {"db_path": str(tmp_path / "store.db")},
+        "max_output_tokens": 256, "context_buffer_tokens": 0,
+    }))
+    with FakeLLMServer(aux=lambda _req: Text("manual compaction summary")) as fake:
+        models = SimpleNamespace(
+            current_model="main",
+            current_litellm_model="openai/deepseek-v4.1-flash",
+            gateway_base_url=fake.base_url,
+            _api_key="sk-fake-e2e",
+            list_models=lambda: [{
+                "id": "main", "provider": "atlas-fixture",
+                "atlas_provider": "atlas-fixture",
+                "litellm_model": "openai/deepseek-v4.1-flash",
+                "native_model": "deepseek-v4.1-flash",
+                "context_window": 4000, "max_output_tokens": 256,
+            }],
+        )
+        models.provider_config = lambda _pid: {
+            "base_url": fake.base_url, "keys": [{"id": "fixture-key-1"}],
+        }
+        models.resolve_api_key = lambda _pid: "sk-fake-e2e"
+        models.credential_pool = lambda _pid: None
+        models.get_api_mode_override = lambda _pid: None
+        models.get_api_mode_probe = lambda _pid: None
+        models.set_api_mode_probe = lambda *_args: None
+        models.model_router = ModelRouter(models)
 
-    result = runtime._compact_session_sync("conv-1", str(tmp_path), None)
+        runtime = AtlasRuntime(data_dir=tmp_path, model_manager=models)
+        home = tmp_path / "engine"
+        home.mkdir(parents=True)
+        with SessionDB(db_path=home / "state.db") as db:
+            db.ensure_session("conv-1", source="test", model="main")
+            for index in range(12):
+                db.append_message(
+                    "conv-1", "user" if index % 2 == 0 else "assistant",
+                    content=f"history {index} " + ("retain this detail " * 8),
+                )
+        result = runtime._compact_session_sync("conv-1", str(tmp_path), None)
 
-    assert built_kwargs["model"] == "deepseek-v4.1-flash"
-    assert result["compressed"] is False  # unchanged transcript: wiring-only probe
+        assert result["compressed"] is True
+        aux_requests = [r for r in fake.requests if r["kind"] == "aux"]
+        assert aux_requests
+        assert aux_requests[0]["body"]["model"] == "deepseek-v4.1-flash"
+        assert "openai/" not in aux_requests[0]["body"]["model"]
 
 
 def test_atlas_policy_recognizes_atlas_state_and_workspace_mutations():
@@ -223,7 +243,9 @@ def test_mcp_write_creates_one_workspace_checkpoint_before_dispatch(tmp_path, mo
 
     snapshots = []
     agent = SimpleNamespace(
-        checkpoints=SimpleNamespace(create_checkpoint=lambda *args, **kwargs: snapshots.append((args, kwargs))),
+        checkpoints=SimpleNamespace(
+            create_checkpoint=lambda *args, **kwargs: snapshots.append((args, kwargs)),
+        ),
         _model_facing_tools=lambda: [],
     )
     runtime = SimpleNamespace(
@@ -249,7 +271,9 @@ def test_mcp_write_requires_checkpoint_and_approval_before_dispatch(tmp_path, mo
     snapshots = []
     choices = []
     agent = SimpleNamespace(
-        checkpoints=SimpleNamespace(create_checkpoint=lambda *args, **kwargs: snapshots.append(args)),
+        checkpoints=SimpleNamespace(
+            create_checkpoint=lambda *args, **kwargs: snapshots.append(args),
+        ),
         _model_facing_tools=lambda: [],
     )
     runtime = SimpleNamespace(

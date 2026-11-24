@@ -21,6 +21,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import uuid
 from pathlib import Path
 
@@ -28,7 +29,9 @@ import pytest
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _CORE = _REPO_ROOT / "core"
-_W7_TMP = Path("D:/Atlas/.tmp/w7-5")
+# Portable probe directory: the old D:\Atlas path only existed on the machine
+# that produced the baseline and made the check unrunnable elsewhere.
+_W7_TMP = Path(tempfile.gettempdir()) / "atlas-w7-pytest-exit"
 
 
 def _conftest_hooks():
@@ -118,7 +121,7 @@ def test_subprocess_pytest_exits_zero_after_leaking_a_store() -> None:
             cwd=str(_CORE / "tests"),
             env=env,
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
             timeout=90,
         )
     finally:

@@ -12,6 +12,11 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+try:  # asyncssh is a declared dependency; keep the module importable without it
+    from asyncssh import Error as SSHClientError
+except ImportError:  # pragma: no cover - asyncssh is a declared dependency
+    SSHClientError = OSError
+
 from atlas.config import DATA_ROOT
 from atlas.ssh import SSHWorkspaceManager, ssh_workspaces
 
@@ -313,7 +318,7 @@ class RemoteTaskStore:
         except asyncio.CancelledError:
             attempt.update(status="cancelled", log="任务已取消。")
             raise
-        except Exception as exc:
+        except (SSHClientError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, ImportError, AssertionError) as exc:
             attempt.update(status="failed", log=str(exc)[:4000], exit_code=1)
         finally:
             attempt["finished_at"] = self._now()

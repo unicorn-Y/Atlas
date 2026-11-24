@@ -62,7 +62,7 @@ def _token_matches(token: str | None) -> bool:
         from atlas.remote_access import remote_token_valid
 
         return bool(remote_token_valid(token))
-    except Exception:
+    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
         return False
 
 

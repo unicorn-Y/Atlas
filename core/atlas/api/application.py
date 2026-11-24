@@ -122,13 +122,14 @@ def create_app(
             # the other teardown step.
             try:
                 await stop_dream_scheduler()
-            except Exception:
+            except (RuntimeError, OSError, ValueError, TypeError, AttributeError):
                 pass
             pty_manager = getattr(services, "terminal_pty_manager", None)
             if pty_manager is not None:
                 try:
                     await pty_manager.close_all()
-                except Exception:
+                except (OSError, RuntimeError, ValueError, TypeError, AttributeError,
+                        ImportError):
                     pass
             await stop_remote_tasks()
 

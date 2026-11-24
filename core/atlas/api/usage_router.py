@@ -510,7 +510,7 @@ async def asr_websocket(
             await asyncio.sleep(0.5)
         try:
             await preparation
-        except Exception as exc:  # noqa: BLE001 — preserve transport detail for a recoverable user error
+        except (RuntimeError, OSError) as exc:  # preserve transport detail for a recoverable user error
             await websocket.send_json({"type": "error", "detail": str(exc)})
             await websocket.close(code=1013)
             return

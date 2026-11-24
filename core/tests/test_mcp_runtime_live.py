@@ -322,7 +322,7 @@ def test_packaged_backend_bundled_node_filesystem_agent_read_file_e2e(
                             timeout=10,
                         ).json()
                         assert report["node"]["source"] == "bundled", report
-                        assert report["node"]["version"] == "v22.23.3", report
+                        assert report["node"]["version"] == "v24.21.0", report
                         assert report["node"]["system"]["available"] is False, report
                         servers = report["mcp_servers"]
                         filesystem = next(item for item in servers if item["name"] == "filesystem")

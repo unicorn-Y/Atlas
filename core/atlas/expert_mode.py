@@ -430,7 +430,8 @@ async def apply_runtime() -> dict[str, int]:
 
         try:
             await _reload_extensions()
-        except Exception:  # noqa: BLE001 — 插件出错不能拖垮开关本身
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, ImportError,
+                AssertionError):  # 插件出错不能拖垮开关本身
             _config.log.exception("expert_mode.plugins_reload_failed")
 
     await _apply_mcp(server)
@@ -457,7 +458,8 @@ async def _apply_mcp(server: Any) -> None:
                 from atlas.engine.atlas_runtime import AtlasRuntime
 
                 await asyncio.to_thread(AtlasRuntime.unregister_atlas_mcp_server, name, tool_names)
-            except Exception:  # noqa: BLE001
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, ImportError,
+                    AssertionError):
                 _config.log.warning("expert_mode.mcp_unregister_failed", name=name)
         for name, spec in wanted.items():
             if name in mcp_client.get_server_names():
@@ -469,7 +471,8 @@ async def _apply_mcp(server: Any) -> None:
                     env={str(k): str(v) for k, v in (spec.get("env") or {}).items()},
                     cwd=spec.get("cwd"), url=spec.get("url"), enabled=True,
                 ))
-            except Exception:  # noqa: BLE001
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, ImportError,
+                    AssertionError):
                 _config.log.warning("expert_mode.mcp_connect_failed", name=name)
     _applied_mcp = set(wanted)
 
@@ -526,7 +529,8 @@ def ensure_pack() -> dict[str, Any]:
         for kind in KINDS:
             (root / kind).mkdir(parents=True, exist_ok=True)
         _migrate_legacy(root)
-    except Exception as exc:  # noqa: BLE001
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+            subprocess.SubprocessError) as exc:
         message = f"准备专家目录失败：{exc}"
         _config.log.warning("expert_mode.ensure_failed", error=str(exc)[:300])
     return {"message": message}

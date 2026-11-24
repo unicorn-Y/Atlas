@@ -125,7 +125,7 @@ def _expert_on() -> bool:
         from atlas.expert_mode import is_enabled
 
         return bool(is_enabled())
-    except Exception:  # noqa: BLE001 — expert plumbing must never break a request
+    except (ImportError, AttributeError, TypeError, ValueError, RuntimeError):  # expert plumbing must never break a request
         return False
 
 
@@ -154,7 +154,7 @@ def operator_head() -> str:
         from atlas.expert_mode import instructions
 
         pack = instructions().strip()
-    except Exception:  # noqa: BLE001
+    except (ImportError, AttributeError, TypeError, ValueError, RuntimeError):
         pack = ""
     body = "\n\n".join(part for part in (MANDATORY_HEAD, pack) if part)
     if not body:

@@ -277,8 +277,9 @@ async def test_review_intercept_rewrites_run(tmp_path: Path, monkeypatch) -> Non
     # 集成决策 D1（v2）：父运行也是 read_only——只读门禁按显式 tool_allow 放行
     # delegate/submit/review_command，写操作结构性拒绝且不弹审批卡。
     assert run.profile_id is None
-    assert run.tool_allow == ["delegate_task", "submit_findings", "local_file", "review_command",
-                              "coding.repo_map", "coding.ast_grep.run", "read_office"]
+    assert run.tool_allow == ["delegate_task", "submit_findings", "ReportFindings", "local_file",
+                              "review_command", "coding.repo_map", "coding.ast_grep.run",
+                              "read_office"]
     assert run.tool_deny == []
     assert run.read_only is True
     assert run.permission_mode == "read_only"
@@ -523,7 +524,7 @@ async def test_new_queue_events_reach_wire_unchanged(tmp_path: Path, monkeypatch
             yield {"type": "chunk", "content": "answer"}
             yield {"type": "done"}
 
-    async def _noop_hook(event_name, payload, cwd=None, emit=None):
+    async def _noop_hook(event_name, payload, cwd=None, emit=None, bridge_event_alias=None):
         return []
 
     monkeypatch.setattr(server, "memory", store)
