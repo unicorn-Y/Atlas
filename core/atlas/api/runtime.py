@@ -651,6 +651,37 @@ class RuntimeManager:
                 await ws.send_json(data)
             except (OSError, RuntimeError, WebSocketDisconnect):
                 return  # connection may have closed
+        self._forward_remote_event(conn_id, data)
+
+    def _forward_remote_event(self, conn_id: str, data: dict[str, Any]) -> None:
+        """Fan one run event out to remote-access subscribers of its session.
+
+        The local desktop socket is authoritative and is written first; a
+        failure here must never disturb it. Remote policy (per-principal grants,
+        revocation) is enforced by ``publish_remote_event`` itself, so this hook
+        only names the event's real resource: the conversation the run belongs
+        to. Events without an active run on this connection are not forwarded.
+        """
+        event = data.get("event")
+        if not isinstance(event, str) or not event:
+            return
+        run_id = self.conn_runs.get(conn_id)
+        if run_id is None:
+            return
+        run = self.runs.get(run_id)
+        if run is None or not run.conversation_id:
+            return
+        try:
+            from atlas.api.remote_router import publish_remote_event
+
+            payload = data.get("data")
+            publish_remote_event(
+                event,
+                payload if isinstance(payload, dict) else {},
+                [{"kind": "session", "id": run.conversation_id}],
+            )
+        except Exception:  # remote fan-out is best-effort; the local stream wins
+            log.warning("remote event fan-out failed", event=event, run_id=run_id)
 
     async def send_run(self, run: RunState, data: dict[str, Any], fallback_conn_id: str) -> None:
         """Send to the most recently attached connection for this run."""
