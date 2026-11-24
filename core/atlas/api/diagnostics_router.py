@@ -129,9 +129,9 @@ async def get_diagnostic_alerts(
     if services.mcp_client is not None and hasattr(services.mcp_client, "get_runtime_status"):
         try:
             for item in services.mcp_client.get_runtime_status().get("servers", []):
-                if str(item.get("state", "")).lower() in {"error", "failed", "disconnected"}:
+                if str(item.get("state", "")).lower() in {"error", "failed", "disconnected", "unreachable"}:
                     name = str(item.get("name", "MCP"))
-                    record_alert("mcp", f"MCP 服务器异常：{name}", str(item.get("error") or item.get("detail") or item.get("state")), dedupe_key=f"mcp:{name}:{item.get('state')}")
+                    record_alert("mcp", f"MCP 服务器异常：{name}", str(item.get("blocking_reason") or item.get("error") or item.get("detail") or item.get("state")), dedupe_key=f"mcp:{name}:{item.get('state')}")
         except Exception:
             pass
     for task in list_tasks(services):
@@ -219,10 +219,10 @@ async def get_diagnostic_tasks(services: Annotated[AppServices, Depends(get_app_
         try:
             for item in mcp.get_runtime_status().get("servers", []):
                 server_name = str(item.get("name", "MCP"))
-                if str(item.get("state", "")).lower() in {"error", "failed", "disconnected"}:
-                    record_alert("mcp", f"MCP 服务器异常：{server_name}", str(item.get("error") or item.get("detail") or item.get("state")),
+                if str(item.get("state", "")).lower() in {"error", "failed", "disconnected", "unreachable"}:
+                    record_alert("mcp", f"MCP 服务器异常：{server_name}", str(item.get("blocking_reason") or item.get("error") or item.get("detail") or item.get("state")),
                                  target="diagnostics", dedupe_key=f"mcp:{server_name}:{item.get('state')}")
-                if item.get("state") in {"connected", "ready", "running"}:
+                if item.get("state") in {"connected", "ready", "running", "reconnecting"}:
                     tasks.append({"id": f"mcp:{server_name}", "kind": "MCP 服务器", "name": server_name, "status": item.get("state"), "stoppable": True})
         except Exception:
             pass

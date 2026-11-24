@@ -3407,7 +3407,7 @@ async def _execute_run(
                     progress = mcp_client.get_runtime_status().get("startup_progress", [])
                     for item in progress[-24:]:
                         if isinstance(item, dict) and item.get("state") in {
-                            "connecting", "initializing", "discovering_tools", "ready", "failed",
+                            "connecting", "initializing", "discovering_tools", "reconnecting", "ready", "failed",
                         }:
                             await emit("mcp.startup.progress", item)
                 except Exception as exc:
