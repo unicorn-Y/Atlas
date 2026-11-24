@@ -48,6 +48,7 @@ def test_pet_store_hatch_import_switch_remove_and_validate_paths(tmp_path):
         store.install_archive(stream.getvalue())
 
 
+@pytest.mark.unit
 def test_pet_api_hatch_upload_activate_and_remove(tmp_path, monkeypatch):
     monkeypatch.setattr(pets_router, "_store", PetStore(tmp_path / "api-pets"))
     app = FastAPI()
@@ -58,11 +59,19 @@ def test_pet_api_hatch_upload_activate_and_remove(tmp_path, monkeypatch):
         pet_id = created.json()["pet"]["id"]
         assert created.json()["active_id"] == pet_id
 
-        archive = _archive({"id": "zip-pet", "name": "Zip Pet", "emoji": "🐉", "color": "#227755"})
+        archive = _archive(
+            {"id": "zip-pet", "name": "Zip Pet", "emoji": "🐉", "color": "#227755", "avatar": "assets/avatar.png"},
+            b"\x89PNG\r\n\x1a\nminimal-test-png",
+        )
+        avatar_url = "/api/pets/zip-pet/avatar"
         response = client.post("/api/pets/install", files={"file": ("pet.zip", archive, "application/zip")})
         assert response.status_code == 200
-        assert any(pet["id"] == "zip-pet" for pet in response.json()["pets"])
-        assert client.put("/api/pets/zip-pet/active").json()["active_id"] == "zip-pet"
+        assert response.json()["pet"]["avatar_url"] == avatar_url
+        assert next(pet for pet in response.json()["pets"] if pet["id"] == "zip-pet")["avatar_url"] == avatar_url
+        activated = client.put("/api/pets/zip-pet/active").json()
+        assert activated["active_id"] == "zip-pet"
+        assert activated["pet"]["avatar_url"] == avatar_url
+        assert client.get(avatar_url).headers["content-type"] == "image/png"
         removed = client.delete("/api/pets/zip-pet")
         assert removed.status_code == 200
         assert removed.json()["active_id"] == "atlas-companion"
