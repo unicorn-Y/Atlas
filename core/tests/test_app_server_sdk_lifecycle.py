@@ -325,3 +325,56 @@ async def test_acp_protocol_rejects_app_server_lifecycle_methods(tmp_path, monke
     by_id = {item.get("id"): item for item in messages if "id" in item}
     assert by_id[2]["error"]["code"] == -32601
     assert by_id[3]["error"]["code"] == -32601
+
+
+@pytest.mark.asyncio
+async def test_sdk_session_resume_reattaches_durable_conversation(tmp_path, monkeypatch):
+    cwd = str(tmp_path.resolve())
+    wire = [
+        _rpc(id=1, method="initialize", params={"protocolVersion": 1}),
+        _rpc(id=2, method="session/resume", params={"session_id": "conv-existing"}),
+        "",
+    ]
+    stdin, stdout = _BlockingInput(wire), _CollectingOutput()
+    memory = _install_harness(monkeypatch, tmp_path, stdin, stdout, _GatedOrchestrator)
+    memory.rows["conv-existing"] = {
+        "id": "conv-existing", "title": "existing", "workspace": cwd,
+        "metadata": "{}", "updated_at": "2026-11-14T00:00:00Z",
+    }
+    monkeypatch.setattr(app_server.uuid, "uuid4", _FixedUuid)
+    await asyncio.wait_for(app_server.serve_stdio(protocol="app-server"), 10)
+
+    messages = [json.loads(line) for line in stdout.lines if line.strip()]
+    by_id = {item.get("id"): item for item in messages if "id" in item}
+    result = by_id[2]["result"]
+    assert result["session_id"] == "sid"
+    assert result["conversation_id"] == "conv-existing"
+    assert result["workspace"] == cwd
+    assert result["working_directory"] == cwd
+    assert memory.rows["conv-existing"]["metadata"].find("workingDirectory") >= 0
+
+
+@pytest.mark.asyncio
+async def test_sdk_session_resume_rejects_unknown_and_foreign_workspace(tmp_path, monkeypatch):
+    cwd = str(tmp_path.resolve())
+    foreign = str((tmp_path / "foreign").resolve())
+    (tmp_path / "foreign").mkdir()
+    wire = [
+        _rpc(id=1, method="initialize", params={"protocolVersion": 1}),
+        _rpc(id=2, method="session/resume", params={"session_id": "missing"}),
+        _rpc(id=3, method="session/resume", params={"session_id": "conv-other", "workspace": cwd}),
+        "",
+    ]
+    stdin, stdout = _BlockingInput(wire), _CollectingOutput()
+    memory = _install_harness(monkeypatch, tmp_path, stdin, stdout, _GatedOrchestrator)
+    memory.rows["conv-other"] = {
+        "id": "conv-other", "title": "other", "workspace": foreign,
+        "metadata": "{}", "updated_at": "2026-11-14T00:00:00Z",
+    }
+    monkeypatch.setattr(app_server.uuid, "uuid4", _FixedUuid)
+    await asyncio.wait_for(app_server.serve_stdio(protocol="app-server"), 10)
+
+    messages = [json.loads(line) for line in stdout.lines if line.strip()]
+    by_id = {item.get("id"): item for item in messages if "id" in item}
+    assert by_id[2]["error"]["code"] == -32002
+    assert by_id[3]["error"]["code"] == -32602

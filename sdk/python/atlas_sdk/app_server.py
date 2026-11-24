@@ -10,7 +10,12 @@ import queue
 import subprocess
 import threading
 import time
+import uuid
 from typing import Any, Callable, Literal, Sequence
+
+from .errors import (
+    AppServerError, HarnessError, JsonRpcError, SdkProtocolError, TransportClosedError,
+)
 
 
 @dataclass(frozen=True)
@@ -93,10 +98,72 @@ class AppServerTaskStatus:
     run_id: str | None = None
 
 
-class AppServerError(RuntimeError):
-    def __init__(self, code: int, message: str):
-        super().__init__(message)
-        self.code = code
+@dataclass(frozen=True)
+class Notification:
+    """One server→client notification frame (``method`` + ``params``)."""
+
+    method: str
+    payload: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class IncomingRequest:
+    """One server→client JSON-RPC request frame awaiting ``respond``."""
+
+    id: str | int
+    method: str
+    payload: dict[str, Any]
+
+
+NotificationFilter = Callable[[Notification], bool]
+
+
+class NotificationSubscription:
+    """A filtered queue of notifications owned by one subscriber.
+
+    Use it as a context manager or call :meth:`close`; after close, matching
+    notifications fall back to the client's default queue again.
+    """
+
+    def __init__(self, client: "AppServer", subscription_id: str,
+                 notifications: queue.Queue[Any]) -> None:
+        self._client = client
+        self._subscription_id = subscription_id
+        self._notifications = notifications
+        self._closed = False
+
+    def __enter__(self) -> "NotificationSubscription":
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._client._unsubscribe_notifications(self._subscription_id)  # noqa: SLF001
+
+    def next(self, timeout_seconds: float | None = None) -> Notification:
+        """Read one notification; the timeout only stops this local wait."""
+        try:
+            item = self._notifications.get(timeout=timeout_seconds)
+        except queue.Empty as exc:
+            raise TimeoutError("timed out waiting for an SDK notification") from exc
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+    def drain(self, on_notification: Callable[[Notification], None]) -> None:
+        """Non-blocking: deliver every queued notification, then return."""
+        while True:
+            try:
+                item = self._notifications.get_nowait()
+            except queue.Empty:
+                return
+            if isinstance(item, BaseException):
+                raise item
+            on_notification(item)
 
 
 class AppServer:
@@ -105,7 +172,8 @@ class AppServer:
     protocol_version = 1
 
     def __init__(self, executable: str | Sequence[str] = "atlas", *, workspace: str | os.PathLike[str] | None = None,
-                 env: dict[str, str] | None = None, request_timeout: float | None = None):
+                 env: dict[str, str] | None = None, request_timeout: float | None = None,
+                 shutdown_timeout: float = 1.0):
         self.command = [executable] if isinstance(executable, str) else list(executable)
         if not self.command:
             raise ValueError("executable command must not be empty")
@@ -113,7 +181,10 @@ class AppServer:
         self.env = {**os.environ, **(env or {})}
         if request_timeout is not None and request_timeout <= 0:
             raise ValueError("request_timeout must be positive or None")
+        if shutdown_timeout <= 0:
+            raise ValueError("shutdown_timeout must be positive")
         self.request_timeout = request_timeout
+        self.shutdown_timeout = shutdown_timeout
         self._process: subprocess.Popen[str] | None = None
         self._next_id = 0
         self._session_ids: set[str] = set()
@@ -121,6 +192,15 @@ class AppServer:
         self._write_lock = threading.Lock()
         self._pending: dict[int, dict[str, Any]] = {}
         self._session_notifications: dict[str, queue.Queue[dict[str, Any]]] = {}
+        # DSH SDK notification contract: every unmatched notification falls to
+        # one default queue; filtered subscriptions receive their own copy and
+        # suppress the default copy while open.
+        self._notifications: queue.Queue[Any] = queue.Queue()
+        self._notification_subscribers: dict[
+            str, tuple[queue.Queue[Any], NotificationFilter | None]
+        ] = {}
+        self._requests: queue.Queue[Any] = queue.Queue()
+        self._session_parents: dict[str, str] = {}
         self._reader_thread: threading.Thread | None = None
         self._stderr_thread: threading.Thread | None = None
         self._stderr_tail: deque[str] = deque(maxlen=200)
@@ -189,10 +269,18 @@ class AppServer:
             raise RuntimeError("Atlas app-server returned an invalid JSON-RPC message")
         return value
 
-    def _notify(self, method: str, params: dict[str, Any]) -> None:
-        self._write({"jsonrpc": "2.0", "method": method, "params": params})
+    def notify(self, method: str, params: dict[str, Any] | None = None) -> None:
+        """Send one raw notification frame (no id, no response expected)."""
+        message: dict[str, Any] = {"jsonrpc": "2.0", "method": method}
+        if params is not None:
+            message["params"] = params
+        self._write(message)
 
-    def _request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+    def _notify(self, method: str, params: dict[str, Any]) -> None:
+        self.notify(method, params)
+
+    def _request(self, method: str, params: dict[str, Any],
+                 *, timeout: float | None = None) -> dict[str, Any]:
         request_id, pending = self._begin_request(method, params)
         if self._reader_thread is None:
             try:
@@ -206,18 +294,21 @@ class AppServer:
                 with self._state_lock:
                     self._pending.pop(request_id, None)
                 raise
-        if not pending["event"].wait(timeout=self.request_timeout):
+        if not pending["event"].wait(timeout=self.request_timeout if timeout is None else timeout):
             with self._state_lock:
                 self._pending.pop(request_id, None)
             raise TimeoutError(f"Atlas app-server {method} request timed out")
         with self._state_lock:
             self._pending.pop(request_id, None)
         if pending.get("error") is not None:
-            raise RuntimeError(f"Atlas app-server reader failed: {pending['error']}")
+            raise TransportClosedError(f"Atlas app-server reader failed: {pending['error']}")
         message = pending.get("message") or {}
         if isinstance(message.get("error"), dict):
             error = message["error"]
-            raise AppServerError(int(error.get("code", -32603)), str(error.get("message", "JSON-RPC error")))
+            raise AppServerError(
+                int(error.get("code", -32603)), str(error.get("message", "JSON-RPC error")),
+                error.get("data"),
+            )
         result = message.get("result")
         return result if isinstance(result, dict) else {}
 
@@ -242,11 +333,36 @@ class AppServer:
                 method = message.get("method")
                 if isinstance(method, str):
                     params = message.get("params") if isinstance(message.get("params"), dict) else {}
+                    if message.get("id") is not None:
+                        # A server→client JSON-RPC request (approval/request,
+                        # user-question/ask, ACP fs handlers). It is not a
+                        # notification and must be answered by ``respond``.
+                        self._requests.put(IncomingRequest(message["id"], method, dict(params)))
+                        continue
+                    notification = Notification(method, dict(params))
+                    self._record_session_relationship(notification)
                     session_id = str(params.get("session_id") or params.get("sessionId") or "")
                     with self._state_lock:
                         notifications = self._session_notifications.get(session_id)
+                        subscribers = list(self._notification_subscribers.items())
                     if notifications is not None:
                         notifications.put(message)
+                    delivered = False
+                    for subscription_id, (subscriber, predicate) in subscribers:
+                        try:
+                            matches = predicate is None or predicate(notification)
+                        except BaseException as exc:
+                            with self._state_lock:
+                                current = self._notification_subscribers.get(subscription_id)
+                                if current is not None and current[0] is subscriber:
+                                    self._notification_subscribers.pop(subscription_id, None)
+                            subscriber.put(exc)
+                            continue
+                        if matches:
+                            subscriber.put(notification)
+                            delivered = True
+                    if not delivered:
+                        self._notifications.put(notification)
                     continue
                 request_id = message.get("id")
                 if isinstance(request_id, int):
@@ -258,18 +374,147 @@ class AppServer:
         except BaseException as exc:
             error = exc
         finally:
+            failure = error or TransportClosedError("app-server output closed")
+            if not isinstance(failure, HarnessError):
+                failure = TransportClosedError(f"app-server transport failed: {failure}")
+            self._fail_waiters(failure)
+
+    def _fail_waiters(self, exc: BaseException) -> None:
+        """Wake every blocked reader and propagate the transport failure once."""
+        with self._state_lock:
+            self._reader_error = exc
+            pending_requests = list(self._pending.values())
+            self._pending.clear()
+            session_queues = list(self._session_notifications.values())
+            subscribers = list(self._notification_subscribers.values())
+            self._notification_subscribers.clear()
+        for pending in pending_requests:
+            if not pending["event"].is_set():
+                pending["error"] = exc
+                pending["event"].set()
+        for session_queue in session_queues:
+            session_queue.put(exc)
+        for subscriber, _predicate in subscribers:
+            subscriber.put(exc)
+        self._notifications.put(exc)
+        self._requests.put(exc)
+
+    def _record_session_relationship(self, notification: Notification) -> None:
+        if notification.method != "subagent.started":
+            return
+        parent_id = notification.payload.get("parentSessionId") or notification.payload.get("parent_session_id")
+        child_id = notification.payload.get("childSessionId") or notification.payload.get("child_session_id")
+        if (isinstance(parent_id, str) and parent_id
+                and isinstance(child_id, str) and child_id and parent_id != child_id):
             with self._state_lock:
-                self._reader_error = error or RuntimeError("app-server output closed")
-                pending_requests = list(self._pending.values())
-                for pending in pending_requests:
-                    if not pending["event"].is_set():
-                        pending["error"] = self._reader_error
-                        pending["event"].set()
+                self._session_parents[child_id] = parent_id
+
+    def _notification_belongs_to_session_tree(self, session_id: str) -> NotificationFilter:
+        def belongs(notification: Notification) -> bool:
+            payload = notification.payload
+            if notification.method in {"subagent.started", "subagent.finished"}:
+                parent_id = payload.get("parentSessionId") or payload.get("parent_session_id")
+                if isinstance(parent_id, str) and self._session_is_descendant_of(parent_id, session_id):
+                    return True
+                return (payload.get("childSessionId") or payload.get("child_session_id")) == session_id
+            related_id = payload.get("sessionId") or payload.get("session_id")
+            return isinstance(related_id, str) and self._session_is_descendant_of(related_id, session_id)
+
+        return belongs
+
+    def _session_is_descendant_of(self, session_id: str, root_session_id: str) -> bool:
+        current = session_id
+        visited: set[str] = set()
+        while current not in visited:
+            if current == root_session_id:
+                return True
+            visited.add(current)
+            with self._state_lock:
+                parent = self._session_parents.get(current)
+            if parent is None:
+                return False
+            current = parent
+        return False
+
+    def _unsubscribe_notifications(self, subscription_id: str) -> None:
+        with self._state_lock:
+            self._notification_subscribers.pop(subscription_id, None)
 
     def _send_request(self, method: str, params: dict[str, Any]) -> int:
         request_id = self._next_request_id()
         self._write({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
         return request_id
+
+    def request(self, method: str, params: dict[str, Any] | None = None, *,
+                timeout_seconds: float | None = None) -> dict[str, Any]:
+        """Send a typed JSON-RPC request and return its object result.
+
+        This is the public DSH ``HarnessClient.request`` equivalent; errors are
+        ``AppServerError`` and a closed transport is ``TransportClosedError``.
+        """
+        value = str(method or "").strip()
+        if not value:
+            raise ValueError("method must not be empty")
+        return self._request(value, dict(params or {}), timeout=timeout_seconds)
+
+    def next_notification(self, timeout_seconds: float | None = None) -> Notification:
+        """Block for the next notification that no subscription consumed."""
+        try:
+            item = self._notifications.get(timeout=timeout_seconds)
+        except queue.Empty as exc:
+            raise TimeoutError("timed out waiting for an SDK notification") from exc
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+    def subscribe_notifications(
+        self, notification_filter: NotificationFilter | None = None,
+    ) -> NotificationSubscription:
+        """Create a filtered notification subscription with its own queue."""
+        subscription_id = uuid.uuid4().hex
+        notifications: queue.Queue[Any] = queue.Queue()
+        with self._state_lock:
+            self._notification_subscribers[subscription_id] = (notifications, notification_filter)
+        return NotificationSubscription(self, subscription_id, notifications)
+
+    def subscribe_session_notifications(self, session_id: str) -> NotificationSubscription:
+        """Subscribe to one session and every subagent descendant it creates."""
+        value = str(session_id or "").strip()
+        if not value:
+            raise ValueError("session_id must not be empty")
+        return self.subscribe_notifications(self._notification_belongs_to_session_tree(value))
+
+    def next_request(self, timeout_seconds: float | None = None) -> IncomingRequest:
+        """Block for the next server→client request awaiting ``respond``."""
+        try:
+            item = self._requests.get(timeout=timeout_seconds)
+        except queue.Empty as exc:
+            raise TimeoutError("timed out waiting for an SDK request") from exc
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+    def respond(self, request_id: str | int, result: Any) -> None:
+        """Answer a server→client request with a result frame."""
+        if isinstance(request_id, bool) or not isinstance(request_id, (str, int)):
+            raise ValueError("request_id must be a string or integer")
+        if isinstance(request_id, str) and not request_id:
+            raise ValueError("request_id must not be empty")
+        self._write({"jsonrpc": "2.0", "id": request_id, "result": result})
+
+    def respond_error(self, request_id: str | int, *, code: int, message: str,
+                      data: Any = None) -> None:
+        """Answer a server→client request with an error frame."""
+        if isinstance(request_id, bool) or not isinstance(request_id, (str, int)):
+            raise ValueError("request_id must be a string or integer")
+        if isinstance(request_id, str) and not request_id:
+            raise ValueError("request_id must not be empty")
+        if type(code) is not int:
+            raise ValueError("code must be an integer")
+        error: dict[str, Any] = {"code": code, "message": str(message)}
+        if data is not None:
+            error["data"] = data
+        self._write({"jsonrpc": "2.0", "id": request_id, "error": error})
 
     def list_tools(self) -> list[dict[str, Any]]:
         return list(self._request("tools/list", {}).get("tools", []))
@@ -283,6 +528,28 @@ class AppServer:
         session_id = str(result["session_id"])
         self._session_ids.add(session_id)
         return AppServerSession(session_id, str(result["conversation_id"]), str(result["workspace"]))
+
+    def resume_session(self, session_id: str, *,
+                       workspace: str | os.PathLike[str] | None = None) -> AppServerSession:
+        """Reattach a persisted conversation by its durable id.
+
+        The returned session has a fresh runtime id and the same
+        ``conversation_id``; history continues where the stored conversation
+        ended. A missing conversation or a workspace mismatch raises
+        ``AppServerError`` instead of silently creating a new session.
+        """
+        value = str(session_id or "").strip()
+        if not value:
+            raise ValueError("session_id must not be empty")
+        params: dict[str, Any] = {"session_id": value}
+        if workspace is not None:
+            params["workspace"] = str(Path(workspace).resolve())
+        result = self._request("session/resume", params)
+        session_id_value = str(result["session_id"])
+        self._session_ids.add(session_id_value)
+        return AppServerSession(
+            session_id_value, str(result["conversation_id"]), str(result["workspace"]),
+        )
 
     def get_working_directory(self, session_id: str) -> str:
         """Return the session's effective local execution directory."""
@@ -583,6 +850,8 @@ class AppServer:
                     message = notifications.get(timeout=wait_for)
                 except queue.Empty:
                     message = None
+                if isinstance(message, BaseException):
+                    raise message
                 if message is not None:
                     method = message.get("method")
                     params = message.get("params") if isinstance(message.get("params"), dict) else {}
@@ -637,7 +906,7 @@ class AppServer:
                 if pending["event"].is_set() and notifications.empty():
                     break
             if pending.get("error") is not None:
-                raise RuntimeError(f"Atlas app-server reader failed: {pending['error']}")
+                raise TransportClosedError(f"Atlas app-server reader failed: {pending['error']}")
             message = pending.get("message") or {}
             result = message.get("result") if isinstance(message, dict) else None
             if isinstance(result, dict) and result.get("status") in {
@@ -651,7 +920,10 @@ class AppServer:
                 raise callback_error
             if isinstance(message.get("error"), dict):
                 error = message["error"]
-                raise AppServerError(int(error.get("code", -32603)), str(error.get("message", "JSON-RPC error")))
+                raise AppServerError(
+                    int(error.get("code", -32603)), str(error.get("message", "JSON-RPC error")),
+                    error.get("data"),
+                )
             result = message.get("result") if isinstance(message.get("result"), dict) else {}
             status = str(result.get("status", "completed"))
             if status not in {"completed", "failed", "cancelled"}:
@@ -678,11 +950,21 @@ class AppServer:
         if process.poll() is None:
             try:
                 for session_id in tuple(self._session_ids):
-                    self._request("session/close", {"session_id": session_id})
+                    try:
+                        self._request("session/close", {"session_id": session_id},
+                                      timeout=self.shutdown_timeout)
+                    except (HarnessError, TimeoutError, OSError, ValueError):
+                        pass
                 self._session_ids.clear()
+                # Bounded drain: one shutdown request, then escalate. A runtime
+                # that ignores shutdown must never keep the caller waiting.
+                try:
+                    self._request("shutdown", {}, timeout=self.shutdown_timeout)
+                except (HarnessError, TimeoutError, OSError, ValueError):
+                    pass
                 if process.stdin:
                     process.stdin.close()
-                process.wait(timeout=5)
+                process.wait(timeout=max(5.0, self.shutdown_timeout + 1.0))
                 reader = self._reader_thread
                 if reader is not None:
                     reader.join(timeout=5)
@@ -709,6 +991,8 @@ class AppServer:
                 with self._state_lock:
                     self._session_notifications.clear()
                     self._pending.clear()
+                    self._notification_subscribers.clear()
+                    self._session_parents.clear()
         else:
             reader = self._reader_thread
             if reader is not None:
@@ -723,6 +1007,8 @@ class AppServer:
             with self._state_lock:
                 self._session_notifications.clear()
                 self._pending.clear()
+                self._notification_subscribers.clear()
+                self._session_parents.clear()
 
     def __enter__(self) -> "AppServer":
         return self.start()

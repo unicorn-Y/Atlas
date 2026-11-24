@@ -12,10 +12,25 @@ from .app_server import (
     AppServer, AppServerEnqueueReceipt, AppServerError, AppServerEventPage,
     AppServerPendingRequest, AppServerResult, AppServerRetryRecovery, AppServerSession,
     AppServerTaskStatus,
-    AppServerSessionEvent,
+    AppServerSessionEvent, IncomingRequest, Notification, NotificationSubscription,
+)
+from .errors import (
+    HarnessError, JsonRpcError, SdkProtocolError, TransportClosedError,
+)
+from .harness import (
+    AtlasHarness, AtlasHarnessConfig, DeepSeekHarness, DeepSeekHarnessConfig,
+    RunResult as HarnessRunResult, Session, final_response, finish_reason,
 )
 
-__all__ = ["Atlas", "RunResult", "AppServer", "AppServerEnqueueReceipt", "AppServerError", "AppServerEventPage", "AppServerPendingRequest", "AppServerResult", "AppServerRetryRecovery", "AppServerSession", "AppServerSessionEvent", "AppServerTaskStatus"]
+__all__ = [
+    "Atlas", "RunResult", "AppServer", "AppServerEnqueueReceipt", "AppServerError",
+    "AppServerEventPage", "AppServerPendingRequest", "AppServerResult",
+    "AppServerRetryRecovery", "AppServerSession", "AppServerSessionEvent",
+    "AppServerTaskStatus", "AtlasHarness", "AtlasHarnessConfig", "DeepSeekHarness",
+    "DeepSeekHarnessConfig", "HarnessError", "HarnessRunResult", "IncomingRequest",
+    "JsonRpcError", "Notification", "NotificationSubscription", "SdkProtocolError",
+    "Session", "TransportClosedError", "final_response", "finish_reason",
+]
 
 
 @dataclass

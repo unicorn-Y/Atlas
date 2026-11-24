@@ -1096,8 +1096,11 @@ async def serve_stdio(*, workspace: str | None = None,
                 method = str(request.get("method") or "")
                 params = request.get("params") if isinstance(request.get("params"), dict) else {}
                 request_id = request.get("id")
-                acp_wire = method in {"session/new", "session/list", "session/resume",
+                acp_wire = method in {"session/new", "session/list",
                                      "session/set_config_option"} or (
+                    method == "session/resume"
+                    and ("sessionId" in params or "cwd" in params)
+                ) or (
                     method in {"session/prompt", "session/cancel", "session/close"}
                     and "sessionId" in params
                 )
@@ -1628,6 +1631,82 @@ async def serve_stdio(*, workspace: str | None = None,
                         **({"nextCursor": next_cursor} if next_cursor is not None else {}),
                     })
                 elif method == "session/resume":
+                    if not acp_wire:
+                        # SDK protocol: reattach a durable conversation by its
+                        # id without creating a new one. ACP uses the camelCase
+                        # branch below and its own session identity.
+                        conversation_key = str(params.get("session_id") or "").strip()
+                        if not conversation_key:
+                            await response(request_id, error={
+                                "code": -32602,
+                                "message": "session/resume requires a non-empty session_id",
+                            })
+                            continue
+                        conversation = await memory.get_conversation(conversation_key)
+                        if conversation is None:
+                            await response(request_id, error={
+                                "code": -32002, "message": "unknown session",
+                            })
+                            continue
+                        stored_workspace = str(conversation.get("workspace") or "")
+                        cwd_arg = params.get("workspace")
+                        cwd = str(Path(str(cwd_arg or stored_workspace or default_workspace))
+                                  .expanduser().resolve())
+                        if not Path(cwd).is_dir():
+                            await response(request_id, error={
+                                "code": -32602, "message": "workspace is not a directory",
+                            })
+                            continue
+                        if stored_workspace:
+                            try:
+                                stored_root = str(Path(stored_workspace).expanduser().resolve(strict=True))
+                            except OSError:
+                                stored_root = ""
+                            if (not stored_root or not Path(stored_root).is_dir()
+                                    or os.path.normcase(stored_root) != os.path.normcase(cwd)):
+                                await response(request_id, error={
+                                    "code": -32602,
+                                    "message": "session/resume workspace must match the existing trusted workspace",
+                                })
+                                continue
+                        metadata = _conversation_metadata(conversation)
+                        app_server_metadata = metadata.get("app_server")
+                        if not isinstance(app_server_metadata, dict):
+                            app_server_metadata = {}
+                        try:
+                            working_directory = _resolve_session_working_directory(
+                                cwd, app_server_metadata.get("workingDirectory"),
+                            )
+                        except (OSError, ValueError, TypeError):
+                            working_directory = cwd
+                        app_server_metadata["workingDirectory"] = working_directory
+                        metadata["app_server"] = app_server_metadata
+                        resumed_id = str(uuid.uuid4())
+                        sessions[resumed_id] = {
+                            "workspace": cwd, "conversation_id": conversation_key,
+                            "working_directory": working_directory,
+                            "agent_preset_id": "default",
+                            "agent_preset_capabilities": None,
+                            "permission_preset": "ask",
+                            "permission_mode": "ask_writes",
+                        }
+                        session_fs[resumed_id] = {}
+                        if not await memory.update_conversation(
+                            conversation_key, workspace=cwd, metadata=metadata,
+                        ):
+                            await response(request_id, error={
+                                "code": -32603,
+                                "message": "session working directory could not be persisted",
+                            })
+                            continue
+                        await invalidate_stale_input_requests(conversation_key)
+                        await response(request_id, result={
+                            "session_id": resumed_id,
+                            "conversation_id": conversation_key,
+                            "workspace": cwd,
+                            "working_directory": working_directory,
+                        })
+                        continue
                     session_id = str(params.get("sessionId") or "")
                     cwd_arg = params.get("cwd")
                     if not session_id or not cwd_arg or not Path(str(cwd_arg)).is_absolute():
