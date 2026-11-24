@@ -14,7 +14,7 @@ export type AgentEventType =
   | 'rules.trust_required' | 'hook.ran'
   | 'run.model_switched' | 'run.verify_nudge' | 'canvas.update' | 'component.push'
   | 'mcp.startup.progress' | 'mcp.resource.updated' | 'mcp.oauth.required' | 'media.ocr.progress'
-  | 'model.stream.degraded'
+  | 'model.stream.degraded' | 'deliverable.presented' | 'team.updated'
   | 'session.title'
   | 'process.completed' | 'process.notification' | 'run.compaction.progress' | 'run.recovery.notice' | 'context.window.switched' | 'chapter.marked'
   | 'run.completed' | 'run.failed' | 'run.cancelled'
@@ -22,7 +22,7 @@ export type AgentEventType =
   | 'computer.foreground_required' | 'computer.foreground_resumed' | 'computer.foreground_denied' | 'computer.step' | 'computer.frame'
   | 'browser.handoff_required' | 'browser.handoff_resolved' | 'browser.panel.sync' | 'browser.step' | 'browser.artifact'
   | 'browser.vault_fill_denied'
-  | 'goal.updated' | 'goal.continuation' | 'deliverable.presented' | 'team.updated'
+  | 'goal.updated' | 'goal.continuation'
   | 'safety.reviewed' | 'moa.references' | 'run.context.warning';
 
 export interface AgentEvent {

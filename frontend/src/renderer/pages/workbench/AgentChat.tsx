@@ -45,7 +45,7 @@ function fold(events: WorkbenchEvent[]): { items: Item[]; mode?: string; command
       else if (kind === 'tool_call_update') {
         const index = tools.get(update.toolCallId);
         if (index === undefined) { tools.set(update.toolCallId, items.length); items.push({ type: 'tool', id: update.toolCallId, call: update }); }
-        else { const item = items[index] as Extract<Item, { type: 'tool' }>; item.call = { ...item.call, ...Object.fromEntries(Object.entries(update).filter(([, v]) => v !== undefined && v !== null)) }; }
+        else { const item = items[index] as Extract<Item, { type: 'tool' }>; item.call = Object.assign({}, item.call, Object.fromEntries(Object.entries(update).filter(([, v]) => v !== undefined && v !== null))); }
       } else if (kind === 'plan') {
         const existing = items.findIndex((item) => item.type === 'plan');
         const plan: Item = { type: 'plan', entries: (update.entries ?? []) as any };
@@ -60,33 +60,34 @@ function fold(events: WorkbenchEvent[]): { items: Item[]; mode?: string; command
 
 const TOOL_KIND: Record<string, string> = { read: '读取', edit: '修改', delete: '删除', move: '移动', search: '搜索', execute: '执行', think: '思考', fetch: '联网', switch_mode: '切换模式', other: '工具' };
 const STATUS: Record<string, string> = { pending: '等待', in_progress: '进行中', completed: '完成', failed: '失败' };
+const insetPanel = 'rounded-xl bg-sunken shadow-[inset_0_0_0_1px_var(--line)]';
 
 function ToolCard({ call }: { call: Json }) {
   const [open, setOpen] = useState(false);
   const status = String(call.status ?? 'pending');
   const content: Json[] = Array.isArray(call.content) ? call.content : [];
   const paths: string[] = Array.isArray(call.locations) ? call.locations.map((loc: Json) => loc.path).filter(Boolean) : [];
-  return <div className="overflow-hidden rounded-xl card-surface text-[12.5px]">
-    <button onClick={() => setOpen(!open)} className="flex w-full items-center gap-2 px-3 py-2 text-left">
-      <ChevronRight size={12} className={cn('shrink-0 text-fg-3 transition-transform', open && 'rotate-90')} />
+  return <div className={cn(insetPanel, 'overflow-hidden text-[12.5px]')}>
+    <button type="button" onClick={() => setOpen(!open)} className="flex w-full min-w-0 items-center gap-2 px-3 py-2 text-left">
+      <ChevronRight size={12} className={cn('shrink-0 text-fg-3 transition-transform duration-150 ease-[var(--ease-out)]', open && 'rotate-90')} />
       <Wrench size={13} className="shrink-0 text-fg-3" />
       <span className="shrink-0 text-fg-3">{TOOL_KIND[call.kind] ?? '工具'}</span>
-      <span className="min-w-0 flex-1 truncate text-fg">{call.title || paths[0] || call.toolCallId}</span>
+      <span className="min-w-0 flex-1 truncate text-fg" title={call.title || paths[0] || call.toolCallId}>{call.title || paths[0] || call.toolCallId}</span>
       <span className={cn('shrink-0', status === 'failed' ? 'text-danger' : status === 'completed' ? 'text-ok' : 'text-brand')}>{STATUS[status] ?? status}</span>
     </button>
     {open && <div className="grid gap-2 px-3 pb-3">
-      {paths.length > 0 && <p className="m-0 font-mono text-[11.5px] text-fg-3">{paths.join('  ')}</p>}
-      {call.rawInput && <pre className="m-0 max-h-48 overflow-auto rounded-lg bg-code p-2 font-mono text-[11.5px] whitespace-pre-wrap text-fg-2">{JSON.stringify(call.rawInput, null, 2)}</pre>}
+      {paths.length > 0 && <p className="m-0 [overflow-wrap:anywhere] font-mono text-[11.5px] text-fg-3">{paths.join('  ')}</p>}
+      {call.rawInput && <pre className="m-0 max-h-48 overflow-auto scroll-contain whitespace-pre-wrap [overflow-wrap:anywhere] rounded-lg bg-code p-2 font-mono text-[11.5px] text-fg-2">{JSON.stringify(call.rawInput, null, 2)}</pre>}
       {content.map((block, index) => block.type === 'diff'
-        ? <div key={index} className="overflow-hidden rounded-lg bg-code">
-            <p className="m-0 px-2 py-1 font-mono text-[11.5px] text-fg-2 shadow-[inset_0_-1px_0_var(--line)]">{block.path}</p>
-            {block.oldText && <pre className="m-0 max-h-40 overflow-auto bg-danger-soft p-2 font-mono text-[11.5px] whitespace-pre-wrap">{block.oldText}</pre>}
-            <pre className="m-0 max-h-60 overflow-auto bg-ok-soft p-2 font-mono text-[11.5px] whitespace-pre-wrap">{block.newText}</pre>
+        ? <div key={index} className="overflow-hidden rounded-lg bg-code ring-1 ring-line">
+            <p className="m-0 [overflow-wrap:anywhere] px-2 py-1 font-mono text-[11.5px] text-fg-2 shadow-[inset_0_-1px_0_var(--line)]">{block.path}</p>
+            {block.oldText && <pre className="m-0 max-h-40 overflow-auto scroll-contain whitespace-pre-wrap [overflow-wrap:anywhere] bg-danger-soft p-2 font-mono text-[11.5px] text-fg">{block.oldText}</pre>}
+            <pre className="m-0 max-h-60 overflow-auto scroll-contain whitespace-pre-wrap [overflow-wrap:anywhere] bg-ok-soft p-2 font-mono text-[11.5px] text-fg">{block.newText}</pre>
           </div>
         : block.type === 'content' && block.content?.type === 'text'
-          ? <pre key={index} className="m-0 max-h-60 overflow-auto rounded-lg bg-code p-2 font-mono text-[11.5px] whitespace-pre-wrap text-fg-2">{block.content.text}</pre>
+          ? <pre key={index} className="m-0 max-h-60 overflow-auto scroll-contain whitespace-pre-wrap [overflow-wrap:anywhere] rounded-lg bg-code p-2 font-mono text-[11.5px] text-fg-2">{block.content.text}</pre>
           : block.type === 'terminal' ? <p key={index} className="m-0 text-fg-3">终端输出（{block.terminalId}）</p> : null)}
-      {call.rawOutput && <pre className="m-0 max-h-60 overflow-auto rounded-lg bg-code p-2 font-mono text-[11.5px] whitespace-pre-wrap text-fg-2">{typeof call.rawOutput === 'string' ? call.rawOutput : JSON.stringify(call.rawOutput, null, 2)}</pre>}
+      {call.rawOutput && <pre className="m-0 max-h-60 overflow-auto scroll-contain whitespace-pre-wrap [overflow-wrap:anywhere] rounded-lg bg-code p-2 font-mono text-[11.5px] text-fg-2">{typeof call.rawOutput === 'string' ? call.rawOutput : JSON.stringify(call.rawOutput, null, 2)}</pre>}
     </div>}
   </div>;
 }
@@ -94,8 +95,8 @@ function ToolCard({ call }: { call: Json }) {
 function Thought({ text }: { text: string }) {
   const [open, setOpen] = useState(false);
   return <div className="text-[12.5px] text-fg-3">
-    <button onClick={() => setOpen(!open)} className="inline-flex items-center gap-1 hover:text-fg-2"><Brain size={13} />思考过程<ChevronRight size={12} className={cn('transition-transform', open && 'rotate-90')} /></button>
-    {open && <p className="m-0 mt-1 whitespace-pre-wrap border-l-2 border-[var(--line-strong)] pl-3">{text}</p>}
+    <button type="button" onClick={() => setOpen(!open)} className="inline-flex items-center gap-1 rounded-lg px-1 py-0.5 pressable hover:bg-hover hover:text-fg-2"><Brain size={13} />思考过程<ChevronRight size={12} className={cn('transition-transform duration-150 ease-[var(--ease-out)]', open && 'rotate-90')} /></button>
+    {open && <p className="m-0 mt-1 whitespace-pre-wrap rounded-lg bg-sunken px-3 py-2 leading-[1.6] text-fg-2 ring-1 ring-line [overflow-wrap:anywhere]">{text}</p>}
   </div>;
 }
 
@@ -126,9 +127,9 @@ export default function AgentChat({ api, agent, sessionId, onToast, onSessionsCh
         try { event = JSON.parse(String(message.data)); } catch { return; }
         if (event.kind === 'snapshot') { setSnapshot(event as unknown as SessionSnapshot); setLive(true); return; }
         if (event.kind === 'status' && event.status === 'closed') { setLive(false); return; }
-        if (event.kind === 'session') setSnapshot((current) => current && { ...current, status: 'ready', info: event.info as SessionInfo });
-        if (event.kind === 'done' || event.kind === 'error') { setSnapshot((current) => current && { ...current, busy: false }); onSessionsChanged(); }
-        setEvents((current) => [...current, event]);
+        if (event.kind === 'session') setSnapshot((current) => current ? Object.assign({}, current, { status: 'ready', info: event.info as SessionInfo }) : current);
+        if (event.kind === 'done' || event.kind === 'error') { setSnapshot((current) => current ? Object.assign({}, current, { busy: false }) : current); onSessionsChanged(); }
+        setEvents((current) => current.concat([event]));
       };
       socket.onclose = () => { if (!disposed) setLive(false); };
     }).catch((cause: Error) => onToast(cause.message));
@@ -158,45 +159,45 @@ export default function AgentChat({ api, agent, sessionId, onToast, onSessionsCh
 
   return <div className="flex h-full min-h-0 flex-col">
     <div className="flex flex-wrap items-center gap-2 px-1 pb-2 text-[12px] text-fg-3">
-      <span className={cn('size-1.5 rounded-full', live ? (busy ? 'bg-brand' : 'bg-ok') : 'bg-fg-3')} />
-      <span>{live ? (busy ? '正在干活' : '就绪') : '未连接（只读历史）'}</span>
+      <span className={cn('size-1.5 shrink-0 rounded-full', live ? (busy ? 'bg-brand' : 'bg-ok') : 'bg-fg-3')} />
+      <span className="shrink-0">{live ? (busy ? '正在干活' : '就绪') : '未连接（只读历史）'}</span>
       {info?.modes && live && <select value={currentMode} onChange={(event) => void api.setMode(sessionId, event.target.value).then(setSnapshot).catch((cause: Error) => onToast(cause.message))}
-        className="rounded-md bg-sunken px-1.5 py-0.5 text-fg-2" title="模式">
+        className="rounded-lg bg-sunken px-1.5 py-0.5 text-[12px] text-fg-2 shadow-[inset_0_0_0_1px_var(--line)]" title="模式">
         {info.modes.availableModes.map((item) => <option key={item.id} value={item.id} title={item.description}>{item.name}</option>)}
       </select>}
       {live && info?.config_options?.filter((option) => option.options?.length).map((option) =>
         <select key={option.id} value={String(option.currentValue ?? '')} title={option.name}
           onChange={(event) => void api.setOption(sessionId, option.id, event.target.value).then(setSnapshot).catch((cause: Error) => onToast(cause.message))}
-          className="rounded-md bg-sunken px-1.5 py-0.5 text-fg-2">
+          className="rounded-lg bg-sunken px-1.5 py-0.5 text-[12px] text-fg-2 shadow-[inset_0_0_0_1px_var(--line)]">
           {option.options!.map((item) => <option key={item.value} value={item.value}>{item.name}</option>)}
         </select>)}
       {!live && <Button size="sm" variant="secondary" onClick={() => void resume()}>{info?.load_session === false ? '用新进程继续' : '重新连上'}</Button>}
     </div>
-    <div ref={scrollRef} className="min-h-0 flex-1 overflow-auto rounded-xl bg-sunken/50 p-3">
-      {!items.length && <p className="m-0 p-6 text-center text-[13px] text-fg-3">给「{agent.name}」派个活。它只在自己的工作目录里干，看不到 Atlas 的记忆和配置。</p>}
+    <div ref={scrollRef} className="min-h-0 flex-1 overflow-auto scroll-contain rounded-xl bg-sunken p-3 shadow-[inset_0_0_0_1px_var(--line)]">
+      {!items.length && <p className="m-0 p-6 text-center text-[13px] leading-[1.6] text-fg-3 [overflow-wrap:anywhere]">给「{agent.name}」派个活。它只在自己的工作目录里干，看不到 Atlas 的记忆和配置。</p>}
       <div className="grid gap-3">{items.map((item, index) => {
-        if (item.type === 'user') return <div key={index} className="ml-auto max-w-[85%] rounded-2xl bg-selected px-3.5 py-2 text-[13.5px] whitespace-pre-wrap text-fg">{item.text}</div>;
-        if (item.type === 'agent') return <div key={index} className="max-w-full text-[13.5px] text-fg"><MarkdownContent content={item.text} /></div>;
+        if (item.type === 'user') return <div key={index} className="ml-auto max-w-[85%] whitespace-pre-wrap rounded-2xl bg-selected px-3.5 py-2 text-[13.5px] leading-[1.6] text-fg [overflow-wrap:anywhere]">{item.text}</div>;
+        if (item.type === 'agent') return <div key={index} className="max-w-full text-[13.5px] text-fg [overflow-wrap:anywhere]"><MarkdownContent content={item.text} /></div>;
         if (item.type === 'thought') return <Thought key={index} text={item.text} />;
         if (item.type === 'tool') return <ToolCard key={index} call={item.call} />;
-        if (item.type === 'plan') return <div key={index} className="rounded-xl card-surface px-3 py-2 text-[12.5px]">
+        if (item.type === 'plan') return <div key={index} className={cn(insetPanel, 'px-3 py-2 text-[12.5px]')}>
           <p className="m-0 mb-1 font-semibold text-fg-2">计划</p>
-          {item.entries.map((entry, i) => <p key={i} className={cn('m-0 flex items-center gap-1.5', entry.status === 'completed' ? 'text-fg-3 line-through' : 'text-fg')}>
-            {entry.status === 'completed' ? <Check size={12} className="text-ok" /> : entry.status === 'in_progress' ? <LoaderCircle size={12} className="animate-spin text-brand" /> : <span className="size-3" />}{entry.content}</p>)}
+          {item.entries.map((entry, i) => <p key={i} className={cn('m-0 flex items-center gap-1.5 [overflow-wrap:anywhere]', entry.status === 'completed' ? 'text-fg-3 line-through' : 'text-fg')}>
+            {entry.status === 'completed' ? <Check size={12} className="shrink-0 text-ok" /> : entry.status === 'in_progress' ? <LoaderCircle size={12} className="shrink-0 animate-spin text-brand" /> : <span className="size-3 shrink-0" />}{entry.content}</p>)}
         </div>;
-        if (item.type === 'permission') return <div key={index} className="rounded-xl bg-brand-soft px-3 py-2.5 text-[13px]">
-          <p className="m-0 flex items-center gap-1.5 font-semibold text-fg"><ShieldQuestion size={14} />它想：{item.toolCall.title ?? '执行一个操作'}</p>
-          {item.toolCall.rawInput && <pre className="m-0 mt-1.5 max-h-32 overflow-auto rounded-lg bg-code p-2 font-mono text-[11.5px] whitespace-pre-wrap text-fg-2">{JSON.stringify(item.toolCall.rawInput, null, 2)}</pre>}
+        if (item.type === 'permission') return <div key={index} className="rounded-xl bg-brand-soft px-3 py-2.5 text-[13px] ring-1 ring-line">
+          <p className="m-0 flex items-center gap-1.5 font-semibold text-fg"><ShieldQuestion size={14} className="shrink-0" />它想：{item.toolCall.title ?? '执行一个操作'}</p>
+          {item.toolCall.rawInput && <pre className="m-0 mt-1.5 max-h-32 overflow-auto scroll-contain whitespace-pre-wrap [overflow-wrap:anywhere] rounded-lg bg-code p-2 font-mono text-[11.5px] text-fg-2">{JSON.stringify(item.toolCall.rawInput, null, 2)}</pre>}
           {item.answer === undefined && live
             ? <div className="mt-2 flex flex-wrap gap-1.5">
-                {item.options.map((option) => <Button key={option.optionId} size="sm" variant={option.kind.startsWith('allow') ? 'primary' : 'secondary'}
+                {item.options.map((option) => <Button key={option.optionId} size="sm" variant="secondary" className={option.kind.startsWith('allow') ? 'text-brand' : undefined}
                   onClick={() => void api.permission(sessionId, item.requestId, option.optionId).catch((cause: Error) => onToast(cause.message))}>{option.name}</Button>)}
                 <Button size="sm" variant="ghost" onClick={() => void api.permission(sessionId, item.requestId, null).catch((cause: Error) => onToast(cause.message))}><X size={13} />拒绝</Button>
               </div>
             : <p className="m-0 mt-1 text-[12px] text-fg-3">{item.answer ? `已选：${item.options.find((o) => o.optionId === item.answer)?.name ?? item.answer}` : item.answer === null ? '已拒绝' : '已过期'}</p>}
         </div>;
-        if (item.type === 'error') return <div key={index} className="rounded-xl bg-danger-soft px-3 py-2 text-[12.5px] text-danger">
-          <p className="m-0 whitespace-pre-wrap">{item.text}</p>
+        if (item.type === 'error') return <div key={index} className="rounded-xl bg-danger-soft px-3 py-2 text-[12.5px] text-danger ring-1 ring-line">
+          <p className="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{item.text}</p>
           {!!item.auth?.length && <div className="mt-2 flex flex-wrap gap-1.5">{item.auth.map((method) =>
             <Button key={method.id} size="sm" variant="secondary" title={method.description}
               onClick={() => void api.authenticate(sessionId, method.id).then((snap) => { setSnapshot(snap); onToast('已登录'); }).catch((cause: Error) => onToast(cause.message))}><KeyRound size={13} />{method.name}</Button>)}
@@ -206,12 +207,12 @@ export default function AgentChat({ api, agent, sessionId, onToast, onSessionsCh
       })}</div>
     </div>
     {commands.length > 0 && input.startsWith('/') && <div className="mt-1.5 flex flex-wrap gap-1">{commands.filter((c) => `/${c.name}`.startsWith(input.split(' ')[0])).slice(0, 12).map((command) =>
-      <button key={command.name} title={command.description} onClick={() => setInput(`/${command.name} `)} className="rounded-md bg-sunken px-1.5 py-0.5 text-[12px] text-fg-2 hover:bg-hover">/{command.name}</button>)}</div>}
-    <div className="mt-2 flex items-end gap-2 rounded-xl card-surface p-2">
+      <button key={command.name} type="button" title={command.description} onClick={() => setInput(`/${command.name} `)} className="pressable rounded-lg bg-sunken px-1.5 py-0.5 text-[12px] text-fg-2 shadow-[inset_0_0_0_1px_var(--line)] hover:bg-hover hover:text-fg">/{command.name}</button>)}</div>}
+    <div className="mt-2 flex items-end gap-2 rounded-xl bg-raised p-2 shadow-[inset_0_1px_0_var(--surface-edge)] ring-1 ring-line">
       <textarea value={input} onChange={(event) => setInput(event.target.value)} rows={2} disabled={!live}
         onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }}
         placeholder={live ? `让 ${agent.name} 做点什么…（Enter 发送，Shift+Enter 换行）` : '会话没在运行，先点上面的「重新连上」'}
-        className="min-h-[44px] flex-1 resize-none bg-transparent px-1.5 py-1 text-[13.5px] text-fg outline-none placeholder:text-fg-3" />
+        className="min-h-[44px] flex-1 resize-none bg-transparent px-1.5 py-1 text-[13.5px] leading-[1.6] text-fg outline-none placeholder:text-fg-2" />
       {busy
         ? <Button size="icon" variant="secondary" aria-label="停止" onClick={() => void api.cancel(sessionId).catch((cause: Error) => onToast(cause.message))}><CircleStop /></Button>
         : <Button size="icon" variant="primary" aria-label="发送" disabled={!input.trim() || !live} onClick={() => void send()}><ArrowUp /></Button>}

@@ -15,8 +15,10 @@ describe('voice HUD ASR protocol', () => {
   });
 
   it('bounds committed transcript and exposes a useful error state', () => {
-    const long = reduceHudMessage(initialHudState(), { type: 'final', text: 'a'.repeat(800) });
-    expect(long.committedTranscript).toHaveLength(600);
+    const draft = reduceHudMessage(initialHudState(), { type: 'final', text: 'a'.repeat(800) });
+    expect(draft.committedTranscript).toHaveLength(800);
+    const long = reduceHudMessage(draft, { type: 'final', text: 'b'.repeat(12000) });
+    expect(long.committedTranscript).toHaveLength(12000);
     expect(reduceHudMessage(long, { type: 'error', detail: '服务未就绪' })).toMatchObject({ status: 'error', detail: '服务未就绪' });
   });
 });

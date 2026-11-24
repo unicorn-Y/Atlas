@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { ChevronRight } from 'lucide-react';
 import type { ConversationMessage } from '@atlas/backend-adapter';
 import type { AgentEvent } from '../../../types/runtime';
 import { cn } from '../../ui/cn';
@@ -23,17 +24,21 @@ function TrajectoryEntryRow({ entry }: { entry: TrajectoryEntry }) {
   const [open, setOpen] = useState(entry.state === 'failed');
   const hasDetail = Boolean(entry.tool?.inputPreview || entry.tool?.outputPreview || entry.detail);
   return <li data-trajectory-entry={entry.type} data-trajectory-state={entry.state}
-    className={cn('inspector-trajectory-entry rounded-xl card-surface px-3 py-2', entry.state === 'failed' && 'shadow-[inset_0_0_0_1px_var(--inspector-danger)]')}>
-    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px]">
-      <span aria-hidden="true" className={cn('size-2 shrink-0 rounded-full', STATE_DOT[entry.state])} />
-      <b className="min-w-0 flex-1 break-words text-[12.5px] font-medium text-fg">{entry.label}</b>
-      <span className="inspector-meta tabular-nums">{timeLabel(entry.timestamp)}</span>
-      {entry.durationMs !== undefined && <span className="inspector-meta tabular-nums">耗时 {formatDurationMs(entry.durationMs)}</span>}
-      <span className={cn('rounded-full bg-sunken px-1.5 py-0.5 text-[10.5px]', entry.state === 'failed' ? 'text-danger' : 'text-fg-3')}>{STATE_LABEL[entry.state]}</span>
-      {entry.file && <button type="button" onClick={() => { emitAtlasNavigate({ target: 'file', path: entry.file!.path, line: entry.file!.line }); }}
-        className="rounded-md px-1.5 py-0.5 text-[11px] text-brand hover:bg-hover">定位文件</button>}
-      {hasDetail && <button type="button" aria-expanded={open} onClick={() => setOpen((value) => !value)}
-        className="rounded-md px-1.5 py-0.5 text-[11px] text-fg-3 hover:bg-hover hover:text-fg">{open ? '收起详情' : '入参/出参'}</button>}
+    className={cn('inspector-trajectory-entry min-w-0 px-3 py-2.5', entry.state === 'failed' && 'shadow-[inset_0_0_0_1px_var(--inspector-danger)]')}>
+    <div className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-2.5 gap-y-1">
+      <span aria-hidden="true" className={cn('mt-1.5 size-2 shrink-0 rounded-full', STATE_DOT[entry.state])} />
+      <b className="min-w-0 text-[12.5px] leading-[1.5] font-medium text-fg [overflow-wrap:anywhere]">{entry.label}</b>
+      <span className={cn('whitespace-nowrap rounded-md bg-sunken px-1.5 py-0.5 text-[10.5px] leading-4', entry.state === 'failed' ? 'text-danger' : 'text-fg-2')}>{STATE_LABEL[entry.state]}</span>
+      <div className="col-start-2 col-end-4 flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px]">
+        <time className="inspector-meta whitespace-nowrap tabular-nums" dateTime={entry.timestamp}>{timeLabel(entry.timestamp)}</time>
+        {entry.durationMs !== undefined && <span className="inspector-meta whitespace-nowrap tabular-nums">耗时 {formatDurationMs(entry.durationMs)}</span>}
+        {(entry.file || hasDetail) && <div className="ml-auto flex flex-wrap items-center gap-1">
+          {entry.file && <button type="button" onClick={() => { emitAtlasNavigate({ target: 'file', path: entry.file!.path, line: entry.file!.line }); }}
+            className="pressable min-h-6 whitespace-nowrap rounded-md px-1.5 text-[11.5px] text-brand hover:bg-hover">定位文件</button>}
+          {hasDetail && <button type="button" aria-expanded={open} onClick={() => setOpen((value) => !value)}
+            className="pressable min-h-6 whitespace-nowrap rounded-md px-1.5 text-[11.5px] text-fg-2 hover:bg-hover hover:text-fg">{open ? '收起详情' : '入参/出参'}</button>}
+        </div>}
+      </div>
     </div>
     {entry.state === 'failed' && entry.detail && !open && <p role="alert" className="m-0 mt-1.5 whitespace-pre-wrap break-words text-[11.5px] text-danger">{entry.detail}</p>}
     {open && <div className="mt-2 grid gap-2">
@@ -55,19 +60,21 @@ function TrajectoryTurnBlock({ turn, conversationId, open, onToggle }: {
   turn: TrajectoryTurn; conversationId: string; open: boolean; onToggle: () => void;
 }) {
   return <section data-trajectory-turn={turn.number} aria-label={`第 ${turn.number} 轮执行轨迹`} className="overflow-hidden rounded-xl card-surface">
-    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2">
-      <button type="button" aria-expanded={open} onClick={onToggle} className="flex min-w-0 flex-1 items-center gap-2 text-left">
-        <span className="inspector-accent shrink-0 text-[11px]">{open ? '▾' : '▸'}</span>
-        <b className="text-[12.5px] font-medium text-fg">第 {turn.number} 轮</b>
-        {turn.prompt && <span className="min-w-0 truncate text-[12px] text-fg-2" title={turn.prompt}>{turn.prompt}</span>}
+    <div className="grid min-w-0 gap-1 px-3 py-2.5">
+      <button type="button" aria-expanded={open} onClick={onToggle} className="pressable flex min-h-6 min-w-0 items-start gap-1.5 rounded-md text-left">
+        <ChevronRight size={14} aria-hidden="true" className={cn('mt-0.5 shrink-0 text-fg-2', open && 'rotate-90')} />
+        <b className="shrink-0 text-[12.5px] font-semibold text-fg">第 {turn.number} 轮</b>
+        {turn.prompt && <span className="line-clamp-2 min-w-0 text-[12px] text-fg-2 [overflow-wrap:anywhere]" title={turn.prompt}>{turn.prompt}</span>}
       </button>
-      <span className="inspector-meta tabular-nums">{turn.entries.length} 步 · {turn.toolCount} 次工具</span>
-      {turn.durationMs !== undefined && <span className="inspector-meta tabular-nums">耗时 {formatDurationMs(turn.durationMs)}</span>}
-      {turn.errorCount > 0 && <span className="rounded-full bg-danger-soft px-1.5 py-0.5 text-[10.5px] text-danger">{turn.errorCount} 处失败</span>}
-      <button type="button" onClick={() => { emitAtlasNavigate({ target: 'chat-turn', conversationId, turnNumber: turn.number }); }}
-        className="rounded-md px-1.5 py-0.5 text-[11px] text-brand hover:bg-hover">定位到聊天轮次</button>
+      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 pl-5">
+        <span className="inspector-meta whitespace-nowrap tabular-nums">{turn.entries.length} 步 · {turn.toolCount} 次工具</span>
+        {turn.durationMs !== undefined && <span className="inspector-meta whitespace-nowrap tabular-nums">耗时 {formatDurationMs(turn.durationMs)}</span>}
+        {turn.errorCount > 0 && <span className="whitespace-nowrap rounded-md bg-danger-soft px-1.5 py-0.5 text-[10.5px] text-danger">{turn.errorCount} 处失败</span>}
+        <button type="button" onClick={() => { emitAtlasNavigate({ target: 'chat-turn', conversationId, turnNumber: turn.number }); }}
+          className="pressable ml-auto min-h-6 whitespace-nowrap rounded-md px-1.5 text-[11.5px] text-brand hover:bg-hover">定位到聊天轮次</button>
+      </div>
     </div>
-    {open && <ol className="m-0 grid list-none gap-1.5 border-t border-line p-2.5">
+    {open && <ol className="m-0 grid list-none divide-y divide-line border-t border-line p-0">
       {turn.entries.map((entry) => <TrajectoryEntryRow key={entry.id} entry={entry} />)}
     </ol>}
   </section>;

@@ -1,13 +1,163 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { Copy, Eye, EyeOff, KeyRound, Plus } from 'lucide-react';
 import { api } from '../../services/api';
-type Secret={name:string;description:string;scope:string;backend:string;handle:string};
-export default function SecretsPanel({apiBaseUrl}:{apiBaseUrl:string}){
- const [items,setItems]=useState<Secret[]>([]),[name,setName]=useState(''),[value,setValue]=useState(''),[description,setDescription]=useState(''),[scope,setScope]=useState('global'),[projectId,setProjectId]=useState(''),[show,setShow]=useState(false),[error,setError]=useState(''),[busy,setBusy]=useState(false);
- const [revealed,setRevealed]=useState<Record<string,string>>({});
- const load=()=>api<{secrets:Secret[]}>(apiBaseUrl,'/api/secrets').then(r=>setItems(r.secrets));useEffect(()=>{void load()},[apiBaseUrl]);
- const save=async()=>{setBusy(true);setError('');try{await api(apiBaseUrl,'/api/secrets',{method:'PUT',json:{name,value,description,scope:scope==='project'?`project:${projectId}`:'global'}});setValue('');setName('');await load()}catch(e){setError(e instanceof Error?e.message:String(e))}finally{setBusy(false)}};
- const remove=async(item:Secret)=>{setBusy(true);try{await api(apiBaseUrl,`/api/secrets/${encodeURIComponent(item.name)}`,{method:'DELETE'});await load()}catch(e){setError(String(e))}finally{setBusy(false)}};
- const reveal=async(item:Secret)=>{if(revealed[item.name]){setRevealed(v=>({...v,[item.name]:''}));return}try{const result=await api<{value:string}>(apiBaseUrl,`/api/secrets/${encodeURIComponent(item.name)}/reveal`,{method:'POST'});setRevealed(v=>({...v,[item.name]:result.value}));window.setTimeout(()=>setRevealed(v=>({...v,[item.name]:''})),15000)}catch(e){setError(String(e))}};
- return <div className="grid gap-4"><div className="rounded-xl border border-edge bg-sunken p-4"><h4 className="m-0 text-[14px] font-semibold">新增或轮换密钥</h4><p className="mb-3 mt-1 text-[12px] text-fg-3">值写入系统钥匙串；不可用时使用本机 Fernet 加密文件。句柄可写作 {'{{secret:NAME}}'}，只在本机工具创建子进程时注入。</p><div className="grid gap-2 sm:grid-cols-2"><input value={name} onChange={e=>setName(e.target.value)} placeholder="名称，例如 GITHUB_TOKEN" className="rounded border border-edge bg-surface px-2 py-2 text-[12px]"/><div className="flex"><input type={show?'text':'password'} autoComplete="new-password" value={value} onChange={e=>setValue(e.target.value)} placeholder="密钥值" className="min-w-0 flex-1 rounded-l border border-edge bg-surface px-2 py-2 text-[12px]"/><button onClick={()=>setShow(!show)} className="rounded-r border border-l-0 border-edge px-2 text-[11px]">{show?'隐藏':'显示'}</button></div><input value={description} onChange={e=>setDescription(e.target.value)} placeholder="说明" className="rounded border border-edge bg-surface px-2 py-2 text-[12px]"/><select value={scope} onChange={e=>setScope(e.target.value)} className="rounded border border-edge bg-surface px-2 py-2 text-[12px]"><option value="global">全局</option><option value="project">项目专属</option></select>{scope==='project'&&<input value={projectId} onChange={e=>setProjectId(e.target.value)} placeholder="项目 ID" className="rounded border border-edge bg-surface px-2 py-2 text-[12px]"/>}</div><button disabled={busy||!name||!value||(scope==='project'&&!projectId)} onClick={()=>void save()} className="mt-3 rounded-lg bg-brand px-3 py-2 text-[12px] text-white disabled:opacity-50">保存密钥</button></div>
- <div className="grid gap-2">{items.map(item=><div key={item.name} className="flex items-center gap-3 rounded-lg border border-edge p-3"><div className="min-w-0 flex-1"><b className="text-[12px]">{item.name}</b><div className="truncate text-[11px] text-fg-3">{revealed[item.name]||`${item.handle} · ${item.scope} · ${item.backend}`}{!revealed[item.name]&&item.description?` · ${item.description}`:''}</div></div><button onClick={()=>void reveal(item)} className="text-[11px] text-brand">{revealed[item.name]?'隐藏':'显示 15 秒'}</button><button onClick={()=>void navigator.clipboard.writeText(item.handle)} className="text-[11px] text-brand">复制句柄</button><button onClick={()=>void remove(item)} className="text-[11px] text-danger">删除</button></div>)}</div>{error&&<p role="alert" className="text-[12px] text-danger">{error}</p>}</div>
+import { Button } from '../../ui/Button';
+import { EditorDialog } from '../../ui/EditorDialog';
+import styles from '../../App.module.css';
+
+type Secret = { name: string; description: string; scope: string; backend: string; handle: string };
+type Draft = { name: string; value: string; description: string; scope: 'global' | 'project'; projectId: string };
+const emptyDraft: Draft = { name: '', value: '', description: '', scope: 'global', projectId: '' };
+const message = (error: unknown) => error instanceof Error ? error.message : String(error);
+
+export default function SecretsPanel({ apiBaseUrl }: { apiBaseUrl: string }) {
+  const [items, setItems] = useState<Secret[]>([]);
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [show, setShow] = useState(false);
+  const [revealed, setRevealed] = useState<{ name: string; value: string } | null>(null);
+  const [confirmRemove, setConfirmRemove] = useState('');
+  const [action, setAction] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [formError, setFormError] = useState('');
+  const [notice, setNotice] = useState('');
+  const update = (patch: Partial<Draft>) => setDraft(current => current ? { ...current, ...patch } : null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setLoadError('');
+    try { setItems((await api<{ secrets: Secret[] }>(apiBaseUrl, '/api/secrets')).secrets); }
+    catch (error) { setLoadError(message(error)); }
+    finally { setLoading(false); }
+  }, [apiBaseUrl]);
+
+  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    if (!revealed) return;
+    const timer = window.setTimeout(() => setRevealed(null), 15000);
+    return () => window.clearTimeout(timer);
+  }, [revealed]);
+
+  const openEditor = (item?: Secret) => {
+    const projectId = item?.scope.startsWith('project:') ? item.scope.slice('project:'.length) : '';
+    setDraft(item ? { ...emptyDraft, name: item.name, description: item.description, scope: projectId ? 'project' : 'global', projectId } : emptyDraft);
+    setFormError('');
+    setShow(false);
+    setRevealed(null);
+    setConfirmRemove('');
+  };
+
+  const save = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!draft || action) return;
+    if (!draft.name.trim() || !draft.value || (draft.scope === 'project' && !draft.projectId.trim())) {
+      setFormError('请填写密钥名称、密钥值和所选范围需要的项目 ID。');
+      return;
+    }
+    setAction('save');
+    setFormError('');
+    try {
+      const scope = draft.scope === 'project' ? 'project:' + draft.projectId.trim() : 'global';
+      await api(apiBaseUrl, '/api/secrets', { method: 'PUT', json: { name: draft.name.trim(), value: draft.value, description: draft.description.trim(), scope } });
+      setDraft(null);
+      setShow(false);
+      setNotice('密钥已保存');
+      await load();
+    } catch (error) { setFormError(message(error)); }
+    finally { setAction(''); }
+  };
+
+  const remove = async (name: string) => {
+    if (action) return;
+    setAction(name);
+    setLoadError('');
+    setNotice('');
+    setRevealed(null);
+    try {
+      await api(apiBaseUrl, '/api/secrets/' + encodeURIComponent(name), { method: 'DELETE' });
+      setConfirmRemove('');
+      setNotice('密钥已删除');
+      await load();
+    } catch (error) { setLoadError(message(error)); }
+    finally { setAction(''); }
+  };
+
+  const reveal = async (name: string) => {
+    if (action) return;
+    if (revealed?.name === name) { setRevealed(null); return; }
+    setAction(name);
+    setLoadError('');
+    setRevealed(null);
+    try {
+      const result = await api<{ value: string }>(apiBaseUrl, '/api/secrets/' + encodeURIComponent(name) + '/reveal', { method: 'POST' });
+      setRevealed({ name, value: result.value });
+    } catch (error) { setLoadError(message(error)); }
+    finally { setAction(''); }
+  };
+
+  const copyHandle = async (handle: string) => {
+    setLoadError('');
+    try {
+      await navigator.clipboard.writeText(handle);
+      setNotice('已复制引用句柄');
+    } catch { setLoadError('复制失败。可选中列表中的句柄手动复制。'); }
+  };
+
+  return <section className={styles.settingsCard} aria-label="已保存的密钥">
+    <header className={styles.settingsCardHeading}>
+      <div className="min-w-0"><h2>已保存的密钥</h2><div className="mt-1 text-[12px] leading-relaxed text-fg-2">在工具配置中使用 <code>{'{{secret:NAME}}'}</code> 引用本机密钥。</div></div>
+      <Button variant="primary" disabled={Boolean(action)} onClick={() => openEditor()}><Plus />添加密钥</Button>
+    </header>
+    {notice && <div role="status" className="mb-3 rounded-lg bg-ok-soft px-3 py-2 text-[12px] text-ok">{notice}</div>}
+    {loadError && <div role="alert" className="mb-3 flex flex-wrap items-center gap-2 rounded-lg bg-danger-soft px-3 py-2 text-[12px] text-danger">
+      <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{loadError}</span>
+      <Button size="sm" variant="ghost" disabled={loading || Boolean(action)} onClick={() => void load()}>刷新列表</Button>
+    </div>}
+    {loading && !items.length && <div role="status" className="py-4 text-[13px] text-fg-2">正在读取密钥库…</div>}
+    {!loading && !items.length && !loadError && <div className="flex items-center gap-3 rounded-xl bg-sunken p-4 text-[13px] text-fg-2">
+      <KeyRound size={16} className="shrink-0 text-brand" aria-hidden="true" />还没有密钥。添加后可复制引用句柄。
+    </div>}
+    {items.length > 0 && <div className="set-list">
+      {items.map(item => <article key={item.name} className="set-row settings-adaptive-row">
+        <div className="grid min-w-0 gap-1">
+          <strong className="text-[13px] font-medium text-heading [overflow-wrap:anywhere]">{item.name}</strong>
+          <span className="text-[11.5px] text-fg-2 [overflow-wrap:anywhere]">{item.scope === 'global' ? '全局' : item.scope}{item.backend && ' · ' + item.backend}</span>
+          {item.description && <span className="text-[12px] text-fg-2 [overflow-wrap:anywhere]">{item.description}</span>}
+          <code className="w-fit max-w-full select-all">{item.handle}</code>
+        </div>
+        <div className="flex flex-wrap items-center gap-1">
+          <Button size="sm" variant="ghost" disabled={Boolean(action)} onClick={() => void copyHandle(item.handle)}><Copy />复制句柄</Button>
+          <Button size="sm" variant="ghost" disabled={Boolean(action)} onClick={() => void reveal(item.name)}>{revealed?.name === item.name ? <><EyeOff />隐藏</> : <><Eye />显示 15 秒</>}</Button>
+          <Button size="sm" variant="ghost" disabled={Boolean(action)} onClick={() => openEditor(item)}>轮换</Button>
+          {confirmRemove !== item.name && <Button size="sm" variant="ghost" className="text-danger" disabled={Boolean(action)} onClick={() => { setRevealed(null); setConfirmRemove(item.name); }}>删除</Button>}
+        </div>
+        {revealed?.name === item.name && <div className="col-span-full min-w-0 rounded-lg bg-sunken px-3 py-2 text-[12px] text-fg-2">
+          密钥值将在 15 秒后隐藏 <code className="mt-1 block select-all [overflow-wrap:anywhere]">{revealed.value}</code>
+        </div>}
+        {confirmRemove === item.name && <div className="col-span-full flex flex-wrap items-center gap-2 border-t border-line pt-2 text-[12px]">
+          <span className="min-w-0 flex-1 text-fg-2 [overflow-wrap:anywhere]">删除后，使用该句柄的任务将无法读取密钥。</span>
+          <Button size="sm" variant="ghost" disabled={Boolean(action)} onClick={() => setConfirmRemove('')}>取消</Button>
+          <Button size="sm" variant="danger" disabled={Boolean(action)} onClick={() => void remove(item.name)}>确认删除</Button>
+        </div>}
+      </article>)}
+    </div>}
+    {draft && <EditorDialog title="保存密钥" description="填写密钥值。使用相同名称会轮换已有密钥。" onClose={() => { setDraft(null); setShow(false); }}
+      onSubmit={(event) => void save(event)} submitLabel="保存密钥" busy={action === 'save'} error={formError}>
+      <div className={styles.settingsForm}>
+        <label>名称<input className="input" required value={draft.name} onChange={event => update({ name: event.target.value })} placeholder="例如 GITHUB_TOKEN" /></label>
+        <div className="grid gap-1.5">
+          <label htmlFor="secret-editor-value">密钥值</label>
+          <div className="flex items-center gap-2">
+            <input id="secret-editor-value" className="input min-w-0 flex-1" type={show ? 'text' : 'password'} required autoComplete="new-password" value={draft.value} onChange={event => update({ value: event.target.value })} />
+            <Button type="button" variant="ghost" aria-pressed={show} onClick={() => setShow(!show)}>{show ? <EyeOff /> : <Eye />}{show ? '隐藏' : '显示'}</Button>
+          </div>
+        </div>
+        <div className="grid gap-1.5"><label htmlFor="secret-editor-scope">使用范围</label><select id="secret-editor-scope" className="input" value={draft.scope} onChange={event => update({ scope: event.target.value === 'project' ? 'project' : 'global' })}>
+          <option value="global">全局</option><option value="project">项目专属</option>
+        </select></div>
+        {draft.scope === 'project' && <label>项目 ID<input className="input" required value={draft.projectId} onChange={event => update({ projectId: event.target.value })} /></label>}
+        <label>说明（可选）<input className="input" value={draft.description} onChange={event => update({ description: event.target.value })} /></label>
+      </div>
+    </EditorDialog>}
+  </section>;
 }

@@ -19,13 +19,16 @@ import BranchStatus from '../components/evolution/BranchStatus';
 import SkillCandidates from '../components/evolution/SkillCandidates';
 import { useAtlasStore } from '../store/useAtlasStore';
 import UpstreamPanel from '../components/evolution/UpstreamPanel';
+import { Button } from '../ui/Button';
+import { PageState } from '../ui/PageState';
 
 const errorText = (cause: unknown, fallback: string): string =>
   cause instanceof Error ? cause.message : fallback;
 
 /** 侧栏「自动追新」主页面：上游监视 → 差异分类 → 对标建议 → 任务书草稿 → 隔离分支 → 技能候选。 */
-export default function EvolutionPage({ apiBaseUrl, onToast }: {
+export default function EvolutionPage({ apiBaseUrl, connected = true, onToast }: {
   apiBaseUrl: string;
+  connected?: boolean;
   onToast?: (message: string) => void;
 }) {
   const [sources, setSources] = useState<EvolutionSource[]>([]);
@@ -127,9 +130,10 @@ export default function EvolutionPage({ apiBaseUrl, onToast }: {
   }, [apiBaseUrl]);
 
   useEffect(() => {
+    if (!connected) return;
     void loadSources(); void loadDiffs(); void loadParity();
     void loadDrafts(); void loadBranches(); void loadCandidates(); void loadCuratorStatus();
-  }, [loadSources, loadDiffs, loadParity, loadDrafts, loadBranches, loadCandidates, loadCuratorStatus]);
+  }, [connected, loadSources, loadDiffs, loadParity, loadDrafts, loadBranches, loadCandidates, loadCuratorStatus]);
 
   const refreshAll = async () => {
     await Promise.all([loadSources(), loadDiffs(), loadParity(), loadDrafts(), loadBranches(), loadCandidates(), loadCuratorStatus()]);
@@ -264,30 +268,34 @@ export default function EvolutionPage({ apiBaseUrl, onToast }: {
     }
   };
 
+  const refreshing = connected && Object.values(loading).some(Boolean);
+
   return <div className="screen page"><div className="page-inner">
     <header className="page-head">
       <div>
         <h1>自动追新</h1>
-        <p>把 Atlas 里所有别人的东西（内核、记忆、依赖、MCP、借鉴代码）追到最新；同时盯着上游仓库的新能力，给出保持 / 升级 / 替换建议。</p>
+        <p>查看已接入的上游来源、跟进记录和更新建议。</p>
       </div>
       <div className="btns">
-        <button className="btn ghost" onClick={() => void refreshAll()}
-          disabled={checkBusy || Object.values(loading).some(Boolean)}>
-          {Object.values(loading).some(Boolean) ? <LoaderCircle size={15} className="spin" /> : <RefreshCw size={15} />}刷新
-        </button>
-        <button className="btn primary" onClick={() => void checkNow()} disabled={checkBusy}>
-          {checkBusy ? <LoaderCircle size={15} className="spin" /> : <Sparkles size={15} />}
+        <Button variant="ghost" onClick={() => void refreshAll()}
+          disabled={!connected || checkBusy || refreshing}>
+          {refreshing ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}刷新
+        </Button>
+        <Button variant="primary" onClick={() => void checkNow()} disabled={!connected || checkBusy}>
+          {connected && checkBusy ? <LoaderCircle className="animate-spin" /> : <Sparkles />}
           {checkBusy ? '正在检查上游…' : '检查上游动态'}
-        </button>
+        </Button>
       </div>
     </header>
 
-    {checkSummary && checkSummary.errors.length > 0 && <div role="alert" className="error-note">
-      <span className="min-w-0 flex-1">有 {checkSummary.errors.length} 个来源这次没读成功：{checkSummary.errors.join('；')}</span>
-      <button className="iconbtn" aria-label="关闭检查提示" onClick={() => setCheckSummary(null)}><X size={15} /></button>
+    {!connected && <PageState icon={RadioTower} title="追新服务尚未连接">连接后可以检查上游动态和查看更新建议。</PageState>}
+    {connected && checkSummary && checkSummary.errors.length > 0 && <div role="alert" className="error-note">
+      <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">有 {checkSummary.errors.length} 个来源这次没读成功：{checkSummary.errors.join('；')}</span>
+      <Button variant="ghost" size="sm" onClick={() => void checkNow()} disabled={checkBusy}>重试</Button>
+      <Button variant="ghost" size="icon" aria-label="关闭检查提示" onClick={() => setCheckSummary(null)}><X size={15} /></Button>
     </div>}
 
-    <div className="grid gap-3">
+    {connected && <div className="grid gap-3">
       <UpstreamPanel apiBaseUrl={apiBaseUrl} onToast={onToast} />
 
       <Section icon={RadioTower} title="上游来源" count={sources.length} open={open.sources}
@@ -333,30 +341,30 @@ export default function EvolutionPage({ apiBaseUrl, onToast }: {
         loading={curatorLoading || loading.candidates} error={curatorError || errors.candidates}
         onRetry={() => void Promise.all([loadCuratorStatus(), loadCandidates()])}
         onDismissError={() => { setCuratorError(''); setSection('candidates', { error: '' }); }}>
-        <div className="mb-3 grid gap-2 rounded-xl border border-line bg-sunken/40 p-3 text-[12px] text-fg-2">
+        <div className="mb-3 grid gap-2 rounded-xl bg-sunken p-3 text-[12px] leading-relaxed text-fg-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="m-0">自动整理：<b>{curatorStatus?.status === 'paused' ? '已暂停' : '运行中'}</b>
+            <p className="m-0 tabular-nums">自动整理：<b className="font-medium text-fg">{curatorStatus?.status === 'paused' ? '已暂停' : '运行中'}</b>
               {' · '}候选 {curatorStatus?.candidate_count ?? 0}
               {curatorStatus?.last_maintenance_at ? ` · 最近整理 ${curatorStatus.last_maintenance_at}` : ' · 尚未整理'}
             </p>
-            <div className="flex gap-2">
-              <button type="button" className="btn ghost h-8 px-2 text-[12px]" disabled={curatorBusy || curatorLoading}
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" variant="ghost" size="sm" className="px-2" disabled={curatorBusy || curatorLoading}
                 onClick={() => void toggleCuratorPause()}>
                 {curatorStatus?.auto_maintenance_paused ? <Play size={14} /> : <Pause size={14} />}
                 {curatorStatus?.auto_maintenance_paused ? '恢复自动整理' : '暂停自动整理'}
-              </button>
-              <button type="button" className="btn ghost h-8 px-2 text-[12px]" disabled={curatorBusy || curatorLoading}
+              </Button>
+              <Button type="button" variant="ghost" size="sm" className="px-2" disabled={curatorBusy || curatorLoading}
                 onClick={() => void maintainSkillCandidates()}>
-                {curatorBusy ? <LoaderCircle size={14} className="spin" /> : <RefreshCw size={14} />}
+                {curatorBusy ? <LoaderCircle size={14} className="animate-spin" /> : <RefreshCw size={14} />}
                 手动整理
-              </button>
+              </Button>
             </div>
           </div>
-          {curatorStatus && <p className="m-0">状态计数：{Object.entries(curatorStatus.counts).map(([status, count]) => `${status} ${count}`).join(' · ') || '暂无候选'}。置顶候选会跳过自动整理。</p>}
+          {curatorStatus && <p className="m-0 tabular-nums">状态计数：{Object.entries(curatorStatus.counts).map(([status, count]) => `${status} ${count}`).join(' · ') || '暂无候选'}。置顶候选会跳过自动整理。</p>}
           {curatorStatus?.installed_audit_error && <p role="status" className="m-0 text-fg-3">{curatorStatus.installed_audit_error}</p>}
           {curatorStatus?.installed_suggestions.length ? <div className="grid gap-1">
-            <b>已安装技能审阅建议（不会自动修改）：</b>
-            {curatorStatus.installed_suggestions.map((suggestion, index) => <p key={`${suggestion.name}:${suggestion.kind}:${suggestion.version ?? index}`} className="m-0">
+            <b className="font-medium text-fg">已安装技能审阅建议（不会自动修改）：</b>
+            {curatorStatus.installed_suggestions.map((suggestion, index) => <p key={`${suggestion.name}:${suggestion.kind}:${suggestion.version ?? index}`} className="m-0 [overflow-wrap:anywhere]">
               {suggestion.name}{suggestion.version ? ` ${suggestion.version}` : suggestion.versions ? ` (${suggestion.versions.join(', ')})` : ''}：{suggestion.reason} {suggestion.action}
             </p>)}
           </div> : <p className="m-0">已安装技能没有重复或过期建议；审计只提示，不会自动卸载、归档或改写。</p>}
@@ -367,6 +375,6 @@ export default function EvolutionPage({ apiBaseUrl, onToast }: {
           onPin={(candidate) => void pinSkillCandidate(candidate)}
           onIgnore={(candidate) => void ignoreSkillCandidate(candidate)} />
       </Section>
-    </div>
+    </div>}
   </div></div>;
 }

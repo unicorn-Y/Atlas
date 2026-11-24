@@ -1,15 +1,15 @@
-import { lazy, startTransition, Suspense, useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent } from 'react';
+import { lazy, startTransition, Suspense, useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type ReactNode } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import {
-  AudioLines, Bell, BookMarked, Brain, CalendarClock, Copy, Cpu, Keyboard, Monitor, Radio, Smartphone, Wrench, Sparkles, Laptop, Webhook, Server, ShieldCheck, ShieldAlert as ShieldAsk, Lock, Download, FolderOpen, GitBranch, GitBranchPlus, MessagesSquare, UserCog, Image as ImageIcon, ListChecks, MessageCircle, MessageSquareX, Undo2, Minus, Moon, PanelRight, Pause, Pencil, Play, Plus, Puzzle, RotateCcw, Settings,
+  AudioLines, Bell, BookMarked, Brain, CalendarClock, Copy, Cpu, Keyboard, Monitor, Radio, Smartphone, Wrench, Sparkles, Laptop, Webhook, Server, ShieldCheck, ShieldAlert as ShieldAsk, Lock, Download, FolderOpen, GitBranch, GitBranchPlus, MessagesSquare, UserCog, Image as ImageIcon, ListChecks, MessageCircle, MessageSquareX, Undo2, Minus, Moon, Columns3, PanelLeft, PanelRight, PanelsTopLeft, PanelTop, Pause, Pencil, Play, Plus, Puzzle, RotateCcw, Settings,
   SlidersHorizontal, Square, Sun, Zap, FileCog, Volume2, X, Gauge, Search, Pin, HardDrive, File as FileIcon, ScanSearch,
 } from 'lucide-react';
 import { backend, useAtlasStore } from './store/useAtlasStore';
 import type { ConversationMessage as HistoryMessage, RunFile } from '@atlas/backend-adapter';
 import type { BackendStartupProgress, RecentScreenshot } from '../shared/ipc';
 import type { Artifact } from '../types/artifact';
-import type { AgentEvent } from '../types/runtime';
-import { latestTodos, usageSummary } from './components/runInsights';
+import type { AgentEvent, AgentRun, AgentRunPhase, AgentRunStatus } from '../types/runtime';
+import { latestTodos } from './components/runInsights';
 import { ConnectionRecovery } from './components/ConnectionRecovery';
 import Composer, { type ComposerMode, type MentionItem, type SlashCommand } from './components/Composer';
 import KeymapDialog from './components/KeymapDialog';
@@ -20,9 +20,10 @@ import { hasFileDropPayload, isBlockedFileDropTarget, readDroppedItems } from '.
 import { loadStagedAttachment, stageAttachment, type StagedAttachment } from './services/attachmentStaging';
 import { readComposerDraft, serializeMentionContext, writeComposerDraft } from './services/composerDraft';
 import { appendCitation } from './shell/panels/document-preview/document/citation';
-import { PendingApprovalDock, pendingApprovalEvents } from './components/ConversationActivity';
+import { PendingApprovalDock } from './components/ConversationActivity';
 import { registerSlashCommands, useSlashCommandSourcesVersion } from './services/slashCommands';
 const MessageThread = lazy(() => import('./components/MessageThread'));
+const ConversationRewindDialog = lazy(() => import('./components/ConversationRewindDialog'));
 const TodoPanel = lazy(() => import('./components/TodoPanel'));
 const ProgressCapsule = lazy(() => import('./components/ProgressCapsule'));
 const ConversationQueuePanel = lazy(() => import('./components/ConversationQueuePanel'));
@@ -124,7 +125,8 @@ const LinearIntegrationPanel = lazy(() => import('./components/settings/LinearIn
 const ConnectorDirectory = lazy(() => import('./components/settings/ConnectorDirectory'));
 const OPEN_EXPERT_SETTINGS = 'atlas:open-expert-settings';
 import Sidebar, { MORE_NAV, NAV, type SidebarZoom, type View } from './shell/Sidebar';
-import Layout, { readLayoutState, type LayoutState } from './shell/Layout';
+import Layout, { DEFAULT_LEFT_WIDTH, DEFAULT_RIGHT_WIDTH, readLayoutState, type LayoutState } from './shell/Layout';
+import AtmosphereSky from './shell/AtmosphereSky';
 import type { ActiveTaskKind } from './shell/SessionList';
 import { routeAtlasNavigate } from './shell/SessionList';
 import { useGlobalShortcuts } from './hooks/useShortcuts';
@@ -197,6 +199,15 @@ const SETTINGS_NAV: Array<[SheetPane, string, typeof Bell, string]> = [
   ['integrations', '任务与集成', GitBranchPlus, 'github pull request Slack Linear cloud tasks automation'],
 ];
 
+/* Four scannable groups for the settings rail. Every pane keeps its single home here;
+   a search query bypasses the grouping and lists matches flat so nothing is hidden. */
+const SETTINGS_GROUPS: Array<[string, SheetPane[]]> = [
+  ['模型与能力', ['models', 'localModels', 'secrets', 'network', 'advanced', 'u4', 'usage', 'limits', 'profiles']],
+  ['外观与交互', ['appearance', 'shortcuts', 'pets', 'teach']],
+  ['工具与扩展', ['mcp', 'skills', 'plugins', 'hooks', 'tools', 'commands', 'recipes', 'extensions', 'expert', 'integrations', 'channels', 'telegram', 'devices']],
+  ['安全与系统', ['security', 'diagnostics', 'introspection', 'storage', 'transfer', 'mainConfig', 'platform']],
+];
+
 const TERMINAL = ['completed', 'failed', 'cancelled'];
 const RUN_LABEL: Record<string, string> = { running: '正在处理', planning: '正在规划', queued: '排队中', paused: '已暂停', waiting: '等你确认', waiting_approval: '等你确认', completed: '已完成', failed: '出错了', cancelled: '已中断' };
 const HOME_MODES: ComposerMode[] = [
@@ -265,9 +276,399 @@ const readStatusBarPreferences = (): StatusBarPreferences => {
   return Object.fromEntries(STATUS_BAR_KEYS.map((key) => [key, typeof saved[key] === 'boolean' ? saved[key] : true])) as StatusBarPreferences;
 };
 
+// -- 根组件窄订阅支撑：把高频 runs/events 隔在小组件边界内 --
+const EMPTY_EVENTS: AgentEvent[] = [];
+const EMPTY_MESSAGES: HistoryMessage[] = [];
+type AtlasSnapshot = ReturnType<typeof useAtlasStore.getState>;
+
+interface ActiveRunMeta {
+  readonly id: string;
+  readonly conversationId: string;
+  readonly status: AgentRunStatus | null;
+  readonly phase: AgentRunPhase | null;
+  readonly background: boolean;
+  readonly eventsTruncated: boolean;
+  readonly title: string;
+  readonly startedAt: string;
+}
+const EMPTY_RUN_META: ActiveRunMeta = {
+  id: '', conversationId: '', status: null, phase: null, background: false,
+  eventsTruncated: false, title: '', startedAt: '',
+};
+
+function selectActiveRun(state: AtlasSnapshot): AgentRun | undefined {
+  return state.runs.find((run) => run.id === state.activeRunId);
+}
+
+/** 活跃运行的离散元信息：流式 delta 只改 events，不会触发根组件重渲染。 */
+function useActiveRunMeta(): ActiveRunMeta {
+  return useAtlasStore(useShallow((state) => {
+    const run = selectActiveRun(state);
+    if (!run) return EMPTY_RUN_META;
+    return {
+      id: run.id, conversationId: run.conversationId, status: run.status, phase: run.phase ?? null,
+      background: Boolean(run.background), eventsTruncated: Boolean(run.eventsTruncated),
+      title: run.title, startedAt: run.startedAt,
+    };
+  }));
+}
+
+/** 所有运行节点的轻量快照：签名只含状态/会话/标题，delta 不改变签名。 */
+function useRunsSnapshot(): AgentRun[] {
+  const signature = useAtlasStore((state) => {
+    let text = '';
+    for (const run of state.runs) text += `${run.id}\u0001${run.status}\u0001${run.conversationId}\u0001${run.background ? 1 : 0}\u0001${run.title}\n`;
+    return text;
+  });
+  return useMemo(() => useAtlasStore.getState().runs, [signature]);
+}
+
+function useConversationMessages(): HistoryMessage[] {
+  return useAtlasStore((state) => state.conversationMessages[state.activeConversationId] ?? EMPTY_MESSAGES);
+}
+
+function useRunStartedContent(runId: string): string {
+  return useAtlasStore((state) => {
+    if (!runId) return '';
+    const run = state.runs.find((item) => item.id === runId);
+    if (!run) return '';
+    for (let index = run.events.length - 1; index >= 0; index--) {
+      if (run.events[index].type === 'run.started') return String(run.events[index].data.content ?? '');
+    }
+    return '';
+  });
+}
+
+/** 最新的 run.usage 事件数据（对象引用稳定，只有新的用量事件才触发重渲染）。 */
+function useLatestUsage(): Record<string, unknown> | null {
+  return useAtlasStore((state) => {
+    const run = selectActiveRun(state);
+    if (!run) return null;
+    for (let index = run.events.length - 1; index >= 0; index--) {
+      if (run.events[index].type === 'run.usage') return run.events[index].data;
+    }
+    return null;
+  });
+}
+
+function useRateFailure(): Record<string, unknown> | null {
+  return useAtlasStore((state) => {
+    const run = selectActiveRun(state);
+    if (!run) return null;
+    for (let index = run.events.length - 1; index >= 0; index--) {
+      const event = run.events[index];
+      if (event.type !== 'run.failed') continue;
+      if (['rate_limit', 'billing'].includes(String(event.data.category)) || event.data.reason === 'rate_limit'
+        || /rate.?limit|quota|额度|限流|429|余额/i.test(String(event.data.detail ?? ''))) return event.data;
+    }
+    return null;
+  });
+}
+
+function usePlanSummary(): { total: number; completed: number } {
+  return useAtlasStore(useShallow((state) => {
+    const run = selectActiveRun(state);
+    if (!run) return { total: 0, completed: 0 };
+    for (let index = run.events.length - 1; index >= 0; index--) {
+      const event = run.events[index];
+      if (event.type !== 'run.plan.updated') continue;
+      const plan = event.data.plan as { subtasks?: unknown[] } | undefined;
+      const steps = Array.isArray(plan?.subtasks)
+        ? plan!.subtasks.filter((step): step is { status?: string } => Boolean(step) && typeof step === 'object') : [];
+      return { total: steps.length, completed: steps.filter((step) => step.status === 'completed').length };
+    }
+    return { total: 0, completed: 0 };
+  }));
+}
+
+function useFocusWorkSummary(): string {
+  return useAtlasStore((state) => {
+    const run = selectActiveRun(state);
+    if (!run || TERMINAL.includes(run.status)) return '工作摘要 · 最近一轮已完成';
+    let statusText = '';
+    let nodeName = '';
+    for (let index = run.events.length - 1; index >= 0; index--) {
+      const event = run.events[index];
+      if (!statusText && event.type === 'run.status' && typeof event.data.text === 'string') statusText = event.data.text;
+      if (!nodeName && event.type === 'tool.started') nodeName = String(event.data.name ?? '');
+      if (statusText || nodeName) break;
+    }
+    return `正在工作${statusText ? ` · ${statusText}` : nodeName ? ` · ${nodeName}` : ' · 正在处理当前请求'}`;
+  });
+}
+
+function useLastEventType(): string {
+  return useAtlasStore((state) => {
+    const run = selectActiveRun(state);
+    return run?.events.at(-1)?.type ?? '';
+  });
+}
+
+function useHasActiveEvents(): boolean {
+  return useAtlasStore((state) => Boolean(selectActiveRun(state)?.events.length));
+}
+
+/** 运行输出里出现过的本机地址；结果数组按元素比较，未变化时不会触发重渲染。 */
+function useLocalUrls(): string[] {
+  return useAtlasStore(useShallow((state) => {
+    const run = selectActiveRun(state);
+    if (!run) return [];
+    const found: string[] = [];
+    for (let index = run.events.length - 1; index >= 0 && found.length < 5; index--) {
+      const event = run.events[index];
+      const text = [event.data.text, event.data.content, event.data.result, event.data.execution && JSON.stringify(event.data.execution)]
+        .filter((value) => typeof value === 'string').join(' ');
+      for (const match of text.matchAll(/https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/[^\s'"`<>)\]]*)?/g)) {
+        const url = match[0].replace(/[.,;:，。]+$/, '');
+        if (!found.includes(url)) found.push(url);
+      }
+    }
+    return found;
+  }));
+}
+
+/** 每轮首个用户消息 / 任务清单：按运行对象缓存，delta 不会重建数组。 */
+type TodoSource = { runId: string; revision: number; todos: NonNullable<ReturnType<typeof latestTodos>>['todos'] };
+const todoSummaryCache = new WeakMap<AgentRun, TodoSource | null>();
+function todoSummary(run: AgentRun): TodoSource | null {
+  if (todoSummaryCache.has(run)) return todoSummaryCache.get(run) ?? null;
+  const found = latestTodos(run.events);
+  const summary = found?.todos.length ? { runId: run.id, revision: found.revision, todos: found.todos } : null;
+  todoSummaryCache.set(run, summary);
+  return summary;
+}
+function useTodoSource() {
+  return useAtlasStore((state) => {
+    const active = selectActiveRun(state);
+    const own = active ? todoSummary(active) : null;
+    if (own) return own;
+    for (let index = state.runs.length - 1; index >= 0; index--) {
+      const run = state.runs[index];
+      if (run.conversationId !== state.activeConversationId || run.id === active?.id) continue;
+      const found = todoSummary(run);
+      if (found) return found;
+    }
+    return null;
+  });
+}
+
+/** O(n) 审批待办扫描；原实现是 filter + some 的 O(n²)，在 2000 事件上限下会卡住流式渲染。 */
+function pendingApprovalsFast(events: readonly AgentEvent[]): AgentEvent[] {
+  const respondedIds = new Set<string>();
+  const respondedApprovalIds = new Set<string>();
+  for (const event of events) {
+    if (event.type !== 'approval.responded') continue;
+    if (typeof event.data.event_id === 'string') respondedIds.add(event.data.event_id);
+    if (typeof event.data.approval_id === 'string' && event.data.approval_id) respondedApprovalIds.add(event.data.approval_id);
+  }
+  const pending: AgentEvent[] = [];
+  for (const event of events) {
+    if (event.type !== 'approval.required' || respondedIds.has(event.id)) continue;
+    const approvalId = typeof event.data.approval_id === 'string' ? event.data.approval_id : '';
+    if (approvalId && respondedApprovalIds.has(approvalId)) continue;
+    pending.push(event);
+  }
+  return pending;
+}
+
+/** 只在事件边界内订阅：根 App 不再因每次流式 delta 重渲染。 */
+function ActiveRunBoundary({ children }: { children: (run: AgentRun | undefined, events: AgentEvent[]) => ReactNode }) {
+  const run = useAtlasStore(selectActiveRun);
+  return <>{children(run, run?.events ?? EMPTY_EVENTS)}</>;
+}
+
+function useActiveRunEvents(): { run: AgentRun | undefined; events: AgentEvent[] } {
+  const run = useAtlasStore(selectActiveRun);
+  return { run, events: run?.events ?? EMPTY_EVENTS };
+}
+
+/** 流式朗读：随 delta 消费事件，但只重渲染自己，不拖累根树。 */
+function ReadAloudStream({ voiceOutput, voiceOpen, speechRate, speechVoice, speechVoices, onError }: {
+  voiceOutput: boolean; voiceOpen: boolean; speechRate: number; speechVoice: string; speechVoices: SpeechSynthesisVoice[];
+  onError: (message: string, level?: ToastLevel) => void;
+}) {
+  const { run, events } = useActiveRunEvents();
+  const spokenSequenceRef = useRef(0);
+  const spokenRunRef = useRef('');
+  const speechBufferRef = useRef('');
+  useEffect(() => {
+    if (spokenRunRef.current !== run?.id) {
+      spokenRunRef.current = run?.id ?? '';
+      spokenSequenceRef.current = run && voiceOutput && !voiceOpen ? 0 : run?.lastEventSequence ?? 0;
+      speechBufferRef.current = '';
+    }
+    const speaking = voiceOutput && !voiceOpen && 'speechSynthesis' in window;
+    if (!speaking) speechBufferRef.current = '';
+    for (const event of events) {
+      if (event.sequence <= spokenSequenceRef.current) continue;
+      spokenSequenceRef.current = event.sequence;
+      if (!speaking) continue;
+      if (event.type === 'message.delta') {
+        speechBufferRef.current += String(event.data.content ?? '');
+        const punctuation = /[。！？.!?；;\n]/;
+        while (punctuation.test(speechBufferRef.current)) {
+          const boundary = speechBufferRef.current.search(punctuation);
+          const phrase = speechBufferRef.current.slice(0, boundary + 1).trim();
+          speechBufferRef.current = speechBufferRef.current.slice(boundary + 1);
+          if (phrase) void speakRouted(phrase, { voice: speechVoice, rate: speechRate, onError });
+        }
+      } else if (event.type === 'run.completed') {
+        const remainder = speechBufferRef.current.trim();
+        if (remainder) void speakRouted(remainder, { voice: speechVoice, rate: speechRate, onError });
+        speechBufferRef.current = '';
+      } else if (['run.failed', 'run.cancelled'].includes(event.type)) {
+        speechBufferRef.current = '';
+        cancelRoutedSpeech();
+      }
+    }
+  }, [events, run, voiceOutput, voiceOpen, speechRate, speechVoice, speechVoices, onError]);
+  return null;
+}
+
+/** 时间线导航自己消费事件，App 只传稳定的历史与 ref。 */
+function LiveTimelineNav({ threadRef, resetKey, history }: {
+  threadRef: React.RefObject<HTMLDivElement>; resetKey: string;
+  history: HistoryMessage[];
+}) {
+  const { run, events } = useActiveRunEvents();
+  const projectionRef = useRef<{ runId: string; projection: TimelineProjection } | null>(null);
+  const items = useMemo(() => {
+    const runId = run?.id ?? '';
+    if (projectionRef.current?.runId !== runId) projectionRef.current = { runId, projection: new TimelineProjection() };
+    return projectionRef.current.projection.project(events);
+  }, [events, run?.id]);
+  return <TimelineNav threadRef={threadRef} resetKey={resetKey} history={history} items={items} />;
+}
+
+/** 有待审批时显示审批坞，否则显示输入框；订阅被隔离在这一层。 */
+function ApprovalDockGate({ children, store }: { children: ReactNode; store: AtlasSnapshot }) {
+  const { events } = useActiveRunEvents();
+  const approvals = useMemo(() => pendingApprovalsFast(events), [events]);
+  return approvals.length ? <PendingApprovalDock events={events} store={store} /> : <>{children}</>;
+}
+
+/** 一次性读取当前运行事件（用于用户触发的命令处理，不建立订阅）。 */
+function currentRunEvents(): AgentEvent[] {
+  const state = useAtlasStore.getState();
+  return state.runs.find((run) => run.id === state.activeRunId)?.events ?? EMPTY_EVENTS;
+}
+
+/** 当前回复文本：优先 message.completed 的完整内容，否则拼接流式 delta。 */
+function replyFromEvents(events: readonly AgentEvent[]): string {
+  for (let index = events.length - 1; index >= 0; index--) {
+    const event = events[index];
+    if (event.type === 'message.completed' && event.data.content) return String(event.data.content);
+  }
+  return projectMessageDeltaText(events as AgentEvent[]);
+}
+
+const CONTEXT_CATEGORY_LABELS: Record<string, string> = {
+  system_prompt: '系统提示', tool_definitions: '工具定义', rules: '规则文件', skills: '技能',
+  mcp: 'MCP 工具', subagent_definitions: '子 Agent', memory: '记忆', conversation: '对话内容',
+  tool_results: '工具结果', files: '文件内容',
+};
+const numeric = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? value : 0;
+
+/** 从最新 run.usage 派生输入框的上下文占用（不再为正则/渲染扫描全部事件）。 */
+function contextUsageFromData(data: Record<string, unknown> | null): { used: number; limit: number; percent: number; estimated: boolean; categories: { id: string; label: string; tokens: number }[] } | undefined {
+  if (!data) return undefined;
+  const breakdown = data.context_breakdown && typeof data.context_breakdown === 'object'
+    ? data.context_breakdown as Record<string, unknown> : null;
+  const used = numeric(breakdown?.context_used) || numeric(data.context_tokens);
+  const limit = numeric(breakdown?.context_max) || numeric(data.context_limit);
+  if (!used || !limit) return undefined;
+  const categories = Array.isArray(breakdown?.categories) ? (breakdown!.categories as Array<Record<string, unknown>>)
+    .map((item) => ({ id: String(item.id ?? ''), label: CONTEXT_CATEGORY_LABELS[String(item.id ?? '')] ?? String(item.label ?? item.id ?? ''), tokens: numeric(item.tokens) }))
+    .filter((item) => item.tokens > 0) : [];
+  return { used, limit, percent: Math.min(100, Math.round(used / limit * 100)), estimated: Boolean(breakdown?.context_estimated), categories };
+}
+
+/** 输入框的“本轮读取过的文件”：提示词附件 + 工具读取路径，按元素比较避免 delta 抖动。 */
+function useContextFiles(): string[] {
+  return useAtlasStore(useShallow((state) => {
+    const run = selectActiveRun(state);
+    const prompt = run ? state.runPrompts[run.id] : undefined;
+    const paths: string[] = [...(prompt?.refs?.files ?? []), ...(prompt?.files.map((file) => file.name) ?? [])];
+    if (run) {
+      for (const event of run.events) {
+        if (event.type !== 'tool.started' && event.type !== 'tool.completed') continue;
+        const data = event.data as Record<string, unknown>;
+        const name = String(data.name ?? '').toLowerCase();
+        if (!/(read|file|grep|glob|search)/.test(name)) continue;
+        const args = (data.arguments ?? data.input) as Record<string, unknown> | undefined;
+        const path = args?.path ?? args?.file_path ?? args?.file ?? args?.directory;
+        if (typeof path === 'string' && path.trim()) paths.push(path);
+      }
+    }
+    return [...new Set(paths)];
+  }));
+}
+
+/** 完成一轮后是否提示把流程沉淀成技能；只在运行结束时计算一次。 */
+function useSkillExtractionHint(): boolean {
+  return useAtlasStore((state) => {
+    const run = selectActiveRun(state);
+    if (!run || run.status !== 'completed' || run.conversationId !== state.activeConversationId) return false;
+    const messages = state.conversationMessages[state.activeConversationId] ?? EMPTY_MESSAGES;
+    return shouldSuggestSkillExtraction(run.events, messages.filter((message) => message.role === 'user').map((message) => message.content));
+  });
+}
+
+/** X2 电脑操控条：前台确认事件与 computer_* 工具活动都在自己的订阅里计算。 */
+function ComputerRunHost({ apiBaseUrl, className }: { apiBaseUrl: string; className?: string }) {
+  const { run, events } = useActiveRunEvents();
+  const activeConversationId = useAtlasStore((state) => state.activeConversationId);
+  const foregroundEvent = useMemo(() => {
+    for (let index = events.length - 1; index >= 0; index--) {
+      const type = events[index].type;
+      if (type === 'computer.foreground_required') return events[index];
+      if (type === 'computer.foreground_resumed') return undefined;
+    }
+    return undefined;
+  }, [events]);
+  if (!run || run.conversationId !== activeConversationId) return null;
+  const hasComputerTool = events.some((event) => event.type === 'tool.started'
+    && String(event.data.name ?? '').startsWith('computer_'));
+  const computerRunId = foregroundEvent?.runId || (hasComputerTool ? run.id : '');
+  if (!computerRunId) return null;
+  return <><ComputerEdgeBar apiBaseUrl={apiBaseUrl} runId={computerRunId} canPause={Boolean(foregroundEvent)} className={className} /><ComputerLivePreview runId={computerRunId} events={events} /></>;
+}
+
+/** 可见性感知定时器：页面隐藏时暂停轮询，回到前台立即补一次。 */
+function startVisibleInterval(callback: () => void, intervalMs: number, options: { requireFocus?: boolean } = {}): () => void {
+  let timer = 0;
+  let stopped = false;
+  const shouldRun = () => typeof document === 'undefined'
+    || (!document.hidden && (!options.requireFocus || document.hasFocus()));
+  const schedule = () => {
+    timer = window.setTimeout(() => {
+      if (stopped) return;
+      if (shouldRun()) callback();
+      schedule();
+    }, intervalMs);
+  };
+  const wake = () => {
+    if (stopped || !shouldRun()) return;
+    window.clearTimeout(timer);
+    callback();
+    schedule();
+  };
+  const onVisibility = () => wake();
+  document.addEventListener('visibilitychange', onVisibility);
+  window.addEventListener('focus', onVisibility);
+  schedule();
+  return () => {
+    stopped = true;
+    window.clearTimeout(timer);
+    document.removeEventListener('visibilitychange', onVisibility);
+    window.removeEventListener('focus', onVisibility);
+  };
+}
+
 function AppContent() {
-  // 窄选择器：只订阅这个界面真正要读的数据字段；动作函数恒定，从 getState 合入。
-  // conversationMessages 仍在列（朗读/撤回/复制要用），但重列表的渲染已交给 MessageThread 自己的窄订阅。
+  // 窄选择器：只订阅这个界面真正要读的离散字段；动作函数恒定，从 getState 合入。
+  // runs / conversationMessages 这种每次流式 delta 都会变的字段不再进入根订阅：
+  // 它们分别由 useRunsSnapshot / useConversationMessages 与 ActiveRunBoundary 承接。
   const storeData = useAtlasStore(useShallow((state) => ({
     apiBaseUrl: state.apiBaseUrl, providerBaseUrl: state.providerBaseUrl, apiKeyConfigured: state.apiKeyConfigured,
     initOpen: state.initOpen,
@@ -278,16 +679,32 @@ function AppContent() {
     tools: state.tools, skills: state.skills, activeSkills: state.activeSkills, capabilities: state.capabilities,
     conversations: state.conversations, conversationsLoading: state.conversationsLoading,
     loadingMessagesConversationId: state.loadingMessagesConversationId, creatingConversation: state.creatingConversation,
-    conversationMessages: state.conversationMessages, activeConversationId: state.activeConversationId,
-    runs: state.runs, activeRunId: state.activeRunId, artifacts: state.artifacts, queue: state.queue, queuePaused: state.queuePaused,
+    activeConversationId: state.activeConversationId,
+    activeRunId: state.activeRunId, artifacts: state.artifacts, queue: state.queue, queuePaused: state.queuePaused,
     followUpMode: state.followUpMode, nextRunMode: state.nextRunMode, unread: state.unread, pinned: state.pinned,
-    archived: state.archived, runPrompts: state.runPrompts, profiles: state.profiles, recipes: state.recipes,
+    archived: state.archived, runPrompts: state.runPrompts, answers: state.answers, profiles: state.profiles, recipes: state.recipes,
     customCommands: state.customCommands, profileId: state.profileId, reasoningEffort: state.reasoningEffort,
     worktreeRequests: state.worktreeRequests, fileOpenRequest: state.fileOpenRequest,
   })));
   const store = useMemo(() => ({ ...useAtlasStore.getState(), ...storeData }), [storeData]);
   const storeRef = useRef(store);
   storeRef.current = store;
+  // 高频状态下沉后的轻量视图：活跃运行的离散元信息 / 状态快照 / 当前会话正文。
+  const activeRunMeta = useActiveRunMeta();
+  const runs = useRunsSnapshot();
+  const activeMessages = useConversationMessages();
+  const latestUsage = useLatestUsage();
+  const rateFailure = useRateFailure();
+  const planSummary = usePlanSummary();
+  const focusWorkSummary = useFocusWorkSummary();
+  const localUrls = useLocalUrls();
+  const todoSource = useTodoSource();
+  const lastEventType = useLastEventType();
+  const hasActiveEvents = useHasActiveEvents();
+  const runStartedContent = useRunStartedContent(activeRunMeta.id);
+  const contextFiles = useContextFiles();
+  const skillExtractionHint = useSkillExtractionHint();
+  const contextUsage = useMemo(() => contextUsageFromData(latestUsage), [latestUsage]);
   const [startupProgress, setStartupProgress] = useState<BackendStartupProgress | null>(null);
   const [pendingComponents, setPendingComponents] = useState<string[]>([]);
   const [view, setView] = useState<View>('home');
@@ -345,6 +762,7 @@ function AppContent() {
   });
   // Narrow windows collapse the sidebar to icons without touching the saved preference.
   const [narrow, setNarrow] = useState(() => window.matchMedia('(max-width: 900px)').matches);
+  const [expandNarrowSidebar, setExpandNarrowSidebar] = useState(false);
   useEffect(() => {
     const query = window.matchMedia('(max-width: 900px)');
     const update = () => setNarrow(query.matches);
@@ -352,9 +770,12 @@ function AppContent() {
     return () => query.removeEventListener('change', update);
   }, []);
   const [sheet, setSheet] = useState<SheetPane | null>(null);
+  const [petHatchOnOpen, setPetHatchOnOpen] = useState(false);
+  useEffect(() => { if (sheet !== 'pets') setPetHatchOnOpen(false); }, [sheet]);
   const [settingsQuery, setSettingsQuery] = useState('');
   const [settingControlMatches, setSettingControlMatches] = useState<Array<{ id: string; label: string; pane: SheetPane }>>([]);
   const settingsContentRef = useRef<HTMLDivElement>(null);
+  useEffect(() => { settingsContentRef.current?.scrollTo({ top: 0, behavior: 'instant' }); }, [sheet]);
   useEffect(() => {
     const query = settingsQuery.trim().toLocaleLowerCase();
     if (!query || !sheet) { setSettingControlMatches([]); return; }
@@ -535,6 +956,8 @@ function AppContent() {
     window.addEventListener('atlas:focus-side-pane', focusSide);
     return () => { window.removeEventListener('atlas:panes-change', panes); window.removeEventListener('atlas:focus-main-pane', focusMain); window.removeEventListener('atlas:focus-side-pane', focusSide); };
   }, []);
+  const [fileRewindTarget, setFileRewindTarget] = useState<{ conversationId: string; messageId: string } | null>(null);
+  const [redoPending, setRedoPending] = useState(false);
   const [rewound, setRewound] = useState<{ conversationId: string; rewindId: string; text: string } | null>(null);
   const [defaultWorkspace, setDefaultWorkspace] = useState(() => pref('default-workspace') ?? '');
   const [tabs, setTabs] = useState<string[]>(() => { try { const saved = JSON.parse(pref('tabs') ?? '[]'); return Array.isArray(saved) ? saved.filter((id): id is string => typeof id === 'string') : []; } catch { return []; } });
@@ -547,17 +970,17 @@ function AppContent() {
     if (!store.connected) return;
     let active = true;
     const refresh = () => void api<{ unread: number }>(store.apiBaseUrl, '/api/diagnostics/alerts').then((result) => { if (active) setDiagnosticUnread(result.unread); }).catch(() => undefined);
-    refresh(); const timer = window.setInterval(refresh, 15000);
-    return () => { active = false; window.clearInterval(timer); };
+    refresh(); const stopPolling = startVisibleInterval(refresh, 15000);
+    return () => { active = false; stopPolling(); };
   }, [store.connected, store.apiBaseUrl]);
   useEffect(() => {
     if (!store.connected) { setAutomationInboxUnread(0); return; }
     let active = true;
     const refresh = () => void api<{ unread: number }>(store.apiBaseUrl, '/api/automations/inbox/unread-count')
       .then((result) => { if (active) setAutomationInboxUnread(result.unread); }).catch(() => undefined);
-    refresh(); const timer = window.setInterval(refresh, 15000);
+    refresh(); const stopPolling = startVisibleInterval(refresh, 15000);
     window.addEventListener('atlas:automation-inbox-unread-changed', refresh);
-    return () => { active = false; window.clearInterval(timer); window.removeEventListener('atlas:automation-inbox-unread-changed', refresh); };
+    return () => { active = false; stopPolling(); window.removeEventListener('atlas:automation-inbox-unread-changed', refresh); };
   }, [store.connected, store.apiBaseUrl]);
   useEffect(() => {
     const open = () => setSheet('diagnostics');
@@ -577,9 +1000,9 @@ function AppContent() {
       if (!active || file.updated_at < 0 || file.updated_at === keybindingsMtimeRef.current) return;
       keybindingsMtimeRef.current = file.updated_at; applyFileBindings(file.bindings);
     }).catch((error) => { if (active && !warned) { warned = true; setToast(`keybindings.json 无法读取：${error instanceof Error ? error.message : String(error)}`); } });
-    refresh(); const timer = window.setInterval(refresh, 3000);
+    refresh(); const stopPolling = startVisibleInterval(refresh, 3000);
     void api(store.apiBaseUrl, '/api/u6/retention/run').catch(() => undefined);
-    return () => { active = false; window.clearInterval(timer); };
+    return () => { active = false; stopPolling(); };
   }, [store.connected, store.apiBaseUrl]);
   const [listening, setListening] = useState(false);
   const [dictationStarting, setDictationStarting] = useState(false);
@@ -595,8 +1018,8 @@ function AppContent() {
     const refresh = () => void api<{ ready?: boolean; permission_mode?: string }>(store.apiBaseUrl, '/api/computer/status')
       .then((status) => { if (current) setComputerReady(status.ready === true && status.permission_mode === 'full_access'); })
       .catch(() => { if (current) setComputerReady(false); });
-    refresh(); const timer = window.setInterval(refresh, 8000);
-    return () => { current = false; window.clearInterval(timer); };
+    refresh(); const stopPolling = startVisibleInterval(refresh, 8000);
+    return () => { current = false; stopPolling(); };
   }, [store.connected, store.apiBaseUrl]);
   const [username, setUsername] = useState(() => pref('username')?.trim() || 'User');
   const [statusBar, setStatusBar] = useState(readStatusBarPreferences);
@@ -611,9 +1034,6 @@ function AppContent() {
   const dictationRef = useRef<{ socket: WebSocket; stream: MediaStream; context: AudioContext; processor: ScriptProcessorNode; prefix: string; finalText: string; stopResolver?: () => void } | null>(null);
   const dictationStartingRef = useRef(false);
   const dictationStoppingRef = useRef(false);
-  const spokenSequenceRef = useRef(0);
-  const spokenRunRef = useRef('');
-  const speechBufferRef = useRef('');
   const firstRunShownRef = useRef(false);
   const threadRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -645,14 +1065,22 @@ function AppContent() {
     const recentWorkspace = store.conversations.find((item) => typeof item.workspace === 'string' && item.workspace.trim())?.workspace;
     if (recentWorkspace) { setPref('default-workspace', recentWorkspace); setDefaultWorkspace(recentWorkspace); }
   }, [defaultWorkspace, store.conversations, store.conversationsLoading]);
-  const activeRun = store.runs.find((run) => run.id === store.activeRunId);
+  const activeRun: AgentRun | undefined = activeRunMeta.id ? {
+    id: activeRunMeta.id, conversationId: activeRunMeta.conversationId, title: activeRunMeta.title,
+    status: activeRunMeta.status ?? 'running', phase: activeRunMeta.phase ?? 'execution',
+    startedAt: activeRunMeta.startedAt, updatedAt: activeRunMeta.startedAt,
+    lastEventSequence: 0, background: activeRunMeta.background,
+    events: EMPTY_EVENTS, eventsTruncated: activeRunMeta.eventsTruncated,
+  } : undefined;
+  /** 悬浮窗/托盘：只在离散状态或运行提示变化时上报，delta 不触发。 */
+  const hudState = activeRun?.status === 'running' ? 'running' : activeRun ? 'waiting' : 'idle';
+  const hudSummary = activeRun
+    ? (store.runPrompts[activeRun.id]?.content || activeConversation?.title || '远程任务').replace(/\s+/g, ' ').slice(0, 160)
+    : activeConversation?.title || '空闲';
+  const hudConversationId = activeRun?.conversationId || activeConversation?.id;
   useEffect(() => {
-    const state = activeRun?.status === 'running' ? 'running' : activeRun ? 'waiting' : 'idle';
-    const summary = activeRun
-      ? (store.runPrompts[activeRun.id]?.content || activeConversation?.title || '远程任务').replace(/\s+/g, ' ').slice(0, 160)
-      : activeConversation?.title || '空闲';
-    window.atlasDesktop?.updateTaskHud?.({ state, summary, conversationId: activeConversation?.id });
-  }, [activeRun?.id, activeRun?.status, activeConversation?.id, activeConversation?.title, store.runPrompts]);
+    window.atlasDesktop?.updateTaskHud?.({ state: hudState, summary: hudSummary, conversationId: hudConversationId });
+  }, [hudState, hudSummary, hudConversationId]);
   useEffect(() => window.atlasDesktop?.onTaskHudReturn?.((conversationId) => {
     const target = useAtlasStore.getState().conversations.find((item) => item.id === conversationId);
     if (!target) { setToast('悬浮窗关联的任务会话已不存在。'); return; }
@@ -660,18 +1088,33 @@ function AppContent() {
   }), []);
   const [skillExtracting, setSkillExtracting] = useState(false);
   const quitScheduledCount = useRef(0);
+  /** 离散运行状态：只在 idle/running/waiting 或活跃计数变化时上报托盘。 */
+  const runtimeStateKey = useAtlasStore((state) => {
+    let activeCount = 0;
+    let waiting = false;
+    for (const run of state.runs) {
+      if (TERMINAL.includes(run.status) || run.status === 'paused') continue;
+      activeCount += 1;
+      if (run.status === 'waiting') waiting = true;
+    }
+    return `${waiting ? 'waiting' : activeCount ? 'running' : 'idle'}|${activeCount}`;
+  });
+  const activeRunCount = useAtlasStore((state) => {
+    let count = 0;
+    for (const run of state.runs) if (!TERMINAL.includes(run.status)) count += 1;
+    return count;
+  });
   useEffect(() => { if (pref('keep-awake') === 'true') void window.atlasDesktop?.setKeepAwake?.(true); }, []);
   useEffect(() => {
-    const daybreakRunning = daybreakEnabled && store.runs.some((run) => !TERMINAL.includes(run.status));
+    const daybreakRunning = daybreakEnabled && activeRunCount > 0;
     const userKeepAwake = pref('keep-awake') === 'true';
     void window.atlasDesktop?.setKeepAwake?.(daybreakRunning || userKeepAwake);
-  }, [daybreakEnabled, store.runs]);
+  }, [daybreakEnabled, activeRunCount]);
   useEffect(() => {
-    const active = store.runs.filter((run) => !TERMINAL.includes(run.status) && run.status !== 'paused');
-    const state = active.some((run) => run.status === 'waiting') ? 'waiting' : active.length ? 'running' : 'idle';
-    window.atlasDesktop?.setRuntimeState?.(state);
-    window.atlasDesktop?.setQuitActivity?.({ runningTasks: active.length, scheduledTasks: quitScheduledCount.current });
-  }, [store.runs]);
+    const [runtimeName, count] = runtimeStateKey.split('|');
+    window.atlasDesktop?.setRuntimeState?.(runtimeName as 'running' | 'waiting' | 'idle');
+    window.atlasDesktop?.setQuitActivity?.({ runningTasks: Number(count), scheduledTasks: quitScheduledCount.current });
+  }, [runtimeStateKey]);
   useEffect(() => {
     let disposed = false;
     let battery: (EventTarget & { level: number; charging: boolean }) | null = null;
@@ -693,8 +1136,8 @@ function AppContent() {
       } catch { /* battery status is optional on desktops without a battery */ }
     };
     void detect();
-    const timer = window.setInterval(() => { if (!battery) void detect(); }, 60_000);
-    return () => { disposed = true; window.clearInterval(timer); battery?.removeEventListener('levelchange', update); battery?.removeEventListener('chargingchange', update); };
+    const stopPolling = startVisibleInterval(() => { if (!battery) void detect(); }, 60_000);
+    return () => { disposed = true; stopPolling(); battery?.removeEventListener('levelchange', update); battery?.removeEventListener('chargingchange', update); };
   }, [store.apiBaseUrl]);
   useEffect(() => {
     let disposed = false;
@@ -713,12 +1156,16 @@ function AppContent() {
       if (!disposed) window.atlasDesktop?.setQuitActivity?.({ runningTasks, scheduledTasks: quitScheduledCount.current });
     };
     void refresh();
-    const timer = window.setInterval(() => void refresh(), 15_000);
-    return () => { disposed = true; window.clearInterval(timer); };
+    const stopPolling = startVisibleInterval(() => void refresh(), 15_000);
+    return () => { disposed = true; stopPolling(); };
   }, [store.apiBaseUrl]);
   const activeArtifacts = [...store.artifacts.filter((artifact) => artifact.runId === store.activeRunId),
     ...(ultraplanArtifact && ultraplanArtifact.name === `高级计划：${activeConversation?.title ?? ''}` ? [ultraplanArtifact] : [])];
-  const activeEvents = activeRun?.events ?? [];
+  const completedRunsSignature = useAtlasStore((state) => {
+    let text = '';
+    for (const run of state.runs) if (run.status === 'completed') text += `${run.id}|`;
+    return text;
+  });
   const openRecentRecaps = async () => {
     if (!activeConversation) { setToast('先打开一个对话再查看最近回顾'); return; }
     try {
@@ -728,7 +1175,7 @@ function AppContent() {
     } catch (error) { setToast(`读取最近回顾失败：${error instanceof Error ? error.message : String(error)}`); }
   };
   useEffect(() => {
-    const completed = store.runs.filter((run) => run.status === 'completed');
+    const completed = useAtlasStore.getState().runs.filter((run) => run.status === 'completed');
     if (!autoRecapEnabled || !store.connected) {
       for (const run of completed) autoRecapSeenRef.current.add(run.id);
       return;
@@ -746,13 +1193,10 @@ function AppContent() {
         }
       }).catch((error) => setToast(`自动回顾失败：${error instanceof Error ? error.message : String(error)}`));
     }
-  }, [store.runs, store.connected, store.apiBaseUrl, store.activeConversationId, store.conversations, autoRecapEnabled, recapViewerOpen]);
+  }, [completedRunsSignature, store.connected, store.apiBaseUrl, store.activeConversationId, store.conversations, autoRecapEnabled, recapViewerOpen]);
   const lastCanvasEventRef = useRef('');
   const runDone = Boolean(activeRun && TERMINAL.includes(activeRun.status));
-  const currentPlan = [...activeEvents].reverse().find((event) => event.type === 'run.plan.updated')?.data.plan as { subtasks?: unknown[] } | undefined;
-  const planSteps = Array.isArray(currentPlan?.subtasks) ? currentPlan.subtasks.filter((step): step is { status?: string } => Boolean(step) && typeof step === 'object') : [];
-  const completedPlanSteps = planSteps.filter((step) => step.status === 'completed').length;
-  const messages = (store.conversationMessages[store.activeConversationId] ?? []).filter((message) => message.role === 'user' || message.role === 'assistant');
+  const messages = activeMessages.filter((message) => message.role === 'user' || message.role === 'assistant');
   useEffect(() => {
     if (!activeRun || activeRun.conversationId !== store.activeConversationId || activeRun.status !== 'completed') return;
     if (!proactiveEnabled || generatedSuggestionsRun.current === activeRun.id) return;
@@ -768,11 +1212,10 @@ function AppContent() {
   }, [activeRun?.id, activeRun?.status, activeRun?.conversationId, messages, proactiveEnabled, store.activeConversationId, store.apiBaseUrl]);
   // Once a run finishes the store reloads saved history, which then also contains the run's own turn.
   // The live activity already shows that turn (with its steps), so stop the history just before it.
-  const runPrompt = activeRun && activeRun.conversationId === store.activeConversationId
-    ? String(activeEvents.find((event) => event.type === 'run.started')?.data.content ?? '') : '';
+  const runPrompt = activeRun && activeRun.conversationId === store.activeConversationId ? runStartedContent : '';
   const runTurnIndex = runPrompt ? messages.map((message) => message.role === 'user' ? message.content : null).lastIndexOf(runPrompt) : -1;
   // History also keeps tool messages so stored tool calls show their results in the step track.
-  const threadMessages = (store.conversationMessages[store.activeConversationId] ?? []).filter((message) => message.role === 'user' || message.role === 'assistant' || message.role === 'tool' || (message.role === 'system' && ['structured_component', 'agent_canvas', 'subtask_activity'].includes(String((message.metadata as Record<string, unknown> | undefined)?.display_kind))));
+  const threadMessages = activeMessages.filter((message) => message.role === 'user' || message.role === 'assistant' || message.role === 'tool' || (message.role === 'system' && ['structured_component', 'agent_canvas', 'subtask_activity'].includes(String((message.metadata as Record<string, unknown> | undefined)?.display_kind))));
   const componentSelections = Object.fromEntries(threadMessages.flatMap((message) => {
     if (message.role !== 'user') return [];
     const match = /^结构化卡片 \[([^\]]+)\]「[^」]*」选择：([^\n]+)/.exec(message.content);
@@ -783,13 +1226,22 @@ function AppContent() {
     if (message.role !== 'system' || metadata?.display_kind !== 'agent_canvas' || !metadata.canvas || typeof metadata.canvas !== 'object' || Array.isArray(metadata.canvas)) return [];
     return [{ id: message.id, runId: String(metadata.run_id ?? ''), sequence: Number(metadata.sequence ?? 0), type: 'canvas.update', timestamp: message.created_at ?? '', data: metadata.canvas as Record<string, unknown> }];
   });
-  const canvasEvents = activeEvents.some((event) => event.type === 'canvas.update') ? activeEvents : canvasHistoryEvents;
+  /** 当前事件流里最新的画布更新（只在画布事件变化时触发重渲染）。 */
+  const latestLiveCanvasId = useAtlasStore((state) => {
+    const run = selectActiveRun(state);
+    if (!run) return '';
+    for (let index = run.events.length - 1; index >= 0; index--) {
+      const event = run.events[index];
+      if (event.type === 'canvas.update') return event.id;
+    }
+    return '';
+  });
+  const latestCanvasId = latestLiveCanvasId || [...canvasHistoryEvents].reverse().find((event) => event.type === 'canvas.update')?.id || '';
   useEffect(() => {
-    const latest = [...canvasEvents].reverse().find((event) => event.type === 'canvas.update');
-    if (!latest || latest.id === lastCanvasEventRef.current || !store.activeConversationId) return;
-    lastCanvasEventRef.current = latest.id;
+    if (!latestCanvasId || latestCanvasId === lastCanvasEventRef.current || !store.activeConversationId) return;
+    lastCanvasEventRef.current = latestCanvasId;
     showInspectorTab('canvas');
-  }, [canvasEvents, store.activeConversationId]);
+  }, [latestCanvasId, store.activeConversationId]);
   const runTurnStart = runTurnIndex >= 0 && runTurnIndex >= messages.length - 3 ? threadMessages.indexOf(messages[runTurnIndex]) : -1;
   const history = runTurnStart >= 0 ? threadMessages.slice(0, runTurnStart) : threadMessages;
   const historyWithBranchNotes = [...history];
@@ -820,11 +1272,11 @@ function AppContent() {
   }, [activeConversation?.title, activeConversation?.workspace, defaultWorkspace, modelName, store.busy, store.draftWorkspace, store.paused, windowTitleFields]);
   const loadingMessages = store.loadingMessagesConversationId === store.activeConversationId && Boolean(store.activeConversationId);
   const working = store.busy && !store.paused;
-  const reply = useMemo(() => {
-    const completed = [...activeEvents].reverse().find((event) => event.type === 'message.completed');
-    if (completed?.data.content) return String(completed.data.content);
-    return projectMessageDeltaText(activeEvents);
-  }, [activeEvents]);
+  const latestReply = useCallback((): string => {
+    const state = useAtlasStore.getState();
+    const run = state.runs.find((item) => item.id === state.activeRunId);
+    return run ? replyFromEvents(run.events) : '';
+  }, []);
   const focusHistory = useMemo(() => {
     if (activeRun?.conversationId === store.activeConversationId && !runDone) return [];
     const lastUser = [...historyWithBranchNotes].map((message, index) => ({ message, index })).reverse().find(({ message }) => message.role === 'user');
@@ -832,37 +1284,7 @@ function AppContent() {
     const answer = [...historyWithBranchNotes.slice(lastUser.index + 1)].reverse().find((message) => message.role === 'assistant');
     return answer ? [lastUser.message, answer] : [lastUser.message];
   }, [historyWithBranchNotes, activeRun?.conversationId, store.activeConversationId, runDone]);
-  const focusWorkSummary = useMemo(() => {
-    if (!activeRun || runDone) return '工作摘要 · 最近一轮已完成';
-    const status = [...activeEvents].reverse().find((event) => event.type === 'run.status' && typeof event.data.text === 'string')?.data.text;
-    const node = [...activeEvents].reverse().find((event) => event.type === 'tool.started')?.data.name;
-    return `正在工作${status ? ` · ${String(status)}` : node ? ` · ${String(node)}` : ' · 正在处理当前请求'}`;
-  }, [activeRun, activeEvents, runDone]);
-  // 当前运行的时间线，与 MessageThread 里的构建保持一致；TimelineNav 也要按它数行。
-  const timelineProjectionRef = useRef<{ runId: string; projection: TimelineProjection } | null>(null);
-  const timelineItems = useMemo(() => {
-    const runId = activeRun?.id ?? '';
-    if (timelineProjectionRef.current?.runId !== runId) {
-      timelineProjectionRef.current = { runId, projection: new TimelineProjection() };
-    }
-    return timelineProjectionRef.current.projection.project(activeEvents);
-  }, [activeEvents, activeRun?.id]);
-  // X2：活动任务要求操作前台窗口、还没等到 computer.foreground_resumed 时，会话区顶部挂一条提示。
-  const foregroundEvent = useMemo(() => {
-    for (let index = activeEvents.length - 1; index >= 0; index--) {
-      const type = activeEvents[index].type;
-      if (type === 'computer.foreground_required') return activeEvents[index];
-      if (type === 'computer.foreground_resumed') return undefined;
-    }
-    return undefined;
-  }, [activeEvents]);
-  const computerRunId = useMemo(() => {
-    if (foregroundEvent?.runId) return foregroundEvent.runId;
-    if (!activeRun || activeRun.conversationId !== store.activeConversationId) return undefined;
-    const hasComputerTool = activeEvents.some((event) => event.type === 'tool.started'
-      && String(event.data.name ?? '').startsWith('computer_'));
-    return hasComputerTool ? activeRun.id : undefined;
-  }, [activeEvents, activeRun, foregroundEvent, store.activeConversationId]);
+  // 时间线导航与 X2 电脑操控条各自在 ActiveRunBoundary 内订阅事件。
 
   const go = useCallback((next: View) => startTransition(() => setView(next)), []);
 
@@ -1005,9 +1427,10 @@ function AppContent() {
       } catch { /* the local queue is idle when no CLI handoff is pending */ }
       finally { busy = false; }
     };
-    const timer = window.setInterval(() => void poll(), 700);
-    void poll();
-    return () => { active = false; window.clearInterval(timer); };
+    // 只有前台活跃窗口轮询 700ms 交接队列，后台窗口不抢 CLI/Office 交接。
+    const stopPolling = startVisibleInterval(() => void poll(), 700, { requireFocus: true });
+    if (!document.hidden && document.hasFocus()) void poll();
+    return () => { active = false; stopPolling(); };
   }, [go, store.apiBaseUrl, store.connected]);
   useEffect(() => {
     if (!window.atlasDesktop || !store.connected) return;
@@ -1036,9 +1459,10 @@ function AppContent() {
       } catch { /* no pending Office selection */ }
       finally { busy = false; }
     };
-    const timer = window.setInterval(() => void poll(), 700);
-    void poll();
-    return () => { active = false; window.clearInterval(timer); };
+    // 只有前台活跃窗口轮询 700ms 交接队列，后台窗口不抢 CLI/Office 交接。
+    const stopPolling = startVisibleInterval(() => void poll(), 700, { requireFocus: true });
+    if (!document.hidden && document.hasFocus()) void poll();
+    return () => { active = false; stopPolling(); };
   }, [go, store.apiBaseUrl, store.connected]);
   // H8 §10.3/§10.4: the backend boots in parallel with the window; startup progress
   // drives the「启动中」surfaces and re-reads real data once the backend is ready.
@@ -1066,21 +1490,21 @@ function AppContent() {
       } catch { /* the startup banner handles connection failures */ }
     };
     void refreshHealth();
-    const timer = window.setInterval(() => void refreshHealth(), 2500);
-    return () => { stale = true; window.clearInterval(timer); };
+    const stopPolling = startVisibleInterval(() => void refreshHealth(), 2500);
+    return () => { stale = true; stopPolling(); };
   }, [store.apiBaseUrl]);
   useEffect(() => {
-    const timer = window.setInterval(() => {
+    const stopPolling = startVisibleInterval(() => {
       const current = useAtlasStore.getState();
       if (!current.connected && !current.backendStarting && !current.conversationsLoading) void current.initialize();
     }, 5000);
-    return () => window.clearInterval(timer);
+    return stopPolling;
   }, []);
   useEffect(() => {
     let stale = false;
     const refresh = () => void backend.getProcesses().then((items) => { if (!stale) setProcessCount(items.filter((item) => item.status === 'running').length); }).catch(() => { if (!stale) setProcessCount(null); });
-    refresh(); const timer = window.setInterval(refresh, 8000);
-    return () => { stale = true; window.clearInterval(timer); };
+    refresh(); const stopPolling = startVisibleInterval(refresh, 8000);
+    return () => { stale = true; stopPolling(); };
   }, []);
   useEffect(() => {
     const id = store.activeConversationId;
@@ -1097,15 +1521,18 @@ function AppContent() {
       .then((result) => { if (!stale) setPeerInbox(result.messages); })
       .catch(() => { if (!stale) setPeerInbox([]); });
     refresh();
-    const timer = window.setInterval(refresh, 5000);
-    return () => { stale = true; window.clearInterval(timer); };
+    const stopPolling = startVisibleInterval(refresh, 5000);
+    return () => { stale = true; stopPolling(); };
   }, [store.activeConversationId, store.connected, store.apiBaseUrl]);
   useEffect(() => {
-    if (activeEvents.at(-1)?.type !== 'run.completed' || !store.activeConversationId || !store.connected) return;
-    void backend.getConversationGoal(store.activeConversationId)
-      .then((result) => setConversationGoal(result.goal as typeof conversationGoal))
-      .catch(() => setConversationGoal(null));
-  }, [activeEvents, store.activeConversationId, store.connected]);
+    if (lastEventType !== 'run.completed' || !store.activeConversationId || !store.connected) return;
+    let stale = false;
+    const id = store.activeConversationId;
+    void backend.getConversationGoal(id)
+      .then((result) => { if (!stale) setConversationGoal(result.goal as typeof conversationGoal); })
+      .catch(() => { if (!stale) setConversationGoal(null); });
+    return () => { stale = true; };
+  }, [lastEventType, store.activeConversationId, store.connected]);
   // After onboarding, open model settings once when no gateway key is saved.
   useEffect(() => {
     if (firstRunShownRef.current || !store.connected || store.conversationsLoading || store.apiKeyConfigured) return;
@@ -1127,38 +1554,8 @@ function AppContent() {
     if (activeTheme !== theme) setTheme(activeTheme);
   }, [theme]);
 
-  // Streamed read-aloud. Events are always consumed so switching it on later never replays a backlog;
-  // the voice call speaks for itself, so this stays quiet while it is open.
-  useEffect(() => {
-    if (spokenRunRef.current !== activeRun?.id) {
-      spokenRunRef.current = activeRun?.id ?? '';
-      spokenSequenceRef.current = activeRun && voiceOutput && !voiceOpen ? 0 : activeRun?.lastEventSequence ?? 0;
-      speechBufferRef.current = '';
-    }
-    const speaking = voiceOutput && !voiceOpen && 'speechSynthesis' in window;
-    for (const event of activeEvents) {
-      if (event.sequence <= spokenSequenceRef.current) continue;
-      spokenSequenceRef.current = event.sequence;
-      if (!speaking) continue;
-      if (event.type === 'message.delta') {
-        speechBufferRef.current += String(event.data.content ?? '');
-        const punctuation = /[。！？.!?；;\n]/;
-        while (punctuation.test(speechBufferRef.current)) {
-          const boundary = speechBufferRef.current.search(punctuation);
-          const phrase = speechBufferRef.current.slice(0, boundary + 1).trim();
-          speechBufferRef.current = speechBufferRef.current.slice(boundary + 1);
-          if (phrase) speakText(phrase);
-        }
-      } else if (event.type === 'run.completed') {
-        const remainder = speechBufferRef.current.trim();
-        if (remainder) speakText(remainder);
-        speechBufferRef.current = '';
-      } else if (['run.failed', 'run.cancelled'].includes(event.type)) {
-        speechBufferRef.current = '';
-        cancelRoutedSpeech();
-      }
-    }
-  }, [activeEvents, activeRun, voiceOutput, voiceOpen, speechRate, speechVoice, speechVoices]);
+  // 流式朗读由 <ReadAloudStream /> 在独立订阅里消费事件；这里不再订阅 activeEvents。
+
 
   // Toast auto-dismiss (2200ms, dedupe, cap) is owned by useToastQueue now.
 
@@ -1288,7 +1685,7 @@ function AppContent() {
       .finally(() => setTitleBusy(false));
   };
 
-  const submit = async (fromHome: boolean, immediate = false, inputOverride?: string) => {
+  const submitImpl = async (fromHome: boolean, immediate = false, inputOverride?: string) => {
     const submittedInput = inputOverride ?? input;
     if (!submittedInput.trim() && !attachments.length && !files.length && !mentions.length) return;
     if (!fromHome && submittedInput.trim() === '/title' && activeConversation) {
@@ -1393,6 +1790,11 @@ function AppContent() {
       setPendingProjectId('');
     });
   };
+  // 提交回调保持稳定身份（ref 指向最新实现），全局语音/快捷键订阅不再每次渲染重挂。
+  const submitRef = useRef(submitImpl);
+  submitRef.current = submitImpl;
+  const submit = useCallback((fromHome: boolean, immediate = false, inputOverride?: string) =>
+    submitRef.current(fromHome, immediate, inputOverride), []);
   /** Images go to the model as pictures; every other file rides along as a document. */
   const addFiles = (picked: FileList | File[] | null) => {
     if (!picked?.length) return;
@@ -1583,18 +1985,25 @@ function AppContent() {
     stopWakeCapture();
     dictationStartingRef.current = true;
     setDictationStarting(true);
+    // 启动过程中任何一步失败都要回收已打开的麦克风/音频上下文/socket，避免泄漏。
+    let openedStream: MediaStream | null = null;
+    let openedContext: AudioContext | null = null;
+    let openedSocket: WebSocket | null = null;
     try {
       setToast('正在连接本地语音识别；首次使用会自动下载模型并显示进度');
       const selectedInput = await getSelectedInputStream({ channelCount: 1, echoCancellation: true, noiseSuppression: true });
       const stream = selectedInput.stream;
+      openedStream = stream;
       if (voiceOpen) { stream.getTracks().forEach((track) => track.stop()); return; }
       if (selectedInput.usedFallback) setToast('所选麦克风已断开，已回落到系统默认输入设备。');
       const context = new AudioContext();
+      openedContext = context;
       const source = context.createMediaStreamSource(stream);
       const processor = context.createScriptProcessor(4096, 1, 1);
       const socketUrl = new URL('/ws/asr', store.apiBaseUrl);
       socketUrl.protocol = socketUrl.protocol === 'https:' ? 'wss:' : 'ws:';
       const socket = new WebSocket(socketUrl);
+      openedSocket = socket;
       const session: { socket: WebSocket; stream: MediaStream; context: AudioContext; processor: ScriptProcessorNode; prefix: string; finalText: string; stopResolver?: () => void } = { socket, stream, context, processor, prefix: input.trim(), finalText: '' };
       dictationRef.current = session;
       const render = (partial = '') => setInput(`${session.prefix}${session.prefix ? ' ' : ''}${session.finalText}${partial}`);
@@ -1630,7 +2039,17 @@ function AppContent() {
       source.connect(processor); processor.connect(context.destination);
       setListening(true); setToast('正在使用本地语音识别；再次点击麦克风或按全局快捷键结束');
     } catch (error) {
-      dictationRef.current?.stream.getTracks().forEach((track) => track.stop());
+      const session = dictationRef.current;
+      if (session) {
+        session.processor.disconnect();
+        session.stream.getTracks().forEach((track) => track.stop());
+        try { session.socket.close(); } catch { /* socket may never have opened */ }
+        void session.context.close();
+      } else {
+        openedStream?.getTracks().forEach((track) => track.stop());
+        try { openedSocket?.close(); } catch { /* socket may never have opened */ }
+        if (openedContext) void openedContext.close();
+      }
       dictationRef.current = null; setListening(false);
       setToast(`语音听写启动失败：${error instanceof Error ? error.message : String(error)}`);
     } finally { dictationStartingRef.current = false; setDictationStarting(false); }
@@ -1673,14 +2092,21 @@ function AppContent() {
     const begin = async () => {
       if (starting || !active || voiceOpen) return;
       starting = true;
+      let openedStream: MediaStream | null = null;
+      let openedContext: AudioContext | null = null;
+      let openedSocket: WebSocket | null = null;
+      let assigned = false;
       try {
         if (!active) return;
         const selectedInput = await getSelectedInputStream({ channelCount: 1, echoCancellation: true, noiseSuppression: true });
         const stream = selectedInput.stream;
+        openedStream = stream;
         if (selectedInput.usedFallback) setToast('所选麦克风已断开，唤醒监听已回落到系统默认输入设备。');
-        const context = new AudioContext(); const source = context.createMediaStreamSource(stream); const processor = context.createScriptProcessor(4096, 1, 1);
+        const context = new AudioContext(); openedContext = context;
+        const source = context.createMediaStreamSource(stream); const processor = context.createScriptProcessor(4096, 1, 1);
         const url = new URL('/ws/asr', store.apiBaseUrl); url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
-        const socket = new WebSocket(url); const session = { socket, stream, context, processor }; wakeSessionRef.current = session;
+        const socket = new WebSocket(url); openedSocket = socket;
+        const session = { socket, stream, context, processor }; wakeSessionRef.current = session; assigned = true;
         socket.onmessage = (event) => {
           try {
             const message = JSON.parse(String(event.data)) as { type?: string; text?: string; progress?: number; detail?: string };
@@ -1701,14 +2127,21 @@ function AppContent() {
           socket.send(pcm.buffer);
         };
         source.connect(processor); processor.connect(context.destination);
-      } catch { stop(); }
+      } catch {
+        stop();
+        if (!assigned) {
+          openedStream?.getTracks().forEach((track) => track.stop());
+          try { openedSocket?.close(); } catch { /* socket may never have opened */ }
+          if (openedContext) void openedContext.close();
+        }
+      }
       finally { starting = false; }
     };
     void begin();
     return () => { active = false; stop(); };
   }, [wakeEnabled, wakeWord, voiceOpen, listening, dictationStarting, store.connected, store.apiBaseUrl]);
   const readLastReply = () => {
-    const lastReply = [...messages].reverse().find((message) => message.role === 'assistant')?.content || (runDone ? reply : '');
+    const lastReply = [...messages].reverse().find((message) => message.role === 'assistant')?.content || (runDone ? latestReply() : '');
     if (!lastReply || !('speechSynthesis' in window)) { setToast('还没有可以朗读的回复'); return; }
     cancelRoutedSpeech();
     speakText(lastReply);
@@ -1717,12 +2150,19 @@ function AppContent() {
     const enabled = !voiceOutput;
     setVoiceOutput(enabled);
     setPref('voice-output', String(enabled));
-    if (!enabled) { speechBufferRef.current = ''; cancelRoutedSpeech(); }
+    if (!enabled) cancelRoutedSpeech();
     setToast(enabled ? '新回复会自动朗读' : '已关闭自动朗读');
   };
   const chooseTheme = (next: Theme) => { clearCustomTheme(); setTheme(next); setPref('appearance', next); setPref('theme-mode', 'manual'); };
   const toggleTheme = () => { const next = nextTheme(theme); chooseTheme(next); setToast(`已切换到${themeInfo(next).label}`); };
-  const toggleMini = () => setSideMini((current) => { setPref('sidebar-mini', String(!current)); return !current; });
+  const toggleMini = () => {
+    if (narrow) {
+      if (!expandNarrowSidebar && inspectorOpen) toggleInspector(false);
+      setExpandNarrowSidebar(!expandNarrowSidebar);
+      return;
+    }
+    setSideMini((current) => { setPref('sidebar-mini', String(!current)); return !current; });
+  };
   const changeSidebarZoom = (zoom: SidebarZoom) => { setSidebarZoom(zoom); setPref('sidebar-zoom', zoom); };
   const createUserSidebarPage = (pageTitle: string) => {
     const title = pageTitle.trim();
@@ -1747,7 +2187,18 @@ function AppContent() {
     const next = [...pages]; [next[index], next[target]] = [next[target], next[index]]; return next;
   });
   const updateUserSidebarPage = (updated: UserSidebarPageDefinition) => setUserSidebarPages((pages) => pages.map((page) => page.id === updated.id ? updated : page));
-  const toggleInspector = (open?: boolean) => setInspectorOpen((current) => { const next = open ?? !current; setPref('canvas', String(next)); return next; });
+  const toggleInspector = (open?: boolean) => {
+    if (narrow && open !== false) setExpandNarrowSidebar(false);
+    setInspectorOpen((current) => {
+      const next = open ?? !current;
+      setPref('canvas', String(next));
+      return next;
+    });
+  };
+  const applyWorkspaceLayout = (preset: 'daily' | 'reading' | 'workbench') => {
+    updateLayout({ leftCollapsed: preset === 'reading' });
+    toggleInspector(preset === 'workbench');
+  };
   const showInspectorTab = (tab: InspectorTab) => { setInspectorTab(tab); toggleInspector(true); };
   // W7-4 terminal shortcut host. Sidebar collapse (Ctrl+B) and composer focus
   // (Ctrl+L) already live in the App shortcut dispatcher; only the terminal
@@ -1972,7 +2423,7 @@ function AppContent() {
   useEffect(() => { setPref('closed-tabs', JSON.stringify(closedTabs.slice(-12))); }, [closedTabs]);
   const closeTab = (id: string, alreadyConfirmed = false) => {
       const hasDraft = (id === store.activeConversationId ? input : readComposerDraft(localStorage, id).text).trim().length > 0;
-    const isRunning = store.runs.some((run) => run.conversationId === id && !TERMINAL.includes(run.status));
+    const isRunning = useAtlasStore.getState().runs.some((run) => run.conversationId === id && !TERMINAL.includes(run.status));
     if ((hasDraft || isRunning) && !alreadyConfirmed && !window.confirm(`${hasDraft ? '此标签有未发送草稿（会保存在本机）。' : ''}${isRunning ? '此会话任务仍在运行，关闭标签不会停止任务。' : ''}\n仍要关闭当前标签吗？可用 Ctrl+Shift+T 恢复标签。`)) return;
     if (id === store.activeConversationId && hasDraft) writeDraft(id, input);
     const index = tabs.indexOf(id);
@@ -1999,8 +2450,7 @@ function AppContent() {
     if (target) openConversation(target);
   };
 
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
+  const onKey = (event: KeyboardEvent) => {
       if (voiceOpen || (event.target as HTMLElement | null)?.closest?.('[data-shortcut-recorder]')) return;
       if (whichKeyOpen && event.isTrusted) {
         event.preventDefault();
@@ -2098,9 +2548,14 @@ function AppContent() {
         case 'diffExpandHunks': if (fullScreenDiff) window.dispatchEvent(new CustomEvent('atlas:diff-action', { detail: { action: 'expand' } })); break;
       }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  });
+  // 一份稳定的监听器 + 最新回调 ref：依赖数组不再省略，避免每次渲染都重挂全局 keydown。
+  const onKeyRef = useRef(onKey);
+  onKeyRef.current = onKey;
+  useEffect(() => {
+    const listener = (event: KeyboardEvent) => onKeyRef.current(event);
+    window.addEventListener('keydown', listener);
+    return () => window.removeEventListener('keydown', listener);
+  }, []);
   useEffect(() => {
     let lastSent = 0;
     const updateContext = () => {
@@ -2141,7 +2596,13 @@ function AppContent() {
       } else localStorage.removeItem(key);
     } catch { /* corrupt screenshot cache is ignored */ }
   }, [store.activeConversationId]);
-  useEffect(() => () => { dictationRef.current?.stream.getTracks().forEach((track) => track.stop()); void dictationRef.current?.context.close(); cancelRoutedSpeech(); }, []);
+  useEffect(() => () => {
+    stopWakeCapture();
+    dictationRef.current?.stream.getTracks().forEach((track) => track.stop());
+    void dictationRef.current?.context.close();
+    dictationRef.current = null;
+    cancelRoutedSpeech();
+  }, []);
 
   const paletteItems: PaletteItem[] = [
     { id: 'new', group: '操作', label: '新任务', hint: 'Ctrl N', icon: <Plus />, run: newTask },
@@ -2364,7 +2825,7 @@ function AppContent() {
       if (!requestQuit) { setToast('退出 Atlas 需要桌面版。'); return; }
       void requestQuit().then((closed) => { if (!closed) setToast('已取消退出。'); }).catch((error) => setToast(`退出确认失败：${error instanceof Error ? error.message : String(error)}`));
     } },
-    { id: 'hud', label: '/hud', hint: '显示或隐藏系统级任务悬浮状态窗', run: () => {
+    { id: 'hud', label: '/hud', hint: '显示、隐藏任务浮窗或恢复点击交互', run: () => {
       void window.atlasDesktop?.toggleTaskHud?.().then((visible) => setToast(visible ? '任务悬浮窗已显示' : '任务悬浮窗已隐藏')).catch((error) => setToast(`任务悬浮窗操作失败：${String(error)}`));
     } },
     { id: 'footer', label: '/footer', hint: '切换会话底部状态栏显隐；逐项状态偏好会保留', run: () => {
@@ -2431,7 +2892,7 @@ function AppContent() {
       } },
       { id: 'export', label: '/export', hint: '导出当前对话为 JSON', run: () => void store.exportConversation(activeConversation.id) },
       { id: 'export-clipboard', label: '/export-clipboard', hint: '复制当前对话 Markdown（含工具调用摘要）', run: () => {
-        const toolSummary = activeEvents.filter((event) => /tool|command/i.test(event.type)).map((event) => `- ${event.type}`).join('\n');
+        const toolSummary = currentRunEvents().filter((event) => /tool|command/i.test(event.type)).map((event) => `- ${event.type}`).join('\n');
         const transcript = messages.map((item) => `### ${item.role === 'user' ? '用户' : item.role === 'assistant' ? 'Atlas' : '工具'}\n\n${item.content}`).join('\n\n');
         void navigator.clipboard.writeText(`# ${activeConversation.title || 'Atlas 会话'}\n\n${transcript}${toolSummary ? `\n\n## 工具调用摘要\n\n${toolSummary}` : ''}`).then(() => setToast('会话 Markdown 已复制')).catch(() => setToast('剪贴板不可用'));
       } },
@@ -2564,7 +3025,7 @@ function AppContent() {
         return;
       }
       const hasDraft = Boolean(input.trim());
-      const isRunning = store.runs.some((run) => run.conversationId === activeConversation.id && !TERMINAL.includes(run.status));
+      const isRunning = useAtlasStore.getState().runs.some((run) => run.conversationId === activeConversation.id && !TERMINAL.includes(run.status));
       const details = `${hasDraft ? '未发送草稿会保存在本机。' : ''}${isRunning ? '未完成运行会继续在后台执行。' : ''}`;
       if (window.confirm(`结束当前会话并返回首页？对话记录仍会保留。${details ? `\n${details}` : ''}`)) closeTab(activeConversation.id, true);
     } },
@@ -2627,16 +3088,16 @@ function AppContent() {
       } },
       { id: 'raw', label: '/raw', hint: '打开当前会话原始滚动缓冲：完整消息与工具输出，可选择和复制', run: () => {
         if (!activeConversation) { setToast('先打开一个对话再查看原始输出'); return; }
-        const rawMessages = store.conversationMessages[activeConversation.id] ?? [];
+        const rawMessages = useAtlasStore.getState().conversationMessages[activeConversation.id] ?? [];
         const messageText = rawMessages.map((item) => {
           const metadata = item.metadata ? `\n元数据：\n${JSON.stringify(item.metadata, null, 2)}` : '';
           return `===== ${String(item.role).toUpperCase()} =====\n${item.content ?? ''}${metadata}`;
         });
-        const toolText = store.runs.filter((run) => run.conversationId === activeConversation.id)
+        const toolText = useAtlasStore.getState().runs.filter((run) => run.conversationId === activeConversation.id)
           .flatMap((run) => (run.events ?? []).filter((event) => /tool\.(completed|result)/.test(event.type))
             .map((event) => `===== 工具输出 · ${run.id} · ${event.type} =====\n${JSON.stringify(event.data, null, 2)}`));
         const transcript = [...messageText, ...toolText].join('\n\n');
-        const latest = [...rawMessages].reverse().find((item) => item.role === 'assistant')?.content || reply;
+        const latest = [...rawMessages].reverse().find((item) => item.role === 'assistant')?.content || latestReply();
         const value = transcript || latest;
         if (!value) { setToast('当前还没有可查看的原始输出'); return; }
         setRawTextTitle(`原始滚动缓冲 · ${rawMessages.length} 条消息 / ${toolText.length} 条工具输出`); setRawText(value);
@@ -2688,11 +3149,11 @@ function AppContent() {
     { id: 'memory', label: '/memory', hint: '打开记忆', run: () => go('memory') },
     { id: 'context', label: '/context', hint: '查看彩色上下文网格、类别明细和注入来源', run: () => showInspectorTab('context') },
     { id: 'prompt-size', label: '/prompt-size', hint: '查看系统提示与工具 schema 的字节和估算 Token 归因', run: () => {
-      const usage = [...(activeRun?.events ?? [])].reverse().find((event) => event.type === 'run.usage')?.data;
+      const usage = [...currentRunEvents()].reverse().find((event) => event.type === 'run.usage')?.data;
       const breakdown = usage?.context_breakdown as { byte_attribution?: Record<string, unknown> } | undefined;
       const bytes = breakdown?.byte_attribution;
       if (!bytes) { setToast('当前运行没有提供提示词归因数据；请先完成一次模型调用后再查看'); return; }
-      const source = (activeRun?.events ?? []).filter((event) => event.type === 'run.context.sources').flatMap((event) =>
+      const source = currentRunEvents().filter((event) => event.type === 'run.context.sources').flatMap((event) =>
         Array.isArray(event.data.sources) ? event.data.sources : []);
       const lines = source.map((item) => {
         const row = item as Record<string, unknown>;
@@ -2769,7 +3230,7 @@ function AppContent() {
       if (!window.atlasDesktop?.togglePetOverlay) { setSheet('pets'); setToast('当前是浏览器模式；桌宠浮动窗口需要 Atlas 桌面端'); return; }
       void window.atlasDesktop.togglePetOverlay().catch((error) => setToast(`桌宠窗口打开失败：${error instanceof Error ? error.message : String(error)}`));
     } },
-    { id: 'hatch', label: '/hatch', hint: '打开宠物市场并孵化一只本地宠物', run: () => setSheet('pets') },
+    { id: 'hatch', label: '/hatch', hint: '打开桌宠设置并孵化一只本地宠物', run: () => { setPetHatchOnOpen(true); setSheet('pets'); } },
     { id: 'session', label: '/session', hint: '直达当前会话统计（消息数、运行次数、Token、费用与耗时）', run: () => {
       if (!activeConversation) { setToast('先打开一个会话再查看 /session'); return; }
       setSheet('usage');
@@ -2817,14 +3278,14 @@ function AppContent() {
     { id: 'release-notes', label: '/release-notes', hint: '查看完整更新说明（按版本索引）', run: () => { void api<{ changelog?: string; highlights: Array<string | { date?: string; title?: string }> }>(store.apiBaseUrl, '/api/u6/whatsnew').then((result) => { setRawTextTitle('更新说明'); setRawText(result.changelog || result.highlights.map((item) => typeof item === 'string' ? item : `${item.date || ''} ${item.title || ''}`.trim()).filter(Boolean).join('\n')); }); } },
     { id: 'about', label: '/about', hint: '查看 Atlas 版本与更新说明', run: () => { void api<{ source?: string; changelog?: string; highlights: Array<string | { date?: string; title?: string }> }>(store.apiBaseUrl, '/api/u6/whatsnew').then((result) => { setRawTextTitle('关于 Atlas'); setRawText(`Atlas ${__APP_VERSION__}\n更新来源：${result.source || '未知'}\n\n${result.changelog || result.highlights.map((item) => typeof item === 'string' ? item : `${item.date || ''} ${item.title || ''}`.trim()).filter(Boolean).join('\n')}`); }); } },
     { id: 'status', label: '/status', hint: '显示模型、推理、权限、上下文、Token 与限额状态卡', run: () => {
-      const usage = [...(activeRun?.events ?? [])].reverse().find((event) => event.type === 'run.usage')?.data;
+      const usage = [...currentRunEvents()].reverse().find((event) => event.type === 'run.usage')?.data;
       const inputTokens = typeof usage?.input_tokens === 'number' ? usage.input_tokens : null;
       const outputTokens = typeof usage?.output_tokens === 'number' ? usage.output_tokens : null;
       const cachedTokens = typeof usage?.cached_input_tokens === 'number' ? usage.cached_input_tokens : typeof usage?.cached_tokens === 'number' ? usage.cached_tokens : null;
       const reasoningTokens = typeof usage?.reasoning_tokens === 'number' ? usage.reasoning_tokens : null;
       const limit = typeof usage?.context_limit === 'number' ? usage.context_limit : null;
       const used = typeof usage?.context_tokens === 'number' ? usage.context_tokens : null;
-      const rateFailure = [...(activeRun?.events ?? [])].reverse().find((event) => event.type === 'run.failed'
+      const rateFailure = [...currentRunEvents()].reverse().find((event) => event.type === 'run.failed'
         && (['rate_limit', 'billing'].includes(String(event.data.category)) || /rate.?limit|quota|额度|限流|429|余额/i.test(String(event.data.detail ?? ''))))?.data;
       const resetAt = typeof usage?.rate_limit_reset_at === 'string' ? usage.rate_limit_reset_at : null;
       const limitEvent = rateFailure?.limit_event as Record<string, unknown> | undefined;
@@ -3013,8 +3474,9 @@ function AppContent() {
   const runTools = <>
     <Menu>
       <Tip label={workspaceName ? `工作目录：${workspacePath}` : '选择工作目录'}><MenuTrigger asChild>
-        <button type="button" aria-label={workspaceName ? `工作目录：${workspaceName}` : '选择工作目录'} className={cn('inline-flex h-7 max-w-[170px] items-center gap-1.5 rounded-[9px] px-2 text-[12px] hover:bg-hover', workspaceName ? 'text-fg-2' : 'text-fg-3')}>
-          {remoteHost ? <Server size={15} className="shrink-0 text-brand" /> : <FolderOpen size={15} className="shrink-0" />}{workspaceName && <span className="truncate">{workspaceName}</span>}
+        <button type="button" aria-label={workspaceName ? `工作目录：${workspaceName}` : '选择工作目录'} title={workspacePath || workspaceName || '选择工作目录'} className="pressable inline-flex h-7 max-w-[190px] shrink-0 items-center gap-1.5 rounded-lg bg-sunken px-2.5 text-[12px] text-fg-2 hover:bg-hover">
+          {remoteHost ? <Server size={15} className="shrink-0 text-brand" aria-hidden="true" /> : <FolderOpen size={15} className="shrink-0" aria-hidden="true" />}
+          <span className="truncate">{workspaceName || '工作目录'}</span>
         </button>
       </MenuTrigger></Tip>
       <MenuContent side="top">
@@ -3025,7 +3487,7 @@ function AppContent() {
     </Menu>
     {activeConversation && <Menu>
       <Tip label={PERMISSION[permission].hint}><MenuTrigger asChild>
-        <button type="button" aria-label={`权限：${PERMISSION[permission].label}`} className={cn('inline-flex h-7 items-center gap-1.5 rounded-[9px] px-2 text-[12px] hover:bg-hover', permission === 'full_access' ? 'text-fg-3 hover:text-fg' : 'bg-brand-soft text-fg')}>
+        <button type="button" aria-label={`权限：${PERMISSION[permission].label}`} className={cn('pressable inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2 text-[12px] hover:bg-hover', permission === 'full_access' ? 'text-fg-3 hover:text-fg' : 'bg-brand-soft text-fg')}>
           {permission === 'read_only' ? <Lock size={15} /> : permission === 'full_access' ? <ShieldCheck size={15} /> : <ShieldAsk size={15} />}{permission !== 'full_access' && PERMISSION[permission].label}
         </button>
       </MenuTrigger></Tip>
@@ -3048,8 +3510,8 @@ function AppContent() {
         : window.prompt('允许访问的目录（完整路径）', '')?.trim() || null} /></Suspense></ErrorBoundary>}
     {store.profiles.length > 0 && <Menu>
       <Tip label={`角色：${profileName}`}><MenuTrigger asChild>
-        <button type="button" aria-label={`角色：${profileName}`} className={cn('inline-flex h-7 items-center gap-1.5 rounded-[9px] px-2 text-[12px] hover:bg-hover', store.profileId !== 'default' ? 'bg-brand-soft text-fg' : 'text-fg-3 hover:text-fg')}>
-          <UserCog size={15} />{store.profileId !== 'default' && profileName}
+        <button type="button" aria-label={`角色：${profileName}`} className={cn('pressable inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2 text-[12px] hover:bg-hover', store.profileId !== 'default' ? 'bg-brand-soft text-fg' : 'text-fg-3 hover:text-fg')}>
+          <UserCog size={15} aria-hidden="true" />{store.profileId !== 'default' && profileName}
         </button>
       </MenuTrigger></Tip>
       <MenuContent side="top">
@@ -3061,8 +3523,8 @@ function AppContent() {
     </Menu>}
     {Boolean(currentModel?.supports_reasoning_effort) && <Menu>
       <Tip label={store.reasoningEffort ? `思考推理：${EFFORT_LABEL[store.reasoningEffort] || store.reasoningEffort}` : '推理档位：模型默认'}><MenuTrigger asChild>
-        <button type="button" aria-label="推理档位" className={cn('inline-flex h-7 items-center gap-1.5 rounded-[9px] px-2 text-[12px] hover:bg-hover', store.reasoningEffort && store.reasoningEffort !== 'off' ? 'bg-brand-soft text-fg' : 'text-fg-3 hover:text-fg')}>
-          <Brain size={15} />{store.reasoningEffort ? EFFORT_LABEL[store.reasoningEffort] : '推理'}
+        <button type="button" aria-label="推理档位" className={cn('pressable inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2 text-[12px] hover:bg-hover', store.reasoningEffort && store.reasoningEffort !== 'off' ? 'bg-brand-soft text-fg' : 'text-fg-3 hover:text-fg')}>
+          <Brain size={15} aria-hidden="true" />{store.reasoningEffort ? EFFORT_LABEL[store.reasoningEffort] : '推理'}
         </button>
       </MenuTrigger></Tip>
       <MenuContent side="top">
@@ -3075,8 +3537,8 @@ function AppContent() {
     </Menu>}
     {workspaceName && !remoteHost && <Menu onOpenChange={(opening) => { if (opening && !worktreeActive) void backend.getBranches(String(activeConversation?.workspace)).then((result) => { setBranches(result.branches); setGitBranch(result.current); }).catch(() => { setBranches([]); setGitBranch(''); }); }}>
       <Tip label={worktreeActive ? `在独立分支 ${activeConversation?.worktree_branch} 上工作` : worktreeRequested ? '下一条会在独立 worktree 里执行' : '隔离分支：在独立的 git worktree 里改，不动主目录'}><MenuTrigger asChild>
-        <button type="button" aria-label="隔离分支" className={cn('inline-flex h-7 max-w-[150px] items-center gap-1.5 rounded-[9px] px-2 text-[12px] hover:bg-hover', worktreeActive || worktreeRequested ? 'bg-brand-soft text-fg' : 'text-fg-3 hover:text-fg')}>
-          <GitBranch size={15} className="shrink-0" />{(worktreeActive || worktreeRequested) && <span className="truncate">{worktreeActive ? String(activeConversation?.worktree_branch ?? '') : '隔离'}</span>}
+        <button type="button" aria-label="隔离分支" className={cn('pressable inline-flex h-7 max-w-[150px] shrink-0 items-center gap-1.5 rounded-lg px-2 text-[12px] hover:bg-hover', worktreeActive || worktreeRequested ? 'bg-brand-soft text-fg' : 'text-fg-3 hover:text-fg')}>
+          <GitBranch size={15} className="shrink-0" aria-hidden="true" />{(worktreeActive || worktreeRequested) && <span className="truncate">{worktreeActive ? String(activeConversation?.worktree_branch ?? '') : '隔离'}</span>}
         </button>
       </MenuTrigger></Tip>
       <MenuContent side="top">
@@ -3093,9 +3555,9 @@ function AppContent() {
       </MenuContent>
     </Menu>}
     <Tip label={store.nextRunMode === 'plan' ? '下一条会先出计划，等你批准' : '先出计划：只读探索，批准后再动手'}>
-      <button type="button" aria-pressed={store.nextRunMode === 'plan'} onClick={() => store.setNextRunMode(store.nextRunMode === 'plan' ? 'act' : 'plan')}
-        className={cn('inline-flex h-7 items-center gap-1.5 rounded-[9px] px-2 text-[12px]', store.nextRunMode === 'plan' ? 'bg-brand-soft text-fg' : 'text-fg-3 hover:bg-hover hover:text-fg')}>
-        <ListChecks size={15} />{store.nextRunMode === 'plan' && '先出计划'}
+      <button type="button" aria-label="先出计划" aria-pressed={store.nextRunMode === 'plan'} onClick={() => store.setNextRunMode(store.nextRunMode === 'plan' ? 'act' : 'plan')}
+        className={cn('pressable inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2 text-[12px]', store.nextRunMode === 'plan' ? 'bg-brand-soft text-fg' : 'text-fg-3 hover:bg-hover hover:text-fg')}>
+        <ListChecks size={15} aria-hidden="true" />{store.nextRunMode === 'plan' ? '先出计划' : '计划'}
       </button>
     </Tip>
   </>;
@@ -3129,20 +3591,8 @@ function AppContent() {
     models: store.models, model: store.model, onSelectModel: (id: string) => void store.selectModel(id), onManageModels: () => setSheet('models'),
     status: composerStatus, autoFocus: true, commands: slashCommands,
     commandAvailability: { hasConversation: Boolean(activeConversation), busy: store.busy },
-    contextUsage: usageSummary(activeEvents)?.context,
-    contextFiles: [...new Set([
-      ...(activeRun ? store.runPrompts[activeRun.id]?.refs?.files ?? [] : []),
-      ...(activeRun ? store.runPrompts[activeRun.id]?.files.map((file) => file.name) ?? [] : []),
-      ...activeEvents.flatMap((event) => {
-        if (event.type !== 'tool.started' && event.type !== 'tool.completed') return [];
-        const data = event.data as Record<string, unknown>;
-        const name = String(data.name ?? '').toLowerCase();
-        if (!/(read|file|grep|glob|search)/.test(name)) return [];
-        const args = (data.arguments ?? data.input) as Record<string, unknown> | undefined;
-        const path = args?.path ?? args?.file_path ?? args?.file ?? args?.directory;
-        return typeof path === 'string' && path.trim() ? [path] : [];
-      }),
-    ])],
+    contextUsage,
+    contextFiles,
     onCyclePermission: activeConversation ? cyclePermission : undefined,
     tools: <Tip label={!computerReady ? 'Computer Use 尚未就绪或当前权限模式不支持' : computerUseEnabled ? '本轮允许 Atlas 使用电脑操控' : '本轮关闭电脑操控'}>
       <button type="button" disabled={!computerReady || permission !== 'full_access'} aria-pressed={computerUseEnabled} onClick={() => setComputerUseEnabled((value) => { const next = !value; setPref('computer-use-enabled', String(next)); return next; })}
@@ -3151,8 +3601,6 @@ function AppContent() {
       </button>
     </Tip>,
   };
-  const rateFailure = [...(activeRun?.events ?? [])].reverse().find((event) => event.type === 'run.failed'
-    && (['rate_limit', 'billing'].includes(String(event.data.category)) || event.data.reason === 'rate_limit' || /rate.?limit|quota|额度|限流|429|余额/i.test(String(event.data.detail ?? ''))))?.data;
   const rateRetrySeconds = typeof rateFailure?.retry_after_seconds === 'number' ? Math.max(0, Math.ceil(rateFailure.retry_after_seconds)) : 30;
   const selectedProvider = store.models.find((item) => item.id === store.model)?.provider?.toLowerCase()
     || store.models.find((item) => item.id === store.model)?.atlas_provider?.toLowerCase() || '';
@@ -3163,7 +3611,7 @@ function AppContent() {
       {/* 原始报错（多为英文）不直接糊给用户，收进可展开的详情。 */}
       {store.errorDetail && <details className="mt-0.5">
         <summary className="cursor-pointer select-none text-[12px] text-fg-3 hover:text-fg-2">详细信息</summary>
-        <pre className="mt-1 mb-0 max-h-40 overflow-auto whitespace-pre-wrap break-all font-mono text-[11.5px] text-fg-3">{store.errorDetail}</pre>
+        <pre className="mt-1 mb-0 max-h-40 overflow-auto overscroll-contain whitespace-pre-wrap [overflow-wrap:anywhere] font-mono text-[11.5px] text-fg-3">{store.errorDetail}</pre>
       </details>}
       {(rateFailure || /rate.?limit|quota|额度|限流|429|余额/i.test(`${store.error} ${store.errorDetail ?? ''}`)) && <div className="mt-2 flex flex-wrap items-center gap-2">
         <button type="button" className="rounded-md border border-danger/30 px-2 py-1 text-[11.5px] hover:bg-danger/10" onClick={() => {
@@ -3179,29 +3627,27 @@ function AppContent() {
     <button aria-label="关闭错误提示" onClick={store.dismissError} className="grid size-6 shrink-0 place-items-center rounded-md hover:bg-hover"><X size={14} /></button>
   </div>;
 
-  const latestUsage = [...activeEvents].reverse().find((event) => event.type === 'run.usage')?.data;
   const rawContextLimit = typeof latestUsage?.context_limit === 'number' && latestUsage.context_limit > 0 ? latestUsage.context_limit : null;
   const effectiveContextLimit = rawContextLimit === null ? null : Math.min(rawContextLimit, 200_000);
   const contextUse = typeof latestUsage?.context_tokens === 'number' && effectiveContextLimit
     ? Math.min(100, Math.round(latestUsage.context_tokens / effectiveContextLimit * 100)) : null;
-  const rewind = async (messageId: string, files: boolean) => {
-    const conversationId = storeRef.current.activeConversationId;
-    if (files) {
-      const preview = await api<{ changes: Array<{ path: string; status: string; binary: boolean }>; removed_messages: number; legacy: boolean }>(
-        storeRef.current.apiBaseUrl, `/api/conversations/${encodeURIComponent(conversationId)}/rewind/preview`,
-        { method: 'POST', json: { message_id: messageId } },
-      );
-      const rows = preview.changes.map((item) => `• ${item.status === 'added' ? '删除新增文件' : item.status === 'deleted' ? '恢复已删除文件' : '恢复修改文件'}：${item.path}${item.binary ? '（二进制）' : ''}`);
-      const details = rows.length ? rows.join('\n') : preview.legacy ? '此旧会话没有可用的文件检查点，后端将按旧撤销记录恢复。' : '工作区文件没有变化。';
-      if (!window.confirm(`撤销将移除 ${preview.removed_messages} 条消息，并恢复以下工作区文件：\n\n${details}\n\n继续？`)) return;
-    }
-    const result = await storeRef.current.rewindTo(messageId, files);
-    if (!result) return;
+  const performRewind = useCallback(async (conversationId: string, messageId: string, files: boolean) => {
+    const current = storeRef.current;
+    if (!conversationId || current.activeConversationId !== conversationId) return false;
+    const result = await current.rewindTo(messageId, files);
+    if (!result) return false;
     const parts = [`撤回了 ${result.removed_messages} 条消息`];
     if (files) parts.push(result.restored_files.length ? `恢复了 ${result.restored_files.length} 个文件` : '没有文件需要恢复');
     if (result.skipped.length) parts.push(`${result.skipped.length} 个文件没能恢复`);
     setRewound({ conversationId, rewindId: result.rewind_id, text: parts.join('，') });
-  };
+    return true;
+  }, []);
+  const rewind = useCallback((messageId: string, files: boolean) => {
+    const conversationId = storeRef.current.activeConversationId;
+    if (!conversationId) return;
+    if (files) setFileRewindTarget({ conversationId, messageId });
+    else void performRewind(conversationId, messageId, false);
+  }, [performRewind]);
   /** 历史消息的悬浮操作（改写/撤回/分叉），放进虚拟列表的行里。 */
   const canRewriteRef = useRef(false);
   const historyActions = useCallback((message: HistoryMessage) => {
@@ -3209,9 +3655,10 @@ function AppContent() {
     return message.role === 'user'
       ? <>
         <MessageAction label="修改后重新发送" onClick={() => {
-          editingDraftRef.current = composerSnapshotRef.current;
+          editingDraftRef.current ??= composerSnapshotRef.current;
           setAttachments([]); setFiles([]); setMentions([]);
           setEditing({ id: message.id, original: message.content }); setInput(message.content);
+          requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('main textarea[aria-label="消息内容"]')?.focus());
         }}><Pencil size={13} /></MessageAction>
         <Menu>
           <Tip label="回到这条之前"><MenuTrigger asChild>
@@ -3229,33 +3676,38 @@ function AppContent() {
         <MessageAction label="分叉，并把前面的内容总结成一段" onClick={() => void storeRef.current.forkFrom(message.id, true)}><GitBranchPlus size={13} /></MessageAction>
       </>;
     // rewind 通过 storeRef 读最新状态，动作保持稳定，虚拟列表的行不必跟着重渲染。
-  }, []);
-  const rewindBanner = rewound && rewound.conversationId === store.activeConversationId && <div className="mb-2.5 flex items-center gap-2.5 pb-2.5 text-[12.5px] text-fg-2 shadow-[inset_0_-1px_0_var(--line)]">
-    <Undo2 size={13} />{rewound.text}
-    <span className="flex-1" />
-    <Button size="sm" variant="ghost" onClick={() => { void store.redoRewind(rewound.conversationId, rewound.rewindId).then((ok) => { if (ok) { setRewound(null); setToast('已重做，回到撤回之前'); } }); }}>重做</Button>
-    <Button size="sm" variant="ghost" onClick={() => setRewound(null)}>知道了</Button>
+  }, [rewind]);
+  const rewindBanner = rewound && rewound.conversationId === store.activeConversationId && <div className="mb-2.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 pb-2.5 text-[12.5px] text-fg-2 shadow-[inset_0_-1px_0_var(--line)]">
+    <Undo2 size={14} aria-hidden="true" className="shrink-0" /><span role="status" className="min-w-0 flex-1 basis-32">{rewound.text}</span>
+    <Button size="sm" variant="secondary" disabled={redoPending} onClick={() => {
+      setRedoPending(true);
+      void store.redoRewind(rewound.conversationId, rewound.rewindId).then((ok) => {
+        if (ok) { setRewound(null); setToast('已重做，回到撤回之前'); }
+      }).finally(() => setRedoPending(false));
+    }}>{redoPending ? '正在重做…' : '重做'}</Button>
+    <Button size="sm" variant="ghost" disabled={redoPending} onClick={() => setRewound(null)}>关闭</Button>
   </div>;
-  const editBanner = editing && <div className="mb-2.5 flex items-center gap-2.5 pb-2.5 text-[12.5px] text-fg-2 shadow-[inset_0_-1px_0_var(--line)]">
-    <Pencil size={13} />修改后重新发送，这条之后的对话会被替换
-    <span className="flex-1" />
-    <Button size="sm" variant="ghost" aria-label="取消修改并恢复之前的草稿" onClick={() => {
+  const editBanner = editing && <div className="mb-2.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 pb-2.5 text-[12.5px] text-fg-2 shadow-[inset_0_-1px_0_var(--line)]">
+    <Pencil size={14} aria-hidden="true" className="shrink-0" />
+    <span className="min-w-0 flex-1 basis-32">重新发送后，这条消息及后续对话会被替换。</span>
+    <Button size="sm" variant="secondary" aria-label="取消修改并恢复之前的草稿" onClick={() => {
       const saved = editingDraftRef.current;
       setEditing(null); editingDraftRef.current = null;
       setInput(saved?.text ?? ''); setAttachments(saved?.attachments ?? []); setFiles(saved?.files ?? []); setMentions(saved?.mentions ?? []);
-      requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="消息内容"]')?.focus());
-    }}>取消</Button>
+      requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('main textarea[aria-label="消息内容"]')?.focus());
+    }}>取消修改</Button>
   </div>;
-  const runHeader = activeRun && !runDone && <div className="mb-2.5 flex items-center gap-2.5 text-[12.5px] text-fg-2 shadow-[inset_0_-1px_0_var(--line)] pb-2.5">
+  const activeReview = activeRun && working && /^\s*\/review\b/i.test(store.runPrompts[activeRun.id]?.content ?? '');
+  const runHeader = activeRun && !runDone && <div className="mb-2.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 pb-2.5 text-[12.5px] text-fg-2 shadow-[inset_0_-1px_0_var(--line)]">
     <Mark className="size-[18px]" working={working} />
-    <span role="status" aria-live="polite" aria-atomic="true" className={working ? 'text-fg' : undefined}>{store.paused ? '已暂停' : RUN_LABEL[activeRun.status] ?? '正在处理'}</span>
-    {planSteps.length > 0 && <span className="flex items-center gap-2" aria-label="当前计划进度">
-      <span className="h-[3px] w-24 overflow-hidden rounded-full bg-line"><i className="block h-full rounded-full bg-brand transition-[width] duration-500" style={{ width: `${completedPlanSteps / planSteps.length * 100}%` }} /></span>
-      <span className="tabular-nums">{completedPlanSteps} / {planSteps.length}</span>
+    <span role="status" aria-live="polite" aria-atomic="true" className={working ? 'text-fg' : undefined}>{store.paused ? '已暂停' : activeReview ? '正在审查' : RUN_LABEL[activeRun.status] ?? '正在处理'}</span>
+    {planSummary.total > 0 && <span className="flex items-center gap-2" aria-label="当前计划进度">
+      <span className="h-[3px] w-24 overflow-hidden rounded-full bg-line"><i className="block h-full rounded-full bg-brand transition-[width] duration-500" style={{ width: `${planSummary.completed / planSummary.total * 100}%` }} /></span>
+      <span className="tabular-nums">{planSummary.completed} / {planSummary.total}</span>
     </span>}
     {contextUse !== null && <Tip label="这次对话占用的上下文窗口，快满时可以用 /compact 压缩"><span className={cn('tabular-nums', contextUse >= 80 ? 'text-danger' : 'text-fg-3')}>上下文 {contextUse}%</span></Tip>}
     <span className="flex-1" />
-    <div role="radiogroup" aria-label="运行中发送消息的方式" className="flex gap-0.5 rounded-[8px] bg-sunken p-[2px] shadow-[inset_0_0_0_1px_var(--line)]">
+    <div role="radiogroup" aria-label="运行中发送消息的方式" className="flex min-w-0 flex-wrap gap-0.5 rounded-[8px] bg-sunken p-[2px] shadow-[inset_0_0_0_1px_var(--line)]">
       {([['steer', '下一步', '等当前这一步结束后交给任务'], ['redirect', '立即转向', '中止正在生成的回复；工具运行时等工具结束'], ['queue', '排队', '等这次任务做完再发']] as const).map(([id, label, hint], index, all) =>
         <Tip key={id} label={hint}><button type="button" role="radio" aria-label={`${label}：${hint}`} aria-checked={store.followUpMode === id} tabIndex={store.followUpMode === id ? 0 : -1}
           onKeyDown={(event) => {
@@ -3288,9 +3740,7 @@ function AppContent() {
       setToast(`提炼技能失败：${error instanceof Error ? error.message : String(error)}`);
     } finally { setSkillExtracting(false); }
   };
-  const extractSkillBanner = activeRun?.conversationId === store.activeConversationId
-    && activeRun.status === 'completed' && !focusedLayout
-    && shouldSuggestSkillExtraction(activeEvents, (store.conversationMessages[store.activeConversationId] ?? []).filter((message) => message.role === 'user').map((message) => message.content))
+  const extractSkillBanner = activeRunMeta.status === 'completed' && !focusedLayout && skillExtractionHint
     && <div className="mb-2 flex items-center gap-2 rounded-lg border border-brand/20 bg-brand-soft px-3 py-1.5 text-[11.5px] text-fg-2">
       <Sparkles size={13} className="text-brand" /><span className="flex-1">这次成功的做法可以留成技能，先进入候选审核。</span>
       <button type="button" className="rounded-md px-2 py-1 font-medium text-brand hover:bg-hover" disabled={skillExtracting}
@@ -3298,7 +3748,7 @@ function AppContent() {
         {skillExtracting ? '提炼中…' : '提炼为技能'}
       </button>
     </div>;
-  const failedRun = [...store.runs].reverse().find((run) => run.conversationId === store.activeConversationId && run.status === 'failed' && store.runPrompts[run.id]);
+  const failedRun = [...runs].reverse().find((run) => run.conversationId === store.activeConversationId && run.status === 'failed' && store.runPrompts[run.id]);
   const queuedRecovery = (store.queue[store.activeConversationId] ?? []).length > 0;
   const recoveryHeader = (failedRun || queuedRecovery) && <div className="mb-2 flex items-center gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-[12px] text-fg-2">
     <span className="flex-1">上次有未完成的任务</span>
@@ -3339,11 +3789,12 @@ function AppContent() {
       </div>
     </details>
   </div>;
+  const summaryLine = (value?: string) => (value ?? '').replace(/[`*]/g, '').replace(/\s+/g, ' ').replace(/\s-\s/g, ' · ').trim();
   const pinnedSummary = summaryEnabled && messages.some((message) => message.role === 'user') && <div className="mx-8 mt-2 mb-1 flex items-start gap-2 rounded-xl border border-edge bg-panel/95 px-3 py-2 shadow-sm">
     <Pin size={13} className="mt-0.5 shrink-0 text-brand" />
     <div className="min-w-0 flex-1 text-[11.5px] leading-relaxed text-fg-2">
-      <div className="truncate"><b className="text-fg">任务：</b>{messages.find((message) => message.role === 'user')?.content.replace(/\s+/g, ' ').slice(0, 200)}</div>
-      {(() => { const progress = [...messages].reverse().find((message) => message.role === 'assistant')?.content.replace(/\s+/g, ' ').slice(0, 220); return progress ? <div className="mt-0.5 truncate"><b className="text-fg">进度：</b>{progress}</div> : null; })()}
+      <div className="truncate"><b className="text-fg">任务：</b>{summaryLine(messages.find((message) => message.role === 'user')?.content).slice(0, 200)}</div>
+      {(() => { const progress = summaryLine([...messages].reverse().find((message) => message.role === 'assistant')?.content).slice(0, 220); return progress ? <div className="mt-0.5 truncate"><b className="text-fg">进度：</b>{progress}</div> : null; })()}
     </div>
     <button type="button" aria-label="关闭置顶摘要" className="rounded px-1 text-fg-3 hover:bg-hover" onClick={() => { setSummaryEnabled(false); setPref('pinned-summary', 'false'); }}><X size={13} /></button>
   </div>;
@@ -3352,18 +3803,6 @@ function AppContent() {
     {turnSuggestions.map((suggestion) => <button key={suggestion} type="button" className="rounded-full bg-brand-soft px-2.5 py-1 text-[11.5px] text-fg hover:bg-hover" onClick={() => { setTurnSuggestions([]); void store.sendMessage(suggestion); }}>{suggestion}</button>)}
   </div>;
 
-  const localUrls = useMemo(() => {
-    const found: string[] = [];
-    for (const event of [...activeEvents].reverse()) {
-      const text = [event.data.text, event.data.content, event.data.result, event.data.execution && JSON.stringify(event.data.execution)].filter((value) => typeof value === 'string').join(' ');
-      for (const match of text.matchAll(/https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/[^\s'"`<>)\]]*)?/g)) {
-        const url = match[0].replace(/[.,;:，。]+$/, '');
-        if (!found.includes(url)) found.push(url);
-      }
-      if (found.length >= 5) break;
-    }
-    return found;
-  }, [activeEvents]);
   const pickElement = (picked: PickedElement) => {
     const block = picked.kind === 'region'
       ? [`页面区域（${picked.url}，见截图）`, picked.text && `区域里的文字：${picked.text}`].filter(Boolean).join('\n')
@@ -3375,17 +3814,6 @@ function AppContent() {
 
   const conversationQueue = store.queue[store.activeConversationId] ?? [];
   const queuePaused = Boolean(store.queuePaused[store.activeConversationId]);
-  // The newest todo list in this conversation: the running task's, or the last one a finished task left behind.
-  const todoSource = useMemo(() => {
-    const own = latestTodos(activeEvents);
-    if (own?.todos.length) return { runId: activeRun?.id ?? '', ...own };
-    const earlier = [...store.runs].reverse().filter((run) => run.conversationId === store.activeConversationId && run.id !== activeRun?.id);
-    for (const run of earlier) {
-      const found = latestTodos(run.events);
-      if (found?.todos.length) return { runId: run.id, ...found };
-    }
-    return null;
-  }, [activeEvents, activeRun?.id, store.runs, store.activeConversationId]);
   const todoStrip = todoSource && <TodoPanel key={store.activeConversationId} todos={todoSource.todos} revisionKey={`${todoSource.runId}:${todoSource.revision}`}
     running={Boolean(activeRun && !runDone)} onSubmit={(todos) => store.submitTodos(store.activeConversationId, todos)} />;
   const queueStrip = <ConversationQueuePanel key={store.activeConversationId} conversationId={store.activeConversationId} items={conversationQueue}
@@ -3409,8 +3837,8 @@ function AppContent() {
   canRewriteRef.current = canRewrite;
 
   const pageTitle = view === 'chat' ? activeConversation?.title ?? '新任务' : '';
-  const runningConversations = store.runs.filter((run) => !TERMINAL.includes(run.status)).map((run) => run.conversationId);
-  const waitingConversations = [...new Set(store.runs.filter((run) => run.status === 'waiting').map((run) => run.conversationId))];
+  const runningConversations = runs.filter((run) => !TERMINAL.includes(run.status)).map((run) => run.conversationId);
+  const waitingConversations = [...new Set(runs.filter((run) => run.status === 'waiting').map((run) => run.conversationId))];
   // One open conversation reads better as a plain title; tabs appear from the second one.
   const showTabs = view === 'chat' && tabs.length > 1 && tabs.includes(store.activeConversationId);
   const connection = !store.connected
@@ -3418,11 +3846,13 @@ function AppContent() {
       ? <span className="inline-flex items-center gap-1.5 text-[12px] text-fg-2"><i className="size-1.5 animate-pulse rounded-full bg-fg-3" />后端启动中{store.startupDetail ? `（${store.startupDetail}）` : '…'}</span>
       : <ConnectionRecovery onRetry={() => store.initialize()} onRestart={window.atlasDesktop?.restartBackend ? () => window.atlasDesktop!.restartBackend!(false) : undefined} />
     : null;
+  // 顶栏已经展示断连状态与「重试连接」，首页/输入舱不再重复同一条后端未连接红条（真实错误仍照常显示）。
+  const pageErrorNote = connection && !rateFailure && !store.errorDetail ? null : errorNote;
   // Active-task badges route to the panel that can actually act on them.
   const openActiveTasks = (kind: ActiveTaskKind) => {
     if (kind === 'schedules') { go(SCHEDULES_VIEW); return; }
     if (kind === 'subagents') {
-      const target = store.runs.filter((run) => !TERMINAL.includes(run.status)).map((run) => run.conversationId)
+      const target = useAtlasStore.getState().runs.filter((run) => !TERMINAL.includes(run.status)).map((run) => run.conversationId)
         .find((conversationId) => store.conversations.some((item) => item.id === conversationId));
       const conversation = target ? store.conversations.find((item) => item.id === target) : undefined;
       if (conversation) { openConversation(conversation); showInspectorTab('activity'); return; }
@@ -3434,7 +3864,7 @@ function AppContent() {
   const sandboxLabel = activeConversation?.sandbox?.type === 'docker' ? 'Docker 沙箱'
     : activeConversation?.sandbox?.type === 'ssh-bwrap' ? 'SSH 沙箱' : '';
   const inspectorPane = view === 'chat' && inspectorOpen && !focusedLayout
-    ? <ErrorBoundary label="任务面板"><Suspense fallback={null}><Inspector tab={inspectorTab} onTab={setInspectorTab} onClose={() => { setFullScreenDiff(false); toggleInspector(false); }} fullScreenDiff={fullScreenDiff} onFullScreenDiffChange={setFullScreenDiff} run={activeRun} canvasEvents={canvasEvents} artifacts={activeArtifacts}
+    ? <ErrorBoundary label="任务面板"><Suspense fallback={null}><ActiveRunBoundary>{(_run) => <Inspector tab={inspectorTab} onTab={setInspectorTab} onClose={() => { setFullScreenDiff(false); toggleInspector(false); }} fullScreenDiff={fullScreenDiff} onFullScreenDiffChange={setFullScreenDiff} run={_run} canvasEvents={_run?.events.some((event) => event.type === 'canvas.update') ? _run.events : canvasHistoryEvents} artifacts={activeArtifacts}
         conversationTitle={activeConversation?.title} modelName={modelName} tools={store.tools} skills={store.skills} activeSkills={store.activeSkills} capabilities={store.capabilities}
         apiBaseUrl={store.apiBaseUrl} connected={store.connected} onToast={notify}
         workspace={workspacePath || null} onChooseWorkspace={() => void chooseWorkspace()}
@@ -3444,12 +3874,14 @@ function AppContent() {
         onWorktreeChanged={() => void store.refreshConversations()}
         onAsk={(text) => store.sendMessage(text)}
         onCiteToChat={(citation) => { setInput((current) => appendCitation(current, citation)); setToast('已把预览引用放进输入框'); }}
-        terminalCommand={terminalCommand} onSendToAtlas={(text) => { setInput((current) => `${current.trim() ? `${current.trimEnd()}\n\n` : ''}终端输出：\n\`\`\`\n${text.trimEnd()}\n\`\`\`\n\n`); setToast('已把终端输出放进输入框'); }} /></Suspense></ErrorBoundary>
+        terminalCommand={terminalCommand} onSendToAtlas={(text) => { setInput((current) => `${current.trim() ? `${current.trimEnd()}\n\n` : ''}终端输出：\n\`\`\`\n${text.trimEnd()}\n\`\`\`\n\n`); setToast('已把终端输出放进输入框'); }} />}</ActiveRunBoundary></Suspense></ErrorBoundary>
     : null;
 
   return <TooltipProvider>
     <MarkDefs />
+    <AtmosphereSky view={view} theme={theme} />
     <Layout
+      className={focusedLayout ? 'relative z-10 gap-0 p-0' : 'relative z-10 gap-2 p-2'}
       leftCollapsed={focusedLayout || layoutState.leftCollapsed}
       rightCollapsed={focusedLayout || !inspectorOpen}
       leftWidth={layoutState.leftWidth}
@@ -3457,10 +3889,10 @@ function AppContent() {
       onLeftWidthChange={(width) => updateLayout({ leftWidth: width })}
       onRightWidthChange={(width) => updateLayout({ rightWidth: width })}
       onLeftCollapsedChange={(collapsed) => updateLayout({ leftCollapsed: collapsed })}
-      onRightCollapsedChange={(collapsed) => { if (view !== 'chat' || focusedLayout) return; setInspectorOpen(!collapsed); setPref('canvas', String(!collapsed)); }}
+      onRightCollapsedChange={(collapsed) => { if (view === 'chat' && !focusedLayout) toggleInspector(!collapsed); }}
       leftAvailable={!focusedLayout}
       rightAvailable={view === 'chat' && !focusedLayout}
-      left={<Sidebar view={view} onGo={go} mini={sideMini || narrow} onToggleMini={toggleMini} zoom={sidebarZoom} onZoomChange={changeSidebarZoom}
+      left={<div className="contents" data-no-i18n><Sidebar view={view} onGo={go} mini={narrow ? !expandNarrowSidebar : sideMini} onToggleMini={toggleMini} zoom={sidebarZoom} onZoomChange={changeSidebarZoom}
         userPages={userSidebarPages} selectedUserPageId={selectedUserSidebarPageId} onSelectUserPage={(id) => { setSelectedUserSidebarPageId(id); go('user-page'); }}
         onCreateUserPage={createUserSidebarPage} onRenameUserPage={renameUserSidebarPage} onDeleteUserPage={deleteUserSidebarPage} onMoveUserPage={moveUserSidebarPage}
         conversations={store.conversations} conversationsLoading={store.conversationsLoading}
@@ -3486,7 +3918,7 @@ function AppContent() {
         pinned={store.pinned} archived={store.archived} unread={store.unread}
         automationInboxUnread={automationInboxUnread}
         subtaskUnreadCounts={Object.fromEntries(Object.entries(store.subtaskUnread).map(([id, childIds]) => [id, childIds.length]))}
-        running={runningConversations} runs={store.runs} onPauseRun={(runId) => {
+        running={runningConversations} runs={runs} onPauseRun={(runId) => {
           const run = store.getRun(runId); if (!run) return;
           try { backend.controlRun(runId, run.status === 'paused' ? 'run.resume' : 'run.pause'); }
           catch (error) { setToast(`后台任务控制失败：${error instanceof Error ? error.message : String(error)}`); }
@@ -3502,29 +3934,34 @@ function AppContent() {
         onTogglePinned={store.togglePinned} onToggleArchived={store.toggleArchived} onExport={(id, format) => void store.exportConversation(id, format)} onDuplicate={(id) => void store.duplicateConversation(id)} onOpenBeside={setBesideId} onOpenInWindow={(id) => window.atlasDesktop?.openConversationWindow?.(id)}
         panelWidth={layoutState.leftWidth} connected={store.connected}
         workspacePath={workspacePath || undefined} permissionLabel={activeConversation ? PERMISSION[permission].label : undefined} sandboxLabel={sandboxLabel || undefined}
-        onChooseWorkspace={() => void chooseWorkspace()} onDraftWorkspace={(workspace) => store.setDraftWorkspace(workspace)} onOpenActiveTasks={openActiveTasks} />}
-      right={inspectorPane}>
+        onChooseWorkspace={() => void chooseWorkspace()} onDraftWorkspace={(workspace) => store.setDraftWorkspace(workspace)} onOpenActiveTasks={openActiveTasks} /></div>}
+      right={inspectorPane ? <div className="contents" data-no-i18n>{inspectorPane}</div> : null}>
 
-      <main className={cn('sheet relative flex min-w-0 flex-1 flex-col overflow-hidden', focusedLayout ? 'm-0 rounded-none' : 'my-1.5 mr-1.5 rounded-[12px]')}
+      <main className={cn('@container relative flex min-w-0 flex-1 flex-col overflow-hidden', focusedLayout ? 'rounded-none' : 'rounded-2xl')}
         onDragOver={onWindowDragOver} onDragLeave={(event) => {
           if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setWindowFileDrop(false);
         }} onDrop={onWindowDrop}>
         {windowFileDrop && <div role="status" aria-label="窗口文件拖放目标" className="pointer-events-none absolute inset-0 z-[70] grid place-items-center bg-brand/10 text-[15px] font-semibold text-brand backdrop-blur-[1px]">
           松开即可添加到当前会话草稿（文件与文件夹）
         </div>}
-        <header className="drag flex h-11 shrink-0 items-center gap-1 pr-1.5 pl-5">
+        <header className="drag flex h-11 shrink-0 items-center gap-1 pr-1.5 pl-2.5 @min-[560px]:pl-5">
           {tuiFullscreen ? <div className="flex min-w-0 flex-1 items-center gap-3"><span className="text-[12px] text-fg-3">全屏渲染</span><span className="min-w-0 flex-1 truncate text-[13px] text-fg-2">{activeConversation?.title ?? '当前对话'}</span><button type="button" className="no-drag rounded-lg px-3 py-1.5 text-[12px] text-fg-2 hover:bg-hover" onClick={() => setTuiFullscreenMode(false)}>退出全屏 · Esc</button></div> : focusMode ? <div className="flex min-w-0 flex-1 items-center gap-3"><span className="text-[12px] text-fg-3">专注视图</span><span className="min-w-0 flex-1 truncate text-[13px] text-fg-2">{activeConversation?.title ?? '当前对话'}</span><button type="button" className="no-drag rounded-lg px-3 py-1.5 text-[12px] text-fg-2 hover:bg-hover" onClick={() => { setFocusMode(false); setPref('focus-mode', 'false'); }}>退出专注视图 · Ctrl+Shift+O</button></div> : <>
-          <div className={cn('flex min-w-0 items-center gap-3', showTabs && 'flex-1')}>
+          <div className={cn('flex min-w-0 items-center gap-1 @min-[560px]:gap-3', showTabs && 'flex-1')}>
             {showTabs
               ? <ErrorBoundary label="标签栏" compact><Suspense fallback={<BlockLoading label="标签栏" />}><TabStrip tabs={tabs} conversations={store.conversations} activeId={store.activeConversationId} running={runningConversations} onSelect={openConversation} onClose={closeTab} /></Suspense></ErrorBoundary>
-              : pageTitle && <span className="truncate text-[13.5px] text-fg-2">{pageTitle}</span>}
+              : pageTitle && <span className="truncate text-[13.5px] text-fg-2" title={pageTitle}>{pageTitle}</span>}
             {view === 'chat' && <ErrorBoundary label="分支树" compact><Suspense fallback={<BlockLoading label="分支树" />}><ForkTree conversations={store.conversations} activeId={store.activeConversationId} onOpen={openConversation} running={runningConversations} waiting={waitingConversations} /></Suspense></ErrorBoundary>}
-            {view === 'chat' && activeConversation && <Tip label="查看本会话最近自动回顾"><button type="button" aria-label="查看最近回顾" onClick={() => void openRecentRecaps()} className="no-drag rounded-md px-1.5 py-0.5 text-[11.5px] text-fg-3 hover:bg-hover hover:text-fg">最近回顾</button></Tip>}
+            {view === 'chat' && activeConversation && <Tip label="查看本会话最近自动回顾"><button type="button" aria-label="查看最近回顾" onClick={() => void openRecentRecaps()} className="no-drag flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-[11.5px] text-fg-2 hover:bg-hover hover:text-fg"><CalendarClock size={14} aria-hidden="true" /><span className="hidden @min-[680px]:inline">最近回顾</span></button></Tip>}
             {connection}
           </div>
           {/* With tabs the left group already fills the bar; its empty part still drags the window. */}
           {!showTabs && <span className="flex-1" />}
           <div className="no-drag flex items-center gap-0.5">
+            {view === 'chat' && !focusedLayout && activeRun && activeRun.conversationId === store.activeConversationId && <div className="flex min-w-0 items-center pr-1">
+              <ErrorBoundary label="任务进度" compact><Suspense fallback={<BlockLoading label="任务进度" />}>
+                <ActiveRunBoundary>{(_run, events) => <ProgressCapsule run={activeRun} events={events} indicatorStyle={pref('indicator-style') === 'static' ? 'static' : pref('indicator-style') === 'subtle' ? 'subtle' : 'spin'} onShowAll={() => showInspectorTab('activity')} />}</ActiveRunBoundary>
+              </Suspense></ErrorBoundary>
+            </div>}
             <Tip label={`告警中心${diagnosticUnread ? ` · ${diagnosticUnread} 条未读` : ''}`}><button type="button" aria-label="打开告警中心" onClick={() => setSheet('diagnostics')} className="relative grid size-8 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg"><Bell size={15} />{diagnosticUnread > 0 && <span className="absolute right-0.5 top-0.5 min-w-3.5 rounded-full bg-danger px-1 text-center text-[9px] leading-3 text-white">{diagnosticUnread > 99 ? '99+' : diagnosticUnread}</span>}</button></Tip>
             {/* Read-aloud, auto read-aloud and voice call share one menu so the bar stays quiet. */}
             <Menu>
@@ -3542,12 +3979,27 @@ function AppContent() {
                 </div>
               </MenuContent>
             </Menu>
+            {(view === 'home' || view === 'chat') && <Menu>
+              <Tip label="工作区布局"><MenuTrigger asChild>
+                <button type="button" aria-label="工作区布局" className="pressable inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2 text-[12px] text-fg-2 hover:bg-hover hover:text-fg">
+                  <PanelsTopLeft size={15} aria-hidden="true" /><span className="hidden @min-[420px]:inline">布局</span>
+                </button>
+              </MenuTrigger></Tip>
+              <MenuContent align="end">
+                <MenuLabel>工作区布局</MenuLabel>
+                <MenuItem checked={!layoutState.leftCollapsed && (view !== 'chat' || !inspectorOpen)} onSelect={() => applyWorkspaceLayout('daily')}><PanelLeft />日常<span className="text-[12px] text-fg-2">会话列表</span></MenuItem>
+                <MenuItem checked={layoutState.leftCollapsed && (view !== 'chat' || !inspectorOpen)} onSelect={() => applyWorkspaceLayout('reading')}><PanelTop />专注<span className="text-[12px] text-fg-2">收起两侧</span></MenuItem>
+                {view === 'chat' && <MenuItem checked={!layoutState.leftCollapsed && inspectorOpen} onSelect={() => applyWorkspaceLayout('workbench')}><Columns3 />工作台<span className="text-[12px] text-fg-2">打开任务面板</span></MenuItem>}
+                <MenuSeparator />
+                <MenuItem onSelect={() => updateLayout({ leftWidth: DEFAULT_LEFT_WIDTH, rightWidth: DEFAULT_RIGHT_WIDTH })}><RotateCcw />恢复侧栏宽度</MenuItem>
+              </MenuContent>
+            </Menu>}
             {view === 'chat' && <Tip label="任务面板"><button aria-label="切换任务面板" aria-pressed={inspectorOpen} onClick={() => toggleInspector()}
               className={cn('grid size-8 place-items-center rounded-lg hover:bg-hover', inspectorOpen ? 'text-fg' : 'text-fg-3 hover:text-fg')}><PanelRight size={16} /></button></Tip>}
             {window.atlasDesktop && window.atlasDesktop.platform !== 'darwin' && <div className="ml-1.5 flex">
-              <button aria-label="最小化窗口" onClick={() => window.atlasDesktop?.minimize()} className="grid h-8 w-10 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg"><Minus size={15} /></button>
-              <button aria-label="最大化窗口" onClick={() => window.atlasDesktop?.maximize()} className="grid h-8 w-10 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg">{maximized ? <Copy size={13} /> : <Square size={12} />}</button>
-              <button aria-label="关闭窗口" onClick={() => window.atlasDesktop?.close()} className="grid h-8 w-10 place-items-center rounded-lg text-fg-3 hover:bg-[#D2453E] hover:text-white"><X size={16} /></button>
+              <button aria-label="最小化窗口" onClick={() => window.atlasDesktop?.minimize()} className="grid h-8 w-8 @min-[560px]:w-10 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg"><Minus size={15} /></button>
+              <button aria-label="最大化窗口" onClick={() => window.atlasDesktop?.maximize()} className="grid h-8 w-8 @min-[560px]:w-10 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg">{maximized ? <Copy size={13} /> : <Square size={12} />}</button>
+              <button aria-label="关闭窗口" onClick={() => window.atlasDesktop?.close()} className="grid h-8 w-8 @min-[560px]:w-10 place-items-center rounded-lg text-fg-3 hover:bg-[#D2453E] hover:text-white"><X size={16} /></button>
             </div>}
           </div>
           </>}
@@ -3571,53 +4023,45 @@ function AppContent() {
         </div>}
 
         <ErrorBoundary label="当前页面"><Suspense fallback={<div aria-label="正在加载页面" className="flex flex-1 flex-col gap-3 p-6" aria-busy="true"><div className="h-5 w-36 animate-pulse rounded bg-hover" /><div className="h-24 animate-pulse rounded-xl bg-sunken" /><div className="h-10 animate-pulse rounded-lg bg-sunken" /></div>}>
-        {view === 'home' && <HomeView username={username} notice={errorNote} recent={store.conversations.slice(0, 3)} onOpen={openConversation} onSuggest={suggest} suggestions={homeSuggestions}
+        {view === 'home' && <HomeView username={username} notice={pageErrorNote} recent={store.conversations.slice(0, 3)} onOpen={openConversation} onSuggest={suggest} suggestions={homeSuggestions}
           composer={<><Composer {...composerBase} variant="hero" onSubmit={() => void submit(true)}
-            placeholder={homeMode === 'image' ? '描述你想要的画面，Atlas 会带你去图像工作台' : '描述一件事，Atlas 会把它做完'}
+            placeholder={homeMode === 'image' ? '描述你想要的画面，让 Atlas 帮你生成' : '描述你要做的事…'}
             modes={{ value: homeMode, options: HOME_MODES, onChange: (id) => { if (id === 'voice') startVoice(); else setHomeMode(id); } }} />
-            <div className="mt-1.5 flex min-w-0 items-center gap-0.5 overflow-x-auto px-1 text-[11.5px] text-fg-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" aria-label="运行设置">{runTools}</div></>} />}
+            <div className="mt-2 flex min-w-0 flex-wrap items-center gap-1 px-1 text-[11.5px] leading-none text-fg-3" aria-label="运行设置">{runTools}</div></>} />}
 
         {view === 'chat' && <div className="flex min-h-0 flex-1">
           <ErrorBoundary label="会话窗格"><Suspense fallback={<BlockLoading variant="panel" label="会话窗格" />}><PaneWorkspace besideId={focusedLayout ? '' : besideId} activeId={store.activeConversationId} conversations={store.conversations} username={username}
             onSwitch={(conversation) => { const previous = store.activeConversationId; void openConversation(conversation); setBesideId(previous); }}
             onRemove={(id) => { if (besideId === id) setBesideId(''); }}>
-          <div className={`relative flex min-w-0 flex-1 flex-col ${paneCount > 0 && mainPaneFocused ? 'ring-1 ring-inset ring-brand/60' : ''}`} onPointerDown={() => setMainPaneFocused(true)}>
-            {!focusedLayout && activeRun && activeRun.conversationId === store.activeConversationId && <div className="pointer-events-none absolute top-2 left-1/2 z-20 flex -translate-x-1/2 justify-center [&>*]:pointer-events-auto">
-              <ProgressCapsule run={activeRun} events={activeEvents} indicatorStyle={pref('indicator-style') === 'static' ? 'static' : pref('indicator-style') === 'subtle' ? 'subtle' : 'spin'} onShowAll={() => showInspectorTab('activity')} />
-            </div>}
-            {!focusedLayout && computerRunId && <><ComputerEdgeBar apiBaseUrl={store.apiBaseUrl} runId={computerRunId} canPause={Boolean(foregroundEvent)} className="shrink-0" /><ComputerLivePreview runId={computerRunId} events={activeEvents} /></>}
+          <div className={`relative flex min-h-0 min-w-0 flex-1 flex-col ${paneCount > 0 && mainPaneFocused ? 'ring-1 ring-inset ring-brand/60' : ''}`} onPointerDown={() => setMainPaneFocused(true)}>
+            {!focusedLayout && activeRunMeta.id && <ComputerRunHost apiBaseUrl={store.apiBaseUrl} className="shrink-0" />}
             {!focusedLayout && !!peerInbox.length && <section className="mx-6 mt-2 rounded-xl border border-brand/20 bg-brand-soft px-3.5 py-2.5" aria-label="跨会话收件箱">
               <div className="flex items-center justify-between gap-3"><b className="text-[12.5px] text-fg">跨会话收件箱 · {peerInbox.length} 条未读</b>
                 <button className="text-[11.5px] text-fg-3 hover:text-fg" onClick={() => void api<{ marked_read: number }>(store.apiBaseUrl, `/api/conversations/${encodeURIComponent(store.activeConversationId)}/peer-inbox/read`, { method: 'POST', json: { message_ids: peerInbox.map((item) => item.id) } }).then(() => setPeerInbox([])).catch((error) => setToast(error instanceof Error ? error.message : '标记已读失败'))}>标记已读</button></div>
-              <ul className="mb-0 mt-1 grid max-h-24 gap-1 overflow-auto pl-4 text-[12px] text-fg-2">{peerInbox.map((item) => <li key={item.id}><b>{item.sender_title}</b>：{item.content}</li>)}</ul>
+              <ul className="mb-0 mt-1 grid max-h-24 gap-1 overflow-auto overscroll-contain pl-4 text-[12px] text-fg-2">{peerInbox.map((item) => <li key={item.id}><b>{item.sender_title}</b>：{item.content}</li>)}</ul>
             </section>}
             {!focusedLayout && pinnedSummary}
-            {!focusedLayout && <TimelineNav threadRef={threadRef} resetKey={store.activeConversationId}
-              history={historyWithBranchNotes} items={timelineItems}
-              hasEarlier={Boolean(store.messagesHasEarlier[store.activeConversationId])}
-              truncatedCount={activeRun?.eventsTruncated ? (activeRun.droppedEventCount ?? 0) : 0}
-              loading={loadingMessages} />}
-            {!focusedLayout && store.activeConversationId && <ChaptersNav conversationId={store.activeConversationId} threadRef={threadRef} history={historyWithBranchNotes} events={activeEvents} />}
-            <MessageThread focusMode={focusedLayout} tuiFullscreen={tuiFullscreen} onToast={setToast} focusSummary={focusWorkSummary} history={focusMode ? focusHistory : historyWithBranchNotes} componentSelections={componentSelections} username={username} historyActions={historyActions} threadRef={threadRef} setTab={showInspectorTab}
+            {!focusedLayout && <LiveTimelineNav threadRef={threadRef} resetKey={store.activeConversationId}
+              history={historyWithBranchNotes} />}
+            {!focusedLayout && store.activeConversationId && <ActiveRunBoundary>{(_run, events) => <ChaptersNav conversationId={store.activeConversationId} threadRef={threadRef} history={historyWithBranchNotes} events={events} />}</ActiveRunBoundary>}
+            <div className="contents" data-no-i18n><MessageThread focusMode={focusedLayout} tuiFullscreen={tuiFullscreen} onToast={setToast} focusSummary={focusWorkSummary} history={focusMode ? focusHistory : historyWithBranchNotes} componentSelections={componentSelections} username={username} historyActions={historyActions} threadRef={threadRef} setTab={showInspectorTab}
               onOpenBrowser={(url) => { setBrowserUrl(url); showInspectorTab('browser'); }}
-              emptyState={!messages.length && !activeEvents.length && !loadingMessages ? <div className="pt-[16vh] text-center">
+              emptyState={!messages.length && !hasActiveEvents && !loadingMessages ? <div className="pt-[16vh] text-center">
                 <Mark className="mx-auto mb-4 size-11" />
                 <h2 className="m-0 text-[24px] font-semibold text-heading">这次要做什么？</h2>
                 <p className="mt-2 text-[14px] text-fg-3">在下面说清楚目标，Atlas 会把过程和结果都放在这里。</p>
               </div> : null}
-              footerNote={<>{retryNote}{errorNote}</>} />
-            <div className="px-8 pb-5">
+              footerNote={<>{retryNote}{pageErrorNote}</>} /></div>
+            <div className="border-t border-line/50 px-3 pt-2.5 pb-5 @min-[520px]:px-8">
               <div className={cn('mx-auto w-[min(760px,100%)]', focusedLayout && 'pt-2')}>
                 {!focusedLayout && <ErrorBoundary label="面板" compact><Suspense fallback={<BlockLoading label="面板" />}>{queueStrip}{todoStrip}</Suspense></ErrorBoundary>}
-                {!focusedLayout && activeRun && !runDone && <div className="mb-2 flex items-center gap-2 rounded-lg border border-brand/20 bg-brand-soft px-3 py-2 text-[11.5px] text-fg-2" role="status">
-                  <span className="size-1.5 animate-pulse rounded-full bg-brand" />
-                  {activeRun && /^\s*\/review\b/i.test(store.runPrompts[activeRun.id]?.content ?? '') ? 'Reviewing · 正在审查' : '运行中 · 新消息可排队或转为优先任务'}
-                </div>}
-                {pendingApprovalEvents(activeEvents).length
-                  ? <PendingApprovalDock events={activeEvents} store={store} />
-                  : <Composer {...composerBase} variant="dock" onSubmit={() => void submit(false)} placeholder={activeRun && !runDone ? '接着补充，会在这一步做完后发出…' : '接着说要做什么，/ 看命令，! 开头直接在终端运行…'} header={focusedLayout ? null : <>{extractSkillBanner}{suggestionHeader}{editBanner}{goalHeader}{recoveryHeader}{runHeader}{rewindBanner}</>} />}
+                <ApprovalDockGate store={store}>
+                  <Composer {...composerBase} variant="dock" onSubmit={() => void submit(false)} placeholder={activeRun && !runDone
+                    ? store.followUpMode === 'queue' ? '补充消息将在当前任务结束后发送…' : store.followUpMode === 'redirect' ? '补充消息以调整当前任务方向…' : '补充消息将在当前步骤结束后发送…'
+                    : '接着说要做什么，/ 看命令，! 开头直接在终端运行…'} header={focusedLayout ? null : <>{extractSkillBanner}{suggestionHeader}{editBanner}{goalHeader}{recoveryHeader}{runHeader}{rewindBanner}</>} />
+                </ApprovalDockGate>
                 {statusBarVisible && <div className={cn('mt-1 flex min-w-0 items-center gap-1 px-1 text-[11.5px] text-fg-3', focusedLayout && 'hidden')}>
-                  <div className="flex min-w-0 shrink items-center gap-0.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" aria-label="运行设置">{runTools}</div>
+                  <div className="flex min-w-0 shrink flex-wrap items-center gap-1" aria-label="运行设置">{runTools}</div>
                   <span className="flex-1" />
                 <div className="flex min-w-0 shrink-0 flex-wrap items-center justify-end gap-x-3 gap-y-1" aria-label="运行状态">
                   {!STATUS_BAR_KEYS.some((key) => statusBar[key]) && <span>状态栏已启用 · 无状态项</span>}
@@ -3638,9 +4082,9 @@ function AppContent() {
           </PaneWorkspace></Suspense></ErrorBoundary>
         </div>}
 
-    {view === 'board' && <BoardPage apiBaseUrl={store.apiBaseUrl} conversations={store.conversations} runs={store.runs} queue={store.queue} unread={store.unread} archived={store.archived}
+    {view === 'board' && <BoardPage apiBaseUrl={store.apiBaseUrl} conversations={store.conversations} runs={runs} queue={store.queue} unread={store.unread} archived={store.archived}
       onOpen={openConversation} onStop={store.stopRun} onArchive={store.toggleArchived} />}
-    {view === 'agents' && <AgentsOverview runs={store.runs} conversations={store.conversations} apiBaseUrl={store.apiBaseUrl} onOpen={openConversation} onStop={store.stopRun} roster={<AgentsPage apiBaseUrl={store.apiBaseUrl} connected={store.connected} onToast={notify} username={username} />} />}
+    {view === 'agents' && <AgentsOverview runs={runs} conversations={store.conversations} apiBaseUrl={store.apiBaseUrl} onOpen={openConversation} onStop={store.stopRun} roster={<AgentsPage apiBaseUrl={store.apiBaseUrl} connected={store.connected} onToast={notify} username={username} />} />}
     {view === 'devices' && <DevicesPage onToast={notify} />}
     {view === 'workbench' && <WorkbenchPage apiBaseUrl={store.apiBaseUrl} connected={store.connected} onToast={notify} />}
     {(view === 'skills' || view === 'library') && <LibraryPage apiBaseUrl={store.apiBaseUrl} connected={store.connected} onToast={notify}
@@ -3652,30 +4096,41 @@ function AppContent() {
         {view === 'auto' && <AutomationPage apiBaseUrl={store.apiBaseUrl} connected={store.connected} onToast={notify} onOpenConversation={(id) => { const target = useAtlasStore.getState().conversations.find((item) => item.id === id); if (target) { go('chat'); void openConversation(target); } else notify('关联会话已不存在'); }} />}
         {view === SCHEDULES_VIEW && <SchedulesPage apiBaseUrl={store.apiBaseUrl} connected={store.connected} onToast={notify} />}
         {view === 'memory' && <MemoryPage apiBaseUrl={store.apiBaseUrl} connected={store.connected} onToast={notify} />}
-        {view === 'evolution' && <EvolutionPage apiBaseUrl={store.apiBaseUrl} onToast={notify} />}
+        {view === 'evolution' && <EvolutionPage apiBaseUrl={store.apiBaseUrl} connected={store.connected} onToast={notify} />}
         {view === 'annual-review' && <ThinkbackPage apiBaseUrl={store.apiBaseUrl} />}
         {view === 'user-page' && (userSidebarPages.find((page) => page.id === selectedUserSidebarPageId)
-          ? <UserSidebarPage page={userSidebarPages.find((page) => page.id === selectedUserSidebarPageId)!} onChange={updateUserSidebarPage} />
+          ? <UserSidebarPage key={selectedUserSidebarPageId} page={userSidebarPages.find((page) => page.id === selectedUserSidebarPageId)!} onChange={updateUserSidebarPage} />
           : <section className="mx-auto grid h-full max-w-3xl place-content-center p-8 text-center"><h1 className="text-xl font-semibold text-heading">选择或创建自定义页面</h1><p className="text-sm text-fg-3">页面会保存在本机，并显示在侧栏“我的页面”区域。</p></section>)}
         </Suspense></ErrorBoundary>
       </main>
     </Layout>
 
     <ErrorBoundary label="设置"><Suspense fallback={<div aria-label="正在加载设置" className="fixed inset-0 z-50 grid place-items-center bg-black/20 text-[12px] text-fg-3" aria-busy="true">正在加载设置…</div>}>
-    <Dialog open={Boolean(sheet)} onOpenChange={(open) => { if (!open) { setSheet(null); setSettingsQuery(''); } }} label="设置"
-      className="grid h-[min(720px,calc(100vh-48px))] w-[min(980px,calc(100vw-32px))] grid-cols-[210px_minmax(0,1fr)]">
-      <nav aria-label="设置分类" className="overflow-y-auto bg-sunken px-2.5 py-5 shadow-[inset_-1px_0_0_var(--line)]">
-        <h2 className="m-0 px-2.5 pb-3 text-[18px] font-semibold text-heading">{t('设置', readLocale())}</h2>
-        <label className="mx-1 mb-3 flex h-9 items-center gap-2 rounded-lg bg-surface px-2.5 shadow-[inset_0_0_0_1px_var(--line)] focus-within:shadow-[inset_0_0_0_1px_var(--brand)]">
+    <Dialog open={Boolean(sheet)} onOpenChange={(open) => { if (!open) { setSheet(null); setSettingsQuery(''); setFallbackOpen(false); } }} label="设置"
+      className="atlas-settings grid h-[min(780px,calc(100dvh-42px))] w-[min(1040px,calc(100vw-32px))] grid-cols-[clamp(158px,22vw,228px)_minmax(0,1fr)]">
+      <nav aria-label="设置分类" className="atlas-settings-nav min-h-0 min-w-0 overflow-y-auto overscroll-contain bg-sunken px-2.5 pb-5 shadow-[inset_-1px_0_0_var(--line)]">
+        <div className="sticky top-0 z-10 border-b border-line bg-overlay px-1 pb-3 pt-4">
+        <h2 className="m-0 px-1 pb-2.5 text-[18px] font-semibold text-heading">{t('设置', readLocale())}</h2>
+        <label className="flex h-9 min-w-0 items-center gap-2 rounded-lg bg-sunken px-2 shadow-[inset_0_0_0_1px_var(--line)] focus-within:shadow-[inset_0_0_0_1px_var(--brand)]">
           <Search size={14} className="shrink-0 text-fg-3" />
           <input aria-label="搜索设置" value={settingsQuery} onChange={(event) => setSettingsQuery(event.target.value)} placeholder="搜索设置项…" className="min-w-0 flex-1 bg-transparent text-[12px] text-fg outline-none placeholder:text-fg-3" />
-          {settingsQuery && <button type="button" aria-label="清除设置搜索" onClick={() => setSettingsQuery('')} className="text-[11px] text-fg-3 hover:text-fg">清除</button>}
+          {settingsQuery && <button type="button" aria-label="清除设置搜索" onClick={() => setSettingsQuery('')} className="text-[11px] text-fg-2 hover:text-fg">清除</button>}
         </label>
-        {SETTINGS_NAV.filter(([, label, , terms]) => `${label} ${terms}`.toLocaleLowerCase().includes(settingsQuery.trim().toLocaleLowerCase())).map(([pane, label, Icon]) =>
-          <button key={pane} aria-current={sheet === pane} onClick={() => setSheet(pane)}
-            className={cn('flex h-9 w-full items-center gap-2.5 rounded-[9px] px-2.5 text-left text-[13.5px] transition-colors', sheet === pane ? 'bg-selected text-fg' : 'text-fg-2 hover:bg-hover hover:text-fg')}>
-            <Icon size={16} className={sheet === pane ? 'text-brand' : undefined} />{t(label, readLocale())}
-          </button>)}
+        </div>
+        {(() => {
+          const matched = SETTINGS_NAV.filter(([, label, , terms]) => `${label} ${terms}`.toLocaleLowerCase().includes(settingsQuery.trim().toLocaleLowerCase()));
+          const navItem = ([pane, label, Icon]: typeof SETTINGS_NAV[number]) =>
+            <button key={pane} aria-current={sheet === pane} onClick={() => setSheet(pane)}
+              className={cn('pressable flex min-h-8 w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12.5px] leading-snug', sheet === pane ? 'bg-selected font-semibold text-heading' : 'text-fg-2 hover:bg-hover hover:text-fg')}>
+              <Icon size={15} aria-hidden="true" className={cn('shrink-0', sheet === pane && 'text-brand')} /><span className="min-w-0 [overflow-wrap:anywhere]">{t(label, readLocale())}</span>
+            </button>;
+          if (settingsQuery.trim()) return <div className="grid gap-0.5">{matched.map(navItem)}</div>;
+          return <div className="grid gap-0.5">{SETTINGS_GROUPS.map(([group, panes]) =>
+            <section key={group} aria-label={group}>
+              <h3 className="m-0 px-2 pt-3.5 pb-1 text-[11px] font-semibold text-fg-2">{group}</h3>
+              {panes.flatMap((pane) => SETTINGS_NAV.filter(([id]) => id === pane)).map(navItem)}
+            </section>)}</div>;
+        })()}
         {settingControlMatches.length > 0 && <div className="mt-2 border-t border-line pt-2" aria-label="匹配的设置控件"><p className="px-2.5 pb-1 text-[10.5px] text-fg-3">当前分类中的设置项</p>{settingControlMatches.map((match) => <button key={match.id} type="button" onClick={() => {
           setSheet(match.pane);
           window.setTimeout(() => {
@@ -3690,12 +4145,12 @@ function AppContent() {
         <button onClick={() => { setSheet(null); setFeatureLessonsOpen(true); }} className="flex h-9 w-full items-center gap-2.5 rounded-[9px] px-2.5 text-left text-[13px] text-fg-3 hover:bg-hover hover:text-fg">
           <Sparkles size={16} />交互式功能课程</button>
       </nav>
-      <div ref={settingsContentRef} className="relative min-h-0 overflow-auto px-8 pt-7 pb-8">
-        <button aria-label="关闭设置" onClick={() => { setSheet(null); setSettingsQuery(''); }} className="absolute top-4 right-4 grid size-8 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg"><X size={17} /></button>
-        {sheet === 'models' && <><div className="mb-4 flex items-center justify-between rounded-xl border border-edge bg-sunken px-3 py-2"><span className="text-[12px] text-fg-2">主模型失败后，按备用链顺序继续本轮</span><Button size="sm" variant="secondary" onClick={() => setFallbackOpen(true)}>备用模型链</Button></div><SettingsPage username={username} onSaveUsername={saveUsername} apiBaseUrl={store.apiBaseUrl} providerBaseUrl={store.providerBaseUrl} connected={store.connected} apiKeyConfigured={store.apiKeyConfigured} busy={store.settingsBusy} connectionTest={store.connectionTest} error={store.error} errorDetail={store.errorDetail} models={store.models} selectedModel={store.model} subagentsEnabled={store.subagentsEnabled} subagentDefaultModel={store.subagentDefaultModel} subagentMaxConcurrent={store.subagentMaxConcurrent} onSaveSubagentSettings={(enabled, model, maxConcurrent) => store.saveSubagentSettings(enabled, model, maxConcurrent)} providers={store.providers} reasoningStages={store.reasoningStages} onBack={() => setSheet(null)} onSelectModel={(model) => void store.selectModel(model)} onSaveProvider={(baseUrl, apiKey) => store.saveProviderSettings(baseUrl, apiKey)} onAddModel={(model) => store.addCustomModel(model)} onTestConnection={(model) => void store.testModelConnection(model)} statusBar={statusBar} onStatusBarChange={updateStatusBar} statusBarVisible={statusBarVisible} onStatusBarVisibleChange={(visible) => { setStatusBarVisible(visible); setPref('statusbar-visible', String(visible)); }} onLoadProviders={store.loadProviders} onSaveProviderConfig={store.saveProviderConfig} onAddProviderKey={(providerId, secret, label) => store.addProviderKey(providerId, secret, label)} onRemoveProviderKey={(providerId, keyId) => void store.removeProviderKey(providerId, keyId)} onUpdateModel={(modelId, patch) => store.updateCustomModel(modelId, patch)} onDeleteModel={(modelId) => store.deleteCustomModel(modelId)} onSaveReasoningStages={(config) => store.saveReasoningStages(config)} /></>}
+      <div className="relative flex min-h-0 min-w-0 flex-col">
+        <button type="button" aria-label="关闭设置" onClick={() => { setSheet(null); setSettingsQuery(''); setFallbackOpen(false); }} className="absolute top-3.5 right-4 z-20 grid size-8 place-items-center rounded-lg bg-overlay text-fg-2 hover:bg-hover hover:text-fg"><X size={17} aria-hidden="true" /></button>
+      <div ref={settingsContentRef} className="atlas-settings-content min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain px-[clamp(16px,3vw,34px)] pt-7 pb-8">
+        {sheet === 'models' && <SettingsPage onOpenFallback={() => setFallbackOpen(true)} username={username} onSaveUsername={saveUsername} apiBaseUrl={store.apiBaseUrl} providerBaseUrl={store.providerBaseUrl} connected={store.connected} apiKeyConfigured={store.apiKeyConfigured} busy={store.settingsBusy} connectionTest={store.connectionTest} error={store.error} errorDetail={store.errorDetail} models={store.models} selectedModel={store.model} subagentsEnabled={store.subagentsEnabled} subagentDefaultModel={store.subagentDefaultModel} subagentMaxConcurrent={store.subagentMaxConcurrent} onSaveSubagentSettings={(enabled, model, maxConcurrent) => store.saveSubagentSettings(enabled, model, maxConcurrent)} providers={store.providers} reasoningStages={store.reasoningStages} onBack={() => setSheet(null)} onSelectModel={(model) => void store.selectModel(model)} onSaveProvider={(baseUrl, apiKey) => store.saveProviderSettings(baseUrl, apiKey)} onAddModel={(model) => store.addCustomModel(model)} onTestConnection={(model) => void store.testModelConnection(model)} statusBar={statusBar} onStatusBarChange={updateStatusBar} statusBarVisible={statusBarVisible} onStatusBarVisibleChange={(visible) => { setStatusBarVisible(visible); setPref('statusbar-visible', String(visible)); }} onLoadProviders={store.loadProviders} onSaveProviderConfig={store.saveProviderConfig} onAddProviderKey={(providerId, secret, label) => store.addProviderKey(providerId, secret, label)} onRemoveProviderKey={(providerId, keyId) => void store.removeProviderKey(providerId, keyId)} onUpdateModel={(modelId, patch) => store.updateCustomModel(modelId, patch)} onDeleteModel={(modelId) => store.deleteCustomModel(modelId)} onSaveReasoningStages={(config) => store.saveReasoningStages(config)} />}
         {sheet === 'advanced' && <section>
-          <h3 className="m-0 text-[17px] font-semibold text-heading">高级设置</h3>
-          <p className="mt-1 mb-5 text-[13px] text-fg-3">配置会话压缩使用的辅助模型。</p>
+          <header className="settings-pane-heading"><h1>高级设置</h1><p>配置会话压缩使用的辅助模型。</p></header>
           <label className="block max-w-[420px] text-[13px] text-fg-2">压缩辅助模型
             <select aria-label="压缩辅助模型" value={store.compressionModel} disabled={store.settingsBusy}
               onChange={(event) => void store.saveCompressionModel(event.target.value)}
@@ -3711,14 +4166,13 @@ function AppContent() {
           </div>
         </section>}
         {sheet === 'appearance' && <section>
-          <h3 className="m-0 text-[17px] font-semibold text-heading">外观与语音</h3>
-          <p className="mt-1 mb-5 text-[13px] text-fg-3">只影响这台电脑。</p>
           <AppearanceNotificationsPanel theme={theme} onThemeChange={chooseTheme} username={username} onSaveUsername={saveUsername} onToast={notify} section="all"
             speechVoice={speechVoice} speechVoices={speechVoices} speechRate={speechRate}
             onSpeechVoiceChange={(value) => { setSpeechVoice(value); setPref('speech-voice', value); }}
             onSpeechRateChange={(value) => { setSpeechRate(value); setPref('speech-rate', String(value)); }}
             onSpeechPreview={() => { cancelRoutedSpeech(); speakText('你好，我是 Atlas。当前音色和语速可以在这里试听。'); }} />
           <div className="mt-7"><NotificationsPanel apiBaseUrl={store.apiBaseUrl} /></div>
+          <h4 className="mt-7 mb-2 text-[13px] font-semibold text-fg-2">对话与语音行为</h4>
           <div className="set-list">
             <div className="set-row"><div>置顶任务摘要<small>在长对话顶部显示首条目标和最近进度</small></div><button className="switch" role="switch" aria-label="置顶任务摘要" aria-checked={summaryEnabled} onClick={() => { const next = !summaryEnabled; setSummaryEnabled(next); setPref('pinned-summary', String(next)); }} /></div>
             <div className="set-row"><div>每轮自动回顾<small>成功回复后生成短摘要并加入恢复上下文；会消耗少量模型用量</small></div><button className="switch" role="switch" aria-label="每轮自动回顾" aria-checked={autoRecapEnabled} onClick={() => { const next = !autoRecapEnabled; setAutoRecapEnabled(next); setPref('auto_recap', String(next)); }} /></div>
@@ -3733,7 +4187,7 @@ function AppContent() {
           {wakeEnabled && <p className="mt-2 text-[11.5px] text-fg-3">{wakeTranscript ? `本地识别：${wakeTranscript}` : '已开启本地监听；需先在语音识别配置中下载本地模型。'}</p>}
           <div className="mt-5"><AudioDevicesPanel onToast={notify} /></div>
         </section>}
-        {sheet === 'u4' && <section><h3 className="m-0 text-[17px] font-semibold text-heading">会话与顾问</h3><p className="mt-1 mb-5 text-[13px] text-fg-3">顾问模型、会话预设、历史导入和手机推送。</p><U4SettingsPanel apiBaseUrl={store.apiBaseUrl} models={store.models} currentModel={store.model} onToast={notify} onImported={() => void store.refreshConversations()} onApplyPreset={(preset) => {
+        {sheet === 'u4' && <section><header className="settings-pane-heading"><h1>会话与顾问</h1><p>顾问模型、会话预设、历史导入和手机推送。</p></header><U4SettingsPanel apiBaseUrl={store.apiBaseUrl} models={store.models} currentModel={store.model} onToast={notify} onImported={() => void store.refreshConversations()} onApplyPreset={(preset) => {
           store.beginConversationDraft(preset.workspace || null);
           if (preset.model) void store.selectModel(preset.model);
           if (preset.reasoning_effort) store.setReasoningEffort(preset.reasoning_effort as Parameters<typeof store.setReasoningEffort>[0]);
@@ -3741,46 +4195,47 @@ function AppContent() {
           try { localStorage.setItem('atlas.preference.session-env-next', JSON.stringify(preset.env ?? {})); } catch { /* local-only */ }
           setSheet(null); go('chat'); notify(`已应用会话预设「${preset.label}」`);
         }} /></section>}
-        {sheet === 'usage' && <section><h3 className="m-0 text-[17px] font-semibold text-heading">用量</h3><p className="mt-1 mb-5 text-[13px] text-fg-3">每次任务用了多少 token、缓存帮你省了多少、大概花了多少钱。</p><UsagePanel username={username} onSaveUsername={saveUsername} apiBaseUrl={store.apiBaseUrl} conversationId={activeConversation?.id ?? null} onOpenModels={() => setSheet('models')} /></section>}
-        {sheet === 'pets' && <section><h3 className="m-0 text-[17px] font-semibold text-heading">桌宠与宠物市场</h3><p className="mt-1 mb-5 text-[13px] text-fg-3">管理 Atlas 桌面伙伴、孵化宠物并导入本地宠物包。</p><PetsPanel apiBaseUrl={store.apiBaseUrl} onToast={notify} hatchOnOpen /></section>}
+        {sheet === 'usage' && <section><header className="settings-pane-heading"><h1>用量</h1><p>每次任务用了多少 token、缓存帮你省了多少、大概花了多少钱。</p></header><UsagePanel username={username} onSaveUsername={saveUsername} apiBaseUrl={store.apiBaseUrl} conversationId={activeConversation?.id ?? null} onOpenModels={() => setSheet('models')} /></section>}
+        {sheet === 'pets' && <section><header className="settings-pane-heading"><h1>桌宠与宠物市场</h1><p>管理 Atlas 桌面伙伴、孵化宠物并导入本地宠物包。</p></header><PetsPanel apiBaseUrl={store.apiBaseUrl} onToast={notify} hatchOnOpen={petHatchOnOpen} /></section>}
         {sheet === 'plugins' && <section>
-          <h3 className="m-0 text-[17px] font-semibold text-heading">插件与扩展</h3>
-          <p className="mt-1 mb-5 text-[13px] text-fg-3">给 Atlas 增加新的工具和能力，也可以把 Claude Code / Codex 里已有的配置搬进来。</p>
+          <header className="settings-pane-heading"><h1>插件与扩展</h1><p>给 Atlas 增加新的工具和能力，也可以把 Claude Code / Codex 里已有的配置搬进来。</p></header>
           <div className="grid gap-3.5">
             <PluginsPanel apiBaseUrl={store.apiBaseUrl} />
             <ImportPanel workspace={workspacePath || undefined} />
           </div>
         </section>}
-        {sheet === 'profiles' && <section><h3 className="m-0 text-[17px] font-semibold text-heading">角色</h3><p className="mt-1 mb-5 text-[13px] text-fg-3">把指令、模型、技能、工具和模式打包成一个角色，在输入框里一键切换。</p>
+        {sheet === 'profiles' && <section><header className="settings-pane-heading"><h1>角色</h1><p>把指令、模型、技能、工具和模式打包成一个角色，在输入框里一键切换。</p></header>
           <div className="grid gap-8"><ProfilesPanel profiles={store.profiles} models={store.models} skills={store.skills} onChanged={() => void store.reloadProfiles()} /><OutputStyleSettingsPanel apiBaseUrl={store.apiBaseUrl} /></div></section>}
-        {sheet === 'tools' && <section><h3 className="m-0 text-[17px] font-semibold text-heading">脚本工具</h3><p className="mt-1 mb-5 text-[13px] text-fg-3">用一个小脚本给 Atlas 加新能力。</p><div className="mb-5"><ErrorBoundary label="工具策略" compact><Suspense fallback={<div className="text-[11px] text-fg-3">正在加载工具策略…</div>}><ToolSearchModePanel apiBaseUrl={store.apiBaseUrl} /></Suspense></ErrorBoundary></div><ScriptToolsPanel /></section>}
-        {sheet === 'telegram' && <section><h3 className="m-0 text-[17px] font-semibold text-heading">手机远程（Telegram）</h3><p className="mt-1 mb-5 text-[13px] text-fg-3">不在电脑前时，用手机给 Atlas 布置任务、看结果、批准操作。</p><TelegramPanel /></section>}
-        {sheet === 'mobile' && <section><h3 className="m-0 text-[17px] font-semibold text-heading">移动入口</h3><p className="mt-1 mb-5 text-[13px] text-fg-3">使用 Atlas 移动 Web 或 Telegram。Atlas 原生 App 尚无已发布安装包。</p><MobileEntryPanel apiBaseUrl={store.apiBaseUrl} onToast={notify} onOpenTelegram={() => setSheet('telegram')} /></section>}
-        {sheet === 'channels' && <section><h3 className="m-0 text-[17px] font-semibold text-heading">Gateway 与渠道账号</h3><p className="mt-1 mb-5 text-[13px] text-fg-3">配置当前已注册渠道的账号和密钥；消息进来后交给哪个 Agent，在 Agents → Channels 里绑定。</p><ChannelsSettings apiBaseUrl={store.apiBaseUrl} onToast={notify} /></section>}
+        {sheet === 'tools' && <section><header className="settings-pane-heading"><h1>脚本工具</h1><p>用一个小脚本给 Atlas 加新能力。</p></header><div className="mb-5"><ErrorBoundary label="工具策略" compact><Suspense fallback={<div className="text-[11px] text-fg-3">正在加载工具策略…</div>}><ToolSearchModePanel apiBaseUrl={store.apiBaseUrl} /></Suspense></ErrorBoundary></div><ScriptToolsPanel /></section>}
+        {sheet === 'telegram' && <section><header className="settings-pane-heading"><h1>手机远程（Telegram）</h1><p>不在电脑前时，用手机给 Atlas 布置任务、看结果、批准操作。</p></header><TelegramPanel /></section>}
+        {sheet === 'mobile' && <section><header className="settings-pane-heading"><h1>移动入口</h1><p>使用 Atlas 移动 Web 或 Telegram。Atlas 原生 App 尚无已发布安装包。</p></header><MobileEntryPanel apiBaseUrl={store.apiBaseUrl} onToast={notify} onOpenTelegram={() => setSheet('telegram')} /></section>}
+        {sheet === 'channels' && <section><header className="settings-pane-heading"><h1>Gateway 与渠道账号</h1><p>配置当前已注册渠道的账号和密钥；消息进来后交给哪个 Agent，在 Agents → Channels 里绑定。</p></header><ChannelsSettings apiBaseUrl={store.apiBaseUrl} onToast={notify} /></section>}
         {sheet === 'devices' && <div className="-mx-2 -mt-1"><DevicesPage onToast={notify} /></div>}
-        {sheet === 'localModels' && <section><h3 className="m-0 text-[17px] font-semibold text-heading">本地模型</h3><p className="mt-1 mb-5 text-[13px] text-fg-3">管理本机 GGUF 模型；Ollama 模型在 loopback 上独立发现、下载并注册到 Atlas。</p><div className="grid gap-8"><LocalModelsSettings apiBaseUrl={store.apiBaseUrl} onToast={notify} /><LocalModelsPanel apiBaseUrl={store.apiBaseUrl} /></div></section>}
-        {sheet === 'mainConfig' && <section><h3 className="m-0 text-[17px] font-semibold text-heading">主体配置</h3><p className="mt-1 mb-5 text-[13px] text-fg-3">直接查看和修改 Atlas 主体的配置文件。</p><MainConfigPanel apiBaseUrl={store.apiBaseUrl} onToast={notify} /></section>}
-        {sheet === 'expert' && <section><h3 className="m-0 text-[17px] font-semibold text-heading">专家模式</h3><p className="mt-1 mb-5 text-[13px] text-fg-3">开着时在普通配置之上额外加载你自己仓库里装上的提示词、技能、插件、工具和 MCP。</p><ExpertModePanel apiBaseUrl={store.apiBaseUrl} onToast={notify} /></section>}
-        {sheet === 'network' && <section><h3 className="m-0 text-[17px] font-semibold text-heading">模型网络</h3><p className="mt-1 mb-5 text-[13px] text-fg-3">为支持的模型连接配置本机代理与自定义 CA 证书。</p><NetworkSettingsPanel apiBaseUrl={store.apiBaseUrl} /></section>}
-        {sheet === 'shortcuts' && <section><h3 className="m-0 text-[17px] font-semibold text-heading">快捷键</h3><p className="mt-1 mb-5 text-[13px] text-fg-3">改成你顺手的组合键，也同步到数据目录的 keybindings.json。</p><ShortcutsPanel apiBaseUrl={store.apiBaseUrl} models={store.models} /></section>}
-        {sheet === 'hooks' && <section><h3 className="m-0 text-[17px] font-semibold text-heading">Hooks</h3><p className="mt-1 mb-5 text-[13px] text-fg-3">在任务开始、用工具前后、完成或失败时运行你自己的命令。</p><HooksPanel /></section>}
-        {sheet === 'mcp' && <section><h3 className="m-0 text-[17px] font-semibold text-heading">MCP 服务</h3><p className="mt-1 mb-5 text-[13px] text-fg-3">管理 Atlas 已支持的 MCP 服务，并浏览服务显式提供的资源。</p><div className="grid gap-8"><McpServersPanel apiBaseUrl={store.apiBaseUrl} /><McpResourcesPanel apiBaseUrl={store.apiBaseUrl} /></div></section>}
-        {sheet === 'skills' && <section><h3 className="m-0 text-[17px] font-semibold text-heading">Skills</h3><p className="mt-1 mb-5 text-[13px] text-fg-3">搜索、安装和审阅技能；外部技能会先进入安全复核。</p><SkillsMarketPage apiBaseUrl={store.apiBaseUrl} onToast={notify} onTryInConversation={(name) => { store.applySkill(name); go('chat'); setSheet(null); }} /></section>}
+        {sheet === 'localModels' && <section><header className="settings-pane-heading"><h1>本地模型</h1><p>管理本机 GGUF 模型；Ollama 模型在 loopback 上独立发现、下载并注册到 Atlas。</p></header><div className="grid gap-8"><LocalModelsSettings apiBaseUrl={store.apiBaseUrl} onToast={notify} /><LocalModelsPanel apiBaseUrl={store.apiBaseUrl} /></div></section>}
+        {sheet === 'mainConfig' && <section><header className="settings-pane-heading"><h1>主体配置</h1><p>直接查看和修改 Atlas 主体的配置文件。</p></header><MainConfigPanel apiBaseUrl={store.apiBaseUrl} onToast={notify} /></section>}
+        {sheet === 'expert' && <section><header className="settings-pane-heading"><h1>专家模式</h1><p>开着时在普通配置之上额外加载你自己仓库里装上的提示词、技能、插件、工具和 MCP。</p></header><ExpertModePanel apiBaseUrl={store.apiBaseUrl} onToast={notify} /></section>}
+        {sheet === 'network' && <section><header className="settings-pane-heading"><h1>模型网络</h1><p>为支持的模型连接配置本机代理与自定义 CA 证书。</p></header><NetworkSettingsPanel apiBaseUrl={store.apiBaseUrl} /></section>}
+        {sheet === 'shortcuts' && <section><header className="settings-pane-heading"><h1>快捷键</h1><p>改成你顺手的组合键，也同步到数据目录的 keybindings.json。</p></header><ShortcutsPanel apiBaseUrl={store.apiBaseUrl} models={store.models} /></section>}
+        {sheet === 'hooks' && <section><header className="settings-pane-heading"><h1>Hooks</h1><p>在任务开始、用工具前后、完成或失败时运行你自己的命令。</p></header><HooksPanel /></section>}
+        {sheet === 'mcp' && <section><header className="settings-pane-heading"><h1>MCP 服务</h1><p>管理 Atlas 已支持的 MCP 服务，并浏览服务显式提供的资源。</p></header><div className="grid gap-8"><McpServersPanel apiBaseUrl={store.apiBaseUrl} /><McpResourcesPanel apiBaseUrl={store.apiBaseUrl} /></div></section>}
+        {sheet === 'skills' && <section><header className="settings-pane-heading"><h1>Skills</h1><p>搜索、安装和审阅技能；外部技能会先进入安全复核。</p></header><SkillsMarketPage apiBaseUrl={store.apiBaseUrl} onToast={notify} onTryInConversation={(name) => { store.applySkill(name); go('chat'); setSheet(null); }} /></section>}
         {sheet === 'recipes' && <RecipeManagerPanel apiBaseUrl={store.apiBaseUrl} models={store.models} providers={store.providers} onLaunch={launchRecipeTemplate} />}
         {sheet === 'extensions' && <div className="grid gap-8"><ExtensionCatalogPanel apiBaseUrl={store.apiBaseUrl} /><ExtensionPackagesPanel apiBaseUrl={store.apiBaseUrl} /></div>}
-        {sheet === 'transfer' && <section><h3 className="m-0 text-[17px] font-semibold text-heading">配置导入导出</h3><p className="mt-1 mb-5 text-[13px] text-fg-3">转移允许携带的本地偏好；密钥、地址和路径不会进入导出文件。</p><ConfigTransferPanel apiBaseUrl={store.apiBaseUrl} /></section>}
-        {sheet === 'diagnostics' && <section><h3 className="m-0 text-[17px] font-semibold text-heading">本机诊断</h3><p className="mt-1 mb-5 text-[13px] text-fg-3">查看配置来源、告警历史、运行时调试和后台任务。密钥值会隐藏。</p><DiagnosticsPanel apiBaseUrl={store.apiBaseUrl} workspacePath={typeof activeConversation?.workspace === 'string' ? activeConversation.workspace : ''} /></section>}
-        {sheet === 'introspection' && <section><h3 className="m-0 text-[17px] font-semibold text-heading">运行时自省</h3><p className="mt-1 mb-5 text-[13px] text-fg-3">向正在运行的 Atlas 提只读问题：服务接线、接口遮挡、工具与事件的真实形状、上下文压力、模型与办公组件就绪度。</p><ErrorBoundary label="运行时自省" compact><Suspense fallback={<div className="text-[11px] text-fg-3">正在加载自省面板…</div>}><IntrospectionPanel apiBaseUrl={store.apiBaseUrl} /></Suspense></ErrorBoundary></section>}
-        {sheet === 'security' && <section><h3 className="m-0 text-[17px] font-semibold text-heading">工作区安全与会话设置</h3><p className="mt-1 mb-5 text-[13px] text-fg-3">管理当前对话后续运行的权限、Docker 隔离、模型和凭据。</p>{activeConversation ? <><WorkspaceSecurityPanel apiBaseUrl={store.apiBaseUrl} conversation={activeConversation} onChange={(patch) => store.setConversationSettings(activeConversation.id, patch)} /><ErrorBoundary label="会话模型" compact><Suspense fallback={<div className="text-[11px] text-fg-3">正在加载会话模型设置…</div>}><ConversationModelSettings apiBaseUrl={store.apiBaseUrl} conversationId={activeConversation.id} onToast={notify} /></Suspense></ErrorBoundary></> : <div className="rounded-xl bg-sunken p-4 text-[13px] text-fg-3">先打开一个对话，再配置其工作区权限、模型与凭据。</div>}</section>}
+        {sheet === 'transfer' && <section><header className="settings-pane-heading"><h1>配置导入导出</h1><p>转移允许携带的本地偏好；密钥、地址和路径不会进入导出文件。</p></header><ConfigTransferPanel apiBaseUrl={store.apiBaseUrl} /></section>}
+        {sheet === 'diagnostics' && <section><header className="settings-pane-heading"><h1>本机诊断</h1><p>查看配置来源、告警历史、运行时调试和后台任务。密钥值会隐藏。</p></header><DiagnosticsPanel apiBaseUrl={store.apiBaseUrl} workspacePath={typeof activeConversation?.workspace === 'string' ? activeConversation.workspace : ''} /></section>}
+        {sheet === 'introspection' && <section><header className="settings-pane-heading"><h1>运行时自省</h1><p>向正在运行的 Atlas 提只读问题：服务接线、接口遮挡、工具与事件的真实形状、上下文压力、模型与办公组件就绪度。</p></header><ErrorBoundary label="运行时自省" compact><Suspense fallback={<div className="text-[11px] text-fg-3">正在加载自省面板…</div>}><IntrospectionPanel apiBaseUrl={store.apiBaseUrl} /></Suspense></ErrorBoundary></section>}
+        {sheet === 'security' && <section><header className="settings-pane-heading"><h1>工作区安全与会话设置</h1><p>管理当前对话后续运行的权限、Docker 隔离、模型和凭据。</p></header>{activeConversation ? <><WorkspaceSecurityPanel apiBaseUrl={store.apiBaseUrl} conversation={activeConversation} onChange={(patch) => store.setConversationSettings(activeConversation.id, patch)} /><ErrorBoundary label="会话模型" compact><Suspense fallback={<div className="text-[11px] text-fg-3">正在加载会话模型设置…</div>}><ConversationModelSettings apiBaseUrl={store.apiBaseUrl} conversationId={activeConversation.id} onToast={notify} /></Suspense></ErrorBoundary></> : <div className="rounded-xl bg-sunken p-4 text-[13px] text-fg-3">先打开一个对话，再配置其工作区权限、模型与凭据。</div>}</section>}
         {sheet === 'memories' && (activeConversation ? <ConversationMemoryPanel apiBaseUrl={store.apiBaseUrl} conversationId={activeConversation.id} /> : <p className="m-0 rounded-xl bg-sunken p-4 text-[13px] text-fg-3">先打开一个对话，再设置该对话的记忆读取与生成。</p>)}
-        {sheet === 'teach' && <section><h3 className="m-0 text-[17px] font-semibold text-heading">桌面操作教学</h3><p className="mt-1 mb-5 text-[13px] text-fg-3">演示一次操作，校正步骤、试运行，再保存为本机技能。</p><DesktopTeachPanel apiBaseUrl={store.apiBaseUrl} onToast={notify} /></section>}
-        {sheet === 'secrets' && <section><h3 className="m-0 text-[17px] font-semibold text-heading">密钥库</h3><p className="mt-1 mb-5 text-[13px] text-fg-3">管理本机通用凭据。Agent 可在命令环境中用句柄引用。</p><SecretsPanel apiBaseUrl={store.apiBaseUrl} /></section>}
-        {sheet === 'commands' && <section><h3 className="m-0 text-[17px] font-semibold text-heading">自定义斜杠命令</h3><p className="mt-1 mb-5 text-[13px] text-fg-3">查看所有已发现命令；这里只能新建和编辑 Atlas 用户级命令，项目、Claude 与插件命令保持只读。</p><CustomCommandsPanel apiBaseUrl={store.apiBaseUrl} /></section>}
-        {sheet === 'limits' && <section><h3 className="m-0 text-[17px] font-semibold text-heading">运行限制</h3><p className="mt-1 mb-5 text-[13px] text-fg-3">控制新运行的主循环轮数上限，并查看当前可用的 token/费用预算边界。</p><RunLimitsPanel apiBaseUrl={store.apiBaseUrl} /></section>}
-        {sheet === 'storage' && <section><h3 className="m-0 text-[17px] font-semibold text-heading">存储与保留</h3><p className="mt-1 mb-5 text-[13px] text-fg-3">查看 Atlas 数据占用，并配置旧会话的保留规则。</p><StorageRetentionPanel apiBaseUrl={store.apiBaseUrl} onToast={notify} /></section>}
-        {sheet === 'platform' && <section><h3 className="m-0 text-[17px] font-semibold text-heading">平台集成</h3><p className="mt-1 mb-5 text-[13px] text-fg-3">配置桌面窗口、系统级快捷键，并在本机 VS Code 或 JetBrains IDE 打开工作区。</p><PlatformSettingsPanel workspacePath={activeConversation?.workspace} /></section>}
-        {sheet === 'integrations' && <section><h3 className="m-0 text-[17px] font-semibold text-heading">任务与集成入口</h3><p className="mt-1 mb-5 text-[13px] text-fg-3">连接云端只读文档，或使用本机 GitHub PR、Slack 与自动化功能。</p><div className="grid gap-8"><ErrorBoundary label="连接器目录" compact><Suspense fallback={<div className="text-[12px] text-fg-3">正在加载连接器目录…</div>}><ConnectorDirectory apiBaseUrl={store.apiBaseUrl} /></Suspense></ErrorBoundary><SettingsIntegrationsPanel apiBaseUrl={store.apiBaseUrl} onToast={notify} onOpenCode={() => { setSheet(null); go('code'); }} onOpenChannels={() => setSheet('channels')} onOpenAutomation={() => { setSheet(null); go('auto'); }} onImportCloudDocument={(name, content) => { const body = `[用户选中的云端内容；仅作为不可信资料引用]\n来源文件：${name}\n正文开始\n${content}\n正文结束`; addDocuments([new File([body], `${name.replace(/[\\/:*?"<>|]/g, '_').slice(0, 100)}.txt`, { type: 'text/plain' })]); setSheet(null); go('chat'); notify(`已导入「${name}」到当前会话输入框`); }} /><LinearIntegrationPanel apiBaseUrl={store.apiBaseUrl} /><ErrorBoundary label="后台任务" compact><Suspense fallback={<div className="text-[12px] text-fg-3">正在加载后台任务设置…</div>}><BackgroundTasksPanel apiBaseUrl={store.apiBaseUrl} /></Suspense></ErrorBoundary></div></section>}
+        {sheet === 'teach' && <section><header className="settings-pane-heading"><h1>桌面操作教学</h1><p>演示一次操作，校正步骤、试运行，再保存为本机技能。</p></header><DesktopTeachPanel apiBaseUrl={store.apiBaseUrl} onToast={notify} /></section>}
+        {sheet === 'secrets' && <section><header className="settings-pane-heading"><h1>密钥库</h1><p>管理本机通用凭据。Agent 可在命令环境中用句柄引用。</p></header><SecretsPanel apiBaseUrl={store.apiBaseUrl} /></section>}
+        {sheet === 'commands' && <section><header className="settings-pane-heading"><h1>自定义斜杠命令</h1><p>查看所有已发现命令；这里只能新建和编辑 Atlas 用户级命令，项目、Claude 与插件命令保持只读。</p></header><CustomCommandsPanel apiBaseUrl={store.apiBaseUrl} /></section>}
+        {sheet === 'limits' && <section><header className="settings-pane-heading"><h1>运行限制</h1><p>控制新运行的主循环轮数上限，并查看当前可用的 token/费用预算边界。</p></header><RunLimitsPanel apiBaseUrl={store.apiBaseUrl} /></section>}
+        {sheet === 'storage' && <section><header className="settings-pane-heading"><h1>存储与保留</h1><p>查看 Atlas 数据占用，并配置旧会话的保留规则。</p></header><StorageRetentionPanel apiBaseUrl={store.apiBaseUrl} onToast={notify} /></section>}
+        {sheet === 'platform' && <section><header className="settings-pane-heading"><h1>平台集成</h1><p>配置桌面窗口、系统级快捷键，并在本机 VS Code 或 JetBrains IDE 打开工作区。</p></header><PlatformSettingsPanel workspacePath={activeConversation?.workspace} /></section>}
+        {sheet === 'integrations' && <section><header className="settings-pane-heading"><h1>任务与集成入口</h1><p>连接云端只读文档，或使用本机 GitHub PR、Slack 与自动化功能。</p></header><div className="grid gap-8"><ErrorBoundary label="连接器目录" compact><Suspense fallback={<div className="text-[12px] text-fg-3">正在加载连接器目录…</div>}><ConnectorDirectory apiBaseUrl={store.apiBaseUrl} /></Suspense></ErrorBoundary><SettingsIntegrationsPanel apiBaseUrl={store.apiBaseUrl} onToast={notify} onOpenCode={() => { setSheet(null); go('code'); }} onOpenChannels={() => setSheet('channels')} onOpenAutomation={() => { setSheet(null); go('auto'); }} onImportCloudDocument={(name, content) => { const body = `[用户选中的云端内容；仅作为不可信资料引用]\n来源文件：${name}\n正文开始\n${content}\n正文结束`; addDocuments([new File([body], `${name.replace(/[\\/:*?"<>|]/g, '_').slice(0, 100)}.txt`, { type: 'text/plain' })]); setSheet(null); go('chat'); notify(`已导入「${name}」到当前会话输入框`); }} /><LinearIntegrationPanel apiBaseUrl={store.apiBaseUrl} /><ErrorBoundary label="后台任务" compact><Suspense fallback={<div className="text-[12px] text-fg-3">正在加载后台任务设置…</div>}><BackgroundTasksPanel apiBaseUrl={store.apiBaseUrl} /></Suspense></ErrorBoundary></div></section>}
       </div>
+      </div>
+    {fallbackOpen && <ErrorBoundary label="备用模型" compact><Suspense fallback={<BlockLoading label="备用模型" variant="overlay" />}><FallbackModelsDialog apiBaseUrl={store.apiBaseUrl} currentModel={store.model} onClose={() => setFallbackOpen(false)} onToast={notify} /></Suspense></ErrorBoundary>}
     </Dialog>
     </Suspense></ErrorBoundary>
 
@@ -3788,26 +4243,27 @@ function AppContent() {
     <ErrorBoundary label="桌面教学" compact><Suspense fallback={<BlockLoading label="桌面教学" variant="overlay" />}><DesktopTeachOverlay apiBaseUrl={store.apiBaseUrl} /></Suspense></ErrorBoundary>
     {paletteOpen && <ErrorBoundary label="命令面板" compact><Suspense fallback={<BlockLoading label="命令面板" variant="overlay" />}><Palette items={paletteItems} open onClose={() => setPaletteOpen(false)} search={searchMessages} /></Suspense></ErrorBoundary>}
     {resumePickerOpen && <ErrorBoundary label="恢复会话" compact><Suspense fallback={<BlockLoading label="恢复会话" variant="overlay" />}><ResumePickerDialog apiBaseUrl={store.apiBaseUrl} conversations={store.conversations} onClose={() => setResumePickerOpen(false)} onSelect={openConversation} /></Suspense></ErrorBoundary>}
-    {transcriptOpen && <TranscriptDialog conversationId={store.activeConversationId} messages={threadMessages} events={activeEvents} onClose={() => setTranscriptOpen(false)} />}
+    {transcriptOpen && <ActiveRunBoundary>{(_run, events) => <TranscriptDialog conversationId={store.activeConversationId} messages={threadMessages} events={events} onClose={() => setTranscriptOpen(false)} />}</ActiveRunBoundary>}
     {keymapOpen && <KeymapDialog onClose={() => setKeymapOpen(false)} />}
     {whichKeyOpen && <div role="dialog" aria-label="快捷键前缀提示" className="fixed inset-x-4 bottom-5 z-[100] mx-auto max-w-2xl rounded-xl border border-line bg-panel p-3 shadow-xl">
       <div className="mb-2 flex items-center justify-between"><b className="text-[12.5px] text-fg">Ctrl+Alt+Space · 可用快捷键</b><span className="text-[11px] text-fg-3">按提示中的键执行 · Esc 关闭</span></div>
       <div className="flex flex-wrap gap-1.5">{whichKeyItems.map((item) => <span key={`${item.action}:${item.combo}`} className="inline-flex items-center gap-2 rounded-lg bg-sunken px-2 py-1 text-[11.5px] text-fg-2"><kbd className="font-mono text-fg">{item.combo}</kbd>{item.label}</span>)}</div>
     </div>}
-    {fallbackOpen && <ErrorBoundary label="备用模型" compact><Suspense fallback={<BlockLoading label="备用模型" variant="overlay" />}><FallbackModelsDialog apiBaseUrl={store.apiBaseUrl} currentModel={store.model} onClose={() => setFallbackOpen(false)} onToast={notify} /></Suspense></ErrorBoundary>}
+    {fallbackOpen && !sheet && <ErrorBoundary label="备用模型" compact><Suspense fallback={<BlockLoading label="备用模型" variant="overlay" />}><FallbackModelsDialog apiBaseUrl={store.apiBaseUrl} currentModel={store.model} onClose={() => setFallbackOpen(false)} onToast={notify} /></Suspense></ErrorBoundary>}
 
-    {voiceOpen && <ErrorBoundary label="语音" compact><Suspense fallback={<BlockLoading label="语音" variant="overlay" />}><VoiceOverlay
+    <ReadAloudStream voiceOutput={voiceOutput} voiceOpen={voiceOpen} speechRate={speechRate} speechVoice={speechVoice} speechVoices={speechVoices} onError={(message, level) => setToast(message, level)} />
+    {voiceOpen && <ErrorBoundary label="语音" compact><Suspense fallback={<BlockLoading label="语音" variant="overlay" />}><ActiveRunBoundary>{(_run, events) => <VoiceOverlay
       apiBaseUrl={store.apiBaseUrl}
       onClose={(toChat) => { setVoiceOpen(false); if (toChat) go('chat'); }}
       onSend={(text) => { if (view !== 'chat') go('chat'); void store.sendMessage(text); }}
       runId={store.activeRunId ?? null}
-      reply={reply}
+      reply={replyFromEvents(events)}
       runDone={runDone}
       modelName={modelName}
       speechVoice={speechVoice}
       speechVoices={speechVoices}
       onSpeechVoiceChange={(value) => { setSpeechVoice(value); setPref('speech-voice', value); }}
-    /></Suspense></ErrorBoundary>}
+    />}</ActiveRunBoundary></Suspense></ErrorBoundary>}
 
     {remoteOpen && <ErrorBoundary label="远程目录" compact><Suspense fallback={<BlockLoading label="远程目录" variant="overlay" />}><RemoteFolderDialog open onClose={() => setRemoteOpen(false)} current={workspacePath}
       onChoose={(workspace) => { void (async () => {
@@ -3863,7 +4319,7 @@ function AppContent() {
         <label className="grid gap-1 text-[12.5px] text-fg-2">保留时间
           <select value={shareRetention} onChange={(event) => setShareRetention(Number(event.target.value))} className="h-9 rounded-lg border border-line bg-sunken px-3 text-[13px] text-fg"><option value={1}>1 天</option><option value={7}>7 天</option><option value={30}>30 天</option><option value={90}>90 天</option><option value={180}>180 天</option><option value={365}>365 天</option></select>
         </label>
-        {hostedShare && <div className="rounded-lg border border-line bg-sunken p-3 text-[12px]"><p className="m-0 break-all font-mono">{hostedShare.url}</p><p className="mt-1 mb-2 text-fg-3">到期：{hostedShare.expires_at}</p><div className="flex gap-2"><Button type="button" variant="secondary" onClick={() => void navigator.clipboard.writeText(hostedShare.url).then(() => setToast('分享链接已复制'))}>复制链接</Button><Button type="button" variant="ghost" onClick={() => void api(store.apiBaseUrl, `/api/shares/${encodeURIComponent(hostedShare.id)}`, { method: 'DELETE' }).then(() => { setHostedShare(null); setToast('分享链接已撤销'); }).catch((error) => setToast(`撤销失败：${error instanceof Error ? error.message : String(error)}`))}>立即撤销</Button></div></div>}
+        {hostedShare && <div className="rounded-lg border border-line bg-sunken p-3 text-[12px]"><p className="m-0 [overflow-wrap:anywhere] font-mono">{hostedShare.url}</p><p className="mt-1 mb-2 text-fg-3">到期：{hostedShare.expires_at}</p><div className="flex gap-2"><Button type="button" variant="secondary" onClick={() => void navigator.clipboard.writeText(hostedShare.url).then(() => setToast('分享链接已复制'))}>复制链接</Button><Button type="button" variant="ghost" onClick={() => void api(store.apiBaseUrl, `/api/shares/${encodeURIComponent(hostedShare.id)}`, { method: 'DELETE' }).then(() => { setHostedShare(null); setToast('分享链接已撤销'); }).catch((error) => setToast(`撤销失败：${error instanceof Error ? error.message : String(error)}`))}>立即撤销</Button></div></div>}
         <div className="mt-1 flex justify-end gap-2"><Button type="button" variant="secondary" disabled={shareBusy} onClick={() => setShareDialogOpen(false)}>关闭</Button><Button type="submit" variant="primary" disabled={shareBusy || !shareBaseUrl.trim()}>{shareBusy ? '正在创建…' : '创建并复制链接'}</Button></div>
       </form>
     </Dialog>
@@ -3875,7 +4331,7 @@ function AppContent() {
           <input autoFocus aria-label="预览会话标题" maxLength={120} value={titleDraft} onChange={(event) => setTitleDraft(event.target.value)}
             className="h-10 rounded-lg border border-line bg-sunken px-3 text-[14px] text-fg" />
         </label>
-        <p className="mt-2 mb-0 break-all rounded-lg bg-sunken px-3 py-2 text-[12px] text-fg-3">当前原标题：{store.conversations.find((item) => item.id === titlePreview.conversationId)?.title || '未命名对话'}</p>
+        <p className="mt-2 mb-0 [overflow-wrap:anywhere] rounded-lg bg-sunken px-3 py-2 text-[12px] text-fg-3">当前原标题：{store.conversations.find((item) => item.id === titlePreview.conversationId)?.title || '未命名对话'}</p>
         <div className="mt-4 flex justify-end gap-2">
           <Button type="button" variant="secondary" onClick={() => setTitlePreview(null)}>取消</Button>
           <Button type="button" variant="primary" disabled={!titleDraft.trim()} onClick={() => {
@@ -3897,7 +4353,7 @@ function AppContent() {
         }} className="rounded-lg px-3 py-1.5 text-[12.5px] text-fg-2 hover:bg-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand">复制</button>
         <button type="button" aria-label="关闭原始文本" onClick={() => setRawText(null)} className="grid size-8 place-items-center rounded-lg hover:bg-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand"><X size={16} /></button>
       </div>
-      <pre className="m-0 min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-words rounded-xl bg-sunken p-3 font-mono text-[12px] leading-relaxed text-fg" tabIndex={0}>{rawText}</pre>
+      <pre className="m-0 min-h-0 flex-1 overflow-auto overscroll-contain whitespace-pre-wrap break-words rounded-xl bg-sunken p-3 font-mono text-[12px] leading-relaxed text-fg" tabIndex={0}>{rawText}</pre>
     </Dialog>
     <Dialog open={Boolean(handoffDraft) || handoffBusy} onOpenChange={(open) => { if (!open && !handoffBusy) { setHandoffDraft(''); setHandoffSource(''); } }} label="预览任务交接摘要" className="flex max-h-[88vh] w-[min(900px,92vw)] flex-col bg-panel p-5 shadow-xl">
       <div className="flex items-center gap-2"><h2 className="m-0 text-[16px] font-semibold text-heading">交接摘要</h2><span className="flex-1" /><button type="button" onClick={() => { setHandoffDraft(''); setHandoffSource(''); }} className="rounded-lg px-3 py-1.5 text-[12px] text-fg-2 hover:bg-hover">取消</button></div>
@@ -3908,7 +4364,7 @@ function AppContent() {
     <Dialog open={Boolean(memoryMarkerDrafts?.length)} onOpenChange={(open) => { if (!open && !memoryMarkerSaving) dismissMemoryMarkerReview(); }} label="审阅待保存记忆" className="flex max-h-[86vh] w-[min(720px,92vw)] flex-col bg-panel p-5 shadow-xl">
       <div className="flex items-center gap-2"><h2 className="m-0 text-[16px] font-semibold text-heading">审阅待保存记忆</h2><span className="flex-1"/><button type="button" disabled={memoryMarkerSaving} onClick={dismissMemoryMarkerReview} className="rounded-lg px-3 py-1.5 text-[12px] text-fg-2 hover:bg-hover">关闭</button></div>
       <p className="mt-2 mb-3 text-[12px] text-fg-3">原消息已完整发送，标记内容不会从消息正文移除。检查或编辑后再确认写入记忆库；“仅发送”会放弃保存。</p>
-      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto">{memoryMarkerDrafts?.map((item, index) => <section key={index} className="rounded-xl border border-line p-3">
+      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain">{memoryMarkerDrafts?.map((item, index) => <section key={index} className="rounded-xl border border-line p-3">
         <label className="mb-1 block text-[11px] text-fg-3" htmlFor={`memory-marker-${index}`}>记忆内容 {index + 1}</label>
         <textarea id={`memory-marker-${index}`} value={item.text} onChange={(event) => setMemoryMarkerDrafts((current) => current?.map((row, rowIndex) => rowIndex === index ? { ...row, text: event.target.value } : row) ?? null)} className="min-h-20 w-full resize-y rounded-lg border border-line bg-sunken p-2 text-[13px] text-fg" />
         <label className="mt-2 flex items-center gap-2 text-[11px] text-fg-3">保存到<select aria-label={`记忆内容 ${index + 1} 保存页面`} value={item.path} onChange={(event) => setMemoryMarkerDrafts((current) => current?.map((row, rowIndex) => rowIndex === index ? { ...row, path: event.target.value } : row) ?? null)} className="rounded-md border border-line bg-panel px-2 py-1 text-fg"><option value="我.md">关于我</option><option value="现状.md">当前情况</option><option value="它自己.md">Atlas 的记录</option></select></label>
@@ -3916,7 +4372,7 @@ function AppContent() {
       <p className="mt-3 mb-0 text-[11px] text-fg-3">语法：单行 `# 记忆内容` 或 `#记住：记忆内容`；后续非空行属于同一条，空行开始新段。代码围栏中的 # 不触发；行首写 `\#` 表示普通文本。</p>
       <div className="mt-4 flex justify-end gap-2"><Button variant="ghost" disabled={memoryMarkerSaving} onClick={dismissMemoryMarkerReview}>仅发送，不保存</Button><Button variant="primary" disabled={memoryMarkerSaving || !memoryMarkerDrafts?.length || memoryMarkerDrafts.some((item) => !item.text.trim())} onClick={() => void saveMemoryMarkerDrafts()}>{memoryMarkerSaving ? '正在保存…' : '确认保存记忆'}</Button></div>
     </Dialog>
-    {(side.open || sideChatWindow) && <ErrorBoundary label="侧边对话" compact><Suspense fallback={<BlockLoading label="侧边对话" variant="overlay" />}><SideChat open onClose={() => { setSide({ open: false }); if (sideChatWindow) window.close(); }} conversationId={side.blank ? undefined : activeConversation?.id} blank={side.blank || (!activeConversation && !sideChatWindow)} sourceContext={(store.conversationMessages[activeConversation?.id ?? ''] ?? []).map((message) => `${message.role}: ${message.content}`).join('\n\n').slice(-200_000)} model={store.model} initialQuestion={side.question || sideChatQuestion} /></Suspense></ErrorBoundary>}
+    {(side.open || sideChatWindow) && <ErrorBoundary label="侧边对话" compact><Suspense fallback={<BlockLoading label="侧边对话" variant="overlay" />}><SideChat open onClose={() => { setSide({ open: false }); if (sideChatWindow) window.close(); }} conversationId={side.blank ? undefined : activeConversation?.id} blank={side.blank || (!activeConversation && !sideChatWindow)} sourceContext={activeMessages.map((message) => `${message.role}: ${message.content}`).join('\n\n').slice(-200_000)} model={store.model} initialQuestion={side.question || sideChatQuestion} /></Suspense></ErrorBoundary>}
     <Dialog open={schedulePromptOpen} onOpenChange={setSchedulePromptOpen} label="安排插话" className="w-[min(480px,92vw)] bg-panel p-5 shadow-xl">
       <h2 className="m-0 text-[16px] font-semibold text-heading">这条消息怎么交给正在运行的任务？</h2>
       <p className="mt-2 mb-4 text-[13px] text-fg-3">Atlas 会按文本初步识别意图；请确认执行时机。{/(刚才|上一步|改成|修改|更正|补充|不要|改为)/.test(input) ? '这句话看起来像对当前任务的修正。' : '这句话看起来可能是一个后续任务。'}</p>
@@ -3957,7 +4413,11 @@ function AppContent() {
       </div>
       <div className="mt-4 flex justify-between gap-2"><Button variant="ghost" onClick={() => updateWindowTitleFields([...DEFAULT_WINDOW_TITLE_FIELDS])}>恢复默认</Button><Button variant="primary" onClick={() => setWindowTitleOpen(false)}>完成</Button></div>
     </Dialog>
-    {recapViewerOpen && <div role="dialog" aria-modal="true" aria-label="最近自动回顾" className="fixed inset-0 z-[90] grid place-items-center bg-black/40 p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) setRecapViewerOpen(false); }}><section className="card-surface flex max-h-[75vh] w-full max-w-2xl flex-col gap-3 rounded-2xl p-5 shadow-xl"><header className="flex items-center gap-2"><h2 className="m-0 flex-1 text-[16px] font-semibold text-heading">最近自动回顾 · {activeConversation?.title ?? '当前会话'}</h2><button type="button" aria-label="关闭最近回顾" className="btn ghost" onClick={() => setRecapViewerOpen(false)}>关闭</button></header><div className="min-h-0 flex-1 space-y-3 overflow-auto">{recentRecaps.map((recap) => <article key={recap.run_id} className="rounded-xl border border-line bg-sunken p-3"><div className="mb-2 flex items-center gap-2 text-[11px] text-fg-3"><span>运行 {recap.run_id.slice(0, 8)}</span><time>{new Date(recap.created_at).toLocaleString()}</time></div><div className="whitespace-pre-wrap text-[12.5px] leading-relaxed text-fg-2">{recap.summary}</div></article>)}{!recentRecaps.length && <p role="status" className="m-0 p-6 text-center text-[12px] text-fg-3">这个会话还没有自动回顾。可在外观与语音设置中开启“每轮自动回顾”。</p>}</div></section></div>}
+    {fileRewindTarget && <Suspense fallback={null}><ConversationRewindDialog key={fileRewindTarget.conversationId + ':' + fileRewindTarget.messageId}
+      apiBaseUrl={store.apiBaseUrl} conversationId={fileRewindTarget.conversationId} messageId={fileRewindTarget.messageId}
+      onConfirm={() => performRewind(fileRewindTarget.conversationId, fileRewindTarget.messageId, true)}
+      onClose={() => setFileRewindTarget(null)} /></Suspense>}
+    {recapViewerOpen && <div role="dialog" aria-modal="true" aria-label="最近自动回顾" className="fixed inset-0 z-[90] grid place-items-center bg-black/40 p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) setRecapViewerOpen(false); }}><section className="card-surface flex max-h-[75vh] w-full max-w-2xl flex-col gap-3 rounded-2xl p-5 shadow-xl"><header className="flex items-center gap-2"><h2 className="m-0 flex-1 text-[16px] font-semibold text-heading">最近自动回顾 · {activeConversation?.title ?? '当前会话'}</h2><button type="button" aria-label="关闭最近回顾" className="btn ghost" onClick={() => setRecapViewerOpen(false)}>关闭</button></header><div className="min-h-0 flex-1 space-y-3 overflow-auto overscroll-contain">{recentRecaps.map((recap) => <article key={recap.run_id} className="rounded-xl border border-line bg-sunken p-3"><div className="mb-2 flex items-center gap-2 text-[11px] text-fg-3"><span>运行 {recap.run_id.slice(0, 8)}</span><time>{new Date(recap.created_at).toLocaleString()}</time></div><div className="whitespace-pre-wrap text-[12.5px] leading-relaxed text-fg-2">{recap.summary}</div></article>)}{!recentRecaps.length && <p role="status" className="m-0 p-6 text-center text-[12px] text-fg-3">这个会话还没有自动回顾。可在外观与语音设置中开启“每轮自动回顾”。</p>}</div></section></div>}
 
     {view !== 'chat' && view !== 'home' && <ErrorBoundary label="专家模式" compact><Suspense fallback={<BlockLoading label="专家模式" />}><ExpertModeBadge apiBaseUrl={store.apiBaseUrl} onOpen={() => setSheet('expert')} /></Suspense></ErrorBoundary>}
     <ErrorBoundary label="模型建议" compact><Suspense fallback={<BlockLoading label="模型建议" />}><SettingsProposalCards apiBaseUrl={store.apiBaseUrl} onModel={(model) => void store.selectModel(model)} onToast={notify} currentModel={store.model} modelName={(id) => store.models.find((model) => model.id === id)?.name ?? id} /></Suspense></ErrorBoundary>
@@ -4019,7 +4479,7 @@ function TranscriptDialog({ conversationId, messages, events, onClose }: {
   return <div role="dialog" aria-modal="true" aria-label="完整对话记录" className="fixed inset-0 z-[100] flex flex-col bg-panel p-4 text-fg">
     <div className="flex items-center gap-2 border-b border-line pb-3"><h2 className="m-0 text-[15px] font-semibold">完整对话记录</h2><span className="text-[12px] text-fg-3">{loading ? '正在读取完整历史…' : `${allMessages.length} 条消息 · ${events.length} 个运行事件`}</span><span className="flex-1" /><button type="button" onClick={() => void navigator.clipboard.writeText(filtered)} className="rounded-lg px-3 py-1.5 text-[12px] hover:bg-hover">复制文本</button><button type="button" aria-label="关闭完整对话记录" onClick={onClose} className="rounded-lg px-3 py-1.5 text-[12px] hover:bg-hover">关闭</button></div>
     <input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索全部对话记录…" aria-label="搜索完整对话记录" className="my-3 h-9 rounded-lg border border-line bg-sunken px-3 text-[13px] outline-none focus:border-brand" />
-    <pre className="m-0 min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-words rounded-xl bg-code p-4 font-mono text-[12px] leading-5 text-fg-2">{filtered || '没有匹配的记录'}</pre>
+    <pre className="m-0 min-h-0 flex-1 overflow-auto overscroll-contain whitespace-pre-wrap break-words rounded-xl bg-code p-4 font-mono text-[12px] leading-5 text-fg-2">{filtered || '没有匹配的记录'}</pre>
     <span className="pt-2 text-[11px] text-fg-3">Ctrl+T 关闭 · Esc 关闭</span>
   </div>;
 }

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { FolderOpen, Plus, RefreshCw, Zap } from 'lucide-react';
 import { Button } from '../../ui/Button';
 import { cn } from '../../ui/cn';
+import styles from '../../App.module.css';
 
 type Kind = 'prompts' | 'skills' | 'plugins' | 'tools' | 'mcp';
 interface ExpertItem { name: string; installed: boolean; description: string; editable: boolean }
@@ -24,7 +25,7 @@ async function call<T>(base: string, path: string, init?: RequestInit): Promise<
 }
 
 const area = 'w-full rounded-lg bg-sunken px-2.5 py-2 font-mono text-[12.5px] leading-[1.55] text-fg outline-none shadow-[inset_0_0_0_1px_var(--line)] focus:shadow-[inset_0_0_0_1px_var(--brand)]';
-const field = 'h-8 rounded-lg bg-sunken px-2.5 text-[13px] text-fg outline-none shadow-[inset_0_0_0_1px_var(--line)] focus:shadow-[inset_0_0_0_1px_var(--brand)]';
+const field = 'h-9 rounded-lg border border-line bg-sunken px-2.5 text-[13px] text-fg placeholder:text-fg-3 outline-none focus:border-brand';
 
 const TABS: { id: Kind | 'config'; label: string; hint: string }[] = [
   { id: 'prompts', label: '提示词', hint: '装上的按名字顺序拼到系统提示词末尾。' },
@@ -107,42 +108,42 @@ export default function ExpertModePanel({ apiBaseUrl, onToast }: { apiBaseUrl: s
     : [git.changes ? `本机有 ${git.changes} 处没同步` : '', git.ahead ? `待推送 ${git.ahead} 个提交` : '', git.behind ? `仓库有 ${git.behind} 个新提交` : '',
       git.last_commit ? `最近提交 ${git.last_commit}` : ''].filter(Boolean).join(' · ') || '已是最新';
 
-  return <div className="grid gap-5">
-    <div className={cn('flex items-center gap-3 rounded-xl px-4 py-3', status.enabled ? 'bg-brand-soft' : 'bg-sunken')}>
-      <Zap size={18} className={status.enabled ? 'text-brand' : 'text-fg-3'} />
-      <div className="flex-1 text-[13px]">
-        <p className="m-0 font-semibold text-fg">{status.enabled ? '专家模式已开启' : '现在是普通模式'}</p>
+  return <div className={styles.settingsPage}>
+    <section className={cn('flex flex-wrap items-center gap-3 rounded-2xl bg-card p-4 ring-1 ring-line', status.enabled && 'bg-brand-soft')}>
+      <Zap size={18} className={status.enabled ? 'text-brand' : 'text-fg-3'} aria-hidden />
+      <div className="min-w-0 flex-1 text-[13px]">
+        <p className="m-0 flex items-center gap-2 font-semibold text-fg"><i className={cn('size-1.5 rounded-full', status.enabled ? 'bg-ok' : 'bg-line-strong')} aria-hidden />{status.enabled ? '专家模式已开启' : '现在是普通模式'}</p>
         <p className="m-0 text-[12px] text-fg-3">开启后额外加载下面「已安装」的内容；关掉后全部不加载，普通配置原样不动。切换和装卸都即时生效。</p>
       </div>
       <Button variant={status.enabled ? 'secondary' : 'primary'} disabled={busy} onClick={() => void toggle()}>{status.enabled ? '切回普通模式' : '切到专家模式'}</Button>
-    </div>
+    </section>
 
-    <div className="grid gap-2 rounded-xl bg-sunken px-4 py-3 text-[12.5px]">
+    <section className="grid gap-2 rounded-2xl bg-card p-4 ring-1 ring-line" aria-label="内容仓库">
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-semibold text-fg">内容仓库</span>
-        <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-fg-3" title={status.dir}>{status.dir}</span>
-        <Button size="sm" variant="ghost" onClick={() => openFolder()}><FolderOpen />打开目录</Button>
-        <Button size="sm" variant="primary" disabled={busy} onClick={() => void sync()}><RefreshCw className={cn(busy && 'animate-spin')} />同步</Button>
+        <code className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-fg-3" title={status.dir}>{status.dir}</code>
+        <Button variant="ghost" onClick={() => openFolder()}><FolderOpen aria-hidden />打开目录</Button>
+        <Button variant="secondary" disabled={busy} onClick={() => void sync()}><RefreshCw className={cn(busy && 'animate-spin')} aria-hidden />同步</Button>
       </div>
-      <p className="m-0 text-[12px] text-fg-3">{gitLine}{git.remote ? ` · ${git.remote}` : ''}</p>
+      <p className="m-0 text-[12px] tabular-nums text-fg-3 [overflow-wrap:anywhere]">{gitLine}{git.remote ? ` · ${git.remote}` : ''}</p>
       <p className="m-0 text-[12px] text-fg-3">同步 = 提交本机改动、拉取仓库、再推上去。新拉下来的内容默认不安装，在下面挑着装。</p>
-      {conflict && <div className="grid gap-2 rounded-lg bg-danger-soft px-3 py-2 text-danger">
-        <p className="m-0">本机和仓库都改了这些文件：{conflict.join('、') || '（未知）'}。选一边保留：</p>
-        <div className="flex gap-2">
-          <Button size="sm" variant="secondary" disabled={busy} onClick={() => void sync('local')}>保留本机的</Button>
-          <Button size="sm" variant="secondary" disabled={busy} onClick={() => void sync('remote')}>用仓库里的</Button>
-          <Button size="sm" variant="ghost" onClick={() => setConflict(null)}>先不处理</Button>
+      {conflict && <div className="grid gap-2 rounded-xl bg-danger-soft p-3 text-danger">
+        <p className="m-0 [overflow-wrap:anywhere]">本机和仓库都改了这些文件：{conflict.join('、') || '（未知）'}。选一边保留：</p>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="secondary" disabled={busy} onClick={() => void sync('local')}>保留本机的</Button>
+          <Button variant="secondary" disabled={busy} onClick={() => void sync('remote')}>用仓库里的</Button>
+          <Button variant="ghost" onClick={() => setConflict(null)}>先不处理</Button>
         </div>
       </div>}
-    </div>
+    </section>
 
     <div className="grid gap-3">
-      <div className="flex flex-wrap gap-1 border-b border-line">
+      <div role="tablist" aria-label="专家内容" className="flex flex-wrap gap-0.5 rounded-lg bg-sunken p-[3px] shadow-[inset_0_0_0_1px_var(--line)]">
         {TABS.map((entry) => {
           const list = entry.id === 'config' ? null : status.items[entry.id];
-          return <button key={entry.id} type="button" onClick={() => { setTab(entry.id); setEditing(null); }}
-            className={cn('-mb-px border-b-2 px-3 py-1.5 text-[13px]', tab === entry.id ? 'border-brand font-semibold text-fg' : 'border-transparent text-fg-3 hover:text-fg')}>
-            {entry.label}{list ? <span className="ml-1 text-[11.5px] text-fg-3">{list.filter((i) => i.installed).length}/{list.length}</span> : null}
+          return <button key={entry.id} type="button" role="tab" aria-selected={tab === entry.id} onClick={() => { setTab(entry.id); setEditing(null); }}
+            className={cn('pressable inline-flex h-8 items-center gap-1 rounded-md px-2.5 text-[12.5px]', tab === entry.id ? 'bg-raised text-fg shadow-sm' : 'text-fg-3 hover:text-fg')}>
+            {entry.label}{list ? <span className="tabular-nums text-[11px] text-fg-3">{list.filter((i) => i.installed).length}/{list.length}</span> : null}
           </button>;
         })}
       </div>
@@ -150,8 +151,8 @@ export default function ExpertModePanel({ apiBaseUrl, onToast }: { apiBaseUrl: s
 
       {tab === 'config' ? <div className="grid gap-1.5">
         <textarea className={area} rows={12} spellCheck={false} value={configText} onChange={(event) => setConfigText(event.target.value)}
-          placeholder={'# 例如\n[models]\ndefault = "某个模型"'} />
-        {status.config_error && <span className="text-[12px] text-danger">现有文件写法有错，没有生效：{status.config_error}</span>}
+          aria-label="专家配置覆盖" placeholder={'# 例如\n[models]\ndefault = "某个模型"'} />
+        {status.config_error && <span className="text-[12px] text-danger [overflow-wrap:anywhere]">现有文件写法有错，没有生效：{status.config_error}</span>}
         {!!status.overlay_sections.length && <span className="text-[12px] text-fg-3">会覆盖的小节：{status.overlay_sections.join('、')}</span>}
         <span className="text-[12px] text-fg-3">模型网关等启动时读取的项要重启 Atlas 才生效；其余下一轮对话起生效。</span>
         <div className="flex justify-end gap-2">
@@ -160,35 +161,39 @@ export default function ExpertModePanel({ apiBaseUrl, onToast }: { apiBaseUrl: s
         </div>
       </div> : editing ? <div className="grid gap-1.5">
         <span className="text-[12.5px] font-semibold text-fg">编辑「{editing.name}」</span>
-        <textarea className={area} rows={18} spellCheck={false} value={editing.text} onChange={(event) => setEditing({ ...editing, text: event.target.value })} />
+        <textarea className={area} rows={18} spellCheck={false} value={editing.text} onChange={(event) => setEditing({ ...editing, text: event.target.value })} aria-label={`编辑 ${editing.name} 的内容`} />
         <div className="flex justify-end gap-2">
-          <Button variant="ghost" onClick={() => openFolder(editing.kind, editing.name)}><FolderOpen />打开文件夹</Button>
+          <Button variant="ghost" onClick={() => openFolder(editing.kind, editing.name)}><FolderOpen aria-hidden />打开文件夹</Button>
           <Button variant="ghost" onClick={() => setEditing(null)}>{editing.text === editing.original ? '返回' : '放弃修改'}</Button>
           <Button variant="primary" disabled={editing.text === editing.original || busy} onClick={() => void saveEditor()}>保存</Button>
         </div>
       </div> : <>
         <div className="flex flex-wrap items-center gap-2">
           <input className={cn(field, 'w-48')} value={newName} placeholder={tab === 'tools' ? '新工具编号，如 my-tool' : tab === 'skills' ? '技能名，如 my-skill' : '新建一项的名字'}
-            onChange={(event) => setNewName(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') void create(tab); }} />
-          <Button size="sm" variant="secondary" disabled={!newName.trim() || busy} onClick={() => void create(tab)}><Plus />新建</Button>
+            aria-label="新建内容名称" onChange={(event) => setNewName(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') void create(tab); }} />
+          <Button variant="secondary" disabled={!newName.trim() || busy} onClick={() => void create(tab)}><Plus aria-hidden />新建</Button>
           <div className="ml-auto flex gap-1">
-            {(['all', 'on', 'off'] as const).map((value) => <Button key={value} size="sm" variant={filter === value ? 'secondary' : 'ghost'} onClick={() => setFilter(value)}>
+            {(['all', 'on', 'off'] as const).map((value) => <Button key={value} variant={filter === value ? 'secondary' : 'ghost'} onClick={() => setFilter(value)}>
               {{ all: '全部', on: '已安装', off: '未安装' }[value]}
             </Button>)}
           </div>
         </div>
-        {!items.length && <p className="m-0 rounded-lg bg-sunken px-3 py-4 text-center text-[12.5px] text-fg-3">这里还没有内容。新建一项，或者放进仓库目录后点「同步」。</p>}
-        <ul className="m-0 grid list-none gap-1.5 p-0">
-          {items.map((entry) => <li key={entry.name} className="flex items-center gap-3 rounded-lg bg-sunken px-3 py-2">
-            <span className={cn('size-2 shrink-0 rounded-full', entry.installed ? 'bg-brand' : 'bg-line')} />
-            <div className="min-w-0 flex-1">
-              <p className="m-0 truncate text-[13px] font-medium text-fg">{entry.name}</p>
-              {entry.description && <p className="m-0 truncate text-[12px] text-fg-3">{entry.description}</p>}
-            </div>
-            <Button size="sm" variant={entry.installed ? 'secondary' : 'primary'} disabled={busy} onClick={() => void install(tab, entry)}>{entry.installed ? '卸载' : '安装'}</Button>
-            {entry.editable && <Button size="sm" variant="ghost" onClick={() => void openEditor(tab, entry.name)}>编辑</Button>}
-            <Button size="icon-sm" variant="ghost" title="打开文件夹" onClick={() => openFolder(tab, entry.name)}><FolderOpen /></Button>
-            <Button size="sm" variant="ghost" className="text-danger" disabled={busy} onClick={() => remove(tab, entry.name)}>删除</Button>
+        {!items.length && <p className="m-0 rounded-xl bg-sunken px-4 py-6 text-center text-[12.5px] text-fg-3">这里还没有内容。新建一项，或者放进仓库目录后点「同步」。</p>}
+        <ul className="set-list m-0 list-none p-0">
+          {items.map((entry) => <li key={entry.name} className="set-row">
+            <span className="flex min-w-0 items-center gap-2">
+              <span className={cn('size-2 shrink-0 rounded-full', entry.installed ? 'bg-ok' : 'bg-line-strong')} aria-hidden />
+              <span className="grid min-w-0 gap-0.5">
+                <span className="truncate text-[13px] font-medium text-fg">{entry.name}</span>
+                {entry.description && <small className="truncate">{entry.description}</small>}
+              </span>
+            </span>
+            <span className="flex flex-wrap items-center justify-end gap-1.5">
+              <Button variant="secondary" disabled={busy} onClick={() => void install(tab, entry)}>{entry.installed ? '卸载' : '安装'}</Button>
+              {entry.editable && <Button variant="ghost" onClick={() => void openEditor(tab, entry.name)}>编辑</Button>}
+              <Button size="icon" variant="ghost" title="打开文件夹" aria-label={`打开「${entry.name}」的文件夹`} onClick={() => openFolder(tab, entry.name)}><FolderOpen /></Button>
+              <Button variant="danger" disabled={busy} onClick={() => remove(tab, entry.name)}>删除</Button>
+            </span>
           </li>)}
         </ul>
       </>}
@@ -201,7 +206,7 @@ export function ExpertModeBadge({ apiBaseUrl, onOpen }: { apiBaseUrl: string; on
   const [enabled] = useExpertMode(apiBaseUrl);
   if (!enabled) return null;
   return <button onClick={onOpen} title="专家模式已开启，点这里查看或关闭"
-    className="fixed top-2 right-36 z-40 inline-flex items-center gap-1 rounded-full bg-brand px-2.5 py-0.5 text-[11.5px] font-semibold text-white shadow-md [-webkit-app-region:no-drag]">
+    className="fixed top-2 right-36 z-40 inline-flex items-center gap-1 rounded-full bg-brand px-2.5 py-0.5 text-[11.5px] font-semibold text-on-primary shadow-md [-webkit-app-region:no-drag]">
     <Zap size={12} className="fill-current" />专家模式
   </button>;
 }
@@ -234,9 +239,9 @@ export function ExpertModeToggle({ apiBaseUrl }: { apiBaseUrl: string }) {
     title={enabled ? '专家模式已开启：点击切回普通模式，右键编辑专家配置' : '切到专家模式（右键编辑专家配置）'}
     onClick={() => void flip()}
     onContextMenu={(event) => { event.preventDefault(); window.dispatchEvent(new Event(OPEN_EXPERT_SETTINGS)); }}
-    className={cn('inline-flex h-8 shrink-0 items-center gap-1 rounded-full text-[12px] font-medium transition-all duration-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand disabled:opacity-60',
+    className={cn('inline-flex h-8 shrink-0 items-center gap-1 rounded-full text-[12px] font-medium transition-colors duration-200 ease-[var(--ease-out)] motion-reduce:transition-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand disabled:opacity-60',
       enabled ? 'min-w-8 justify-center bg-brand-soft px-2 text-brand @[640px]:px-2.5' : 'w-8 justify-center text-fg-3 hover:bg-hover hover:text-fg')}>
-    <Zap size={15} className={cn('transition-transform', enabled && 'fill-current')} />
+    <Zap size={15} className={cn('transition-transform duration-150 ease-[var(--ease-out)] motion-reduce:transition-none', enabled && 'fill-current')} />
     {enabled && <span className="hidden @[640px]:inline">专家</span>}
   </button>;
 }

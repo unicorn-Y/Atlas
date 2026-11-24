@@ -1,7 +1,7 @@
 // Ported from zai-org/ZCode@aac4755666d09fdcd70272fcf063c077a639015c: packages/ui/src/TaskListItemContextMenu.tsx, packages/ui/src/TaskActionMenuContent.tsx, packages/ui/src/workspace-grouped-tasks/task-context-menu-content.tsx, packages/ui/src/workspace-grouped-tasks/WorkspaceGroupedTasksSection.tsx (Apache-2.0)
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import {
-  Archive, ArchiveRestore, ArrowUpDown, AppWindow, Blocks, BookOpen, Bot, CalendarDays, Check, ChevronLeft, ChevronRight, Code2, Columns2, Copy, CopyPlus, Download,
+  Archive, ArchiveRestore, ArrowDown, ArrowUp, ArrowUpDown, AppWindow, Blocks, BookOpen, Bot, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Code2, Columns2, Copy, CopyPlus, Download,
   Folder, FolderOpen, GitBranch, GripVertical, Home, Info, KanbanSquare, MessageSquare, MonitorSmartphone, Moon, MoreHorizontal, PanelLeft,
   Library, ListTodo, Pause, Pencil, Pin, PinOff, Play, Plus, Repeat, Search, Settings, Sparkles, Square, SquarePen, Sun, Trash2, Users, X, Wand2, ZoomIn, type LucideIcon,
 } from 'lucide-react';
@@ -13,6 +13,8 @@ import Mark from '../components/Mark';
 import SidebarConversationDetails from '../components/sidebar/ConversationDetails';
 import { ProjectIcon } from '../pages/ProjectIcon';
 import { Kbd } from '../ui/Kbd';
+import { Button } from '../ui/Button';
+import { EditorDialog } from '../ui/EditorDialog';
 import { Dialog } from '../ui/Dialog';
 import { Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger } from '../ui/Menu';
 import { Tip } from '../ui/Tooltip';
@@ -22,31 +24,33 @@ import { cleanSearchSnippet, rankSearchHits, searchHitRoleLabel } from '../servi
 import TriageBoardDialog from '../components/TriageBoardDialog';
 import type { UserSidebarPageDefinition } from '../pages/UserSidebarPage';
 import {
-  ActiveTasksBar, SESSION_SEARCH_DEBOUNCE_MS, SESSION_STATUS_LABELS, SessionList, primarySessionBadge, sessionMatches,
+  ActiveTasksBar, SESSION_SEARCH_DEBOUNCE_MS, SESSION_STATUS_LABELS, SessionList, primarySessionBadge, relativeSessionTime, sessionMatches,
   searchSessions, switchableWorkspaceOptions, workspaceFilterOptions, type ActiveTaskKind, type SessionStatusFilter,
 } from './SessionList';
 
 export type View = 'home' | 'chat' | 'groups' | 'agents' | 'board' | 'code' | 'create' | 'auto' | 'memory' | 'skills' | 'devices' | 'evolution' | 'workbench' | 'library' | 'user-page' | 'annual-review';
 export type SidebarZoom = 'compact' | 'default' | 'wide';
 
+/** Primary navigation: five views that each get their own cell in the 2-column grid. */
 export const NAV: Array<{ view: View; label: string; icon: LucideIcon }> = [
-  { view: 'chat', label: '聊天', icon: MessageSquare },
+  { view: 'chat', label: '对话', icon: MessageSquare },
   { view: 'agents', label: 'Agents', icon: Bot },
-  { view: 'workbench', label: '工作台', icon: Blocks },
-  { view: 'memory', label: '记忆', icon: BookOpen },
   { view: 'auto', label: '自动化', icon: Repeat },
+  { view: 'memory', label: '记忆', icon: BookOpen },
   { view: 'skills', label: '技能与工具', icon: Library },
-  { view: 'devices', label: '设备', icon: MonitorSmartphone },
-  { view: 'evolution', label: '自动追新', icon: Sparkles },
 ];
 
+/** Secondary views that fold into the "更多空间" menu instead of taking a grid cell. */
 export const MORE_NAV: Array<{ view: View; label: string; icon: LucideIcon }> = [
+  { view: 'workbench', label: '工作台', icon: Blocks },
+  { view: 'devices', label: '设备', icon: MonitorSmartphone },
+  { view: 'evolution', label: '自动追新', icon: Sparkles },
   { view: 'groups', label: '群聊', icon: Users },
-  { view: 'home', label: '首页', icon: Home },
   { view: 'board', label: '看板', icon: KanbanSquare },
   { view: 'code', label: '项目', icon: Code2 },
   { view: 'create', label: '创作', icon: Wand2 },
   { view: 'annual-review', label: '年度回顾', icon: CalendarDays },
+  { view: 'home', label: '首页', icon: Home },
 ];
 
 /** Untitled conversations show in Chinese whatever the backend default was. */
@@ -167,6 +171,7 @@ export interface SidebarProps {
 export default function Sidebar(props: SidebarProps) {
   const { mini, zoom } = props;
   const [showArchived, setShowArchived] = useState(false);
+  const [pagesOpen, setPagesOpen] = useState(true);
   const [triageOpen, setTriageOpen] = useState(false);
   const [editing, setEditing] = useState<{ id: string; title: string } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState('');
@@ -685,13 +690,15 @@ export default function Sidebar(props: SidebarProps) {
     const failed = ['failed', 'error'].includes(activityStatus(conversation.id));
     const queued = props.queued?.[conversation.id] ?? 0;
     const workspace = pathOf(conversation);
+    const updatedAt = stringValue(conversation.updated_at) || stringValue(recordOf(conversation).created_at);
+    const updatedLabel = relativeSessionTime(updatedAt);
     const badge = primarySessionBadge({ waiting, running, unread, completed, failed });
     if (editing?.id === conversation.id) {
       return <input key={key} autoFocus aria-label="会话名称" value={editing.title}
         onChange={(event) => setEditing({ id: conversation.id, title: event.target.value })}
         onBlur={commitRename}
         onKeyDown={(event) => { if (event.key === 'Enter') commitRename(); else if (event.key === 'Escape') setEditing(null); }}
-        className="block w-full rounded-lg bg-sunken px-2.5 py-1.5 text-[13px] text-fg outline-none shadow-[inset_0_0_0_1px_var(--brand)]" />;
+        className="block w-full rounded-lg bg-sunken px-2.5 py-1.5 text-[13px] text-fg shadow-[inset_0_0_0_1px_var(--brand)]" />;
     }
     return <div key={key} draggable onDragStart={(event) => {
       clearLongPress();
@@ -704,7 +711,7 @@ export default function Sidebar(props: SidebarProps) {
     }} onContextMenu={(event) => openContext(event, key)} onKeyDown={(event) => openContextFromKeyboard(event, key)}
       onPointerDown={(event) => startLongPress(event, key)} onPointerMove={moveLongPress}
       onPointerUp={clearLongPress} onPointerCancel={clearLongPress} onPointerLeave={clearLongPress}
-      className={cn('group relative flex cursor-grab items-center rounded-lg transition-colors', current ? 'bg-selected' : 'hover:bg-hover')} data-current={current || undefined}>
+      className={cn('group relative flex cursor-grab items-center rounded-md', current ? 'bg-selected' : 'hover:bg-hover')} data-current={current || undefined}>
       {selectionMode && <input type="checkbox" aria-label={'选择 ' + conversation.title} checked={selectedIds.includes(conversation.id)}
         onChange={() => toggleSelected(conversation.id)} className="ml-2 accent-[var(--brand)]" />}
       <button title={conversation.title} aria-current={current ? 'page' : undefined}
@@ -712,28 +719,29 @@ export default function Sidebar(props: SidebarProps) {
         disabled={props.loadingConversationId === conversation.id}
         onClick={(event) => { if (Date.now() < suppressTouchClickUntil.current) { event.preventDefault(); return; } selectionMode ? toggleSelected(conversation.id) : props.onOpenConversation(conversation); }}
         onDoubleClick={() => setEditing({ id: conversation.id, title: conversation.title })}
-        className={cn('flex h-8 min-w-0 flex-1 items-center gap-2 pr-7 pl-2.5 text-left text-[13.5px] disabled:opacity-60', current ? 'text-fg' : 'text-fg-2 group-hover:text-fg')}>
+        className={cn('flex min-h-8 min-w-0 flex-1 items-center gap-1.5 rounded-md py-1 pr-7 pl-2 text-left text-[13px] focus-visible:ring-inset disabled:opacity-60', current ? 'font-semibold text-heading' : 'text-fg-2 group-hover:text-fg')}>
         {waiting
-          ? <i className="size-2 shrink-0 rounded-full bg-brand ring-2 ring-brand/20" aria-label="等待输入或审批" />
+          ? <i className="size-2 shrink-0 rounded-full bg-brand" aria-label="等待输入或审批" title="等待输入或审批" />
           : running
-            ? <i className="size-1.5 shrink-0 animate-pulse rounded-full bg-brand" aria-label="正在运行" />
+            ? <i className="size-2 shrink-0 rounded-full bg-brand motion-safe:animate-pulse" aria-label="正在运行" title="正在运行" />
             : failed
-              ? <i className="size-2 shrink-0 rounded-full bg-danger" aria-label="运行失败" />
+              ? <i className="size-2 shrink-0 rounded-full bg-danger" aria-label="运行失败" title="运行失败" />
               : completed
                 ? <Check size={12} className="shrink-0 text-ok" aria-label="已完成" />
                 : unread
-              ? <i className="size-1.5 shrink-0 rounded-full bg-ok" aria-label="有新结果" />
+              ? <i className="size-2 shrink-0 rounded-full bg-ok" aria-label="有新结果" title="有新结果" />
               : labels[conversation.id]?.length ? <span className="flex shrink-0 gap-0.5" aria-label={labels[conversation.id].map((id) => labelDefs.find((label) => label.id === id)?.name ?? id).join('、')}>{labels[conversation.id].slice(0, 3).map((id) => <i key={id} className="size-2 rounded-[3px]" style={{ background: labelDefs.find((label) => label.id === id)?.color }} />)}</span>
                 : null}
-        <span className="truncate">{displayTitle(conversation.title)}</span>
-        {background && run && !mini && <span className="shrink-0 rounded bg-brand/10 px-1.5 py-0.5 text-[10px] text-brand">后台 · {run.status === 'waiting' ? '等待你' : run.status === 'paused' ? '已暂停' : run.phase === 'verification' ? '验证' : run.phase === 'execution' ? '执行' : '规划'}</span>}
+        <span className="min-w-0 flex-1 truncate text-[13px]" title={displayTitle(conversation.title)}>{displayTitle(conversation.title)}</span>
+        {updatedLabel && <time className="sr-only shrink-0 tabular-nums text-[11px] text-fg-2 @min-[230px]:not-sr-only" dateTime={updatedAt || undefined}>{updatedLabel}</time>}
+        {background && run && !mini && <span className="shrink-0 whitespace-nowrap rounded bg-brand/10 px-1.5 py-0.5 text-[10px] text-brand">后台 · {run.status === 'waiting' ? '等待你' : run.status === 'paused' ? '已暂停' : run.phase === 'verification' ? '验证' : run.phase === 'execution' ? '执行' : '规划'}</span>}
         {(conversation.worktree_path || conversation.worktree_branch) && <GitBranch size={12} className="shrink-0 text-fg-3" aria-label={'工作树' + (conversation.worktree_branch ? '：' + conversation.worktree_branch : '')} />}
         {!mini && badge && (badge.kind === 'waiting' || badge.kind === 'running' || badge.kind === 'unread') && <span data-session-badge={badge.kind}
           aria-label={badge.label} title={badge.label}
-          className={cn('shrink-0 rounded px-1 text-[10px] font-medium', badge.kind === 'unread' ? 'bg-ok-soft text-ok' : 'bg-brand-soft text-brand')}>{badge.short}</span>}
-        {unread && (waiting || running || completed || failed) && <i className="size-1.5 shrink-0 rounded-full bg-ok" aria-label="有新结果" />}
-        {subtaskUnreadCount > 0 && <span className="shrink-0 rounded bg-brand/15 px-1.5 text-[10px] font-medium text-brand" aria-label={`${subtaskUnreadCount} 条子任务未读更新`}>{subtaskUnreadCount} 条更新</span>}
-        {queued > 0 && <span className="shrink-0 rounded bg-brand/15 px-1 text-[10px] text-brand" title={`${queued} 条消息待发送`}>{queued}</span>}
+          className={cn('sr-only shrink-0 whitespace-nowrap rounded px-1 text-[10px] font-medium tabular-nums @min-[245px]:not-sr-only', badge.kind === 'unread' ? 'bg-ok-soft text-ok' : 'bg-brand-soft text-brand')}>{badge.short}</span>}
+        {unread && (waiting || running || completed || failed) && <i className="size-2 shrink-0 rounded-full bg-ok" aria-label="有新结果" />}
+        {subtaskUnreadCount > 0 && <span className="shrink-0 whitespace-nowrap rounded bg-brand/15 px-1.5 text-[10px] font-medium tabular-nums text-brand" aria-label={`${subtaskUnreadCount} 条子任务未读更新`}>{subtaskUnreadCount} 条更新</span>}
+        {queued > 0 && <span className="shrink-0 whitespace-nowrap rounded bg-brand/15 px-1 text-[10px] tabular-nums text-brand" title={`${queued} 条消息待发送`}>{queued}</span>}
       </button>
       <Menu open={menuOpenKey === key} onOpenChange={(open) => {
         setMenuOpenKey(open ? key : '');
@@ -743,7 +751,7 @@ export default function Sidebar(props: SidebarProps) {
           <button ref={(node) => { if (node) triggerRefs.current.set(key, node); else triggerRefs.current.delete(key); }}
             aria-label={conversation.title + ' 的更多操作'}
             style={contextAnchor?.key === key ? { position: 'fixed', left: contextAnchor.x, top: contextAnchor.y, width: 1, height: 1, opacity: 0 } : undefined}
-            className="absolute right-1 grid size-6 place-items-center rounded-md text-fg-3 opacity-0 hover:bg-hover hover:text-fg group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100">
+            className="absolute right-1 grid size-7 place-items-center rounded-lg text-fg-3 opacity-0 transition-opacity duration-150 ease-[var(--ease-out)] hover:bg-hover hover:text-fg group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100">
             <MoreHorizontal size={15} />
           </button>
         </MenuTrigger>
@@ -826,7 +834,7 @@ export default function Sidebar(props: SidebarProps) {
       ? props.conversations.filter((item) => (project.conversation_ids ?? []).includes(item.id) && !props.archived.includes(item.id))
       : [];
     return <section key={section.id} onDragOver={(event) => { if (canDropOn(section.id)) event.preventDefault(); }}
-    onDrop={(event) => { event.preventDefault(); dropConversation(section.id); }} className="mb-2">
+    onDrop={(event) => { event.preventDefault(); dropConversation(section.id); }} className="mb-3">
     <div draggable onDragStart={(event) => {
       dragged.current = { kind: 'section', id: section.id };
       event.dataTransfer.setData('text/plain', 'section:' + section.id);
@@ -835,10 +843,10 @@ export default function Sidebar(props: SidebarProps) {
     className="group/section flex items-center gap-1 rounded-md px-1">
       <button ref={(node) => { if (node) sectionRefs.current.set(section.id, node); else sectionRefs.current.delete(section.id); }}
         aria-expanded={!collapsed[section.id]} onClick={() => setCollapsed((current) => ({ ...current, [section.id]: !current[section.id] }))}
-        className="flex min-w-0 flex-1 items-center gap-1.5 py-1 text-left text-[12px] text-fg-3 hover:text-fg">
-        <ChevronRight size={13} className={cn('shrink-0 transition-transform', !collapsed[section.id] && 'rotate-90')} />
+        className="flex min-w-0 flex-1 items-center gap-1.5 py-1 text-left text-[11.5px] font-semibold text-fg-2 hover:text-fg">
+        <ChevronRight size={13} className={cn('shrink-0 transition-transform duration-150 ease-[var(--ease-out)]', !collapsed[section.id] && 'rotate-90')} aria-hidden="true" />
         {project && <ProjectIcon icon={project.icon} color={project.color || undefined} size={13} />}
-        <span title={section.label} className="truncate">{section.label}</span><span className="shrink-0">{section.items.length}</span>
+        <span title={section.label} className="truncate">{section.label}</span><span className="shrink-0 tabular-nums">{section.items.length}</span>
       </button>
       <GripVertical size={13} className="shrink-0 text-fg-3 opacity-0 group-hover/section:opacity-100" aria-hidden="true" />
       {section.custom && section.id !== 'custom:unassigned' && <Menu>
@@ -899,14 +907,22 @@ export default function Sidebar(props: SidebarProps) {
   const visibleProjects = activeProjects.filter((project) => project.name.toLocaleLowerCase().includes(projectPickerQuery.trim().toLocaleLowerCase()));
   const selectedActivityEvents = activityEvents.filter((item) => item.conversation_id === activityConversation?.id).reverse();
   const selectedGroup = groups.find((group) => group.id === focusSectionId) ?? groups[0];
-  const railButton = (current: boolean) => cn('relative grid size-9 place-items-center rounded-[10px] transition-colors',
-    current ? 'bg-[var(--sheet-solid)] text-fg shadow-[0_0_0_.5px_var(--line-strong),0_1px_3px_rgba(0,0,0,.06)]' : 'text-fg-3 hover:bg-hover hover:text-fg');
-  const zoomFactor = zoom === 'compact' ? 0.94 : zoom === 'wide' ? 1.06 : 1;
-  const layoutFactor = zoom === 'compact' ? 0.92 : zoom === 'wide' ? 1.1 : 1;
-  const panelWidth = props.panelWidth
-    ? Math.max(180, Math.round(props.panelWidth * layoutFactor))
-    : zoom === 'compact' ? 218 : zoom === 'wide' ? 264 : 238;
-  const panelStyle = props.panelWidth ? { width: panelWidth } : { width: panelWidth, zoom: zoomFactor };
+  // One floating panel: the drag width from Layout is the base, and the zoom choice moves it ±.
+  const baseWidth = props.panelWidth && props.panelWidth > 0 ? props.panelWidth : 256;
+  const zoomWidths: Record<SidebarZoom, number> = {
+    compact: Math.min(430, Math.max(180, Math.round(baseWidth - 16))),
+    default: Math.min(430, Math.max(180, Math.round(baseWidth))),
+    wide: Math.min(430, Math.max(180, Math.round(baseWidth + 24))),
+  };
+  const panelWidth = zoomWidths[zoom];
+  const panelStyle = { width: panelWidth };
+  const iconButton = (current: boolean) => cn('pressable grid size-9 place-items-center rounded-lg',
+    current ? 'bg-selected text-heading' : 'text-fg-2 hover:bg-hover hover:text-fg');
+  const toolButton = 'no-drag pressable grid size-7 shrink-0 place-items-center rounded-lg text-fg-2 hover:bg-hover hover:text-fg';
+  const navCell = (current: boolean) => cn('pressable flex h-8 min-w-0 items-center gap-2 rounded-md px-2 text-[12.5px] font-medium focus-visible:ring-inset',
+    current ? 'bg-selected font-semibold text-heading' : 'text-fg-2 hover:bg-hover hover:text-fg');
+  const navIcon = (current: boolean) => cn('shrink-0', current ? 'text-brand' : 'text-fg-2');
+  const hasWorkspaceSummary = Boolean(props.workspacePath || props.permissionLabel || props.sandboxLabel);
   const workspaceName = props.workspacePath
     ? `${/^ssh:\/\/([^/]+)\//.exec(props.workspacePath)?.[1] ? `${/^ssh:\/\/([^/]+)\//.exec(props.workspacePath)![1]}:` : ''}${props.workspacePath.split(/[\\/]/).filter(Boolean).pop() ?? props.workspacePath}`
     : '';
@@ -914,95 +930,100 @@ export default function Sidebar(props: SidebarProps) {
   const runningIds = props.conversations.filter((conversation) => isRunning(conversation.id)).map((conversation) => conversation.id);
   const unreadIds = props.conversations.filter((conversation) => isUnread(conversation.id)).map((conversation) => conversation.id);
   const waitingIds = props.conversations.filter((conversation) => isWaiting(conversation)).map((conversation) => conversation.id);
-  return <aside aria-label="侧边栏" className="flex min-h-0 shrink-0">
-    {/* Page rail (Codex 26.1007: 52px icon column); pages leave the task list alone. */}
-    <nav aria-label="主导航" className="drag flex w-[52px] shrink-0 flex-col items-center gap-1 pt-2.5 pb-2.5">
-      <Tip label="Atlas" side="right"><span className="mb-1.5 grid size-9 place-items-center"><Mark className="size-[26px]" /></span></Tip>
-      {NAV.map(({ view, label, icon: Icon }) => {
-        const current = props.view === view;
-        return <Tip key={view} label={label} side="right">
-          <button onClick={() => props.onGo(view)} aria-current={current ? 'page' : undefined} aria-label={label} className={cn('no-drag', railButton(current))}>
-            <Icon size={18} strokeWidth={current ? 2 : 1.75} />
-            {view === 'auto' && Boolean(props.automationInboxUnread) && <span aria-label={`${props.automationInboxUnread} 条自动化未读结果`} className="absolute -right-1 -top-1 grid min-h-4 min-w-4 place-items-center rounded-full bg-danger px-1 text-[9px] font-semibold leading-none text-white">{props.automationInboxUnread! > 99 ? '99+' : props.automationInboxUnread}</span>}
-          </button>
-        </Tip>;
-      })}
-      <Menu>
-        <Tip label="更多页面" side="right"><MenuTrigger asChild><button aria-label="更多页面" className={cn('no-drag', railButton(MORE_NAV.some(({ view }) => view !== 'home' && view === props.view)))}>
-          <MoreHorizontal size={18} />
-        </button></MenuTrigger></Tip>
-        <MenuContent align="start" side="right" className="min-w-[150px]">
-          <MenuLabel>所有页面</MenuLabel>
-          {MORE_NAV.map(({ view, label, icon: Icon }) => <MenuItem key={view} checked={props.view === view} onSelect={() => props.onGo(view)}><Icon size={15} />{label}</MenuItem>)}
-        </MenuContent>
-      </Menu>
+  const runningNow = runningIds.length > 0 || props.running.length > 0;
+  const moreActive = MORE_NAV.some(({ view }) => view !== 'home' && view === props.view);
+  const workspaceMenuContent = <MenuContent align="end" className="min-w-[240px]">
+    <MenuLabel>当前工作目录</MenuLabel>
+    {props.workspacePath ? <MenuItem onSelect={() => void navigator.clipboard?.writeText?.(props.workspacePath!).catch(() => undefined)}><Copy />复制路径</MenuItem> : <MenuItem disabled><FolderOpen />尚未选择工作目录</MenuItem>}
+    <MenuItem onSelect={props.onChooseWorkspace}><FolderOpen />选择文件夹…</MenuItem>
+    {recentWorkspaces.length > 0 && <><MenuSeparator /><MenuLabel>最近使用</MenuLabel>
+      {recentWorkspaces.slice(0, 8).map((workspace) => <MenuItem key={workspace.path} checked={workspace.path === props.workspacePath} disabled={workspace.path === props.workspacePath && props.activeConversationId !== ''}
+        onSelect={() => {
+          if (props.activeConversationId) props.onSetWorkspace?.(props.activeConversationId, workspace.path);
+          else props.onDraftWorkspace?.(workspace.path);
+        }}>
+        <Folder size={14} /><span className="min-w-0 truncate" title={workspace.path}>{workspace.path}</span><small className="ml-auto shrink-0 text-[10px] tabular-nums text-fg-3">{workspace.count}</small>
+      </MenuItem>)}
+    </>}
+    {!props.activeConversationId && <p className="m-0 px-2.5 py-1 text-[10.5px] leading-relaxed text-fg-3">没有打开会话时，切换会作为下一个会话的默认工作目录。</p>}
+  </MenuContent>;
+  const workspaceBadges = <>
+    {props.workspacePath && <span className="flex min-w-0 flex-1 items-center gap-1.5" aria-label={`当前工作目录：${props.workspacePath}`} title={props.workspacePath}>
+      <Folder size={12} className="shrink-0 text-fg-3" aria-hidden="true" />
+      <span className="truncate text-fg-2">{workspaceName || props.workspacePath}</span>
+    </span>}
+    {props.permissionLabel && <span aria-label={`权限模式：${props.permissionLabel}`} className="shrink-0 whitespace-nowrap text-fg-2" title="当前会话的权限模式">{props.permissionLabel}</span>}
+    {props.sandboxLabel && <span aria-label={`沙箱：${props.sandboxLabel}`} className="shrink-0 whitespace-nowrap text-fg-3" title="当前会话的沙箱类型">{props.sandboxLabel}</span>}
+  </>;
+
+  return <aside aria-label="侧边栏" style={mini ? undefined : panelStyle}
+    className={cn('@container glass-panel flex h-full min-h-0 shrink-0 flex-col overflow-hidden rounded-2xl', mini && 'drag w-[54px] items-center gap-1 py-2')}>
+    {mini && <>
+      <Tip label="Atlas 首页" side="right"><button type="button" aria-label="首页" aria-current={props.view === 'home' ? 'page' : undefined} onClick={() => props.onGo('home')} className={cn('no-drag shrink-0', iconButton(false))}><Mark className="size-6" working={runningNow} /></button></Tip>
+      <Tip label="新任务 · Ctrl+N" side="right"><button type="button" aria-label="新建对话" disabled={props.creating} onClick={props.onNewTask} className={cn('no-drag shrink-0 bg-raised text-brand ring-1 ring-line disabled:opacity-60', iconButton(false))}><SquarePen size={17} strokeWidth={1.75} aria-hidden="true" /></button></Tip>
+      <nav aria-label="主导航" className="mt-1 flex flex-col items-center gap-0.5">
+        {NAV.map(({ view, label, icon: Icon }) => {
+          const current = props.view === view;
+          return <Tip key={view} label={label} side="right">
+            <button type="button" onClick={() => props.onGo(view)} aria-current={current ? 'page' : undefined} aria-label={label} title={label} className={cn('no-drag relative', iconButton(current))}>
+              <Icon size={17} strokeWidth={1.75} className={current ? 'text-brand' : undefined} aria-hidden="true" />
+              {view === 'auto' && Boolean(props.automationInboxUnread) && <span aria-label={`${props.automationInboxUnread} 条自动化未读结果`} className="absolute -right-0.5 -top-0.5 grid min-h-4 min-w-4 place-items-center rounded-full bg-danger px-1 text-[9px] font-semibold tabular-nums leading-none text-white">{props.automationInboxUnread! > 99 ? '99+' : props.automationInboxUnread}</span>}
+            </button>
+          </Tip>;
+        })}
+        <Menu>
+          <Tip label="更多页面" side="right"><MenuTrigger asChild><button aria-label="更多页面" className={cn('no-drag', iconButton(moreActive))}>
+            <MoreHorizontal size={17} strokeWidth={1.75} aria-hidden="true" />
+          </button></MenuTrigger></Tip>
+          <MenuContent align="start" side="right" className="min-w-[150px]">
+            <MenuLabel>所有页面</MenuLabel>
+            {MORE_NAV.map(({ view, label, icon: Icon }) => <MenuItem key={view} checked={props.view === view} onSelect={() => props.onGo(view)}><Icon size={15} />{label}</MenuItem>)}
+            <MenuSeparator />
+            <MenuItem onSelect={() => setTriageOpen(true)}><ListTodo size={15} />分诊与工作板</MenuItem>
+          </MenuContent>
+        </Menu>
+      </nav>
       <span className="flex-1" />
       <Tip label={'外观：' + themeInfo(props.theme).label + '，点击切换到' + themeInfo(nextTheme(props.theme)).label} side="right">
-        <button aria-label={'切换到' + themeInfo(nextTheme(props.theme)).label} onClick={props.onToggleTheme} className={cn('no-drag', railButton(false))}>
-          {props.theme === 'dark' ? <Moon size={17} /> : props.theme === 'aurora' ? <Sparkles size={17} /> : <Sun size={17} />}
+        <button aria-label={'切换到' + themeInfo(nextTheme(props.theme)).label} onClick={props.onToggleTheme} className={cn('no-drag', iconButton(false))}>
+          {props.theme === 'dark' ? <Moon size={17} strokeWidth={1.75} aria-hidden="true" /> : props.theme === 'aurora' ? <Sparkles size={17} strokeWidth={1.75} aria-hidden="true" /> : <Sun size={17} strokeWidth={1.75} aria-hidden="true" />}
         </button>
       </Tip>
-      <Tip label="设置 Ctrl ," side="right"><button aria-label="设置" onClick={props.onSettings} className={cn('no-drag', railButton(false))}><Settings size={17} /></button></Tip>
+      <Tip label="设置 Ctrl ," side="right"><button aria-label="设置" onClick={props.onSettings} className={cn('no-drag', iconButton(false))}><Settings size={17} strokeWidth={1.75} aria-hidden="true" /></button></Tip>
       <Tip label={props.username + ' · ' + props.subtitle} side="right">
-        <span className="no-drag mt-1 grid size-7 shrink-0 place-items-center rounded-full bg-[image:var(--avatar-bg)] text-[11.5px] font-semibold text-[var(--avatar-fg)]" aria-label={props.username + '，' + props.subtitle}>{props.username.slice(0, 1).toUpperCase()}</span>
+        <span className="no-drag grid size-9 shrink-0 place-items-center" aria-label={props.username + '，' + props.subtitle}>
+          <span className="grid size-7 place-items-center rounded-full bg-[image:var(--avatar-bg)] text-[11.5px] font-semibold text-[var(--avatar-fg)]">{props.username.slice(0, 1).toUpperCase()}</span>
+        </span>
       </Tip>
-    </nav>
-
-    {mini && <div className="flex flex-col items-center pt-2.5">
-      <Tip label="跨会话收件箱与工作板" side="right"><button aria-label="跨会话收件箱与工作板" onClick={() => setTriageOpen(true)} className="mb-2 grid size-8 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg"><ListTodo size={16} /></button></Tip>
       <Tip label="展开任务栏" side="right">
-        <button aria-label="展开侧边栏" onClick={props.onToggleMini} className="grid size-8 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg"><PanelLeft size={16} /></button>
+        <button type="button" aria-label="展开侧边栏" onClick={props.onToggleMini} className={cn('no-drag', iconButton(false))}><PanelLeft size={17} strokeWidth={1.75} aria-hidden="true" /></button>
       </Tip>
-    </div>}
+    </>}
 
-    {!mini && <div className="min-h-0 flex flex-col bg-[var(--panel-bg)] pt-2.5 pr-1.5 pb-2 pl-1" style={panelStyle}>
-    <div className="drag flex h-9 items-center gap-1 pr-0.5 pl-2">
-      <b className="text-[15px] font-semibold tracking-[-.01em] text-heading">Atlas</b>
+    {!mini && <div className="flex min-h-0 flex-1 flex-col">
+    {/* 1. Brand row: mark, wordmark, compact tools. */}
+    <div className="drag flex h-11 shrink-0 items-center gap-1 px-2.5">
+      <button type="button" aria-label="首页" aria-current={props.view === 'home' ? 'page' : undefined} onClick={() => props.onGo('home')} className="no-drag pressable flex shrink-0 items-center gap-1.5 rounded-md py-1 pr-1.5 hover:bg-hover">
+        <Mark className="size-6" working={runningNow} />
+        <b translate="no" className="font-[family-name:var(--font-serif)] text-[17px] font-semibold tracking-[.03em] text-heading">Atlas</b>
+      </button>
       <span className="flex-1" />
-      <Tip label="搜索和命令 Ctrl K"><button onClick={props.onSearch} aria-label="搜索和命令" className="no-drag grid size-7 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg"><Search size={15} /></button></Tip>
-      <Menu><MenuTrigger asChild><button type="button" aria-label={`侧栏缩放：${zoom === 'compact' ? '紧凑' : zoom === 'wide' ? '宽' : '默认'}`} title="侧栏缩放" className="no-drag grid size-7 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg"><ZoomIn size={15} /></button></MenuTrigger>
-        <MenuContent align="end" className="min-w-[150px]"><MenuLabel>侧栏缩放</MenuLabel>
-          <MenuItem checked={zoom === 'compact'} onSelect={() => props.onZoomChange('compact')}>紧凑 · 218 px</MenuItem>
-          <MenuItem checked={zoom === 'default'} onSelect={() => props.onZoomChange('default')}>默认 · 238 px</MenuItem>
-          <MenuItem checked={zoom === 'wide'} onSelect={() => props.onZoomChange('wide')}>宽 · 264 px</MenuItem>
-        </MenuContent>
-      </Menu>
-      <Tip label="收起任务栏"><button aria-label="收起侧边栏" onClick={props.onToggleMini} className="no-drag grid size-7 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg"><PanelLeft size={15} /></button></Tip>
+      {props.onChooseWorkspace && !hasWorkspaceSummary && <Menu>
+        <MenuTrigger asChild><button type="button" aria-label="切换工作区" title="切换工作区" className={toolButton}><FolderOpen size={15} strokeWidth={1.75} aria-hidden="true" /></button></MenuTrigger>
+        {workspaceMenuContent}
+      </Menu>}
+      <Tip label="搜索和命令 Ctrl K"><button type="button" onClick={props.onSearch} aria-label="搜索和命令" className={toolButton}><Search size={15} strokeWidth={1.75} aria-hidden="true" /></button></Tip>
+      <Tip label="收起任务栏"><button type="button" aria-label="收起侧边栏" onClick={props.onToggleMini} className={toolButton}><PanelLeft size={15} strokeWidth={1.75} aria-hidden="true" /></button></Tip>
     </div>
-    <ActiveTasksBar apiBaseUrl={backend.apiBaseUrl} connected={props.connected ?? true} onNavigate={props.onOpenActiveTasks} />
-    <section aria-label="当前工作区与权限" className="mt-1.5 flex h-7 items-center gap-1 px-1">
-      {props.workspacePath && <span className="max-w-[92px] shrink-0 truncate rounded bg-brand-soft px-1.5 py-0.5 text-[10px] font-medium text-brand" aria-label={`当前工作目录：${props.workspacePath}`} title={props.workspacePath}>{workspaceName || props.workspacePath}</span>}
-      {props.permissionLabel && <span aria-label={`权限模式：${props.permissionLabel}`} className="shrink-0 rounded bg-sunken px-1.5 py-0.5 text-[10px] text-fg-2" title="当前会话的权限模式">{props.permissionLabel}</span>}
-      {props.sandboxLabel && <span aria-label={`沙箱：${props.sandboxLabel}`} className="shrink-0 rounded bg-sunken px-1.5 py-0.5 text-[10px] text-fg-3" title="当前会话的沙箱类型">{props.sandboxLabel}</span>}
-      <span className="flex-1" />
-      {props.onChooseWorkspace
-        ? <Menu>
-            <MenuTrigger asChild><button type="button" aria-label="切换工作区" title="切换工作区" className="grid size-6 shrink-0 place-items-center rounded text-fg-3 hover:bg-hover hover:text-fg"><FolderOpen size={13} /></button></MenuTrigger>
-            <MenuContent side="right" align="start" className="min-w-[240px]">
-              <MenuLabel>当前工作目录</MenuLabel>
-              {props.workspacePath ? <MenuItem onSelect={() => void navigator.clipboard?.writeText?.(props.workspacePath!).catch(() => undefined)}><Copy />复制路径</MenuItem> : <MenuItem disabled><FolderOpen />尚未选择工作目录</MenuItem>}
-              <MenuItem onSelect={props.onChooseWorkspace}><FolderOpen />选择文件夹…</MenuItem>
-              {recentWorkspaces.length > 0 && <><MenuSeparator /><MenuLabel>最近使用</MenuLabel>
-                {recentWorkspaces.slice(0, 8).map((workspace) => <MenuItem key={workspace.path} checked={workspace.path === props.workspacePath} disabled={workspace.path === props.workspacePath && props.activeConversationId !== ''}
-                  onSelect={() => {
-                    if (props.activeConversationId) props.onSetWorkspace?.(props.activeConversationId, workspace.path);
-                    else props.onDraftWorkspace?.(workspace.path);
-                  }}>
-                  <Folder size={14} /><span className="min-w-0 truncate">{workspace.path}</span><small className="ml-auto shrink-0 text-[10px] text-fg-3">{workspace.count}</small>
-                </MenuItem>)}
-              </>}
-              {!props.activeConversationId && <p className="m-0 px-2.5 py-1 text-[10.5px] leading-relaxed text-fg-3">没有打开会话时，切换会作为下一个会话的默认工作目录。</p>}
-            </MenuContent>
-          </Menu>
-        : <span className="text-[10px] text-fg-3" title="工作区切换不可用，只读展示">只读</span>}
-    </section>
-    <div className="mt-1.5 flex h-8 items-center gap-1">
-      <button onClick={props.onNewTask} disabled={props.creating} aria-label="新建对话"
-        className="flex h-8 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 text-[13.5px] text-fg hover:bg-hover disabled:opacity-60">
-        <SquarePen size={16} className="text-fg-2" /><span>新任务</span><Kbd className="ml-auto">Ctrl N</Kbd>
+
+    {/* 2. Primary action + compact workspace badges. */}
+    <div className="mt-1 flex shrink-0 items-center gap-1 px-2.5">
+      <button type="button" onClick={props.onNewTask} disabled={props.creating} aria-label="新建对话"
+        className="pressable flex h-9 min-w-0 flex-1 items-center gap-2 rounded-lg bg-raised px-2.5 text-[13px] font-semibold text-heading ring-1 ring-line-strong hover:bg-hover disabled:opacity-60">
+        <SquarePen size={15} strokeWidth={1.75} className="shrink-0 text-brand" aria-hidden="true" /><span className="truncate">新任务</span><Kbd className="ml-auto shrink-0">Ctrl N</Kbd>
       </button>
       <Menu>
-        <MenuTrigger asChild><button type="button" aria-label="新窗口和新会话选项" title="新窗口和新会话选项" className="grid size-7 shrink-0 place-items-center rounded-md text-fg-3 hover:bg-hover hover:text-fg"><MoreHorizontal size={15} /></button></MenuTrigger>
+        <MenuTrigger asChild><button type="button" aria-label="新窗口和新会话选项" title="新窗口和新会话选项" className="pressable grid size-8 shrink-0 place-items-center rounded-lg text-fg-2 hover:bg-hover hover:text-fg"><MoreHorizontal size={15} strokeWidth={1.75} aria-hidden="true" /></button></MenuTrigger>
         <MenuContent align="end" className="min-w-[225px]">
           <MenuLabel>新建</MenuLabel>
           <MenuItem onSelect={() => window.atlasDesktop?.openNewWindow?.()}><AppWindow />新建窗口</MenuItem>
@@ -1012,68 +1033,129 @@ export default function Sidebar(props: SidebarProps) {
         </MenuContent>
       </Menu>
     </div>
-    <button onClick={() => setTriageOpen(true)} aria-label="跨会话收件箱与工作板" className="mt-1 flex h-8 items-center gap-2.5 rounded-lg px-2.5 text-[12.5px] text-fg-2 hover:bg-hover"><ListTodo size={15} className="text-brand"/><span>分诊与工作板</span></button>
-    <section aria-label="自定义页面" className="mt-2 border-b border-line pb-2">
-      <div className="flex h-7 items-center px-2.5"><span className="text-[11px] text-fg-3">我的页面</span><button type="button" aria-label="新建自定义页面" title="新建页面" onClick={() => setUserPageEditor({ id: null, title: '' })} className="ml-auto grid size-6 place-items-center rounded text-fg-3 hover:bg-hover hover:text-fg"><Plus size={14} /></button></div>
-      {props.userPages.map((page, index) => <div key={page.id} className={cn('group flex h-7 items-center rounded-md px-1', props.view === 'user-page' && props.selectedUserPageId === page.id ? 'bg-selected text-fg' : 'text-fg-2 hover:bg-hover')}>
-        <button type="button" onClick={() => props.onSelectUserPage(page.id)} aria-current={props.view === 'user-page' && props.selectedUserPageId === page.id ? 'page' : undefined} className="min-w-0 flex-1 truncate px-1.5 text-left text-[12px]" title={page.title}>{page.title}</button>
-        <Menu><MenuTrigger asChild><button type="button" aria-label={`${page.title} 页面选项`} className="grid size-6 shrink-0 place-items-center rounded text-fg-3 opacity-0 hover:bg-surface hover:text-fg group-hover:opacity-100 focus:opacity-100"><MoreHorizontal size={13} /></button></MenuTrigger>
-          <MenuContent align="end"><MenuLabel>{page.title}</MenuLabel><MenuItem disabled={index === 0} onSelect={() => props.onMoveUserPage(page.id, -1)}><ChevronLeft />上移</MenuItem><MenuItem disabled={index === props.userPages.length - 1} onSelect={() => props.onMoveUserPage(page.id, 1)}><ChevronRight />下移</MenuItem><MenuSeparator /><MenuItem onSelect={() => setUserPageEditor({ id: page.id, title: page.title })}><Pencil />重命名</MenuItem><MenuItem onSelect={() => setUserPageDelete(page)}><Trash2 />删除页面</MenuItem></MenuContent>
+    {hasWorkspaceSummary && <section aria-label="当前工作区与权限" className="mt-1.5 shrink-0 px-2.5">
+      {props.onChooseWorkspace
+        ? <Menu>
+          <MenuTrigger asChild><button type="button" aria-label="切换工作区" title="切换工作区" className="no-drag flex h-7 w-full min-w-0 items-center gap-1.5 rounded-lg bg-sunken/60 px-2 text-[11.5px] hover:bg-hover">{workspaceBadges}</button></MenuTrigger>
+          {workspaceMenuContent}
         </Menu>
-      </div>)}
-      {!props.userPages.length && <p className="m-0 px-2.5 py-1 text-[10.5px] text-fg-3">创建页面以保存个人说明和清单。</p>}
-    </section>
-    <div className="mt-3 flex min-h-0 flex-1 flex-col overflow-hidden" aria-label="历史会话">
-      <div className="mb-1.5 flex items-center gap-1 px-1">
-        <label className="relative min-w-0 flex-1">
-          <Search size={13} className="pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-fg-3" />
-          <input ref={searchInputRef} type="search" aria-label="搜索会话" value={filterText} onChange={(event) => setFilterText(event.target.value)} placeholder="搜索任务"
-            className="h-7 w-full rounded-md bg-transparent py-1 pr-2 pl-7 text-[12.5px] text-fg outline-none placeholder:text-fg-3 hover:bg-hover focus:bg-sunken focus:ring-1 focus:ring-line-strong" />
-        </label>
-        {/* Filter, grouping, bulk select and custom groups share one menu so the list keeps its room. */}
-        <Menu>
-          <MenuTrigger asChild><button aria-label={'筛选和分组：' + STATUS_FILTERS[statusFilter] + '，' + ARRANGE[mode] + (workspaceFilter ? `，工作区 ${workspaceFilter}` : '')}
-            className={cn('grid size-7 shrink-0 place-items-center rounded-md hover:bg-hover hover:text-fg', statusFilter !== 'all' || workspaceFilter || selectionMode ? 'text-brand' : 'text-fg-3')}><ArrowUpDown size={13} /></button></MenuTrigger>
-          <MenuContent align="end"><MenuLabel>显示</MenuLabel>
-            {(Object.keys(STATUS_FILTERS) as StatusFilter[]).map((filter) => <MenuItem key={filter} checked={statusFilter === filter} onSelect={() => setStatusFilter(filter)}>{STATUS_FILTERS[filter]}</MenuItem>)}
-            <MenuSeparator /><MenuLabel>按工作区过滤</MenuLabel>
-            <MenuItem checked={!workspaceFilter} onSelect={() => setWorkspaceFilter('')}>全部工作区</MenuItem>
-            {workspaceFilterOptions(props.conversations).slice(0, 12).map((workspace) => <MenuItem key={workspace.path} checked={workspaceFilter === workspace.path} onSelect={() => setWorkspaceFilter(workspace.path)}>
-              <Folder size={14} /><span className="min-w-0 max-w-[180px] truncate" title={workspace.path}>{workspace.path}</span><small className="ml-auto shrink-0 text-[10px] text-fg-3">{workspace.count}</small>
-            </MenuItem>)}
-            <MenuSeparator /><MenuLabel>按标签过滤</MenuLabel>
-            <MenuItem checked={!labelFilter} onSelect={() => setLabelFilter('')}>全部标签</MenuItem>
-            {labelDefs.map((label) => <MenuItem key={label.id} checked={labelFilter === label.id} onSelect={() => setLabelFilter(label.id)}>{label.name}</MenuItem>)}
-            <MenuSeparator /><MenuLabel>分组方式</MenuLabel>
-            {(Object.keys(ARRANGE) as Arrange[]).map((key) => <MenuItem key={key} checked={mode === key} onSelect={() => {
-              setMode(key);
-              if (key === 'project') void api<{ projects: Project[] }>(backend.apiBaseUrl, '/api/projects?include_conversations=true')
-                .then((result) => setProjects(Array.isArray(result.projects) ? result.projects : []))
-                .catch(() => setProjects([]));
-            }}>{ARRANGE[key]}</MenuItem>)}
-            <MenuSeparator />
-            <MenuItem checked={selectionMode} onSelect={() => { setSelectionMode((value) => !value); setSelectedIds([]); setConfirmBulkDelete(false); setConfirmBulkArchive(false); }}><Check />批量选择</MenuItem>
-            <MenuItem onSelect={() => setGroupEditor({ id: null, name: '' })}><Plus />新建自定义分组</MenuItem>
-          </MenuContent>
-        </Menu>
+        : <div className="flex h-7 min-w-0 items-center gap-1.5 rounded-lg bg-sunken/60 px-2 text-[11.5px]">
+          {workspaceBadges}
+          <span className="ml-auto shrink-0 whitespace-nowrap text-fg-3" title="工作区切换不可用，只读展示">只读</span>
+        </div>}
+    </section>}
+
+    <nav aria-label="主导航" className="mx-2.5 mt-2 grid shrink-0 grid-cols-1 gap-0.5 border-b border-line pb-2 @min-[226px]:grid-cols-2">
+      {NAV.map(({ view, label, icon: Icon }) => {
+        const current = props.view === view;
+        return <button key={view} type="button" onClick={() => props.onGo(view)} aria-current={current ? 'page' : undefined} aria-label={label} title={label}
+          className={cn('no-drag relative', navCell(current))}>
+          <Icon size={15} strokeWidth={1.75} className={navIcon(current)} aria-hidden="true" />
+          <span className="min-w-0 truncate">{label}</span>
+          {view === 'auto' && Boolean(props.automationInboxUnread) && <span aria-label={`${props.automationInboxUnread} 条自动化未读结果`} className="ml-auto grid min-h-4 min-w-4 shrink-0 place-items-center rounded-full bg-danger px-1 text-[9px] font-semibold tabular-nums leading-none text-white">{props.automationInboxUnread! > 99 ? '99+' : props.automationInboxUnread}</span>}
+        </button>;
+      })}
+      <Menu>
+        <MenuTrigger asChild><button type="button" aria-label="更多空间" title="更多空间" aria-haspopup="menu"
+          className={cn('no-drag', navCell(moreActive))}>
+          <MoreHorizontal size={15} strokeWidth={1.75} className={navIcon(moreActive)} aria-hidden="true" />
+          <span className="min-w-0 truncate">更多空间</span>
+          <ChevronDown size={12} className="ml-auto shrink-0 text-fg-3" aria-hidden="true" />
+        </button></MenuTrigger>
+        <MenuContent align="start" className="min-w-[170px]">
+          <MenuLabel>更多空间</MenuLabel>
+          {MORE_NAV.map(({ view, label, icon: Icon }) => <MenuItem key={view} checked={props.view === view} onSelect={() => props.onGo(view)}><Icon size={15} />{label}</MenuItem>)}
+          <MenuSeparator />
+          <MenuItem onSelect={() => setTriageOpen(true)}><ListTodo size={15} />分诊与工作板</MenuItem>
+        </MenuContent>
+      </Menu>
+    </nav>
+    {/* 4. Task workspace: active runs, one filter row, pages, grouped history. */}
+    <section aria-label="核心任务" className="mt-2 flex min-h-0 flex-1 flex-col px-1.5">
+    <ActiveTasksBar apiBaseUrl={backend.apiBaseUrl} connected={props.connected ?? true} onNavigate={props.onOpenActiveTasks} />
+    <div className="flex h-8 shrink-0 items-center gap-1 px-1">
+      <label className="relative min-w-0 flex-1">
+        <Search size={13} className="pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-fg-3" aria-hidden="true" />
+        <input ref={searchInputRef} type="search" aria-label="搜索会话" value={filterText} onChange={(event) => setFilterText(event.target.value)} placeholder="搜索任务"
+          className="h-8 w-full rounded-md bg-sunken/60 py-1 pr-2 pl-7 text-[12.5px] text-fg outline-none placeholder:text-fg-2 hover:bg-hover focus-visible:bg-sunken focus-visible:ring-1 focus-visible:ring-brand" />
+      </label>
+      {/* Filter, grouping, bulk select and custom groups share one menu so the list keeps its room. */}
+      <Menu>
+        <MenuTrigger asChild><button aria-label={'筛选和分组：' + STATUS_FILTERS[statusFilter] + '，' + ARRANGE[mode] + (workspaceFilter ? `，工作区 ${workspaceFilter}` : '')}
+          className={cn('grid size-8 shrink-0 place-items-center rounded-lg hover:bg-hover hover:text-fg', statusFilter !== 'all' || workspaceFilter || selectionMode ? 'text-brand' : 'text-fg-3')}><ArrowUpDown size={13} /></button></MenuTrigger>
+        <MenuContent align="end"><MenuLabel>显示</MenuLabel>
+          {(Object.keys(STATUS_FILTERS) as StatusFilter[]).map((filter) => <MenuItem key={filter} checked={statusFilter === filter} onSelect={() => setStatusFilter(filter)}>{STATUS_FILTERS[filter]}</MenuItem>)}
+          <MenuSeparator /><MenuLabel>按工作区过滤</MenuLabel>
+          <MenuItem checked={!workspaceFilter} onSelect={() => setWorkspaceFilter('')}>全部工作区</MenuItem>
+          {workspaceFilterOptions(props.conversations).slice(0, 12).map((workspace) => <MenuItem key={workspace.path} checked={workspaceFilter === workspace.path} onSelect={() => setWorkspaceFilter(workspace.path)}>
+            <Folder size={14} /><span className="min-w-0 max-w-[180px] truncate" title={workspace.path}>{workspace.path}</span><small className="ml-auto shrink-0 text-[10px] text-fg-3">{workspace.count}</small>
+          </MenuItem>)}
+          <MenuSeparator /><MenuLabel>按标签过滤</MenuLabel>
+          <MenuItem checked={!labelFilter} onSelect={() => setLabelFilter('')}>全部标签</MenuItem>
+          {labelDefs.map((label) => <MenuItem key={label.id} checked={labelFilter === label.id} onSelect={() => setLabelFilter(label.id)}>{label.name}</MenuItem>)}
+          <MenuSeparator /><MenuLabel>分组方式</MenuLabel>
+          {(Object.keys(ARRANGE) as Arrange[]).map((key) => <MenuItem key={key} checked={mode === key} onSelect={() => {
+            setMode(key);
+            if (key === 'project') void api<{ projects: Project[] }>(backend.apiBaseUrl, '/api/projects?include_conversations=true')
+              .then((result) => setProjects(Array.isArray(result.projects) ? result.projects : []))
+              .catch(() => setProjects([]));
+          }}>{ARRANGE[key]}</MenuItem>)}
+          <MenuSeparator />
+          <MenuItem checked={selectionMode} onSelect={() => { setSelectionMode((value) => !value); setSelectedIds([]); setConfirmBulkDelete(false); setConfirmBulkArchive(false); }}><Check />批量选择</MenuItem>
+          <MenuItem onSelect={() => setGroupEditor({ id: null, name: '' })}><Plus />新建自定义分组</MenuItem>
+        </MenuContent>
+      </Menu>
+    </div>
+    <section aria-label="自定义页面" className="shrink-0 px-1">
+      <div className="flex h-7 items-center gap-1">
+        <button type="button" aria-expanded={pagesOpen} onClick={() => setPagesOpen((value) => !value)}
+          className="flex min-w-0 flex-1 items-center gap-1 rounded-md px-1 text-left text-[11.5px] font-medium text-fg-3 hover:text-fg">
+          <ChevronRight size={12} className={cn('shrink-0 transition-transform duration-150 ease-[var(--ease-out)]', pagesOpen && 'rotate-90')} aria-hidden="true" />
+          <span className="min-w-0 truncate">我的页面</span>
+          {props.userPages.length > 0 && <span className="shrink-0 tabular-nums">{props.userPages.length}</span>}
+        </button>
+        <button type="button" aria-label="新建自定义页面" title="新建页面" onClick={() => setUserPageEditor({ id: null, title: '' })} className="pressable grid size-6 shrink-0 place-items-center rounded-md text-fg-3 hover:bg-hover hover:text-fg"><Plus size={14} strokeWidth={1.75} aria-hidden="true" /></button>
       </div>
-      {(workspaceFilter || statusFilter !== 'all') && <div className="mb-1 flex items-center gap-1 px-1 text-[10.5px] text-fg-3" aria-label="当前会话筛选">
+      {pagesOpen && props.userPages.length > 0 && <ul className="scroll-contain m-0 max-h-[min(26dvh,240px)] list-none overflow-auto p-0.5">
+        {props.userPages.map((page, index) => {
+          const active = props.view === 'user-page' && props.selectedUserPageId === page.id;
+          const title = page.title.trim() || '未命名页面';
+          return <li key={page.id} className={cn('group flex min-h-7 items-center rounded-md px-1', active ? 'bg-selected text-fg' : 'text-fg-2 hover:bg-hover')}>
+            <button type="button" onClick={() => props.onSelectUserPage(page.id)} aria-current={active ? 'page' : undefined} className="min-w-0 flex-1 truncate rounded py-1 pl-1.5 text-left text-[12px]" title={title}>{title}</button>
+            <Menu>
+              <MenuTrigger asChild><button type="button" aria-label={`${title} 页面选项`} className={cn('grid size-6 shrink-0 place-items-center rounded text-fg-2 hover:bg-surface hover:text-fg focus-visible:opacity-100 data-[state=open]:opacity-100', !active && 'opacity-0 group-hover:opacity-100 [@media(pointer:coarse)]:opacity-100')}><MoreHorizontal size={14} aria-hidden="true" /></button></MenuTrigger>
+              <MenuContent align="end" className="w-[224px]">
+                <MenuLabel><span className="block truncate" title={title}>{title}</span></MenuLabel>
+                <MenuItem disabled={index === 0} onSelect={() => props.onMoveUserPage(page.id, -1)}><ArrowUp />上移</MenuItem>
+                <MenuItem disabled={index === props.userPages.length - 1} onSelect={() => props.onMoveUserPage(page.id, 1)}><ArrowDown />下移</MenuItem>
+                <MenuSeparator />
+                <MenuItem onSelect={() => setUserPageEditor({ id: page.id, title: page.title })}><Pencil />重命名</MenuItem>
+                <MenuItem onSelect={() => setUserPageDelete(page)}><Trash2 />删除页面</MenuItem>
+              </MenuContent>
+            </Menu>
+          </li>;
+        })}
+      </ul>}
+    </section>
+    <div className="mt-2 flex min-h-0 flex-1 flex-col" aria-label="历史任务">
+      <div className="scroll-contain flex min-h-0 flex-1 flex-col overflow-auto pr-0.5" aria-label="历史会话">
+      {(workspaceFilter || statusFilter !== 'all') && <div className="mb-1 flex shrink-0 items-center gap-1 px-1 text-[10.5px] text-fg-3" aria-label="当前会话筛选">
         <span className="shrink-0">筛选</span>
         {statusFilter !== 'all' && <button type="button" onClick={() => setStatusFilter('all')} className="inline-flex items-center gap-1 rounded bg-selected px-1.5 py-0.5 text-fg-2 hover:text-fg" aria-label={`清除状态筛选：${STATUS_FILTERS[statusFilter]}`}>{STATUS_FILTERS[statusFilter]}<X size={10} /></button>}
         {workspaceFilter && <button type="button" onClick={() => setWorkspaceFilter('')} className="inline-flex min-w-0 items-center gap-1 rounded bg-selected px-1.5 py-0.5 text-fg-2 hover:text-fg" aria-label={`清除工作区筛选：${workspaceFilter}`} title={workspaceFilter}><span className="max-w-[150px] truncate">{workspaceFilter}</span><X size={10} /></button>}
       </div>}
-      {query && contentHits.length > 0 && <div className="mb-2 max-h-36 overflow-auto rounded-lg bg-sunken p-1" aria-label="正文搜索结果">
+      {query && contentHits.length > 0 && <div className="scroll-contain mb-2 max-h-36 shrink-0 overflow-auto rounded-lg bg-sunken p-1" aria-label="正文搜索结果">
         {contentHits.slice(0, 5).map((hit) => {
           const conversation = props.conversations.find((item) => item.id === hit.conversation_id);
           const snippet = cleanSearchSnippet(hit, query, 90);
           const who = searchHitRoleLabel(hit.role);
           return <button key={String(hit.id)} type="button" onClick={() => conversation && props.onJumpMessage?.(hit.conversation_id, String(hit.id))} className="block w-full rounded-md px-2 py-1.5 text-left hover:bg-hover">
-            <span className="block truncate text-[11px] text-fg-3">{who ? `${who} · ` : ''}{conversation?.title ?? hit.title ?? '对话'}</span><span className="block truncate text-[11.5px] text-fg-2">{snippet}</span>
+            <span className="block truncate text-[11px] text-fg-3" title={conversation?.title ?? hit.title ?? '对话'}>{who ? `${who} · ` : ''}{conversation?.title ?? hit.title ?? '对话'}</span><span className="block truncate text-[11.5px] text-fg-2" title={snippet}>{snippet}</span>
           </button>;
         })}
       </div>}
-      {selectionMode && <div className="mb-2 grid gap-1 rounded-lg border border-line bg-sunken p-1.5">
-        <div className="flex items-center justify-between px-1 text-[11px] text-fg-2"><span>已选 {filteredSelectedCount} 项</span>
+      {selectionMode && <div className="mb-2 grid shrink-0 gap-1 rounded-lg border border-line bg-sunken p-1.5">
+        <div className="flex items-center justify-between px-1 text-[11px] text-fg-2"><span className="tabular-nums">已选 {filteredSelectedCount} 项</span>
           <span className="flex items-center gap-2">
             <button onClick={() => setSelectedIds([...new Set(allMatched.map((item) => item.id))])} className="text-brand hover:underline">全选</button>
             <button aria-label="退出批量选择" onClick={() => { setSelectionMode(false); setSelectedIds([]); setConfirmBulkDelete(false); setConfirmBulkArchive(false); }}
@@ -1089,11 +1171,11 @@ export default function Sidebar(props: SidebarProps) {
           <button onClick={() => bulk('delete')} disabled={!selectedIds.length} className="rounded-md px-1 py-1 text-[10.5px] text-danger hover:bg-danger/10 disabled:opacity-40">{confirmBulkDelete ? '确认删除' : '删除'}</button>
         </div>
       </div>}
-      <div className="min-h-0 flex-1 overflow-auto pr-0.5">
+      <div className="min-h-0 flex-1">
         {(pinnedItems.length > 0 || draggingConversation) && <section className="mb-3"
           onDragOver={(event) => { if (canDropOn('pinned')) event.preventDefault(); }}
           onDrop={(event) => { event.preventDefault(); dropConversation('pinned'); }}>
-          <h3 className="m-0 px-2.5 pb-1 text-[12px] font-normal text-fg-3">置顶 <span>{pinnedItems.length}</span></h3>
+          <h3 className="m-0 px-2.5 pb-1 text-[11.5px] font-medium text-fg-3">置顶 <span className="tabular-nums">{pinnedItems.length}</span></h3>
           {pinnedItems.map((item) => row(item, 'pinned'))}
           {!pinnedItems.length && <p className="m-0 px-2.5 py-1 text-[11px] text-fg-3">拖到这里置顶</p>}
         </section>}
@@ -1102,14 +1184,14 @@ export default function Sidebar(props: SidebarProps) {
           onDragOver={(event) => { if (canDropOn('archived')) event.preventDefault(); }}
           onDrop={(event) => { event.preventDefault(); dropConversation('archived'); }}>
           <button onClick={() => setShowArchived((value) => !value)} aria-expanded={showArchived || statusFilter === 'archived'}
-            className="flex w-full items-center gap-1 px-2.5 pb-1 text-left text-[12px] text-fg-3 hover:text-fg">
-            <ChevronRight size={13} className={cn('transition-transform', (showArchived || statusFilter === 'archived') && 'rotate-90')} />已归档 {archivedItems.length}
+            className="flex w-full items-center gap-1 px-2.5 pb-1 text-left text-[11.5px] font-medium text-fg-3 hover:text-fg">
+            <ChevronRight size={13} className={cn('transition-transform duration-150 ease-[var(--ease-out)]', (showArchived || statusFilter === 'archived') && 'rotate-90')} aria-hidden="true" />已归档 <span className="tabular-nums">{archivedItems.length}</span>
           </button>
           {(showArchived || statusFilter === 'archived') && archivedItems.map((item) => row(item, 'archived'))}
           {(showArchived || statusFilter === 'archived') && archivedItems.length > 0 && <div className="flex items-center justify-between gap-2 px-2.5 pt-1">
-            <span className="text-[10.5px] text-fg-3">可删除 {allArchivedIds.length} 个</span>
+            <span className="text-[11.5px] text-fg-3">可删除 <span className="tabular-nums">{allArchivedIds.length}</span> 个</span>
             <button type="button" disabled={clearingArchived} aria-label={`${confirmClearArchived ? '确认删除全部归档' : '删除全部归档'}，${allArchivedIds.length} 个会话`}
-              onClick={() => void clearArchived()} className="rounded px-2 py-1 text-[10.5px] text-danger hover:bg-danger/10 disabled:opacity-50">
+              onClick={() => void clearArchived()} className="rounded px-2 py-1 text-[11.5px] text-danger hover:bg-danger/10 disabled:opacity-50">
               {clearingArchived ? '正在删除…' : confirmClearArchived ? `确认删除 ${allArchivedIds.length} 个` : `删除全部归档 (${allArchivedIds.length})`}
             </button>
           </div>}
@@ -1118,6 +1200,30 @@ export default function Sidebar(props: SidebarProps) {
         {!allMatched.length && <p className="px-2.5 text-[12.5px] text-fg-3">{props.conversationsLoading ? '正在加载…' : filterText || statusFilter !== 'all' || workspaceFilter ? '没有符合条件的会话。' : '还没有任务。点「新任务」开始。'}</p>}
         {feedback && <p role="status" aria-live="polite" className="px-2.5 py-1 text-[11px] text-fg-3">{feedback}</p>}
       </div>
+      </div>
+    </div>
+    </section>
+
+    {/* 5. Personal bar: identity, theme, sidebar zoom, settings. */}
+    <div className="mt-1 flex h-10 shrink-0 items-center gap-1.5 border-t border-line px-2 pt-1.5">
+      <span className="grid size-7 shrink-0 place-items-center rounded-full bg-[image:var(--avatar-bg)] text-[11.5px] font-semibold text-[var(--avatar-fg)]" aria-label={props.username + '，' + props.subtitle} title={props.username + ' · ' + props.subtitle}>{props.username.slice(0, 1).toUpperCase()}</span>
+      <span className="flex min-w-0 flex-1 items-center gap-1.5">
+        <i aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full', props.connected ? 'bg-ok' : 'bg-fg-3')} />
+        <span className="min-w-0 truncate text-[12px] text-fg-2" title={props.username}>{props.username}</span>
+      </span>
+      <Tip label={'外观：' + themeInfo(props.theme).label + '，点击切换到' + themeInfo(nextTheme(props.theme)).label}>
+        <button type="button" aria-label={'切换到' + themeInfo(nextTheme(props.theme)).label} onClick={props.onToggleTheme} className={toolButton}>
+          {props.theme === 'dark' ? <Moon size={15} strokeWidth={1.75} aria-hidden="true" /> : props.theme === 'aurora' ? <Sparkles size={15} strokeWidth={1.75} aria-hidden="true" /> : <Sun size={15} strokeWidth={1.75} aria-hidden="true" />}
+        </button>
+      </Tip>
+      <Menu><MenuTrigger asChild><button type="button" aria-label={`侧栏缩放：${zoom === 'compact' ? '紧凑' : zoom === 'wide' ? '宽' : '默认'}`} title="侧栏缩放" className={toolButton}><ZoomIn size={15} strokeWidth={1.75} aria-hidden="true" /></button></MenuTrigger>
+        <MenuContent align="end" className="min-w-[150px]"><MenuLabel>侧栏缩放</MenuLabel>
+          <MenuItem checked={zoom === 'compact'} onSelect={() => props.onZoomChange('compact')}>紧凑 · {zoomWidths.compact} px</MenuItem>
+          <MenuItem checked={zoom === 'default'} onSelect={() => props.onZoomChange('default')}>默认 · {zoomWidths.default} px</MenuItem>
+          <MenuItem checked={zoom === 'wide'} onSelect={() => props.onZoomChange('wide')}>宽 · {zoomWidths.wide} px</MenuItem>
+        </MenuContent>
+      </Menu>
+      <Tip label="设置 Ctrl ,"><button type="button" aria-label="设置" onClick={props.onSettings} className={toolButton}><Settings size={15} strokeWidth={1.75} aria-hidden="true" /></button></Tip>
     </div>
     </div>}
 
@@ -1128,7 +1234,7 @@ export default function Sidebar(props: SidebarProps) {
       className="w-[min(440px,calc(100vw-28px))] border border-line bg-overlay p-4 shadow-2xl" align="top">
       <h2 className="m-0 text-[16px] font-semibold text-heading">搜索会话</h2>
       <input autoFocus type="search" aria-label="搜索侧栏会话" value={filterText} onChange={(event) => setFilterText(event.target.value)}
-        placeholder="按名称、工作区或项目搜索…" className="mt-3 h-9 w-full rounded-lg bg-sunken px-3 text-[13px] text-fg outline-none focus:ring-1 focus:ring-brand" />
+        placeholder="按名称、工作区或项目搜索…" className="mt-3 h-9 w-full rounded-lg bg-sunken px-3 text-[13px] text-fg outline-none focus-visible:ring-1 focus-visible:ring-brand" />
       <div className="mt-2">
         <SessionList conversations={allMatched.slice(0, 30)} activeId={props.activeConversationId}
           running={runningIds} unread={unreadIds} waiting={waitingIds}
@@ -1139,18 +1245,18 @@ export default function Sidebar(props: SidebarProps) {
     <Dialog open={groupNavigatorOpen} onOpenChange={setGroupNavigatorOpen} label="切换会话组"
       className="w-[min(440px,calc(100vw-28px))] border border-line bg-overlay p-4 shadow-2xl" align="top">
       <h2 className="m-0 text-[16px] font-semibold text-heading">会话组</h2>
-      <div className="mt-3 flex max-h-28 flex-wrap gap-1 overflow-auto">
+      <div className="scroll-contain mt-3 flex max-h-28 flex-wrap gap-1 overflow-auto">
         {groups.map((group) => <button key={group.id} type="button" aria-current={selectedGroup?.id === group.id ? 'true' : undefined}
           onClick={() => setFocusSectionId(group.id)}
           className={cn('rounded-lg px-2 py-1 text-[12px]', selectedGroup?.id === group.id ? 'bg-selected text-brand' : 'text-fg-2 hover:bg-hover')}>
           {group.label} {group.items.length}
         </button>)}
       </div>
-      <div className="mt-3 max-h-[min(45vh,340px)] overflow-auto border-t border-line pt-2">
+      <div className="scroll-contain mt-3 max-h-[min(45vh,340px)] overflow-auto border-t border-line pt-2">
         {selectedGroup?.items.map((conversation) => <button key={conversation.id} type="button"
           onClick={() => { setGroupNavigatorOpen(false); props.onOpenConversation(conversation); }}
           className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-[13px] text-fg-2 hover:bg-hover hover:text-fg">
-          <MessageSquare size={14} className="shrink-0 text-fg-3" /><span className="min-w-0 flex-1 truncate">{displayTitle(conversation.title)}</span>
+          <MessageSquare size={14} className="shrink-0 text-fg-3" aria-hidden="true" /><span className="min-w-0 flex-1 truncate" title={displayTitle(conversation.title)}>{displayTitle(conversation.title)}</span>
         </button>)}
         {!selectedGroup?.items.length && <p className="px-2 text-[12px] text-fg-3">这个组还没有会话。</p>}
       </div>
@@ -1159,20 +1265,20 @@ export default function Sidebar(props: SidebarProps) {
       className="w-[min(420px,calc(100vw-28px))] border border-line bg-overlay p-4 shadow-2xl" align="top">
       <h2 className="m-0 text-[16px] font-semibold text-heading">选择项目</h2>
       <input autoFocus type="search" aria-label="查找项目" value={projectPickerQuery} onChange={(event) => setProjectPickerQuery(event.target.value)}
-        placeholder="查找项目…" className="mt-3 h-9 w-full rounded-lg bg-sunken px-3 text-[13px] text-fg outline-none focus:ring-1 focus:ring-brand" />
-      <div className="mt-2 max-h-[min(50vh,360px)] overflow-auto">
+        placeholder="查找项目…" className="mt-3 h-9 w-full rounded-lg bg-sunken px-3 text-[13px] text-fg outline-none focus-visible:ring-1 focus-visible:ring-brand" />
+      <div className="scroll-contain mt-2 max-h-[min(50vh,360px)] overflow-auto">
         {visibleProjects.map((project) => <button key={project.project_id} type="button"
           onClick={() => { const id = 'project:' + project.project_id; setMode('project'); setProjectPickerOpen(false); setCollapsed((value) => ({ ...value, [id]: false })); setFocusSectionId(id); if (mini) props.onToggleMini(); }}
           className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-[13px] text-fg-2 hover:bg-hover hover:text-fg">
-          <ProjectIcon icon={project.icon} color={project.color || undefined} size={16} /><span className="min-w-0 flex-1 truncate">{project.name}</span>
+          <ProjectIcon icon={project.icon} color={project.color || undefined} size={16} /><span className="min-w-0 flex-1 truncate" title={project.name}>{project.name}</span>
         </button>)}
         {!visibleProjects.length && <p className="px-2 text-[12px] text-fg-3">{activeProjects.length ? '没有匹配的项目。' : '还没有可用项目。'}</p>}
       </div>
     </Dialog>
     <Dialog open={Boolean(activityConversation)} onOpenChange={(open) => { if (!open) setActivityConversation(null); }} label="会话运行动态"
       className="w-[min(500px,calc(100vw-28px))] border border-line bg-overlay p-4 shadow-2xl">
-      <h2 className="m-0 truncate text-[16px] font-semibold text-heading">{activityConversation?.title || '会话'} · 运行动态</h2>
-      <div className="mt-3 max-h-[min(60vh,420px)] overflow-auto">
+      <h2 className="m-0 truncate text-[16px] font-semibold text-heading" title={activityConversation?.title || '会话'}>{activityConversation?.title || '会话'} · 运行动态</h2>
+      <div className="scroll-contain mt-3 max-h-[min(60vh,420px)] overflow-auto">
         {selectedActivityEvents.map((entry) => <div key={entry.event_id} className="border-b border-line px-1 py-2 last:border-0">
           <div className="flex items-center justify-between gap-2 text-[12px] text-fg">
             <span className="truncate">{entry.event.replace(/_/g, ' ')} · {entry.status}</span>
@@ -1190,7 +1296,7 @@ export default function Sidebar(props: SidebarProps) {
         <h2 className="m-0 text-[16px] font-semibold text-heading">{groupEditor?.id ? '重命名自定义分组' : '新建自定义分组'}</h2>
         <label className="mt-4 grid gap-1.5 text-[12px] text-fg-2">分组名称
           <input autoFocus required maxLength={48} value={groupEditor?.name ?? ''} onChange={(event) => setGroupEditor((current) => current ? { ...current, name: event.target.value } : current)}
-            className="h-9 rounded-lg bg-sunken px-3 text-[13px] text-fg outline-none focus:ring-1 focus:ring-brand" />
+            className="h-9 rounded-lg bg-sunken px-3 text-[13px] text-fg outline-none focus-visible:ring-1 focus-visible:ring-brand" />
         </label>
         <div className="mt-4 flex justify-end gap-2">
           <button type="button" onClick={() => setGroupEditor(null)} className="rounded-lg px-3 py-2 text-[12px] text-fg-2 hover:bg-hover">取消</button>
@@ -1198,16 +1304,36 @@ export default function Sidebar(props: SidebarProps) {
         </div>
       </form>
     </Dialog>
-    <Dialog open={Boolean(userPageEditor)} onOpenChange={(open) => { if (!open) setUserPageEditor(null); }} label={userPageEditor?.id ? '重命名自定义页面' : '新建自定义页面'} className="w-[min(380px,calc(100vw-28px))] border border-line bg-overlay p-5 shadow-2xl">
-      <form onSubmit={(event) => { event.preventDefault(); const editor = userPageEditor; const title = editor?.title.trim(); if (!editor || !title) return; if (editor.id) props.onRenameUserPage(editor.id, title); else props.onCreateUserPage(title); setUserPageEditor(null); }}>
-        <h2 className="m-0 text-[16px] font-semibold text-heading">{userPageEditor?.id ? '重命名页面' : '创建侧栏页面'}</h2>
-        <label className="mt-4 grid gap-1.5 text-[12px] text-fg-2">页面名称<input autoFocus required maxLength={80} value={userPageEditor?.title ?? ''} onChange={(event) => setUserPageEditor((current) => current ? { ...current, title: event.target.value } : current)} className="h-9 rounded-lg bg-sunken px-3 text-[13px] text-fg outline-none focus:ring-1 focus:ring-brand" /></label>
-        <div className="mt-4 flex justify-end gap-2"><button type="button" onClick={() => setUserPageEditor(null)} className="rounded-lg px-3 py-2 text-[12px] text-fg-2 hover:bg-hover">取消</button><button type="submit" className="rounded-lg bg-brand px-3 py-2 text-[12px] font-medium text-on-primary">{userPageEditor?.id ? '保存名称' : '创建页面'}</button></div>
-      </form>
-    </Dialog>
-    <Dialog open={Boolean(userPageDelete)} onOpenChange={(open) => { if (!open) setUserPageDelete(null); }} label="删除自定义页面" className="w-[min(420px,calc(100vw-28px))] border border-line bg-overlay p-5 shadow-2xl">
-      <h2 className="m-0 text-[16px] font-semibold text-heading">删除“{userPageDelete?.title}”？</h2><p className="mt-2 text-[12px] leading-relaxed text-fg-2">页面内容会从本机移除。此操作无法撤回。</p>
-      <div className="mt-4 flex justify-end gap-2"><button type="button" onClick={() => setUserPageDelete(null)} className="rounded-lg px-3 py-2 text-[12px] text-fg-2 hover:bg-hover">取消</button><button type="button" onClick={() => { if (userPageDelete) props.onDeleteUserPage(userPageDelete.id); setUserPageDelete(null); }} className="rounded-lg bg-danger px-3 py-2 text-[12px] font-medium text-white">删除页面</button></div>
-    </Dialog>
+    {userPageEditor && <EditorDialog
+      title={userPageEditor.id ? '重命名页面' : '新建页面'}
+      onClose={() => setUserPageEditor(null)}
+      submitLabel={userPageEditor.id ? '保存名称' : '创建页面'}
+      submitDisabled={!userPageEditor.title.trim()}
+      onSubmit={(event) => {
+        event.preventDefault();
+        const title = userPageEditor.title.trim();
+        if (!title) return;
+        if (userPageEditor.id) props.onRenameUserPage(userPageEditor.id, title);
+        else {
+          setPagesOpen(true);
+          props.onCreateUserPage(title);
+        }
+        setUserPageEditor(null);
+      }}
+    >
+      <label className="grid gap-1.5 text-[12px] font-medium text-fg-2">页面名称
+        <input name="title" autoComplete="off" required maxLength={80} placeholder="例如，阅读笔记…" value={userPageEditor.title}
+          onChange={(event) => { const title = event.target.value; setUserPageEditor((current) => current && { ...current, title }); }}
+          className="h-9 w-full rounded-lg border border-line bg-sunken px-3 text-[13px] text-fg placeholder:text-fg-2" />
+      </label>
+    </EditorDialog>}
+    {userPageDelete && <Dialog open onOpenChange={(open) => { if (!open) setUserPageDelete(null); }} label="删除自定义页面" initialFocus="button" className="w-[min(420px,calc(100vw-32px))] bg-overlay p-5">
+      <h2 className="m-0 text-[18px] font-semibold text-heading [overflow-wrap:anywhere]">删除“{userPageDelete.title.trim() || '未命名页面'}”？</h2>
+      <p className="mt-2 text-[13px] leading-relaxed text-fg-2">删除后，页面及其内容将永久从本机移除。</p>
+      <div className="mt-4 flex flex-wrap justify-end gap-2">
+        <Button variant="ghost" onClick={() => setUserPageDelete(null)}>取消</Button>
+        <Button variant="danger" onClick={() => { props.onDeleteUserPage(userPageDelete.id); setUserPageDelete(null); }}>删除页面</Button>
+      </div>
+    </Dialog>}
   </aside>;
 }

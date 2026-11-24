@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { Check, Download, LoaderCircle, RefreshCw, Server } from 'lucide-react';
 import { api } from '../../services/api';
 import { Button } from '../../ui/Button';
+import { cn } from '../../ui/cn';
+import styles from '../../App.module.css';
 
 interface OllamaModel {
   name: string;
@@ -161,77 +163,86 @@ export default function LocalModelsPanel({ apiBaseUrl }: LocalModelsPanelProps) 
   };
 
   return (
-    <>
-    <section className="grid max-w-[760px] gap-4 rounded-xl border border-line bg-surface p-4 text-[13px] text-fg-2" aria-label="Ollama 本地模型">
-      <header className="flex flex-wrap items-center gap-2">
-        <Server size={15} className="text-brand" />
-        <h3 className="m-0 flex-1 text-sm font-semibold text-fg">Ollama 本地模型</h3>
-        <Button type="button" size="sm" variant="ghost" disabled={loading} onClick={() => void refresh()}>
-          {loading ? <LoaderCircle size={14} className="animate-spin" /> : <RefreshCw size={14} />}刷新
+    <div className={styles.settingsPage}>
+    <section className={styles.settingsCard} aria-label="Ollama 本地模型">
+      <div className={styles.settingsCardHeading}>
+        <h2 className="flex items-center gap-2"><Server size={15} className="text-brand" aria-hidden />Ollama 本地模型</h2>
+        <Button type="button" variant="secondary" disabled={loading} onClick={() => void refresh()}>
+          {loading ? <LoaderCircle size={14} className="animate-spin" aria-hidden /> : <RefreshCw size={14} aria-hidden />}刷新
         </Button>
-      </header>
+      </div>
 
-      <p className="m-0 text-xs leading-5 text-fg-3">
+      <div className="text-xs leading-5 text-fg-3">
         只连接本机 127.0.0.1:11434，不扫描局域网。下载只会在你按“下载”后请求本机 Ollama；Ollama 随后从其模型库拉取。
         添加到 Atlas 只登记 OpenAI-compatible 本机路由，不修改 provider 密钥，也不会自动切换当前模型。
-      </p>
+      </div>
 
-      {error && <p className="m-0 rounded-lg bg-danger-soft px-3 py-2 text-xs text-danger" role="alert">{error}</p>}
-      {notice && <p className="m-0 rounded-lg bg-ok-soft px-3 py-2 text-xs text-fg" role="status">{notice}</p>}
+      {error && <p className="m-0 mt-3 rounded-lg bg-danger-soft px-3 py-2 text-xs text-danger [overflow-wrap:anywhere]" role="alert">{error}</p>}
+      {notice && <p className="m-0 mt-3 rounded-lg bg-ok-soft px-3 py-2 text-xs text-fg [overflow-wrap:anywhere]" role="status">{notice}</p>}
 
-      <form className="flex flex-wrap gap-2" onSubmit={(event) => { event.preventDefault(); void pull(); }}>
+      <form className="mt-3 flex flex-wrap gap-2" onSubmit={(event) => { event.preventDefault(); void pull(); }}>
         <input
           aria-label="Ollama 模型名称"
-          className="h-9 min-w-0 flex-1 rounded-lg border border-line bg-sunken px-3 text-[12.5px] text-fg placeholder:text-fg-3"
+          className="h-9 min-w-0 flex-1 rounded-lg border border-line bg-sunken px-3 text-[12.5px] text-fg placeholder:text-fg-3 outline-none focus:border-brand"
           value={modelName}
           maxLength={256}
           onChange={(event) => setModelName(event.target.value)}
           placeholder="例如 qwen3.5:latest"
         />
-        <Button type="submit" size="sm" variant="secondary" disabled={pulling || !modelName.trim()}>
-          {pulling ? <LoaderCircle size={14} className="animate-spin" /> : <Download size={14} />}下载模型
+        <Button type="submit" variant="secondary" disabled={pulling || !modelName.trim()}>
+          {pulling ? <LoaderCircle size={14} className="animate-spin" aria-hidden /> : <Download size={14} aria-hidden />}下载模型
         </Button>
       </form>
 
-      {job && <div className="grid gap-1 rounded-lg bg-sunken px-3 py-2.5 shadow-[inset_0_0_0_1px_var(--line)]" role="status">
-        <div className="flex items-center gap-2 text-xs">
-          <span className="min-w-0 flex-1 truncate font-medium text-fg">{job.name}</span>
-          <span className={job.status === 'failed' ? 'text-danger' : 'text-fg-3'}>{job.detail || job.status}</span>
-          {job.status === 'completed' && <Check size={14} className="text-ok" />}
+      {job && <div className="mt-3 grid gap-1 rounded-xl bg-sunken px-3 py-2.5" role="status">
+        <div className="flex min-w-0 items-center gap-2 text-xs">
+          <span className="min-w-0 flex-1 truncate font-mono font-medium text-fg">{job.name}</span>
+          <span className={cn('min-w-0 [overflow-wrap:anywhere]', job.status === 'failed' ? 'text-danger' : 'text-fg-3')}>{job.detail || job.status}</span>
+          {job.status === 'completed' && <Check size={14} className="text-ok" aria-hidden />}
           {typeof job.percent === 'number' && <span className="tabular-nums text-fg-3">{job.percent}%</span>}
         </div>
-        {typeof job.percent === 'number' && <div className="h-1 overflow-hidden rounded-full bg-line">
-          <i className="block h-full rounded-full bg-brand transition-[width]" style={{ width: `${job.percent}%` }} />
+        {typeof job.percent === 'number' && <div className="h-1 overflow-hidden rounded-full bg-ok-soft">
+          <i className="block h-full rounded-full bg-ok" style={{ width: `${job.percent}%` }} />
         </div>}
-        {job.total && <p className="m-0 text-[10.5px] text-fg-3">{bytes(job.completed)} / {bytes(job.total)}</p>}
+        {job.total && <p className="m-0 text-[10.5px] tabular-nums text-fg-3">{bytes(job.completed)} / {bytes(job.total)}</p>}
       </div>}
 
-      <div className="grid gap-2">
-        <b className="text-xs font-medium text-fg">已安装模型（{models.length}）</b>
+      <div className="mt-4 grid gap-2">
+        <b className="text-xs font-medium text-fg">已安装模型（<span className="tabular-nums">{models.length}</span>）</b>
         {!models.length && !loading && !error && <p className="m-0 text-xs text-fg-3">本机 Ollama 尚未安装模型。</p>}
-        {models.map((model) => {
-          const details = [model.details?.family, model.details?.parameter_size, model.details?.quantization_level].filter(Boolean).join(' · ');
-          return <div key={model.name} className="flex flex-wrap items-center gap-2 rounded-lg bg-sunken px-3 py-2.5 shadow-[inset_0_0_0_1px_var(--line)]">
-            <div className="min-w-0 flex-1">
-              <b className="block truncate text-[12.5px] font-medium text-fg">{model.name}</b>
-              <span className="text-[10.5px] text-fg-3">{[details, bytes(model.size)].filter(Boolean).join(' · ') || '本机已安装'}</span>
-            </div>
-            <Button type="button" size="sm" variant="secondary" disabled={Boolean(registering)} onClick={() => void register(model.name)}>
-              {registering === model.name ? <LoaderCircle size={13} className="animate-spin" /> : null}添加到 Atlas
-            </Button>
-          </div>;
-        })}
+        {models.length > 0 && <div className="set-list">
+          {models.map((model) => {
+            const details = [model.details?.family, model.details?.parameter_size, model.details?.quantization_level].filter(Boolean).join(' · ');
+            return <div key={model.name} className="set-row">
+              <div className="min-w-0">
+                <div className="truncate font-mono text-[12.5px] font-medium text-fg">{model.name}</div>
+                <small className="tabular-nums">{[details, bytes(model.size)].filter(Boolean).join(' · ') || '本机已安装'}</small>
+              </div>
+              <Button type="button" variant="secondary" disabled={Boolean(registering)} onClick={() => void register(model.name)}>
+                {registering === model.name ? <LoaderCircle size={13} className="animate-spin" aria-hidden /> : null}添加到 Atlas
+              </Button>
+            </div>;
+          })}
+        </div>}
       </div>
     </section>
-    <section className="grid max-w-[760px] gap-3 rounded-xl border border-line bg-surface p-4 text-[13px] text-fg-2" aria-label="llama.cpp 服务管理">
-      <header className="flex items-center gap-2"><Server size={15} className="text-brand" /><h3 className="m-0 flex-1 text-sm font-semibold text-fg">llama.cpp 服务</h3><span role="status">{llama?.healthy ? '健康' : llama?.running ? '启动中 / 外部实例' : '已停止'}</span></header>
-      <p className="m-0 text-xs text-fg-3">使用本机已安装的 llama-server 和 GGUF 文件；Atlas 仅绑定 127.0.0.1，不下载二进制或模型。启动后可将模型注册到模型列表。</p>
-      <label className="grid gap-1 text-xs">llama-server 可执行文件路径<input className="h-9 rounded-lg border border-line bg-sunken px-3" value={llamaBinary} onChange={(event) => setLlamaBinary(event.target.value)} placeholder="llama-server.exe 的完整路径" /></label>
-      <label className="grid gap-1 text-xs">GGUF 模型路径<input className="h-9 rounded-lg border border-line bg-sunken px-3" value={llamaModel} onChange={(event) => setLlamaModel(event.target.value)} placeholder="本机模型 .gguf 完整路径" /></label>
-      <label className="grid max-w-40 gap-1 text-xs">端口<input className="h-9 rounded-lg border border-line bg-sunken px-3" type="number" min={1} max={65535} value={llamaPort} onChange={(event) => setLlamaPort(event.target.value)} /></label>
-      <div className="flex flex-wrap gap-2"><Button type="button" size="sm" variant="secondary" onClick={() => void saveLlama()}>保存设置</Button><Button type="button" size="sm" variant="secondary" disabled={llama?.running} onClick={() => void llamaAction('start')}>启动</Button><Button type="button" size="sm" variant="ghost" disabled={!llama?.managed} onClick={() => void llamaAction('stop')}>停止</Button><Button type="button" size="sm" variant="secondary" disabled={!llama?.healthy} onClick={() => void llamaAction('activate')}>加入 Atlas 模型列表</Button></div>
-      {llama?.running && <p className="m-0 text-xs text-fg-3">服务地址：{llama.base_url}</p>}
+    <section className={styles.settingsCard} aria-label="llama.cpp 服务管理">
+      <div className={styles.settingsCardHeading}>
+        <h2 className="flex items-center gap-2"><Server size={15} className="text-brand" aria-hidden />llama.cpp 服务</h2>
+        <span className={cn('inline-flex items-center gap-1.5 text-[12px]', llama?.healthy ? 'text-ok' : llama?.running ? 'text-warn' : 'text-fg-3')}>
+          <i className={cn('size-1.5 rounded-full', llama?.healthy ? 'bg-ok' : llama?.running ? 'bg-warn' : 'bg-fg-3')} aria-hidden />
+          {llama?.healthy ? '健康' : llama?.running ? '启动中 / 外部实例' : '已停止'}
+        </span>
+      </div>
+      <div className="text-xs leading-5 text-fg-3">使用本机已安装的 llama-server 和 GGUF 文件；Atlas 仅绑定 127.0.0.1，不下载二进制或模型。启动后可将模型注册到模型列表。</div>
+      <div className={cn(styles.settingsForm, 'mt-3')}>
+        <label>llama-server 可执行文件路径<input value={llamaBinary} onChange={(event) => setLlamaBinary(event.target.value)} placeholder="llama-server.exe 的完整路径" /></label>
+        <label>GGUF 模型路径<input value={llamaModel} onChange={(event) => setLlamaModel(event.target.value)} placeholder="本机模型 .gguf 完整路径" /></label>
+        <label className="max-w-40">端口<input type="number" min={1} max={65535} value={llamaPort} onChange={(event) => setLlamaPort(event.target.value)} /></label>
+      </div>
+      <div className="mt-3 flex flex-wrap gap-2"><Button type="button" variant="secondary" onClick={() => void saveLlama()}>保存设置</Button><Button type="button" variant="secondary" disabled={llama?.running} onClick={() => void llamaAction('start')}>启动</Button><Button type="button" variant="ghost" disabled={!llama?.managed} onClick={() => void llamaAction('stop')}>停止</Button><Button type="button" variant="secondary" disabled={!llama?.healthy} onClick={() => void llamaAction('activate')}>加入 Atlas 模型列表</Button></div>
+      {llama?.running && <p className="m-0 mt-2 text-xs text-fg-3">服务地址：<code className="font-mono [overflow-wrap:anywhere]">{llama.base_url}</code></p>}
     </section>
-    </>
+    </div>
   );
 }

@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { api } from '../../services/api';
 import { Button } from '../../ui/Button';
+import { EditorDialog } from '../../ui/EditorDialog';
 import { cn } from '../../ui/cn';
 import { CLEAR_ENDED_DISABLED_REASON } from './clear-ended.ts';
 import { timingIssue, triggerFromDraft, sameTrigger } from './editor-timing.ts';
@@ -65,7 +66,7 @@ function statusFilterMatch(record: AtlasScheduleRecord, filter: StatusFilter): b
  *
  * 数据来自 `/api/automations`，与自动化页共用同一份后端记录；本页只编辑
  * `agent_turn` + cron/interval/date 的任务，其余记录只读并说明去自动化页。
- * 创建/更新/删除分别对应 POST/PATCH/DELETE `/api/automations[...]`。
+ * 创建/更新/删除分别对应 POST/PATCH/DELETE `/api/automations/{id}`。
  */
 export default function TaskManagerPage({
   apiBaseUrl, connected, onToast,
@@ -162,7 +163,7 @@ export default function TaskManagerPage({
 
   const save = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
-    if (editorDraft === null || saving) return;
+    if (editorDraft === null || saving || !connected) return;
     const name = editorDraft.name.trim();
     const prompt = editorDraft.prompt.trim();
     if (name === '') { setFormError('请填写名称。'); return; }
@@ -184,11 +185,9 @@ export default function TaskManagerPage({
         const conversation = editorDraft.conversationId;
         const conversationChanged = conversation !== (original.payload.conversation_id ?? '');
         if (messageChanged || conversationChanged) {
-          patch.payload = {
-            kind: 'agent_turn',
-            ...(messageChanged ? { message: prompt } : {}),
-            ...(conversationChanged ? { conversation_id: conversation } : {}),
-          };
+          patch.payload = Object.assign({ kind: 'agent_turn' },
+            messageChanged ? { message: prompt } : {},
+            conversationChanged ? { conversation_id: conversation } : {});
         }
         if (!sameTrigger(trigger, triggerFromDraft(seeded))) patch.trigger = trigger;
         if (Object.keys(patch).length === 0) {
@@ -299,18 +298,17 @@ export default function TaskManagerPage({
         <header className="page-head">
           <div>
             <h1>计划任务</h1>
-            <p>
-              用 cron、固定间隔或一次性时间安排 Agent 执行；底层与自动化页共用 /api/automations。
+            <p className="tabular-nums">
+              按时间安排 Agent 执行任务，查看最近的运行结果。
               {maxAutomations !== undefined && ` 当前 ${records.length} / ${maxAutomations}。`}
             </p>
           </div>
           <div className="btns">
-            <Button variant="secondary" size="sm" aria-label="刷新计划任务" disabled={!connected || loading} onClick={() => { void refresh(); }}>
+            <Button variant="ghost" aria-label="刷新计划任务" disabled={!connected || loading} onClick={() => { void refresh(); }}>
               {loading ? <LoaderCircle className="spin" /> : <RefreshCw />}刷新
             </Button>
             <Button
-              variant="primary"
-              size="sm"
+              variant={editorDraft !== null ? 'secondary' : 'primary'}
               disabled={!connected || atLimit}
               title={atLimit ? `已达到自动化上限 ${maxAutomations}` : undefined}
               onClick={startCreate}
@@ -327,21 +325,31 @@ export default function TaskManagerPage({
         {error !== '' && (
           <div className="error-note" role="alert">
             <span className="min-w-0 break-words">{error}</span>
-            <Button variant="ghost" size="sm" onClick={() => { setError(''); }}><X />关闭</Button>
+            <Button variant="ghost" onClick={() => { setError(''); }}><X />关闭</Button>
           </div>
         )}
 
-        <div className="grid gap-4 lg:grid-cols-[minmax(0,0.95fr)_minmax(0,1.2fr)]">
-          <section className="card-surface grid content-start gap-3 rounded-2xl p-3" aria-label="计划任务列表">
-            <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="状态筛选">
+        {editorDraft && <EditorDialog
+          title={editingId ? '编辑计划任务' : '新建计划任务'}
+          description="填写要执行的指令，并设定首次运行及重复规则。"
+          onClose={closeEditor} onSubmit={(event) => void save(event)}
+          submitLabel={editingId ? '保存更改' : '创建任务'}
+          busy={saving} disabled={!connected} error={formError}
+        >
+          <TaskEditorFields draft={editorDraft} onChange={setEditorDraft} now={now} />
+        </EditorDialog>}
+
+        <div className="page-split schedule-split">
+          <section className="grid content-start overflow-hidden rounded-2xl bg-card ring-1 ring-line" aria-label="计划任务列表">
+            <div className="flex flex-wrap items-center gap-1.5 border-b border-line px-3 py-2.5" role="group" aria-label="状态筛选">
               {(['active', 'paused', 'all'] as const).map((value) => (
                 <button
                   key={value}
                   type="button"
                   aria-pressed={statusFilter === value}
                   className={cn(
-                    'h-7 rounded-lg px-2.5 text-[12px] shadow-[inset_0_0_0_1px_var(--line)]',
-                    statusFilter === value ? 'bg-brand-soft text-fg' : 'bg-sunken text-fg-3 hover:text-fg',
+                    'h-7 rounded-full px-2.5 text-[12px] tabular-nums pressable ring-1 ring-line',
+                    statusFilter === value ? 'bg-selected font-medium text-heading' : 'text-fg-2 hover:bg-hover hover:text-fg',
                   )}
                   onClick={() => { setStatusFilter(value); }}
                 >
@@ -349,7 +357,7 @@ export default function TaskManagerPage({
                 </button>
               ))}
               <span className="flex-1" />
-              <label className="flex h-7 min-w-[170px] flex-1 items-center gap-1.5 rounded-lg bg-sunken px-2 shadow-[inset_0_0_0_1px_var(--line)] focus-within:shadow-[inset_0_0_0_1px_var(--brand)]">
+              <label className="flex h-8 min-w-[min(170px,100%)] flex-1 items-center gap-1.5 rounded-lg bg-sunken px-2 ring-1 ring-line focus-within:ring-brand">
                 <Search size={12} className="shrink-0 text-fg-3" />
                 <input
                   type="search"
@@ -368,38 +376,38 @@ export default function TaskManagerPage({
                 <b>{search.trim() === '' ? '还没有计划任务' : '没有匹配的任务'}</b>
                 {search.trim() === '' ? '新建一个，让 Agent 到点自己动手。' : '换个关键词或切换状态筛选。'}
                 {search.trim() === '' && connected && (
-                  <div className="mt-3"><Button variant="secondary" size="sm" onClick={startCreate}><Plus />新建任务</Button></div>
+                  <div className="mt-3"><Button variant="secondary" onClick={startCreate}><Plus />新建任务</Button></div>
                 )}
               </div>
             ) : (
-              <ul className="m-0 grid list-none gap-1.5 p-0" aria-busy={loading}>
+              <ul className="m-0 grid list-none p-0" aria-busy={loading}>
                 {rows.map((record) => {
                   const status = taskStatus(record);
                   const nextRunAt = taskNextRunAt(record);
                   const nextRun = nextRunAt === '' ? undefined : nextRunParts(nextRunAt, now);
                   const reason = editorDisabledReason(record);
                   return (
-                    <li key={record.id}>
+                    <li key={record.id} className="border-b border-line last:border-0">
                       <button
                         type="button"
                         aria-label={taskName(record)}
                         aria-expanded={selectedId === record.id}
                         className={cn(
-                          'grid w-full gap-1 rounded-xl px-3 py-2.5 text-left shadow-[inset_0_0_0_1px_var(--line)] transition-colors',
-                          selectedId === record.id ? 'bg-sunken' : 'bg-surface hover:bg-hover',
+                          'grid w-full gap-1 px-4 py-2.5 text-left transition-[background-color,color] duration-150 ease-[var(--ease-out)]',
+                          selectedId === record.id ? 'bg-selected' : 'hover:bg-hover',
                         )}
                         onClick={() => { setSelectedId(record.id); setEditorDraft(null); setEditingId(''); setConfirmId(''); }}
                       >
                         <span className="flex items-center gap-2">
                           <CalendarClock size={14} className={cn('shrink-0', status === 'active' ? 'text-brand' : 'text-fg-3')} />
-                          <b className="min-w-0 flex-1 truncate text-[13px] font-medium text-fg">{taskName(record)}</b>
+                          <b className="min-w-0 flex-1 truncate text-[13px] font-medium text-fg" title={taskName(record)}>{taskName(record)}</b>
                           <span className={cn('shrink-0 rounded-full px-2 py-0.5 text-[10.5px]', STATUS_TONE[status])}>
                             {STATUS_TEXT[status]}
                           </span>
                         </span>
-                        <span className="pl-6 text-[11.5px] text-fg-3">{formatScheduleFrequency(record, now)}</span>
+                        <span className="pl-6 text-[11.5px] tabular-nums text-fg-3">{formatScheduleFrequency(record, now)}</span>
                         {status === 'active' && nextRun !== undefined && (
-                          <span className="pl-6 text-[11.5px] text-fg-3">
+                          <span className="pl-6 text-[11.5px] tabular-nums text-fg-3">
                             下次 <time dateTime={nextRunAt}>{nextRun.absolute}</time> <span>{nextRun.relative}</span>
                           </span>
                         )}
@@ -411,10 +419,9 @@ export default function TaskManagerPage({
               </ul>
             )}
             {statusFilter === 'all' && (
-              <div className="border-t border-line pt-3">
+              <div className="border-t border-line px-3 py-3">
                 <Button
                   variant="ghost"
-                  size="sm"
                   disabled
                   title={CLEAR_ENDED_DISABLED_REASON}
                 >
@@ -425,49 +432,26 @@ export default function TaskManagerPage({
             )}
           </section>
 
-          <aside className="card-surface min-w-0 rounded-2xl p-4" aria-label="计划任务详情或编辑器">
-            {editorDraft !== null ? (
-              <form noValidate className="grid gap-3" onSubmit={(event) => { void save(event); }}>
-                <header className="flex items-center gap-2">
-                  <h2 className="m-0 flex-1 text-[15px] font-semibold text-heading">
-                    {editingId === '' ? '新建计划任务' : '编辑计划任务'}
-                  </h2>
-                  <Button variant="ghost" size="icon-sm" aria-label="关闭编辑器" disabled={saving} onClick={closeEditor}><X /></Button>
-                </header>
-                <TaskEditorFields
-                  draft={editorDraft}
-                  onChange={setEditorDraft}
-                  disabled={saving || !connected}
-                  now={now}
-                />
-                {formError !== '' && <p role="alert" className="m-0 text-[12px] text-danger">{formError}</p>}
-                <div className="btns">
-                  <Button type="submit" variant="primary" disabled={saving || !connected}>
-                    {saving ? <LoaderCircle className="spin" /> : <CalendarClock />}
-                    {saving ? '保存中…' : '保存'}
-                  </Button>
-                  <Button variant="ghost" disabled={saving} onClick={closeEditor}>取消</Button>
-                </div>
-              </form>
-            ) : selected !== undefined ? (
+          <aside className="min-w-0 rounded-2xl bg-card p-4 ring-1 ring-line" aria-label="计划任务详情或编辑器">
+            {selected !== undefined ? (
               <div className="grid gap-3">
                 <header className="flex items-start gap-2">
                   <div className="min-w-0 flex-1">
                     <h2 className="m-0 truncate text-[16px] font-semibold text-heading">{taskName(selected)}</h2>
                     <p className="m-0 mt-1 text-[11.5px] text-fg-3">
-                      {formatScheduleFrequency(selected, now)} · 任务 {selected.id}
+                      <span className="tabular-nums">{formatScheduleFrequency(selected, now)}</span> · 任务 <span className="font-mono">{selected.id}</span>
                     </p>
                   </div>
                   <span className={cn('mt-0.5 shrink-0 rounded-full px-2 py-0.5 text-[10.5px]', STATUS_TONE[taskStatus(selected)])}>
                     {STATUS_TEXT[taskStatus(selected)]}
                   </span>
-                  <Button variant="ghost" size="icon-sm" aria-label="关闭详情" onClick={() => { setSelectedId(''); }}><X /></Button>
+                  <Button variant="ghost" size="icon" aria-label="关闭详情" onClick={() => { setSelectedId(''); }}><X /></Button>
                 </header>
 
                 <dl className="m-0 grid gap-1.5 text-[12px]">
                   <div className="flex flex-wrap gap-x-2">
                     <dt className="text-fg-3">下次运行</dt>
-                    <dd className="m-0 text-fg-2">
+                    <dd className="m-0 tabular-nums text-fg-2">
                       {taskStatus(selected) === 'active' && taskNextRunAt(selected) !== ''
                         ? nextRunParts(taskNextRunAt(selected), now).absolute
                         : taskStatus(selected) === 'paused' ? '已暂停' : taskStatus(selected) === 'disabled' ? '已禁用' : '未排期'}
@@ -475,7 +459,7 @@ export default function TaskManagerPage({
                   </div>
                   <div className="flex flex-wrap gap-x-2">
                     <dt className="text-fg-3">上次运行</dt>
-                    <dd className="m-0 text-fg-2">
+                    <dd className="m-0 tabular-nums text-fg-2">
                       {taskLastRunAt(selected) === ''
                         ? '尚未运行'
                         : `${formatScheduleRelative(taskLastRunAt(selected), now)}（${selected.last_status ?? selected.state?.last_status ?? '未知'}）`}
@@ -483,7 +467,7 @@ export default function TaskManagerPage({
                   </div>
                   <div className="flex flex-wrap gap-x-2">
                     <dt className="text-fg-3">目标会话</dt>
-                    <dd className="m-0 break-all text-fg-2">{selected.payload.conversation_id || '每次执行新建会话'}</dd>
+                    <dd className="m-0 [overflow-wrap:anywhere] font-mono text-[11.5px] text-fg-2">{selected.payload.conversation_id || '每次执行新建会话'}</dd>
                   </div>
                   {selectedLastError !== '' && (
                     <div className="flex flex-wrap gap-x-2">
@@ -495,7 +479,7 @@ export default function TaskManagerPage({
 
                 <section className="grid gap-1" aria-label="任务指令">
                   <h3 className="m-0 text-[12px] font-medium text-fg">指令</h3>
-                  <pre className="m-0 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-sunken p-2.5 text-[12px] leading-[1.6] text-fg-2">{taskPrompt(selected)}</pre>
+                  <pre className="m-0 max-h-40 overflow-auto scroll-contain whitespace-pre-wrap break-words rounded-lg bg-sunken p-2.5 text-[12px] leading-relaxed text-fg-2 [overflow-wrap:anywhere]">{taskPrompt(selected)}</pre>
                 </section>
 
                 <ScheduleTurnCard record={selected} now={now} />
@@ -503,7 +487,6 @@ export default function TaskManagerPage({
                 <div className="btns flex-wrap">
                   <Button
                     variant="secondary"
-                    size="sm"
                     disabled={busy || !connected || engineStarted === false}
                     title={engineStarted === false ? '自动化引擎未启动，立即运行会返回 503' : undefined}
                     onClick={() => { void runNow(selected); }}
@@ -512,7 +495,6 @@ export default function TaskManagerPage({
                   </Button>
                   <Button
                     variant="secondary"
-                    size="sm"
                     disabled={busy || !connected}
                     onClick={() => { void togglePause(selected); }}
                   >
@@ -521,7 +503,6 @@ export default function TaskManagerPage({
                   </Button>
                   <Button
                     variant="secondary"
-                    size="sm"
                     disabled={busy || !connected || editorDisabledReason(selected) !== undefined}
                     title={editorDisabledReason(selected)}
                     onClick={() => { startEdit(selected); }}
@@ -530,7 +511,6 @@ export default function TaskManagerPage({
                   </Button>
                   <Button
                     variant="danger"
-                    size="sm"
                     disabled={busy || !connected}
                     onClick={() => { setConfirmId(selected.id); }}
                   >
@@ -544,10 +524,10 @@ export default function TaskManagerPage({
                   <div className="grid gap-2 rounded-xl bg-danger-soft p-3 text-[12px] text-danger" role="alertdialog" aria-label="确认删除计划任务">
                     <p className="m-0">删除这个计划任务？历史会话会保留，任务本身不再执行。</p>
                     <div className="btns">
-                      <Button variant="danger" size="sm" disabled={busy} onClick={() => { void remove(selected); }}>
+                      <Button variant="danger" disabled={busy} onClick={() => { void remove(selected); }}>
                         {busyAction === `delete:${selected.id}` ? <LoaderCircle className="spin" /> : <Trash2 />}确认删除
                       </Button>
-                      <Button variant="ghost" size="sm" disabled={busy} onClick={() => { setConfirmId(''); }}>取消</Button>
+                      <Button variant="ghost" disabled={busy} onClick={() => { setConfirmId(''); }}>取消</Button>
                     </div>
                   </div>
                 )}
@@ -557,7 +537,7 @@ export default function TaskManagerPage({
                 <CalendarClock size={22} />
                 <b>选择一条计划任务</b>
                 左侧列表点开可查看规则、运行历史摘要，或直接新建。
-                <div className="mt-3"><Button variant="secondary" size="sm" disabled={!connected} onClick={startCreate}><Plus />新建任务</Button></div>
+                <div className="mt-3"><Button variant="secondary" disabled={!connected} onClick={startCreate}><Plus />新建任务</Button></div>
               </div>
             )}
           </aside>

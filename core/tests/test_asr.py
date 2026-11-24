@@ -38,6 +38,7 @@ def test_transcription_filter_drops_silence_and_tiny_fragments() -> None:
     assert filter_transcription("你好") == "你好"
 
 
+@pytest.mark.unit
 def test_asr_websocket_segments_partial_final_and_end(monkeypatch) -> None:
     class MockASR:
         def status(self):
@@ -50,6 +51,7 @@ def test_asr_websocket_segments_partial_final_and_end(monkeypatch) -> None:
 
     monkeypatch.setattr(server.app.state.services, "asr_manager", MockASR())
     with TestClient(app, client=("127.0.0.1", 50000)).websocket_connect("/ws/asr") as websocket:
+        assert websocket.receive_json() == {"type": "ready", "ready": True}
         websocket.send_bytes(b"\x00\x00")
         assert websocket.receive_json() == {"type": "partial", "text": "你好"}
         websocket.send_json({"type": "end"})

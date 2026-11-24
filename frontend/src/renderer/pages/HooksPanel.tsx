@@ -5,6 +5,7 @@ import { api } from '../services/api';
 import { backend, useAtlasStore } from '../store/useAtlasStore';
 import { Button } from '../ui/Button';
 import { cn } from '../ui/cn';
+import styles from '../App.module.css';
 
 const EVENTS: Record<string, string> = {
   'run.started': '任务开始时',
@@ -139,7 +140,7 @@ export default function HooksPanel() {
     catch (exc) { setMessage({ ok: false, text: exc instanceof Error ? exc.message : String(exc) }); }
   };
 
-  const field = 'h-9 rounded-[9px] bg-sunken px-3 text-[13.5px] text-fg outline-none shadow-[inset_0_0_0_1px_var(--line)] focus:shadow-[inset_0_0_0_1px_var(--brand)]';
+  const field = 'h-9 rounded-lg border border-line bg-sunken px-3 text-[13.5px] text-fg placeholder:text-fg-3 outline-none focus:border-brand';
   const selectedExternal = draft && !isAtlasHook(draft) ? draft : null;
   const filterEvents = [...new Set([...Object.keys(EVENTS), ...hooks.map((hook) => hook.event)])];
   const visibleHooks = hooks.filter((hook) => {
@@ -150,11 +151,11 @@ export default function HooksPanel() {
     return matchesQuery && matchesEvent && matchesSource && matchesStatus;
   });
   const visibleLogs = (failedLogsOnly ? logs.filter((log) => log.exit_code !== 0) : logs).slice().reverse();
-  return <div className="grid gap-5">
+  return <div className={styles.settingsPage}>
     <div className="flex flex-wrap items-center gap-2" aria-label="筛选 Hook">
-      <label className="flex h-9 min-w-[190px] flex-1 items-center gap-2 rounded-[9px] bg-sunken px-3 text-fg-3 shadow-[inset_0_0_0_1px_var(--line)] focus-within:shadow-[inset_0_0_0_1px_var(--brand)]">
-        <Search size={15} />
-        <input value={hookQuery} onChange={(event) => setHookQuery(event.target.value)} className="min-w-0 flex-1 bg-transparent text-[13px] text-fg outline-none" placeholder="搜索名称、事件、命令或来源" aria-label="搜索 Hook" />
+      <label className="flex h-9 min-w-[190px] flex-1 items-center gap-2 rounded-lg bg-sunken px-3 text-fg-3 shadow-[inset_0_0_0_1px_var(--line)] focus-within:shadow-[inset_0_0_0_1px_var(--brand)]">
+        <Search size={15} aria-hidden />
+        <input value={hookQuery} onChange={(event) => setHookQuery(event.target.value)} className="min-w-0 flex-1 bg-transparent text-[13px] text-fg outline-none placeholder:text-fg-3" placeholder="搜索名称、事件、命令或来源" aria-label="搜索 Hook" />
       </label>
       <select className={field} aria-label="按事件筛选 Hook" value={eventFilter} onChange={(event) => setEventFilter(event.target.value)}>
         <option value="">所有事件</option>
@@ -193,21 +194,23 @@ export default function HooksPanel() {
           <span className="text-fg">{eventLabel(selectedExternal.event)}</span>
           {selectedExternal.matcher ? <span className="text-fg-3">只对匹配「{selectedExternal.matcher}」的工具生效</span> : null}
         </p>
-        <pre className="m-0 max-h-40 overflow-auto rounded-lg bg-sunken px-3 py-2 font-mono text-[12px] whitespace-pre-wrap text-fg-2">{selectedExternal.command || '（没有命令内容）'}</pre>
+        <pre className="m-0 max-h-40 scroll-contain overflow-auto rounded-lg bg-sunken px-3 py-2 font-mono text-[12px] whitespace-pre-wrap text-fg-2 [overflow-wrap:anywhere]">{selectedExternal.command || '（没有命令内容）'}</pre>
         <p className="m-0 text-[12px] leading-[1.6] text-fg-3">这一条来自 Claude 设置或插件，内容只能在原来的文件里改。未批准或配置变更后的 Hook 不会执行；批准与启用是分开的状态。</p>
         <div className="flex items-center gap-2">
           <Button onClick={() => void review(selectedExternal, !selectedExternal.trusted)} disabled={busyId === selectedExternal.id}>{selectedExternal.trusted ? '撤销信任' : '批准执行'}</Button>
           <Button onClick={() => void toggle(selectedExternal)} disabled={busyId === selectedExternal.id || (!selectedExternal.enabled && !selectedExternal.trusted)}>{selectedExternal.enabled ? '停用' : '启用'}</Button>
           <Button onClick={() => void test(selectedExternal)} disabled={busyId === selectedExternal.id || !selectedExternal.trusted}><FlaskConical />{busyId === selectedExternal.id ? '正在试跑…' : '用示例试跑'}</Button>
         </div>
-        {message && <pre role="status" className={cn('m-0 rounded-lg px-3 py-2 text-[12.5px] whitespace-pre-wrap', message.ok ? 'bg-ok-soft text-fg' : 'bg-danger-soft text-danger')}>{message.text}</pre>}
+        {message && <pre role="status" className={cn('m-0 rounded-lg px-3 py-2 text-[12.5px] whitespace-pre-wrap [overflow-wrap:anywhere]', message.ok ? 'bg-ok-soft text-fg' : 'bg-danger-soft text-danger')}>{message.text}</pre>}
       </div>
         : draft ? <form onSubmit={(event) => void save(event)} className="grid content-start gap-3.5 text-[13px] text-fg-2">
-          {!isNew && <div className="flex flex-wrap items-center gap-2 rounded-lg bg-sunken px-3 py-2">
-            <span className={cn('text-[12px]', draft.trusted ? 'text-ok' : 'text-danger')}>信任状态：{trustLabel(draft)}</span>
-            <span className="flex-1 text-[11.5px] text-fg-3">来源：{sourceLabel(draft.source)} · 批准与启用互相独立</span>
-            <Button type="button" onClick={() => void review(draft, !draft.trusted)} disabled={busyId === draft.id}>{draft.trusted ? '撤销信任' : '批准执行'}</Button>
-          </div>}
+          {!isNew && <div className="set-list"><div className="set-row">
+            <div className="min-w-0">
+              <div className={cn('text-[12px]', draft.trusted ? 'text-ok' : 'text-danger')}>信任状态：{trustLabel(draft)}</div>
+              <small>来源：{sourceLabel(draft.source)} · 批准与启用互相独立</small>
+            </div>
+            <Button type="button" variant="secondary" onClick={() => void review(draft, !draft.trusted)} disabled={busyId === draft.id}>{draft.trusted ? '撤销信任' : '批准执行'}</Button>
+          </div></div>}
           <label className="grid gap-1">名称（英文、数字、短横线）<input required disabled={!isNew} value={draft.id} onChange={(event) => setDraft({ ...draft, id: event.target.value.replace(/[^\w-]/g, '-') })} className={field} placeholder="notify-done" /></label>
           <label className="grid gap-1">什么时候运行<select value={draft.event} onChange={(event) => setDraft({ ...draft, event: event.target.value })} className={field}>
             {Object.entries(EVENTS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
@@ -223,7 +226,7 @@ export default function HooksPanel() {
             {!isNew && <Button type="button" onClick={() => void test(draft)} disabled={busyId === draft.id || !draft.trusted}><FlaskConical />用示例试跑</Button>}
             {!isNew && <Button variant={confirmDelete ? 'danger' : 'ghost'} onClick={() => void remove()}><Trash2 />{confirmDelete ? '确认删除' : '删除'}</Button>}
           </div>
-          {message && <pre role="status" className={cn('m-0 rounded-lg px-3 py-2 text-[12.5px] whitespace-pre-wrap', message.ok ? 'bg-ok-soft text-fg' : 'bg-danger-soft text-danger')}>{message.text}</pre>}
+          {message && <pre role="status" className={cn('m-0 rounded-lg px-3 py-2 text-[12.5px] whitespace-pre-wrap [overflow-wrap:anywhere]', message.ok ? 'bg-ok-soft text-fg' : 'bg-danger-soft text-danger')}>{message.text}</pre>}
         </form>
           : <p className="text-[13px] leading-[1.7] text-fg-3">Hook 是在任务的某个节点运行的你自己的命令，比如任务完成时发条通知，或者在 Atlas 改文件前做检查。Claude 设置和插件里的 hook 也会列在这里。{hooks.length ? '选中左边一条查看。' : '现在还没有。'}</p>}
     </div>
@@ -232,13 +235,16 @@ export default function HooksPanel() {
         <h4 className="m-0 text-[13px] font-semibold text-fg-2">最近运行记录</h4>
         <label className="flex items-center gap-2 text-[12px] text-fg-3"><input type="checkbox" checked={failedLogsOnly} onChange={(event) => setFailedLogsOnly(event.target.checked)} />只看失败</label>
       </div>
-      {visibleLogs.length ? <ul className="m-0 grid max-h-56 gap-1.5 overflow-auto p-0 text-[12px] text-fg-3" style={{ listStyle: 'none' }}>
+      {visibleLogs.length ? <ul className="set-list m-0 max-h-56 scroll-contain overflow-auto p-0 text-[12px] text-fg-3" style={{ listStyle: 'none' }}>
         {visibleLogs.map((log, index) => {
           const reviewLog = log as HookLog & { review_required?: boolean; reason?: string };
-          return <li key={`${log.hook_id ?? ''}-${index}`} className="rounded-lg bg-sunken px-3 py-1.5">
-            <span className={log.exit_code === 0 ? 'text-ok' : 'text-danger'}>{reviewLog.review_required ? '未审查，已阻止' : log.exit_code === 0 ? '成功' : `退出码 ${log.exit_code}`}</span>
-            {' '}· {eventLabel(log.event)}{log.hook_id ? ` · ${log.hook_id}` : ''} · {log.duration_ms} ms
-            {(reviewLog.reason || log.output || log.stderr) && <span className="mt-1 block truncate font-mono" title={(reviewLog.reason || log.stderr || log.output || '').trim()}>{(reviewLog.reason || log.stderr || log.output || '').trim().slice(0, 200)}</span>}
+          const detail = (reviewLog.reason || log.stderr || log.output || '').trim();
+          return <li key={`${log.hook_id ?? ''}-${index}`} className="set-row">
+            <span className="grid min-w-0 gap-0.5">
+              <span className="tabular-nums"><span className={log.exit_code === 0 ? 'text-ok' : 'text-danger'}>{reviewLog.review_required ? '未审查，已阻止' : log.exit_code === 0 ? '成功' : `退出码 ${log.exit_code}`}</span>{' '}· {eventLabel(log.event)}{log.hook_id ? ` · ${log.hook_id}` : ''}</span>
+              {detail && <span className="min-w-0 font-mono text-[11px] text-fg-3 [overflow-wrap:anywhere]" title={detail}>{detail.slice(0, 200)}</span>}
+            </span>
+            <span className="tabular-nums text-fg-3">{log.duration_ms} ms</span>
           </li>;
         })}
       </ul> : <p className="m-0 text-[12.5px] text-fg-3">{logs.length ? '没有符合筛选条件的记录。' : '还没有运行过。点「用示例试跑」，或者等下一次任务触发。'}</p>}

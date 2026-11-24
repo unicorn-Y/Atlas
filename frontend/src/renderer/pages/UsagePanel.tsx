@@ -3,6 +3,7 @@ import type { UsageGroup, UsageReport, UsageRow } from '@atlas/backend-adapter';
 import { backend, useAtlasStore } from '../store/useAtlasStore';
 import { cn } from '../ui/cn';
 import { api } from '../services/api';
+import styles from '../App.module.css';
 
 const RANGES: Array<[string, number | null]> = [['近 7 天', 7], ['近 30 天', 30], ['全部', null]];
 const GROUPS: Array<[UsageGroup, string]> = [['day', '按天'], ['conversation', '按对话'], ['model', '按模型']];
@@ -127,29 +128,29 @@ export default function UsagePanel({ username, onSaveUsername, apiBaseUrl = '', 
     setProfileMessage('已保存在本机');
   };
 
-  const pill = 'h-8 rounded-lg px-3 text-[12.5px] transition-colors';
-  return <div className="grid max-w-[720px] gap-5 text-[13px] text-fg-2">
-    <section aria-label="供应商账户用量" className="rounded-xl card-surface p-4">
+  const pill = 'h-8 rounded-lg px-3 text-[12.5px] pressable';
+  return <div className={`${styles.settingsPage} max-w-[760px] text-[13px] text-fg-2`}>
+    <section aria-label="供应商账户用量" className="rounded-2xl card-surface p-4">
       <div className="flex flex-wrap items-center gap-2"><h4 className="m-0 text-[13.5px] font-medium text-heading">供应商账户订阅与余额</h4><span className="rounded-full bg-sunken px-2 py-0.5 text-[10.5px] text-fg-3">只读 · 不会充值</span></div>
       <p className="mb-0 mt-1 text-[11.5px] leading-[1.6] text-fg-3">以下是服务商账户数据，与 Atlas 本机调用量分开统计。Atlas 只在服务商提供官方接口且本机密钥可用时读取；不支持的账户状态会明确标出，周期额度和重置时间没有真实数据时不会推算。</p>
       {providerAccountLoading && <p role="status" className="mb-0 mt-3 text-[12px] text-fg-3">正在读取服务商账户信息…</p>}
-      {providerAccountError && <p role="alert" className="mb-0 mt-3 text-[12px] text-danger">账户信息暂时无法读取：{providerAccountError}</p>}
+      {providerAccountError && <p role="alert" className="mb-0 mt-3 text-[12px] text-danger [overflow-wrap:anywhere]">账户信息暂时无法读取：{providerAccountError}</p>}
       {!providerAccountLoading && !providerAccountError && providerAccounts.length === 0 && <p className="mb-0 mt-3 text-[12px] text-fg-3">没有检测到已配置的服务商账号；当前用量仅来自下方 Atlas 本机账本。</p>}
       <div className="mt-3 grid gap-2">
-        {providerAccounts.map((account) => <article key={account.provider_id} className="rounded-lg border border-line px-3 py-2.5">
-          <div className="flex flex-wrap items-center gap-2"><b className="text-[12.5px] font-medium text-fg">{account.label}</b><span className={cn('rounded-full px-2 py-0.5 text-[10.5px]', account.status === 'available' ? 'bg-ok/10 text-ok' : 'bg-sunken text-fg-3')}>{account.status === 'available' ? '已读取官方账户余额' : account.status === 'error' ? '读取失败' : account.status === 'unavailable' ? '缺少可用密钥' : '暂不支持 API 查询'}</span><span className="flex-1" />{account.account_url ? <a href={account.account_url} target="_blank" rel="noopener noreferrer" className="text-[11.5px] text-brand underline">打开服务商用量 / 账单</a> : <button type="button" onClick={onOpenModels} className="text-[11.5px] text-brand underline">查看模型端点设置</button>}</div>
+        {providerAccounts.map((account) => <article key={account.provider_id} className="rounded-xl bg-sunken px-3 py-2.5">
+          <div className="flex flex-wrap items-center gap-2"><b className="text-[12.5px] font-medium text-fg">{account.label}</b><span className={cn('inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[10.5px]', account.status === 'available' ? 'bg-ok-soft text-ok' : account.status === 'error' ? 'bg-danger-soft text-danger' : account.status === 'unsupported' ? 'bg-warn-soft text-warn' : 'bg-sunken text-fg-3')}><i className="size-1.5 rounded-full bg-current" aria-hidden />{account.status === 'available' ? '已读取官方账户余额' : account.status === 'error' ? '读取失败' : account.status === 'unavailable' ? '缺少可用密钥' : '暂不支持 API 查询'}</span><span className="flex-1" />{account.account_url ? <a href={account.account_url} target="_blank" rel="noopener noreferrer" className="text-[11.5px] text-brand underline">打开服务商用量 / 账单</a> : <button type="button" onClick={onOpenModels} className="text-[11.5px] text-brand underline">查看模型端点设置</button>}</div>
           <p className="mb-0 mt-1 text-[11.5px] leading-[1.55] text-fg-3">{account.status_text}</p>
-          {account.balances.map((balance, index) => <div key={`${balance.currency}-${index}`} className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-[11.5px] sm:grid-cols-4">
+          {account.balances.map((balance, index) => <div key={`${balance.currency}-${index}`} className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-[11.5px] tabular-nums sm:grid-cols-4">
             <span>可用余额：<b className="text-fg">{balance.total_balance ?? '未知'} {balance.currency ?? ''}</b></span>
             <span>赠送余额：{balance.granted_balance ?? '未知'} {balance.currency ?? ''}</span>
             <span>充值余额：{balance.topped_up_balance ?? '未知'} {balance.currency ?? ''}</span>
             <span>周期重置：{account.reset_at ? new Date(account.reset_at).toLocaleString() : '官方未提供'}</span>
           </div>)}
-          {account.checked_at && <p className="mb-0 mt-1 text-[10.5px] text-fg-3">官方接口读取时间：{new Date(account.checked_at).toLocaleString()} · 可继续在服务商页面管理订阅或充值。</p>}
+          {account.checked_at && <p className="mb-0 mt-1 text-[10.5px] tabular-nums text-fg-3">官方接口读取时间：{new Date(account.checked_at).toLocaleString()} · 可继续在服务商页面管理订阅或充值。</p>}
         </article>)}
       </div>
     </section>
-    {conversationId && <section aria-label="本会话用量" className="rounded-xl card-surface p-4">
+    {conversationId && <section aria-label="本会话用量" className="rounded-2xl card-surface p-4">
       <h4 className="m-0 text-[13.5px] font-medium text-heading">本会话</h4>
       {sessionStats ? <><div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-7">
         <Tile label="消息数" value={sessionStats.message_count.toLocaleString()} hint={`${sessionStats.user_turns.toLocaleString()} 条用户消息`} />
@@ -159,36 +160,36 @@ export default function UsagePanel({ username, onSaveUsername, apiBaseUrl = '', 
         <Tile label="缓存命中" value={percent(sessionStats.cache_hit_rate)} />
         <Tile label="估算费用" value={cost(sessionStats.est_cost)} />
         <Tile label="耗时" value={sessionStats.duration_seconds === null ? '未知' : `${Math.floor(sessionStats.duration_seconds / 3600)}小时${Math.floor(sessionStats.duration_seconds % 3600 / 60)}分`} />
-      </div><p className="mb-0 mt-2 text-[11px] text-fg-3">时间范围：{sessionStats.started_at ? new Date(sessionStats.started_at).toLocaleString() : '未知'} – {sessionStats.last_activity_at ? new Date(sessionStats.last_activity_at).toLocaleString() : '未知'}；费用按当前模型价格估算。</p></> : <p className="mt-2 mb-0 text-[12px] text-fg-3">正在读取本会话用量…</p>}
+      </div><p className="mb-0 mt-2 text-[11px] tabular-nums text-fg-3">时间范围：{sessionStats.started_at ? new Date(sessionStats.started_at).toLocaleString() : '未知'} – {sessionStats.last_activity_at ? new Date(sessionStats.last_activity_at).toLocaleString() : '未知'}；费用按当前模型价格估算。</p></> : <p className="mt-2 mb-0 text-[12px] text-fg-3">正在读取本会话用量…</p>}
       {sessionStats?.est_cost === null && <p className="mt-2 mb-0 text-[12px] text-fg-3">该模型未配置价格，可在设置里填写。 <button type="button" onClick={onOpenModels} className="text-brand underline">打开模型设置</button></p>}
     </section>}
-    <form onSubmit={saveProfile} className="rounded-xl card-surface p-4">
+    <form onSubmit={saveProfile} className="rounded-2xl card-surface p-4">
       <div className="flex items-start justify-between gap-3">
         <div><h4 className="m-0 text-[13.5px] font-medium text-heading">本机资料</h4><p className="mt-1 mb-0 text-[12px] text-fg-3">用于这台电脑上的 Atlas 个性化显示，不是云账号或在线个人主页。</p></div>
         <span className="shrink-0 rounded-full bg-sunken px-2.5 py-1 text-[11px] text-fg-3">仅本机</span>
       </div>
       <div className="mt-3 grid gap-3 sm:grid-cols-[1fr_1.5fr_auto] sm:items-end">
-        <label className="text-[12px] text-fg-3">显示名称<input aria-label="本机显示名称" value={displayName} maxLength={48} onChange={(event) => setDisplayName(event.target.value)} placeholder="User" className="mt-1 block h-9 w-full rounded-lg border border-line bg-surface px-2.5 text-[13px] text-fg" /></label>
-        <label className="text-[12px] text-fg-3">个人备注<textarea aria-label="本机个人备注" rows={1} value={about} maxLength={240} onChange={(event) => setAbout(event.target.value)} placeholder="可选，只保存在本机" className="mt-1 block min-h-9 w-full resize-y rounded-lg border border-line bg-surface px-2.5 py-2 text-[13px] text-fg" /></label>
-        <button type="submit" className="h-9 rounded-lg bg-brand px-3 text-[12px] font-medium text-on-primary">保存</button>
+        <label className="text-[12px] text-fg-3">显示名称<input aria-label="本机显示名称" value={displayName} maxLength={48} onChange={(event) => setDisplayName(event.target.value)} placeholder="User" className="mt-1 block h-9 w-full rounded-lg border border-line bg-[var(--sunken)] px-2.5 text-[13px] text-fg outline-none focus:border-brand" /></label>
+        <label className="text-[12px] text-fg-3">个人备注<textarea aria-label="本机个人备注" rows={1} value={about} maxLength={240} onChange={(event) => setAbout(event.target.value)} placeholder="可选，只保存在本机" className="mt-1 block min-h-9 w-full resize-y rounded-lg border border-line bg-[var(--sunken)] px-2.5 py-2 text-[13px] text-fg outline-none focus:border-brand" /></label>
+        <button type="submit" className="pressable h-8 rounded-lg bg-brand px-3 text-[12px] font-medium text-on-primary">保存</button>
       </div>
       {profileMessage && <p role="status" className="mt-2 mb-0 text-[11.5px] text-fg-3">{profileMessage}</p>}
     </form>
 
     <div className="flex flex-wrap items-center gap-3">
-      <div role="radiogroup" aria-label="时间范围" className="flex gap-1 rounded-[10px] bg-sunken p-1">
+      <div role="radiogroup" aria-label="时间范围" className="flex gap-1 rounded-lg bg-sunken p-1">
         {RANGES.map(([text, value]) => <button key={text} role="radio" aria-checked={days === value} onClick={() => setDays(value)}
           className={cn(pill, days === value ? 'bg-selected text-fg' : 'text-fg-3 hover:text-fg')}>{text}</button>)}
       </div>
-      <div role="radiogroup" aria-label="分组方式" className="flex gap-1 rounded-[10px] bg-sunken p-1">
+      <div role="radiogroup" aria-label="分组方式" className="flex gap-1 rounded-lg bg-sunken p-1">
         {GROUPS.map(([value, text]) => <button key={value} role="radio" aria-checked={group === value} onClick={() => setGroup(value)}
           className={cn(pill, group === value ? 'bg-selected text-fg' : 'text-fg-3 hover:text-fg')}>{text}</button>)}
       </div>
-      <label className="flex items-center gap-2 text-[12px] text-fg-3">模型筛选<select aria-label="按模型筛选用量" value={selectedModel} onChange={(event) => setSelectedModel(event.target.value)} className="h-8 max-w-[220px] rounded-lg border border-line bg-surface px-2 text-fg"><option value="">全部模型</option>{(report?.models ?? []).map((model) => <option key={model} value={model}>{model}</option>)}</select></label>
-      <span className="text-[11px] text-fg-3">统计范围：{days ? `${days} 天（${isoDaysAgo(days)} 至 ${new Date().toISOString().slice(0, 10)}）` : '全部历史'} · 费用沿用模型价格估算</span>
+      <label className="flex items-center gap-2 text-[12px] text-fg-3">模型筛选<select aria-label="按模型筛选用量" value={selectedModel} onChange={(event) => setSelectedModel(event.target.value)} className="h-9 max-w-[220px] rounded-lg border border-line bg-[var(--sunken)] px-2 text-fg outline-none focus:border-brand"><option value="">全部模型</option>{(report?.models ?? []).map((model) => <option key={model} value={model}>{model}</option>)}</select></label>
+      <span className="text-[11px] tabular-nums text-fg-3">统计范围：{days ? `${days} 天（${isoDaysAgo(days)} 至 ${new Date().toISOString().slice(0, 10)}）` : '全部历史'} · 费用沿用模型价格估算</span>
     </div>
 
-    {error && <p role="alert" className="m-0 rounded-lg bg-danger-soft px-3 py-2 text-danger">没能读取用量：{error}</p>}
+    {error && <p role="alert" className="m-0 rounded-lg bg-danger-soft px-3 py-2 text-danger [overflow-wrap:anywhere]">没能读取用量：{error}</p>}
 
     {totals && <><h4 className="m-0 text-[13.5px] font-medium text-heading">Atlas 本机调用量</h4><div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
       <Tile label="当前范围任务轮次" value={String(totals.runs)} hint="按上方选择的时间范围统计" />
@@ -202,14 +203,14 @@ export default function UsagePanel({ username, onSaveUsername, apiBaseUrl = '', 
       <Tile label="缓存命中" value={percent(totals.cache_hit_rate)} hint="输入里由模型服务缓存提供的比例，越高越省钱" />
       <Tile label="估算费用" value={cost(totals.est_cost)} hint="按模型设置里填的价格估算；有模型没填价格时显示「价格未知」" />
     </div>}
-    {totals?.est_cost === null && <p className="m-0 rounded-xl card-surface px-4 py-3 text-[12px] text-fg-3">该模型未配置价格，可在模型设置里填写。 <button type="button" onClick={onOpenModels} className="text-brand underline">打开模型设置</button></p>}
+    {totals?.est_cost === null && <p className="m-0 rounded-2xl card-surface px-4 py-3 text-[12px] text-fg-3">该模型未配置价格，可在模型设置里填写。 <button type="button" onClick={onOpenModels} className="text-brand underline">打开模型设置</button></p>}
 
-    {noUsage && <p className="m-0 rounded-xl card-surface px-4 py-3 text-fg-3">这段时间还没有用量记录。新的任务跑完后会出现在这里。</p>}
+    {noUsage && <p className="m-0 rounded-2xl card-surface px-4 py-3 text-fg-3">这段时间还没有用量记录。新的任务跑完后会出现在这里。</p>}
 
     {group === 'day' && rows.length > 0 && !noUsage && <DayBars rows={days ? fillDays(rows, days) : rows} label={label} />}
     <ActivityHeatmap rows={heat?.rows ?? []} />
 
-    {rows.length > 0 && !noUsage && <div className="overflow-hidden rounded-xl card-surface">
+    {rows.length > 0 && !noUsage && <div className="overflow-hidden rounded-2xl card-surface">
       <table className="w-full border-collapse text-[12.5px]">
         <thead><tr className="text-left text-fg-3">
           {[GROUPS.find(([value]) => value === group)?.[1].replace('按', '') ?? '', '任务', '输入', '输出', '缓存命中', '估算费用'].map((head, index) =>
@@ -277,12 +278,12 @@ function ActivityHeatmap({ rows }: { rows: UsageRow[] }) {
   const level = (tokens: number) => (tokens <= 0 || max <= 0 ? 0 : Math.min(5, Math.ceil((tokens / max) * 5)));
   const activeDays = cycle.filter((day) => day.tokens > 0).length;
 
-  return <figure className="m-0 rounded-xl card-surface px-4 pt-3 pb-2">
+  return <figure className="m-0 rounded-2xl card-surface px-4 pt-3 pb-2">
     <figcaption className="mb-3 flex flex-wrap items-baseline justify-between gap-2 text-[12px] text-fg-3">
       <span>近 12 周活动（每天输入 + 输出 token）</span>
       <span className="tabular-nums">活跃 {activeDays} 天</span>
     </figcaption>
-    <div className="overflow-x-auto">
+    <div className="scroll-contain overflow-x-auto">
       <div className="grid grid-flow-col grid-rows-7 gap-[3px]" style={{ gridAutoColumns: '12px' }}>
         {days.map((day) => day.date > today
           ? <span key={day.key} className="size-3 rounded-[3px] opacity-0" aria-hidden />
@@ -311,7 +312,7 @@ function DayBars({ rows, label }: { rows: UsageRow[]; label: (row: UsageRow) => 
   const values = rows.map((row) => row.input_tokens + row.output_tokens);
   const max = Math.max(...values, 1);
   const height = 140;
-  return <figure className="m-0 rounded-xl card-surface px-4 pt-3 pb-2">
+  return <figure className="m-0 rounded-2xl card-surface px-4 pt-3 pb-2">
     <figcaption className="mb-2 text-[12px] text-fg-3">每天调用次数与估算费用趋势（柱高为输入 + 输出 Token）</figcaption>
     <div className="relative flex items-end gap-[2px] border-b border-line" style={{ height }} onMouseLeave={() => setHover(null)}>
       {rows.map((row, index) => {
@@ -320,7 +321,7 @@ function DayBars({ rows, label }: { rows: UsageRow[]; label: (row: UsageRow) => 
           aria-label={`${label(row)}：${row.runs} 次调用，${cost(row.est_cost)}`}>
           <div className={cn('w-full max-w-[36px] rounded-t-[4px] transition-opacity', hover !== null && hover !== index && 'opacity-50')}
             style={{ height: barHeight, background: 'var(--brand)' }} />
-          {hover === index && <div role="tooltip" className="pop pointer-events-none absolute bottom-full left-1/2 z-10 mb-1 -translate-x-1/2 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-[12px] text-fg">
+          {hover === index && <div role="tooltip" className="pop pointer-events-none absolute bottom-full left-1/2 z-10 mb-1 -translate-x-1/2 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-[12px] tabular-nums text-fg">
             <b className="font-medium">{label(row)}</b>　{row.runs} 次调用 · 费用 {cost(row.est_cost)} · {tokens(values[index])} tokens · 缓存 {percent(row.cache_hit_rate)}{row.est_cost === null && <span> · 缺少模型价格</span>}
           </div>}
         </div>;

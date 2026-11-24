@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
-import { Accessibility, ArrowLeft, ArrowRight, ArrowUp, AtSign, Camera, ChevronDown, Code2, ExternalLink, File as FileIcon, Film, Hash, ImagePlus, Image as ImageIcon, Keyboard, MessageCircle, Mic, Paperclip, Repeat, Search, SlidersHorizontal, Sparkles, RotateCcw, Save, Trash2, X, type LucideIcon } from 'lucide-react';
+import { Accessibility, ArrowLeft, ArrowRight, ArrowUp, AtSign, Camera, ChevronDown, CircleHelp, Code2, ExternalLink, File as FileIcon, Film, Hash, ImagePlus, Image as ImageIcon, Keyboard, MessageCircle, Mic, Paperclip, Repeat, Search, SlidersHorizontal, Sparkles, RotateCcw, Save, Trash2, X, type LucideIcon } from 'lucide-react';
 import type { ModelInfo } from '@atlas/backend-adapter';
 import { fuzzyScore } from '../services/fuzzy';
 import { hasFileDropPayload, readDroppedItems } from '../services/fileDrop';
@@ -104,7 +104,8 @@ function readEnterToSend(): boolean {
   try { return localStorage.getItem(ENTER_TO_SEND_KEY) !== 'false'; } catch { return true; }
 }
 function readShortcutHints(): boolean {
-  try { return localStorage.getItem('atlas.shortcut-hints') !== 'false'; } catch { return true; }
+  // Opt-in only: the full shortcut legend stays out of the way until the user turns it on.
+  try { return localStorage.getItem('atlas.shortcut-hints') === 'true'; } catch { return false; }
 }
 
 export interface ComposerMode { id: string; label: string; icon: LucideIcon }
@@ -269,7 +270,7 @@ export function ComposerAttachmentStatus({ progress, failedCount = 0, onCancel, 
   onRetry?: () => void;
 }) {
   if (!progress && failedCount <= 0) return null;
-  return <div className="mt-2 flex items-center gap-2 text-[12px] text-fg-3" role="status" aria-live="polite">
+  return <div className="mt-2 flex items-center gap-2 text-[12px] tabular-nums text-fg-3" role="status" aria-live="polite">
     {progress && <span>{progress}</span>}
     {progress && onCancel && <button type="button" onClick={onCancel} className="text-brand hover:underline">取消</button>}
     {failedCount > 0 && <><span>{failedCount} 个附件读取失败</span><button type="button" onClick={onRetry} className="inline-flex items-center gap-1 text-brand hover:underline"><RotateCcw size={12} />重试</button></>}
@@ -334,7 +335,7 @@ export default function Composer(props: ComposerProps) {
   const stashKey = `atlas.input-stash.${props.contextKey || 'home'}`;
   const readStash = () => { try { const value: unknown = JSON.parse(localStorage.getItem(stashKey) ?? '[]'); return Array.isArray(value) ? value.filter((item): item is { id: string; text: string; createdAt: string } => Boolean(item && typeof item.id === 'string' && typeof item.text === 'string')) : []; } catch { return []; } };
   const [stashes, setStashes] = useState(readStash);
-  const [showShortcutHints, setShowShortcutHints] = useState(() => { try { return localStorage.getItem('atlas.shortcut-hints') !== 'false'; } catch { return true; } });
+  const [showShortcutHints, setShowShortcutHints] = useState(readShortcutHints);
   const textRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     const toggle = () => { const enabled = localStorage.getItem('atlas.preference.vim-mode') === 'true'; setVimEnabled(enabled); setVimMode(enabled ? 'normal' : 'insert'); vimOperator.current = null; };
@@ -810,11 +811,10 @@ export default function Composer(props: ComposerProps) {
     onDragOver={(event) => { if (!hasFileDropPayload(event.dataTransfer)) return; event.preventDefault(); setDragging(true); }}
     onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false); }}
     onDrop={(event) => { if (!hasFileDropPayload(event.dataTransfer)) return; event.preventDefault(); event.stopPropagation(); setDragging(false); void droppedItems(event.dataTransfer); }}
-    className={cn('raised relative rounded-[22px] transition-shadow focus-within:shadow-[0_0_0_1px_var(--line-strong),0_1px_2px_rgba(0,0,0,.04),0_6px_20px_-6px_rgba(0,0,0,.12)]',
-      hero ? 'px-4 pt-4 pb-2.5' : 'px-3.5 pt-3 pb-2',
+    className={cn('composer-shell relative rounded-2xl bg-raised p-2.5',
       expert && 'shadow-[var(--shadow-raised),0_0_0_1.5px_var(--brand-soft)]',
       dragging && 'shadow-[var(--shadow-raised),0_0_0_2px_var(--brand)]')}>
-    {matches.length > 0 && <div id={suggestionListId} role="listbox" aria-label={mention && !commandMatches.length ? (mention.trigger === '@' ? '引用文件' : mention.trigger === '#' ? '引用对话' : '技能文本提及') : '命令'} className="pop anim-pop absolute right-0 bottom-[calc(100%+8px)] left-0 z-30 max-h-[300px] overflow-auto rounded-xl p-1.5">
+    {matches.length > 0 && <div id={suggestionListId} role="listbox" aria-label={mention && !commandMatches.length ? (mention.trigger === '@' ? '引用文件' : mention.trigger === '#' ? '引用对话' : '技能文本提及') : '命令'} className="pop scroll-contain absolute right-0 bottom-[calc(100%+8px)] left-0 z-30 max-h-[300px] overflow-auto rounded-xl p-1.5">
       {matches.map((item, index) => <button id={`${suggestionListId}-${index}`} key={item.id} type="button" role="option"
         disabled={'disabledReason' in item && Boolean(item.disabledReason)}
         aria-selected={index === cursor} aria-posinset={index + 1} aria-setsize={matchCount} tabIndex={screenReaderMode ? -1 : undefined}
@@ -822,7 +822,7 @@ export default function Composer(props: ComposerProps) {
         className={cn('flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left text-[13.5px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand disabled:cursor-not-allowed disabled:opacity-45', index === cursor && 'bg-selected')}>
         {'skillName' in item ? <span className="flex shrink-0 items-center gap-1.5 font-mono text-[13px] text-fg"><Sparkles size={13} className="text-brand" />{item.label}</span>
           : 'run' in item ? <span className="shrink-0 font-mono text-[13px] text-fg">{item.label}</span>
-          : <span className="flex min-w-0 shrink-0 items-center gap-1.5 text-fg">{item.kind === 'conversation' ? <Hash size={13} className="text-fg-3" /> : <AtSign size={13} className="text-fg-3" />}<span className="max-w-[260px] truncate">{item.label}</span></span>}
+          : <span className="flex min-w-0 shrink-0 items-center gap-1.5 text-fg">{item.kind === 'conversation' ? <Hash size={13} className="text-fg-3" /> : <AtSign size={13} className="text-fg-3" />}<span className="max-w-[260px] truncate" title={item.hint ?? item.label}>{item.label}</span></span>}
         {('run' in item || 'skillName' in item) && item.source && <span className="shrink-0 rounded bg-sunken px-1.5 py-0.5 text-[10.5px] text-fg-3">{item.source}</span>}
         {('run' in item || 'skillName' in item) && item.group && <span className="shrink-0 rounded bg-sunken px-1.5 py-0.5 text-[10.5px] text-fg-3">{item.group}</span>}
         {'run' in item && item.takesArgument && <span className="shrink-0 font-mono text-[11px] text-fg-3">{`<${item.argumentHint || '参数'}>`}</span>}
@@ -831,7 +831,7 @@ export default function Composer(props: ComposerProps) {
     </div>}
     {dragging && <div className="pointer-events-none absolute inset-0 z-20 grid place-items-center rounded-[inherit] bg-brand-soft text-[13.5px] font-medium text-fg">松开添加附件</div>}
     {props.header}
-    <textarea id={textareaId} ref={textRef} value={props.value} rows={1} placeholder={props.placeholder} aria-label="消息内容"
+    <textarea id={textareaId} ref={textRef} value={props.value} rows={1} placeholder={props.placeholder.replace(/\.{3}/g, '…')} aria-label="消息内容"
       aria-describedby={screenReaderMode ? `${textareaId}-help ${textareaId}-screen-reader-help` : `${textareaId}-help ${textareaId}-status`}
       aria-keyshortcuts={screenReaderMode && matches.length ? 'ArrowDown ArrowUp Enter Escape' : undefined}
       aria-autocomplete={matches.length ? 'list' : undefined}
@@ -849,8 +849,8 @@ export default function Composer(props: ComposerProps) {
         const text = event.clipboardData.getData('text');
         if (props.onLongPaste && text.length > LONG_PASTE) { event.preventDefault(); props.onLongPaste(text); }
       }}
-      className={cn('block w-full resize-none border-0 bg-transparent p-0 text-fg outline-none placeholder:text-fg-3',
-        hero ? 'min-h-[60px] text-[16px] leading-[1.65]' : 'min-h-[26px] text-[15px] leading-[1.6]')} />
+      className={cn('block w-full resize-none border-0 bg-transparent p-0 text-[14.5px] leading-[1.6] text-fg outline-none placeholder:text-fg-3',
+        hero ? 'min-h-[60px]' : 'min-h-[26px]')} />
     <span id={`${textareaId}-help`} className="sr-only">按 Enter 发送，Shift 加 Enter 换行；建议列表可用上下方向键选择、Tab 补全，Escape 关闭。行首 `# 内容` 或 `#记住：内容` 会在消息照常发送后打开记忆审阅；代码围栏内不触发，写 `\#` 可表示普通文本。选中文字后按 Alt 加 Shift 加 A，可将选中文字放入消息草稿。</span>
     {showShortcutHints && <div className="mt-1 flex items-center gap-2 text-[10.5px] text-fg-3" aria-label="快捷键提示">Enter 发送 · Shift+Enter 换行 · Ctrl+P 切换模型 · Ctrl+Shift+S 暂存 · Ctrl+Alt+Space 显示组合键提示 · ? 或 /keymap 查看快捷键 {vimEnabled && <span role="status" aria-label={`Vim ${t(vimMode === 'normal' ? '普通模式' : vimMode === 'visual' ? '可视模式' : '插入模式', readLocale())}`} className="rounded bg-brand-soft px-1.5 py-0.5 font-mono text-brand">VIM {t(vimMode === 'normal' ? '普通模式' : vimMode === 'visual' ? '可视模式' : '插入模式', readLocale())}</span>}</div>}
     <span id={`${textareaId}-screen-reader-help`} className={screenReaderMode ? 'sr-only' : 'hidden'}>屏幕阅读增强已开启。建议列表打开时焦点保留在消息输入框；使用上下方向键浏览，当前项和运行提示会自动播报，Enter 选择，Escape 关闭。</span>
@@ -872,8 +872,8 @@ export default function Composer(props: ComposerProps) {
     </>}
     {props.attachments.length > 0 && <div className="mt-2.5 flex flex-wrap gap-2" aria-label="待发送图片">
       {props.attachments.map((image, index) => <div key={`${index}-${image.length}:${image.length > 72 ? `${image.slice(24, 56)}…${image.slice(-24)}` : image}`} className="relative size-14">
-        <button type="button" aria-label={`预览图片 ${index + 1}`} onClick={(event) => openAttachmentPreview(index, event.currentTarget)} className="size-full cursor-zoom-in rounded-[10px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand">
-          <img src={image} alt={`待发送图片 ${index + 1}`} className="size-full rounded-[10px] object-cover shadow-[0_0_0_1px_var(--line)]" />
+        <button type="button" aria-label={`预览图片 ${index + 1}`} onClick={(event) => openAttachmentPreview(index, event.currentTarget)} className="size-full cursor-zoom-in rounded-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand">
+          <img src={image} alt={`待发送图片 ${index + 1}`} className="size-full rounded-lg object-cover shadow-[0_0_0_1px_var(--line)]" />
         </button>
         <button type="button" aria-label={`移除图片 ${index + 1}`} onClick={() => props.onRemoveAttachment(index)}
           className="absolute -top-1.5 -right-1.5 grid size-5 place-items-center rounded-full bg-fg text-bg focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand"><X size={12} /></button>
@@ -882,8 +882,8 @@ export default function Composer(props: ComposerProps) {
     {props.mentions && <ComposerDraftMentions mentions={props.mentions} onRemove={props.onRemoveMention} />}
     {props.files && props.files.length > 0 && <div className="mt-2.5 flex flex-wrap gap-2" aria-label="待发送文件">
       {props.files.map((file, index) => <span key={`${index}-${file.name}`} className="inline-flex max-w-[240px] items-center gap-1.5 rounded-lg bg-sunken py-1 pr-1 pl-2 text-[12.5px] text-fg-2 shadow-[inset_0_0_0_1px_var(--line)]">
-        <FileIcon size={13} className="shrink-0 text-fg-3" /><span className="min-w-0 truncate">{file.name}</span>
-        <span className="shrink-0 text-[11px] text-fg-3">{file.size >= 1024 * 1024 ? `${(file.size / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(file.size / 1024))} KB`}</span>
+        <FileIcon size={13} className="shrink-0 text-fg-3" /><span className="min-w-0 truncate" title={file.name}>{file.name}</span>
+        <span className="shrink-0 tabular-nums text-[11px] text-fg-3">{file.size >= 1024 * 1024 ? `${(file.size / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(file.size / 1024))} KB`}</span>
         <button type="button" aria-label={`移除 ${file.name}`} onClick={() => props.onRemoveFile?.(index)} className="grid size-5 place-items-center rounded-md hover:bg-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand"><X size={12} /></button>
       </span>)}
     </div>}
@@ -891,13 +891,14 @@ export default function Composer(props: ComposerProps) {
       onCancel={props.onCancelAttachmentUpload} onRetry={props.onRetryFailedAttachments} />
     <input ref={fileRef} hidden type="file" multiple onChange={(event) => { props.onPickImages(event.target.files); event.currentTarget.value = ''; }} />
 
-    <div className={cn('@container flex items-center gap-1.5', hero ? 'mt-3' : 'mt-2')}>
+    <div className={cn('@container flex items-center gap-2', hero ? 'mt-3' : 'mt-2')}>
+      <div className="flex min-w-0 flex-1 items-center gap-1.5">
       <Tip label="添加图片或文件，也可以直接粘贴、拖进来">
         <Menu>
         <MenuTrigger asChild>
-        <button ref={shortcutHelpButtonRef} type="button" aria-label="添加附件或目标" title="添加附件或目标"
-          className="grid size-8 shrink-0 place-items-center rounded-[9px] text-fg-3 hover:bg-hover hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand">
-          {props.attachments.length ? <ImagePlus size={18} /> : <Paperclip size={18} />}
+        <button type="button" aria-label="添加附件或目标" title="添加附件或目标"
+          className="pressable grid size-8 shrink-0 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand">
+          {props.attachments.length ? <ImagePlus size={16} className="shrink-0" /> : <Paperclip size={16} className="shrink-0" />}
         </button>
         </MenuTrigger>
         <MenuContent align="start" side="top">
@@ -928,37 +929,39 @@ export default function Composer(props: ComposerProps) {
 
       {props.contextUsage && <ContextUsageControl context={props.contextUsage} files={props.contextFiles} />}
 
-      {props.modes && <div role="radiogroup" aria-label="任务类型" className="flex shrink-0 gap-0.5 rounded-[10px] bg-sunken p-[3px] shadow-[inset_0_0_0_1px_var(--line)]">
+      {props.modes && <div role="radiogroup" aria-label="任务类型" className="flex shrink-0 gap-0.5 rounded-lg bg-sunken p-0.5 shadow-[inset_0_0_0_1px_var(--line)]">
         {props.modes.options.map(({ id, label, icon: Icon }) => {
           const on = props.modes!.value === id;
           return <button key={id} type="button" role="radio" aria-checked={on} aria-label={label} title={label} onClick={() => props.modes!.onChange(id)}
-            className={cn('inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 text-[13px] transition-colors',
+            className={cn('pressable inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-[12.5px]',
               on ? 'raised text-fg' : 'text-fg-2 hover:text-fg')}>
             {/* Labels give way to icons when the toolbar gets crowded. */}
-            <Icon size={14} /><span className="hidden @[860px]:inline">{label}</span>
+            <Icon size={14} className="shrink-0" /><span className="hidden @[860px]:inline">{label}</span>
           </button>;
         })}
       </div>}
 
-      {ideConnected && <span className="ml-1.5 shrink-0 text-[12px] text-brand" title="VS Code 已连接">已连接 VS Code</span>}
-      {prStatus && <button type="button" className="ml-1.5 shrink-0 text-[12px] text-fg-2 hover:text-brand"
+      {ideConnected && <span className="shrink-0 text-[12px] text-brand" title="VS Code 已连接">已连接 VS Code</span>}
+      {prStatus && <button type="button" className="shrink-0 text-[12px] text-fg-2 hover:text-brand"
         title={`${prStatus.title ?? ''} ${prStatus.reviewDecision ?? ''}；点击切换自动修复`.trim()}
         onClick={() => void api(backend.apiBaseUrl, `/api/conversations/${encodeURIComponent(props.contextKey ?? '')}/pr`, { method: 'PATCH', json: { auto_fix: !prStatus.autoFix } })
           .then(() => setPrStatus((current) => current ? { ...current, autoFix: !current.autoFix } : current)).catch(() => undefined)}>
         PR #{prStatus.number ?? '?'} · {prStatus.conflict ? '有冲突' : prStatus.failed ? `${prStatus.failed} 项 CI 失败` : prStatus.state ?? '已关联'} · 自动修复{prStatus.autoFix ? '开' : '关'}
       </button>}
-      {busyActive && <span className="ml-1.5 shrink-0 text-[12px] text-fg-3" title="通知会延后汇总">忙碌中</span>}
+      {busyActive && <span className="shrink-0 text-[12px] text-fg-3" title="通知会延后汇总">忙碌中</span>}
       {hint && <span role={screenReaderMode ? undefined : 'status'} aria-live={screenReaderMode ? undefined : 'polite'}
-        aria-atomic={screenReaderMode ? undefined : 'true'} className={cn('ml-1.5 min-w-0 truncate text-[12.5px]', props.listening ? 'text-brand' : 'text-fg-3')}>{hint}</span>}
+        aria-atomic={screenReaderMode ? undefined : 'true'} title={hint} className={cn('min-w-0 truncate text-[12.5px]', props.listening ? 'text-brand' : 'text-fg-3')}>{hint}</span>}
       <span className="flex-1" />
+      </div>
 
+      <div className="flex shrink-0 items-center gap-1.5">
       <ExpertModeToggle apiBaseUrl={backend.apiBaseUrl} />
       <Menu>
         <MenuTrigger asChild disabled={!props.models.length}>
-          <button type="button" aria-label={`选择模型，当前${current?.name ?? current?.id ?? '默认模型'}`} title="选择模型" className="inline-flex h-8 min-w-[118px] shrink items-center gap-1.5 rounded-[9px] px-2.5 text-[12.5px] text-fg-2 hover:bg-hover hover:text-fg disabled:opacity-50">
-            <span className={cn('size-1.5 shrink-0 rounded-full', current ? 'bg-ok shadow-[0_0_8px_var(--ok)]' : 'bg-fg-3')} />
-            <span className="max-w-[220px] truncate">{current?.name ?? current?.id ?? '默认模型'}</span>
-            <ChevronDown size={13} />
+          <button type="button" aria-label={`选择模型，当前${current?.name ?? current?.id ?? '默认模型'}`} title="选择模型" className="pressable inline-flex h-8 max-w-[180px] min-w-0 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[12.5px] text-fg-2 hover:bg-hover hover:text-fg disabled:opacity-50">
+            <span className={cn('size-1.5 shrink-0 rounded-full', current ? 'bg-ok' : 'bg-fg-3')} />
+            <span className="min-w-0 truncate" title={current?.name ?? current?.id ?? '默认模型'}>{current?.name ?? current?.id ?? '默认模型'}</span>
+            <ChevronDown size={14} className="shrink-0" />
           </button>
         </MenuTrigger>
         <MenuContent align="end" side="top">
@@ -976,16 +979,23 @@ export default function Composer(props: ComposerProps) {
           onPointerDown={props.speechInputMode === 'hold' ? (event) => { event.preventDefault(); heldMicPointer.current = true; event.currentTarget.setPointerCapture(event.pointerId); props.onStartMic?.(); } : undefined}
           onPointerUp={props.speechInputMode === 'hold' ? () => { if (heldMicPointer.current) { heldMicPointer.current = false; props.onStopMic?.(); } } : undefined}
           onPointerCancel={props.speechInputMode === 'hold' ? () => { if (heldMicPointer.current) { heldMicPointer.current = false; props.onStopMic?.(); } } : undefined}
-          className={cn('grid size-8 shrink-0 place-items-center rounded-full transition-colors',
+          className={cn('pressable grid size-8 shrink-0 place-items-center rounded-lg',
             props.listening ? 'bg-brand text-on-primary' : 'text-fg-2 hover:bg-hover hover:text-fg')}>
-          <Mic size={17} />
+          <Mic size={16} className="shrink-0" />
+        </button>
+      </Tip>
+      <Tip label="查看快捷键帮助">
+        <button ref={shortcutHelpButtonRef} type="button" aria-label="快捷键帮助" title="快捷键帮助" onClick={() => onShortcutHelpOpenChange(true)}
+          className="pressable grid size-8 shrink-0 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand">
+          <CircleHelp size={16} className="shrink-0" aria-hidden />
         </button>
       </Tip>
       <button type="submit" aria-label="发送消息" disabled={!canSend}
         onMouseDown={(event) => event.preventDefault()}
-        className="primary-fill grid size-8 shrink-0 place-items-center rounded-full transition-[filter,opacity] hover:brightness-110 disabled:opacity-25">
-        <ArrowUp size={16} strokeWidth={2.3} />
+        className="primary-fill pressable grid size-8 shrink-0 place-items-center rounded-lg hover:brightness-110 disabled:opacity-25">
+        <ArrowUp size={16} strokeWidth={2.3} className="shrink-0" />
       </button>
+      </div>
     </div>
     {previewIndex !== null && props.attachments[previewIndex] && <div role="dialog" aria-modal="true" aria-label={`图片预览 ${previewIndex + 1} / ${props.attachments.length}`}
       onClick={(event) => { if (event.target === event.currentTarget) closeAttachmentPreview(); }}
@@ -997,28 +1007,28 @@ export default function Composer(props: ComposerProps) {
       <img src={props.attachments[previewIndex]} alt={`待发送图片 ${previewIndex + 1}`} className="max-h-[88vh] max-w-[90vw] rounded-xl object-contain shadow-2xl" />
       {props.attachments.length > 1 && <button type="button" aria-label="下一张图片" onClick={() => setPreviewIndex((index) => index === null ? null : (index + 1) % props.attachments.length)}
         className="absolute right-4 grid size-11 place-items-center rounded-full bg-black/50 text-white hover:bg-black/70"><ArrowRight size={22} /></button>}
-      <span className="absolute bottom-4 rounded-full bg-black/50 px-3 py-1 text-[12px] text-white">{previewIndex + 1} / {props.attachments.length}</span>
+      <span className="absolute bottom-4 rounded-full bg-black/50 px-3 py-1 text-[12px] tabular-nums text-white">{previewIndex + 1} / {props.attachments.length}</span>
     </div>}
     <Dialog open={shellConfirmation !== null} onOpenChange={(open) => { if (!open) setShellConfirmation(null); }} label="确认在终端运行命令"
       className="w-[min(520px,calc(100vw-32px))] bg-panel p-5 shadow-xl">
       <h2 className="m-0 text-[16px] font-semibold text-fg">在终端运行这条命令？</h2>
       <p className="mb-3 mt-1.5 text-[13px] text-fg-2">确认后会在当前会话工作目录的终端执行，不会发送给 Atlas。</p>
-      <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-sunken p-3 text-[12.5px] text-fg">{shellConfirmation}</pre>
+      <pre className="max-h-48 scroll-contain overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-lg bg-sunken p-3 text-[12.5px] text-fg">{shellConfirmation}</pre>
       <div className="mt-4 flex justify-end gap-2">
         <button type="button" onClick={() => setShellConfirmation(null)} className="rounded-lg px-3 py-2 text-[13px] text-fg-2 hover:bg-hover">取消</button>
         <button type="button" onClick={() => { setShellConfirmation(null); submit(undefined, true); }} className="rounded-lg bg-brand px-3 py-2 text-[13px] font-medium text-white hover:brightness-110">运行命令</button>
       </div>
     </Dialog>
     <Dialog open={rewritePreview !== null} onOpenChange={(open) => { if (!open) setRewritePreview(null); }} label="预览改写内容"
-      className="max-h-[84vh] w-[min(720px,94vw)] overflow-auto bg-panel p-5 shadow-xl">
+      className="max-h-[84vh] w-[min(720px,94vw)] scroll-contain overflow-auto bg-panel p-5 shadow-xl">
       <div className="flex items-center gap-2"><h2 className="m-0 flex-1 text-[16px] font-semibold text-heading">{rewritePreview?.mode === 'answer' ? '精修上一条回答' : '增强提示词'}</h2><button type="button" aria-label="关闭改写预览" className="rounded p-1 text-fg-3 hover:bg-hover" onClick={() => setRewritePreview(null)}><X size={16} /></button></div>
       <p className="mb-2 mt-1 text-[12px] text-fg-3">检查改写结果；你可以先编辑，再决定放入草稿的方式。</p>
       <textarea aria-label="改写预览" value={rewritePreview?.text ?? ''} onChange={(event) => setRewritePreview((current) => current ? { ...current, text: event.target.value } : current)}
-        className="min-h-56 w-full resize-y rounded-xl border border-line bg-sunken p-3 text-[13px] leading-6 text-fg outline-none focus:border-brand" />
+        className="min-h-56 w-full resize-y rounded-xl border border-line bg-sunken p-3 text-[13px] leading-6 text-fg outline-none focus-visible:border-brand" />
       <div className="mt-3 flex flex-wrap justify-end gap-2"><button type="button" onClick={() => setRewritePreview(null)} className="rounded-lg px-3 py-2 text-[12px] text-fg-2 hover:bg-hover">取消</button><button type="button" onClick={() => applyRewrite(false)} className="rounded-lg border border-line px-3 py-2 text-[12px] text-fg-2 hover:bg-hover">替换输入框草稿</button><button type="button" onClick={() => applyRewrite(true)} className="rounded-lg bg-brand px-3 py-2 text-[12px] text-white">追加到输入框草稿</button></div>
     </Dialog>
     <Dialog open={shortcutHelpOpen} onOpenChange={onShortcutHelpOpenChange} label="快捷键帮助"
-      className="max-h-[82vh] w-[min(560px,92vw)] overflow-auto bg-panel p-4 shadow-xl">
+      className="max-h-[82vh] w-[min(560px,92vw)] scroll-contain overflow-auto bg-panel p-4 shadow-xl">
       <div className="mb-3 flex items-center gap-2">
         <h2 className="m-0 text-[15px] font-semibold text-heading">输入区快捷键</h2>
         <span className="flex-1" />
@@ -1033,23 +1043,23 @@ export default function Composer(props: ComposerProps) {
         </div>)}
       </dl>
     </Dialog>
-    <Dialog open={stashOpen} onOpenChange={setStashOpen} label="输入暂存" className="max-h-[82vh] w-[min(620px,92vw)] overflow-auto bg-panel p-5 shadow-xl">
+    <Dialog open={stashOpen} onOpenChange={setStashOpen} label="输入暂存" className="max-h-[82vh] w-[min(620px,92vw)] scroll-contain overflow-auto bg-panel p-5 shadow-xl">
       <div className="flex items-center"><h2 className="m-0 flex-1 text-[16px] font-semibold text-heading">输入暂存</h2><button type="button" className="rounded p-1 text-fg-3 hover:bg-hover" aria-label="关闭" onClick={() => setStashOpen(false)}><X size={16} /></button></div>
       <p className="mt-1 text-[12px] text-fg-3">只保存在本机，按会话分别记录。</p>
       <div className="mt-3 space-y-2">{stashes.map((item) => <div key={item.id} className="rounded-xl border border-edge bg-sunken p-3">
         <div className="flex items-center gap-2"><span className="flex-1 text-[11px] text-fg-3">{new Date(item.createdAt).toLocaleString()}</span><button type="button" className="rounded px-2 py-1 text-[11px] text-brand hover:bg-hover" onClick={() => restoreStash(item.id)}>取回</button><button type="button" aria-label="删除暂存" className="rounded p-1 text-fg-3 hover:bg-hover" onClick={() => deleteStash(item.id)}><X size={13} /></button></div>
-        <pre className="m-0 mt-2 max-h-28 overflow-auto whitespace-pre-wrap text-[12px] text-fg-2">{item.text}</pre>
+        <pre className="scroll-contain m-0 mt-2 max-h-28 overflow-auto whitespace-pre-wrap text-[12px] text-fg-2">{item.text}</pre>
       </div>)}{!stashes.length && <p className="rounded-xl bg-sunken p-4 text-[12px] text-fg-3">此会话还没有暂存输入。</p>}</div>
     </Dialog>
-    <Dialog open={windowPickerOpen} onOpenChange={setWindowPickerOpen} label="选择要截取的窗口" className="max-h-[84vh] w-[min(760px,94vw)] overflow-auto bg-panel p-5 shadow-xl">
+    <Dialog open={windowPickerOpen} onOpenChange={setWindowPickerOpen} label="选择要截取的窗口" className="max-h-[84vh] w-[min(760px,94vw)] scroll-contain overflow-auto bg-panel p-5 shadow-xl">
       <div className="flex items-center"><h2 className="m-0 flex-1 text-[16px] font-semibold text-heading">选择活动窗口</h2><button type="button" aria-label="关闭窗口选择" className="rounded p-1 text-fg-3 hover:bg-hover" onClick={() => setWindowPickerOpen(false)}><X size={16} /></button></div>
       <p className="mt-1 text-[12px] text-fg-3">截图将添加到当前会话草稿。窗口关闭后需要重新选择。</p>
-      {captureWindows.length ? <div className="mt-4 grid grid-cols-2 gap-3">{captureWindows.map((item) => <button key={item.id} type="button" className="overflow-hidden rounded-xl border border-edge bg-sunken text-left hover:border-brand" onClick={() => { setWindowPickerOpen(false); void props.onCaptureWindow?.(item.id); }}><img src={item.thumbnail} alt="" className="aspect-video w-full object-cover" /><span className="block truncate px-3 py-2 text-[12px] text-fg">{item.title}</span></button>)}</div> : <p className="py-8 text-center text-[13px] text-fg-3">没有可截取的窗口，或系统未提供窗口画面。</p>}
+      {captureWindows.length ? <div className="mt-4 grid grid-cols-2 gap-3">{captureWindows.map((item) => <button key={item.id} type="button" className="overflow-hidden rounded-xl border border-edge bg-sunken text-left hover:border-brand" onClick={() => { setWindowPickerOpen(false); void props.onCaptureWindow?.(item.id); }}><img src={item.thumbnail} alt="" width={320} height={180} className="aspect-video w-full object-cover" /><span className="block truncate px-3 py-2 text-[12px] text-fg">{item.title}</span></button>)}</div> : <p className="py-8 text-center text-[13px] text-fg-3">没有可截取的窗口，或系统未提供窗口画面。</p>}
     </Dialog>
-    <Dialog open={recentPickerOpen} onOpenChange={setRecentPickerOpen} label="最近截图" className="max-h-[84vh] w-[min(760px,94vw)] overflow-auto bg-panel p-5 shadow-xl">
+    <Dialog open={recentPickerOpen} onOpenChange={setRecentPickerOpen} label="最近截图" className="max-h-[84vh] w-[min(760px,94vw)] scroll-contain overflow-auto bg-panel p-5 shadow-xl">
       <div className="flex items-center"><h2 className="m-0 flex-1 text-[16px] font-semibold text-heading">最近截图</h2><button type="button" aria-label="关闭最近截图" className="rounded p-1 text-fg-3 hover:bg-hover" onClick={() => setRecentPickerOpen(false)}><X size={16} /></button></div>
       <p className="mt-1 text-[12px] text-fg-3">最多保留最近 8 张，仅在本次 Atlas 运行期间存在。点击图片可加入本轮附件。</p>
-      <div className="mt-4 grid grid-cols-2 gap-3">{(props.recentScreenshots ?? []).map((item) => { const selected = selectedRecentIds.includes(item.id); return <div key={item.id} className={`overflow-hidden rounded-xl border bg-sunken ${selected ? 'border-brand' : 'border-edge'}`}><button type="button" aria-pressed={selected} className="block w-full text-left" onClick={() => setSelectedRecentIds((ids) => selected ? ids.filter((id) => id !== item.id) : [...ids, item.id])}><img src={item.dataUrl} alt={item.title} className="aspect-video w-full object-cover" /><span className="block truncate px-3 pt-2 text-[12px] text-fg">{selected ? '✓ 已选择 · ' : ''}{item.title}</span><span className="block px-3 pb-2 text-[10px] text-fg-3">{new Date(item.capturedAt).toLocaleString()}</span></button><button type="button" className="mb-2 ml-2 inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] text-fg-3 hover:bg-hover" onClick={() => { props.onDeleteRecentScreenshot?.(item.id); setSelectedRecentIds((ids) => ids.filter((id) => id !== item.id)); }}><Trash2 size={12} />删除缓存</button></div>; })}</div>
+      <div className="mt-4 grid grid-cols-2 gap-3">{(props.recentScreenshots ?? []).map((item) => { const selected = selectedRecentIds.includes(item.id); return <div key={item.id} className={`overflow-hidden rounded-xl border bg-sunken ${selected ? 'border-brand' : 'border-edge'}`}><button type="button" aria-pressed={selected} className="block w-full text-left" onClick={() => setSelectedRecentIds((ids) => selected ? ids.filter((id) => id !== item.id) : [...ids, item.id])}><img src={item.dataUrl} alt={item.title} width={320} height={180} className="aspect-video w-full object-cover" /><span className="block truncate px-3 pt-2 text-[12px] text-fg">{selected ? '✓ 已选择 · ' : ''}{item.title}</span><span className="block px-3 pb-2 text-[11.5px] text-fg-3">{new Date(item.capturedAt).toLocaleString()}</span></button><button type="button" className="mb-2 ml-2 inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] text-fg-3 hover:bg-hover" onClick={() => { props.onDeleteRecentScreenshot?.(item.id); setSelectedRecentIds((ids) => ids.filter((id) => id !== item.id)); }}><Trash2 size={12} />删除缓存</button></div>; })}</div>
       {!props.recentScreenshots?.length && <p className="py-8 text-center text-[13px] text-fg-3">还没有最近截图。</p>}
       <div className="mt-4 flex justify-end gap-2"><button type="button" onClick={() => setRecentPickerOpen(false)} className="rounded-lg px-3 py-2 text-[12px] text-fg-3 hover:bg-hover">取消</button><button type="button" disabled={!selectedRecentIds.length} onClick={() => { props.onPickRecentScreenshots?.((props.recentScreenshots ?? []).filter((item) => selectedRecentIds.includes(item.id))); setRecentPickerOpen(false); }} className="rounded-lg bg-brand px-3 py-2 text-[12px] text-white disabled:opacity-50">添加所选（{selectedRecentIds.length}）</button></div>
     </Dialog>

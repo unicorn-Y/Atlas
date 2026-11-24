@@ -13,6 +13,8 @@ import UpdatesTab from '../components/skills/UpdatesTab';
 import SourcesManager from '../components/skills/SourcesManager';
 import SkillDiscoveryPage from './SkillDiscoveryPage';
 import { useAtlasStore } from '../store/useAtlasStore';
+import { Button } from '../ui/Button';
+import { cn } from '../ui/cn';
 
 export type SkillsTabId = 'market' | 'installed' | 'updates' | 'discovery' | 'doctor' | 'sources-policy';
 
@@ -25,9 +27,12 @@ const TABS: Array<{ id: SkillsTabId; label: string }> = [
   { id: 'sources-policy', label: '来源策略' },
 ];
 
+const field = 'h-9 rounded-lg bg-sunken px-2.5 text-[13px] text-fg outline-none shadow-[inset_0_0_0_1px_var(--line)] focus:shadow-[inset_0_0_0_1px_var(--brand)]';
+const panel = 'rounded-2xl bg-card ring-1 ring-line shadow-[inset_0_1px_0_var(--surface-edge)]';
+
 const isTab = (value: unknown): value is SkillsTabId => value === 'market' || value === 'installed' || value === 'updates' || value === 'discovery' || value === 'doctor' || value === 'sources-policy';
 
-/** 侧栏「技能」入口的主页面：市场 / 已安装 / 更新 三个标签页。 */
+/** 侧栏「技能」入口的主页面：市场 / 已安装 / 更新 / 安全发现 / 体检 / 来源策略。 */
 export default function SkillsMarketPage({ apiBaseUrl, onToast, onTryInConversation, initialTab = 'market' }: {
   apiBaseUrl: string;
   onToast?: (message: string) => void;
@@ -130,24 +135,24 @@ export default function SkillsMarketPage({ apiBaseUrl, onToast, onTryInConversat
   const installedNameSet = new Set(installed.map((item) => item.name));
   const shownInstalled = installed.filter((item) => !query.trim() || `${item.name} ${item.description ?? ''}`.toLowerCase().includes(query.trim().toLowerCase()));
 
-  return <div className="screen page"><div className="page-inner">
-    <header className="page-head">
-      <div>
-        <h1>技能市场</h1>
-        <p>从市场找技能、管理已经装好的技能，有新版本时在这里更新。安装前可以看到 SKILL.md 和文件清单。</p>
+  return <div className="grid min-w-0 gap-4">
+    <header className="flex flex-wrap items-end gap-3">
+      <div className="min-w-0 flex-1">
+        <h2 className="m-0 text-[17px] font-semibold text-heading">技能市场</h2>
+        <p className="m-0 mt-1 max-w-[70ch] text-[12.5px] leading-relaxed text-fg-3">从市场找技能、管理已经装好的技能，有新版本时在这里更新。安装前可以看到 SKILL.md 和文件清单。</p>
       </div>
       <div className="btns">
-        <button className="btn ghost" onClick={() => void refreshAll()} disabled={marketLoading || installedLoading}>
-          {(marketLoading || installedLoading) ? <LoaderCircle size={15} className="spin" /> : <RefreshCw size={15} />}刷新
-        </button>
+        <Button variant="ghost" onClick={() => void refreshAll()} disabled={marketLoading || installedLoading}>
+          {(marketLoading || installedLoading) ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}刷新
+        </Button>
       </div>
     </header>
 
-    <div className="filterbar">
-      <div className="seg" role="tablist" aria-label="技能页签">
-        {TABS.map((item) => <button key={item.id} aria-pressed={tab === item.id}
+    <div className="flex flex-wrap items-center gap-2">
+      <div className="seg" role="group" aria-label="技能页签">
+        {TABS.map((item) => <button key={item.id} type="button" aria-pressed={tab === item.id}
           onClick={() => setTab(item.id)}>
-          {item.label}{item.id === 'installed' && installed.length ? ` ${installed.length}` : ''}
+          {item.label}{item.id === 'installed' && installed.length ? <span className="tabular-nums"> {installed.length}</span> : ''}
         </button>)}
       </div>
       {tab === 'market' && <>
@@ -156,7 +161,7 @@ export default function SkillsMarketPage({ apiBaseUrl, onToast, onTryInConversat
           <input value={query} onChange={(event) => setQuery(event.target.value)}
             placeholder="搜索市场里的技能，例如：代码审查、周报" aria-label="搜索市场技能" />
         </form>
-        <select className="input h-10" aria-label="按来源筛选"
+        <select className={cn(field, 'w-auto')} aria-label="按来源筛选"
           value={sourceFilter} onChange={(event) => changeFilter(event.target.value)}>
           <option value="">全部来源</option>
           {taps.map((tap) => <option key={tap.id} value={tap.kind}>{SOURCE_KIND_LABEL[tap.kind]}</option>)}
@@ -168,20 +173,20 @@ export default function SkillsMarketPage({ apiBaseUrl, onToast, onTryInConversat
     </div>
 
     {marketError && tab === 'market' && <div role="alert" className="error-note">
-      <span className="min-w-0 flex-1">{marketError}</span>
-      <button className="btn ghost" onClick={() => void loadMarket(query, sourceFilter)}>重试</button>
-      <button className="iconbtn" aria-label="关闭错误提示" onClick={() => setMarketError('')}><X size={15} /></button>
+      <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{marketError}</span>
+      <Button variant="ghost" size="sm" onClick={() => void loadMarket(query, sourceFilter)}>重试</Button>
+      <Button variant="ghost" size="icon" aria-label="关闭错误提示" onClick={() => setMarketError('')}><X size={15} /></Button>
     </div>}
     {installedError && tab === 'installed' && <div role="alert" className="error-note">
-      <span className="min-w-0 flex-1">{installedError}</span>
-      <button className="btn ghost" onClick={() => void loadInstalled()}>重试</button>
-      <button className="iconbtn" aria-label="关闭错误提示" onClick={() => setInstalledError('')}><X size={15} /></button>
+      <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{installedError}</span>
+      <Button variant="ghost" size="sm" onClick={() => void loadInstalled()}>重试</Button>
+      <Button variant="ghost" size="icon" aria-label="关闭错误提示" onClick={() => setInstalledError('')}><X size={15} /></Button>
     </div>}
 
     {tab === 'market' && <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(300px,380px)]">
-      <section aria-label="市场搜索结果" aria-busy={marketLoading}>
-        {marketLoading && <div className="card-surface rounded-xl p-4 text-[12.5px] text-fg-3" role="status">正在搜索技能市场…</div>}
-        {!marketLoading && !hits.length && !marketError && <div className="card-surface rounded-xl p-4 text-[12.5px] text-fg-3" role="status">
+      <section aria-label="市场搜索结果" aria-busy={marketLoading} className="min-w-0">
+        {marketLoading && <div className="mb-2 rounded-xl bg-sunken p-4 text-[12.5px] text-fg-3" role="status">正在搜索技能市场…</div>}
+        {!marketLoading && !hits.length && !marketError && <div className="rounded-xl bg-sunken p-4 text-[12.5px] leading-relaxed text-fg-3" role="status">
           没有找到匹配的技能。换个关键词，或在下面的「技能来源」里添加更多来源再试。
         </div>}
         <div className="grid gap-2.5 sm:grid-cols-2">
@@ -197,49 +202,72 @@ export default function SkillsMarketPage({ apiBaseUrl, onToast, onTryInConversat
       {selected
         ? <SkillDetail apiBaseUrl={apiBaseUrl} hit={selected} onClose={() => setSelected(null)}
           onInstalled={() => { void loadInstalled(); void loadMarket(query, sourceFilter); onToast?.(`${selected.name} 安装完成`); }} />
-        : <aside aria-label="技能详情" className="card-surface hidden rounded-2xl p-4 text-[12.5px] leading-relaxed text-fg-3 lg:block">
+        : <aside aria-label="技能详情" className="hidden rounded-2xl bg-card p-4 text-[12.5px] leading-relaxed text-fg-3 ring-1 ring-line shadow-[inset_0_1px_0_var(--surface-edge)] lg:block">
           在左边点一个技能，这里会显示它的介绍、SKILL.md 预览和文件清单，然后可以选择装到用户目录还是当前项目。
         </aside>}
-      <div className="lg:col-span-2"><SourcesManager apiBaseUrl={apiBaseUrl} onTapsChange={setTaps} /></div>
+      <div className="min-w-0 lg:col-span-2"><SourcesManager apiBaseUrl={apiBaseUrl} onTapsChange={setTaps} /></div>
     </div>}
 
-    {tab === 'installed' && <section aria-label="已安装技能">
-      {installedLoading && <div className="card-surface rounded-xl p-4 text-[12.5px] text-fg-3" role="status">正在读取已安装的技能…</div>}
-      {!installedLoading && !shownInstalled.length && !installedError && <div className="card-surface rounded-xl p-4 text-[12.5px] text-fg-3" role="status">
+    {tab === 'installed' && <section aria-label="已安装技能" className="min-w-0">
+      {installedLoading && <div className="rounded-xl bg-sunken p-4 text-[12.5px] text-fg-3" role="status">正在读取已安装的技能…</div>}
+      {!installedLoading && !shownInstalled.length && !installedError && <div className="rounded-xl bg-sunken p-4 text-[12.5px] leading-relaxed text-fg-3" role="status">
         {installed.length ? '没有匹配的技能，换个过滤词试试。' : '这里还是空的。去「市场」标签页找一个技能装上，或把技能包放进技能目录。'}
       </div>}
-      {!installedLoading && shownInstalled.map((skill) => <InstalledSkillCard key={skill.name} skill={skill} busy={busyName === skill.name}
-        onToggle={(enabled) => void toggleInstalled(skill.name, enabled)}
-        onUninstall={() => void uninstall(skill.name)}
-        onTryInConversation={onTryInConversation} />)}
+      {!installedLoading && !!shownInstalled.length && <div className={cn(panel, 'overflow-hidden')}>
+        {shownInstalled.map((skill) => <InstalledSkillCard key={skill.name} skill={skill} busy={busyName === skill.name}
+          onToggle={(enabled) => void toggleInstalled(skill.name, enabled)}
+          onUninstall={() => void uninstall(skill.name)}
+          onTryInConversation={onTryInConversation} />)}
+      </div>}
     </section>}
 
     {tab === 'updates' && <UpdatesTab apiBaseUrl={apiBaseUrl} onDone={onToast} />}
-    {tab === 'doctor' && <section aria-label="技能使用体检" className="grid gap-3">
-      <div className="flex flex-wrap items-center gap-2"><p className="m-0 flex-1 text-[12.5px] text-fg-3">按 Agent 查看使用次数、最后使用时间和 SKILL.md 上下文估算。</p>
-        <select className="input h-9" aria-label="技能使用筛选" value={usageFilter} onChange={(event) => setUsageFilter(event.target.value as typeof usageFilter)}><option value="all">全部</option><option value="unused">从未使用</option><option value="stale">久未使用（30 天）</option></select>
-        <button className="btn ghost" onClick={() => void loadUsage()}>检查使用情况</button></div>
-      {usageError && <div role="alert" className="error-note">{usageError}</div>}
-      {usageRows.filter((row) => usageFilter === 'all' || (usageFilter === 'unused' ? row.total_use_count === 0 : !row.last_used_at || Date.now() - Date.parse(row.last_used_at) > 30 * 86400000)).map((row) => <article key={row.skill_name} className="card-surface rounded-xl p-4">
-        <div className="flex flex-wrap items-center gap-3"><b className="text-heading">{row.skill_name}</b><span className="text-[12px] text-fg-3">使用 {row.total_use_count} 次 · 约 {row.estimated_tokens} tokens</span><span className="text-[12px] text-fg-3">最后使用：{row.last_used_at ? new Date(row.last_used_at).toLocaleString() : '从未使用'}</span></div>
-        <div className="mt-2 grid gap-1 text-[12px] text-fg-2">{row.agents.map((agent) => <div key={agent.agent_id} className="flex items-center gap-2"><span className="flex-1">{agent.agent_id} · {agent.use_count} 次 · {agent.last_used_at ? new Date(agent.last_used_at).toLocaleString() : '未记录'}</span><button className="btn ghost" onClick={async () => { await removeSkillFromAgent(apiBaseUrl, agent.agent_id, row.skill_name); await loadUsage(); onToast?.(`已从 ${agent.agent_id} 移除 ${row.skill_name}`); }}>从 Agent 移除</button></div>)}</div>
-      </article>)}
-      {!usageRows.length && !usageError && <div className="card-surface rounded-xl p-4 text-[12.5px] text-fg-3">点击“检查使用情况”加载技能体检数据。</div>}
+    {tab === 'doctor' && <section aria-label="技能使用体检" className="grid min-w-0 gap-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <p className="m-0 min-w-0 flex-1 text-[12.5px] leading-relaxed text-fg-3">按 Agent 查看使用次数、最后使用时间和 SKILL.md 上下文估算。</p>
+        <select className={cn(field, 'w-auto')} aria-label="技能使用筛选" value={usageFilter} onChange={(event) => setUsageFilter(event.target.value as typeof usageFilter)}><option value="all">全部</option><option value="unused">从未使用</option><option value="stale">久未使用（30 天）</option></select>
+        <Button variant="ghost" onClick={() => void loadUsage()}>检查使用情况</Button>
+      </div>
+      {usageError && <div role="alert" className="error-note"><span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{usageError}</span><Button variant="ghost" size="sm" onClick={() => void loadUsage()}>重试</Button></div>}
+      {!!usageRows.length && <div className={cn(panel, 'overflow-hidden')}>
+        {usageRows.filter((row) => usageFilter === 'all' || (usageFilter === 'unused' ? row.total_use_count === 0 : !row.last_used_at || Date.now() - Date.parse(row.last_used_at) > 30 * 86400000)).map((row) => <article key={row.skill_name} className="grid gap-2 px-4 py-3 [&+&]:shadow-[inset_0_1px_0_var(--line)]">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <b className="min-w-0 truncate text-[13px] font-medium text-heading" title={row.skill_name}>{row.skill_name}</b>
+            <span className="text-[12px] tabular-nums text-fg-3">使用 {row.total_use_count} 次 · 约 {row.estimated_tokens} tokens</span>
+            <span className="text-[12px] tabular-nums text-fg-3">最后使用：{row.last_used_at ? new Date(row.last_used_at).toLocaleString() : '从未使用'}</span>
+          </div>
+          <div className="grid gap-1 rounded-lg bg-sunken p-2 text-[12px] text-fg-2">{row.agents.map((agent) => <div key={agent.agent_id} className="flex flex-wrap items-center gap-2">
+            <span className="min-w-0 flex-1 [overflow-wrap:anywhere]"><span className="font-mono text-[11.5px]">{agent.agent_id}</span> · <span className="tabular-nums">{agent.use_count} 次</span> · {agent.last_used_at ? new Date(agent.last_used_at).toLocaleString() : '未记录'}</span>
+            <Button variant="ghost" size="sm" disabled={busyName === row.skill_name} onClick={async () => { await removeSkillFromAgent(apiBaseUrl, agent.agent_id, row.skill_name); await loadUsage(); onToast?.(`已从 ${agent.agent_id} 移除 ${row.skill_name}`); }}>从 Agent 移除</Button>
+          </div>)}</div>
+        </article>)}
+      </div>}
+      {!usageRows.length && !usageError && <div className="rounded-xl bg-sunken p-4 text-[12.5px] text-fg-3">点击「检查使用情况」加载技能体检数据。</div>}
     </section>}
-    {tab === 'sources-policy' && <section aria-label="技能来源策略" className="grid gap-3">
-      <div className="flex items-center gap-2"><p className="m-0 flex-1 text-[12.5px] text-fg-3">分别控制各来源技能能否创建和加载；按名称的加载覆盖优先于来源设置。</p><button className="btn ghost" onClick={() => void loadSourcePolicy()}>读取策略</button></div>
-      {!sourcePolicy && <div className="card-surface rounded-xl p-4 text-[12.5px] text-fg-3">读取当前策略后可修改。</div>}
+    {tab === 'sources-policy' && <section aria-label="技能来源策略" className="grid min-w-0 gap-3">
+      <div className="flex items-center gap-2"><p className="m-0 min-w-0 flex-1 text-[12.5px] leading-relaxed text-fg-3">分别控制各来源技能能否创建和加载；按名称的加载覆盖优先于来源设置。</p><Button variant="ghost" onClick={() => void loadSourcePolicy()}>读取策略</Button></div>
+      {!sourcePolicy && <div className="rounded-xl bg-sunken p-4 text-[12.5px] text-fg-3">读取当前策略后可修改。</div>}
       {sourcePolicy && <>
-        {(['bundled', 'local', 'marketplace', 'evolved'] as const).map((source) => <div key={source} className="card-surface flex flex-wrap items-center gap-4 rounded-xl p-3"><b className="min-w-28">{{ bundled: '内置', local: '本地', marketplace: '市场', evolved: '演化' }[source]}</b><label><input type="checkbox" checked={sourcePolicy.create[source]} onChange={(event) => setSourcePolicy({ ...sourcePolicy, create: { ...sourcePolicy.create, [source]: event.target.checked } })} /> 允许创建/安装</label><label><input type="checkbox" checked={sourcePolicy.load[source]} onChange={(event) => setSourcePolicy({ ...sourcePolicy, load: { ...sourcePolicy.load, [source]: event.target.checked } })} /> 允许运行时加载</label></div>)}
-        <div className="card-surface flex flex-wrap items-center gap-2 rounded-xl p-3"><input className="input h-9 min-w-48 flex-1" value={overrideName} onChange={(event) => setOverrideName(event.target.value)} placeholder="技能名称（覆盖加载策略）" aria-label="技能策略覆盖名称" /><button className="btn ghost" disabled={!overrideName.trim()} onClick={() => { setSourcePolicy({ ...sourcePolicy, overrides: { ...sourcePolicy.overrides, [overrideName.trim()]: true } }); setOverrideName(''); }}>允许此技能加载</button><button className="btn ghost" disabled={!overrideName.trim()} onClick={() => { setSourcePolicy({ ...sourcePolicy, overrides: { ...sourcePolicy.overrides, [overrideName.trim()]: false } }); setOverrideName(''); }}>禁用此技能加载</button></div>
-        <button className="btn primary justify-self-start" onClick={async () => { try { setSourcePolicy(await saveSkillSourcePolicy(apiBaseUrl, sourcePolicy)); onToast?.('技能来源策略已保存'); } catch (error) { onToast?.(error instanceof Error ? error.message : '策略保存失败'); } }}>保存来源策略</button>
+        <div className={cn(panel, 'overflow-hidden')}>
+          {(['bundled', 'local', 'marketplace', 'evolved'] as const).map((source) => <div key={source} className="flex flex-wrap items-center gap-4 px-4 py-3 text-[12.5px] text-fg-2 [&+&]:shadow-[inset_0_1px_0_var(--line)]">
+            <b className="min-w-28 text-[13px] font-medium text-fg">{{ bundled: '内置', local: '本地', marketplace: '市场', evolved: '演化' }[source]}</b>
+            <label className="flex items-center gap-1.5"><input type="checkbox" checked={sourcePolicy.create[source]} onChange={(event) => setSourcePolicy({ ...sourcePolicy, create: { ...sourcePolicy.create, [source]: event.target.checked } })} /> 允许创建/安装</label>
+            <label className="flex items-center gap-1.5"><input type="checkbox" checked={sourcePolicy.load[source]} onChange={(event) => setSourcePolicy({ ...sourcePolicy, load: { ...sourcePolicy.load, [source]: event.target.checked } })} /> 允许运行时加载</label>
+          </div>)}
+        </div>
+        <div className="flex flex-wrap items-center gap-2 rounded-xl bg-sunken p-3">
+          <input className={cn(field, 'min-w-48 flex-1')} value={overrideName} onChange={(event) => setOverrideName(event.target.value)} placeholder="技能名称（覆盖加载策略）" aria-label="技能策略覆盖名称" />
+          <Button variant="ghost" size="sm" disabled={!overrideName.trim()} onClick={() => { setSourcePolicy({ ...sourcePolicy, overrides: { ...sourcePolicy.overrides, [overrideName.trim()]: true } }); setOverrideName(''); }}>允许此技能加载</Button>
+          <Button variant="ghost" size="sm" disabled={!overrideName.trim()} onClick={() => { setSourcePolicy({ ...sourcePolicy, overrides: { ...sourcePolicy.overrides, [overrideName.trim()]: false } }); setOverrideName(''); }}>禁用此技能加载</Button>
+        </div>
+        <Button variant="primary" className="justify-self-start" onClick={async () => { try { setSourcePolicy(await saveSkillSourcePolicy(apiBaseUrl, sourcePolicy)); onToast?.('技能来源策略已保存'); } catch (error) { onToast?.(error instanceof Error ? error.message : '策略保存失败'); } }}>保存来源策略</Button>
       </>}
     </section>}
-    {tab === 'discovery' && <section aria-label="技能安全发现与信任审查">
-      <div className="mb-3 rounded-xl border border-line bg-sunken px-3 py-2 text-[12.5px] leading-relaxed text-fg-2">
+    {tab === 'discovery' && <section aria-label="技能安全发现与信任审查" className="min-w-0">
+      <div className="mb-3 rounded-xl bg-sunken px-3 py-2 text-[12.5px] leading-relaxed text-fg-2">
         外部来源的技能会先经过内容与依赖审查；风险项需要明确确认，信任、固定版本和回滚操作会留下审计记录。
       </div>
       <SkillDiscoveryPage apiBaseUrl={apiBaseUrl} activeSkills={activeSkills} onApplySkill={applyDiscoveredSkill} />
     </section>}
-  </div></div>;
+  </div>;
 }

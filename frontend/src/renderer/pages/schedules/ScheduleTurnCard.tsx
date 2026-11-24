@@ -42,7 +42,7 @@ export function ScheduleTurnCard({
     : `${formatScheduleRelative(projection.lastRunAt, now)}（${scheduledTurnOutcome(projection)}）`;
   return (
     <article
-      className={cn('card-surface grid gap-2.5 rounded-xl p-3.5 text-[12.5px]', className)}
+      className={cn('grid gap-2.5 rounded-xl bg-sunken p-3.5 text-[12.5px] ring-1 ring-line', className)}
       aria-label={`计划任务卡片：${projection.title}`}
     >
       <header className="flex items-center gap-2">
@@ -58,7 +58,7 @@ export function ScheduleTurnCard({
           <span className="min-w-0 truncate">{projection.promptFirstLine}</span>
         </p>
       )}
-      <dl className="m-0 grid gap-1 text-[11.5px] text-fg-3">
+      <dl className="m-0 grid gap-1 text-[11.5px] tabular-nums text-fg-3">
         <div className="flex flex-wrap items-baseline gap-x-2">
           <dt className="shrink-0">频率</dt>
           <dd className="m-0 min-w-0 text-fg-2">{projection.frequency}</dd>
@@ -75,9 +75,9 @@ export function ScheduleTurnCard({
           <dd className="m-0 min-w-0 text-fg-2">{lastRun}</dd>
         </div>
       </dl>
-      <footer className="flex items-center gap-1 text-[10.5px] text-fg-3">
+      <footer className="flex flex-wrap items-center gap-1 text-[10.5px] text-fg-3">
         <Timer size={11} />
-        任务 {projection.taskId} · 只读投影
+        任务 <span className="font-mono">{projection.taskId}</span> · 只读投影
       </footer>
     </article>
   );

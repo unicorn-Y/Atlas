@@ -54,7 +54,9 @@ describe('MessageThread history and alternate view', () => {
     expect(button('对话').props['aria-pressed']).toBe(true);
     act(() => button('轨迹').props.onClick());
     expect(button('轨迹').props['aria-pressed']).toBe(true);
-    expect(thread.root.findByProps({ 'aria-label': '会话轨迹' }).findAllByType('b')[0].children.join('')).toBe('开始工具 · read_file');
+    const trajectory = thread.root.findByProps({ 'aria-label': '会话轨迹' });
+    expect(trajectory.findAllByProps({ 'data-trajectory-entry': 'tool.started' })).toHaveLength(1);
+    expect(trajectory.findAllByType('b').some((item) => item.children.includes('开始工具 · read_file'))).toBe(true);
     act(() => button('对话').props.onClick());
     expect(thread.root.findAllByProps({ 'aria-label': '会话轨迹' })).toHaveLength(0);
   });

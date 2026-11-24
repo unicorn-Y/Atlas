@@ -3,9 +3,10 @@
  * 列表走 GET /api/automations；取消 = PATCH enabled=false（保留记录，引擎撤掉调度）。
  */
 import { useCallback, useEffect, useState } from 'react';
-import { BellRing, LoaderCircle, RefreshCw } from 'lucide-react';
+import { BellRing, Database, LoaderCircle, RefreshCw } from 'lucide-react';
 import { api } from '../../services/api';
-import { ConfirmButton } from './common';
+import { Button } from '../../ui/Button';
+import { ConfirmButton, EmptyState } from './common';
 
 const PREFIX = '提醒：';
 
@@ -66,24 +67,24 @@ export default function RemindersView({ apiBaseUrl, connected, onToast }: {
     finally { setBusy(''); }
   };
 
-  if (!connected) return <section aria-label="提醒"><div className="note">等待 Atlas 后端连接后读取提醒。</div></section>;
+  if (!connected) return <section aria-label="提醒"><EmptyState icon={<Database size={18} />} title="提醒服务未连接" hint="等待 Atlas 后端连接后读取提醒。" /></section>;
 
   return <section aria-label="提醒">
-    <div className="filterbar" style={{ marginBottom: 10, gap: 8 }}>
-      <small className="empty-note">在聊天里说「明天上午 9 点提醒我…」就会建一个提醒，到点弹出 Windows 通知。改时间或取消也可以直接在聊天里说。</small>
-      <button className="btn ghost" disabled={loading} onClick={() => void load()}>
-        <RefreshCw size={14} className={loading ? 'spin' : undefined} />刷新
-      </button>
+    <div className="mb-2 flex flex-wrap items-center gap-2">
+      <p className="m-0 mr-auto min-w-0 text-[12.5px] leading-relaxed text-fg-3">在聊天里说「明天上午 9 点提醒我…」就会建一个提醒，到点弹出 Windows 通知。改时间或取消也可以直接在聊天里说。</p>
+      <Button variant="ghost" disabled={loading} onClick={() => void load()}>
+        <RefreshCw size={14} className={loading ? 'animate-spin' : undefined} />刷新
+      </Button>
     </div>
-    {loading && <div className="list glass"><div className="empty"><LoaderCircle size={22} className="spin" /><b>正在读取…</b></div></div>}
+    {loading && <div role="status" className="grid place-items-center gap-2 rounded-2xl bg-card py-10 text-[12.5px] text-fg-3 ring-1 ring-line"><LoaderCircle size={18} className="animate-spin" /><span>正在读取…</span></div>}
     {!loading && error && <div className="error-note" role="alert"><span>读取失败：{error}</span></div>}
     {!loading && !error && items.length === 0 &&
-      <div className="list glass"><div className="empty"><BellRing size={22} /><b>还没有提醒</b>在聊天里让 Atlas 提醒你一件事试试。</div></div>}
-    {!loading && !error && items.length > 0 && <div className="list glass">
+      <EmptyState icon={<BellRing size={18} />} title="还没有提醒" hint="在聊天里让 Atlas 提醒你一件事试试。" action={<Button variant="secondary" onClick={() => void load()}>刷新</Button>} />}
+    {!loading && !error && items.length > 0 && <div className="list">
       {items.map((item) => <div className="fact" key={item.id}>
-        <div style={{ minWidth: 0, opacity: item.state === 'pending' ? 1 : 0.6 }}>
-          <div>{item.text}</div>
-          <small>{when(item.at)} · {LABEL[item.state]}</small>
+        <div className={`min-w-0 ${item.state === 'pending' ? '' : 'opacity-60'}`}>
+          <div className="text-[13px] text-fg">{item.text}</div>
+          <small><span className="tabular-nums">{when(item.at)}</span> · {LABEL[item.state]}</small>
         </div>
         {item.state === 'pending' &&
           <ConfirmButton label="取消" confirm="确认取消" disabled={busy === item.id} onConfirm={() => void cancel(item)} />}

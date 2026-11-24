@@ -4,6 +4,7 @@ import { useAtlasStore } from '../../store/useAtlasStore';
 import { agentSkillsApi, type AgentSkillRelation, type SkillProposal } from '../../services/persistentApi';
 import { Button } from '../../ui/Button';
 import { cn } from '../../ui/cn';
+import { EmptyState, SectionTitle } from './shared';
 import type { PersistentAgentRecord } from '../../services/persistentApi';
 
 const RELATION_LABEL: Record<string, string> = {
@@ -44,7 +45,7 @@ export default function AgentSkillsTab({ apiBaseUrl, agent, onToast }: {
   // 开关列表 = 关系表 ∪ 全局技能目录（没进关系表的展示为可添加）。
   const rows = useMemo(() => {
     const known = new Map(relations.map((relation) => [relation.skill_name, relation]));
-    const names = [...new Set([...relations.map((relation) => relation.skill_name), ...globalSkills.map((skill) => skill.name)])];
+    const names = Array.from(new Set(relations.map((relation) => relation.skill_name).concat(globalSkills.map((skill) => skill.name))));
     return names.map((name) => ({ name, relation: known.get(name) }));
   }, [relations, globalSkills]);
 
@@ -52,8 +53,8 @@ export default function AgentSkillsTab({ apiBaseUrl, agent, onToast }: {
     setBusy(true);
     const existing = relations.find((relation) => relation.skill_name === name);
     const batch = existing
-      ? relations.map((relation) => relation.skill_name === name ? { ...relation, enabled } : relation)
-      : [...relations, { skill_name: name, enabled, relation: 'adopted' as const }];
+      ? relations.map((relation) => relation.skill_name === name ? Object.assign({}, relation, { enabled }) : relation)
+      : relations.concat([{ skill_name: name, enabled, relation: 'adopted' as const }]);
     const ok = await setAgentSkills(agentId, batch.map(({ skill_name, enabled: on, relation, note }) => ({ skill_name, enabled: on, relation, note: note ?? undefined })));
     setBusy(false);
     onToast(ok ? `${name} 已${enabled ? '加入' : '移出'}这个 Agent` : '没有保存成功');
@@ -74,55 +75,57 @@ export default function AgentSkillsTab({ apiBaseUrl, agent, onToast }: {
 
   if (loading) return <p className="flex items-center gap-2 py-6 text-[13px] text-fg-3"><LoaderCircle size={15} className="spin" />正在读取技能…</p>;
 
-  return <div className="grid gap-6 lg:grid-cols-2 lg:items-start">
+  return <div className="grid max-w-[760px] gap-6">
     <section aria-label="该 Agent 的技能">
-      <h3 className="m-0 mb-2 text-[13.5px] font-semibold text-heading">这个 Agent 的技能</h3>
-      <p className="m-0 mb-2.5 text-[12px] text-fg-3">技能本体只有一份（全局技能库），这里只是「这个 Agent 用哪些」的关系表。</p>
-      <div className="grid gap-1.5">
-        {rows.map(({ name, relation }) => <label key={name} className="flex items-center gap-2.5 rounded-xl bg-sunken px-3 py-2 text-[13px] shadow-[inset_0_0_0_1px_var(--line)]">
+      <SectionTitle hint="技能本体只有一份（全局技能库）">这个 Agent 的技能</SectionTitle>
+      <p className="mb-2.5 mt-1 text-[12px] leading-[1.6] text-fg-3">这里只是「这个 Agent 用哪些」的关系表。</p>
+      <div className="overflow-hidden rounded-xl bg-sunken shadow-[inset_0_0_0_1px_var(--line)]">
+        {rows.map(({ name, relation }) => <label key={name} className="flex items-center gap-2.5 border-t border-line px-3 py-2 text-[13px] first:border-t-0">
           <input type="checkbox" checked={Boolean(relation?.enabled)} disabled={busy} onChange={(event) => void toggle(name, event.target.checked)} />
-          <span className="min-w-0 flex-1 truncate">{name}</span>
-          {relation && <span className="rounded-full bg-surface px-2 py-0.5 text-[11px] text-fg-3">{RELATION_LABEL[relation.relation] ?? relation.relation}</span>}
+          <span className="min-w-0 flex-1 truncate text-fg" title={name}>{name}</span>
+          {relation && <span className="shrink-0 rounded-full bg-raised px-2 py-0.5 text-[11px] text-fg-3 ring-1 ring-line">{RELATION_LABEL[relation.relation] ?? relation.relation}</span>}
         </label>)}
-        {!rows.length && <p className="text-[12.5px] text-fg-3">技能库是空的。先去「技能」页装点技能。</p>}
+        {!rows.length && <EmptyState icon={<FileDiff size={18} />} title="技能库是空的" className="py-6">先去「技能」页装点技能。</EmptyState>}
       </div>
     </section>
 
     <section aria-label="技能提案审查">
-      <h3 className="m-0 mb-2 flex items-center gap-1.5 text-[13.5px] font-semibold text-heading"><FileDiff size={15} />技能提案</h3>
-      <p className="m-0 mb-2.5 text-[12px] text-fg-3">Agent 在干活时自己总结出的新技能。批准才会写入技能库，随时可以回滚。</p>
-      <div className="grid gap-2.5">
+      <SectionTitle hint="批准才会写入技能库，随时可以回滚" className="flex items-center gap-1.5">
+        <FileDiff size={15} />技能提案
+      </SectionTitle>
+      <p className="mb-2.5 mt-1 text-[12px] leading-[1.6] text-fg-3">Agent 在干活时自己总结出的新技能。</p>
+      <div className="overflow-hidden rounded-xl bg-sunken shadow-[inset_0_0_0_1px_var(--line)]">
         {proposals.map((proposal) => {
           const status = STATUS_LABEL[proposal.status] ?? { text: proposal.status, className: 'bg-sunken text-fg-3' };
           const writes = proposal.diff?.writes ?? {};
           const deletes = proposal.diff?.deletes ?? [];
-          return <article key={proposal.proposal_id} className="rounded-xl bg-sunken p-3.5 shadow-[inset_0_0_0_1px_var(--line)]">
-            <header className="mb-1.5 flex items-center gap-2">
-              <b className="text-[13.5px] text-fg">{proposal.skill_name}</b>
-              <span className={cn('rounded-full px-2 py-0.5 text-[11px]', status.className)}>{status.text}</span>
-              {proposal.revision_hash && <span className="truncate font-mono text-[10.5px] text-fg-3">{proposal.revision_hash.slice(0, 10)}</span>}
+          return <article key={proposal.proposal_id} className="border-t border-line p-3.5 first:border-t-0">
+            <header className="mb-1.5 flex flex-wrap items-center gap-2">
+              <b className="min-w-0 truncate text-[13.5px] text-fg" title={proposal.skill_name}>{proposal.skill_name}</b>
+              <span className={cn('shrink-0 rounded-full px-2 py-0.5 text-[11px]', status.className)}>{status.text}</span>
+              {proposal.revision_hash && <span className="min-w-0 shrink truncate font-mono text-[10.5px] text-fg-3" title={proposal.revision_hash}>{proposal.revision_hash.slice(0, 10)}</span>}
               <span className="flex-1" />
               {proposal.status === 'pending' && <>
-                <Button size="sm" variant="primary" disabled={busy} onClick={() => void act(proposal, 'approve')}><ShieldCheck />批准</Button>
+                <Button size="sm" variant="secondary" disabled={busy} onClick={() => void act(proposal, 'approve')}><ShieldCheck />批准</Button>
                 <Button size="sm" variant="ghost" disabled={busy} onClick={() => void act(proposal, 'reject')}><ShieldX />拒绝</Button>
               </>}
               {proposal.status === 'applied' && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void act(proposal, 'rollback')}><RotateCcw />回滚</Button>}
             </header>
-            {proposal.goal && <p className="m-0 mb-1 text-[12.5px] leading-[1.6] text-fg-2">{proposal.goal}</p>}
-            {proposal.evidence && <p className="m-0 mb-1.5 text-[12px] leading-[1.6] text-fg-3">依据：{proposal.evidence}</p>}
+            {proposal.goal && <p className="m-0 mb-1 text-[12.5px] leading-[1.6] text-fg-2 [overflow-wrap:anywhere]">{proposal.goal}</p>}
+            {proposal.evidence && <p className="m-0 mb-1.5 text-[12px] leading-[1.6] text-fg-3 [overflow-wrap:anywhere]">依据：{proposal.evidence}</p>}
             {(Object.keys(writes).length > 0 || deletes.length > 0) && <details>
-              <summary className="cursor-pointer select-none text-[12px] text-fg-3 hover:text-fg-2">改动明细（{Object.keys(writes).length} 写 / {deletes.length} 删）</summary>
+              <summary className="cursor-pointer select-none text-[12px] text-fg-3 hover:text-fg-2">改动明细（<span className="tabular-nums">{Object.keys(writes).length}</span> 写 / <span className="tabular-nums">{deletes.length}</span> 删）</summary>
               <div className="mt-2 grid gap-2">
-                {Object.entries(writes).map(([path, content]) => <div key={path}>
-                  <p className="m-0 mb-0.5 font-mono text-[11px] text-fg-3">{path}</p>
-                  <pre className="m-0 max-h-44 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-surface p-2.5 font-mono text-[11.5px] leading-[1.6] text-fg-2 shadow-[inset_0_0_0_1px_var(--line)]">{content}</pre>
+                {Object.entries(writes).map(([path, content]) => <div key={path} className="min-w-0">
+                  <p className="m-0 mb-0.5 truncate font-mono text-[11px] text-fg-3" title={path}>{path}</p>
+                  <pre className="m-0 max-h-44 overflow-auto scroll-contain whitespace-pre-wrap [overflow-wrap:anywhere] rounded-lg bg-code p-2.5 font-mono text-[11.5px] leading-[1.6] text-fg-2 shadow-[inset_0_0_0_1px_var(--line)]">{content}</pre>
                 </div>)}
-                {deletes.map((path) => <p key={path} className="m-0 font-mono text-[11px] text-danger">删除 {path}</p>)}
+                {deletes.map((path) => <p key={path} className="m-0 [overflow-wrap:anywhere] font-mono text-[11px] text-danger">删除 {path}</p>)}
               </div>
             </details>}
           </article>;
         })}
-        {!proposals.length && <div className="empty py-8"><FileDiff size={20} /><b>没有待审查的提案</b>Agent 学到新技能时会出现在这里。</div>}
+        {!proposals.length && <EmptyState icon={<FileDiff size={18} />} title="没有待审查的提案" className="py-7">Agent 学到新技能时会出现在这里。</EmptyState>}
       </div>
     </section>
   </div>;

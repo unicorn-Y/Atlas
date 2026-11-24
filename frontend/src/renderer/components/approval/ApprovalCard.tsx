@@ -18,12 +18,21 @@ const STATUS_LABEL: Readonly<Record<PendingApprovalStatus, string>> = {
 };
 
 const STATUS_TONE: Readonly<Record<PendingApprovalStatus, string>> = {
-  idle: 'bg-warn-soft text-warn',
-  pending: 'bg-warn-soft text-warn',
-  approved: 'bg-ok-soft text-ok',
-  denied: 'bg-danger-soft text-danger',
-  cancelled: 'bg-sunken text-fg-3',
-  expired: 'bg-sunken text-fg-3',
+  idle: 'bg-warn-soft',
+  pending: 'bg-warn-soft',
+  approved: 'bg-ok-soft',
+  denied: 'bg-danger-soft',
+  cancelled: 'bg-sunken',
+  expired: 'bg-sunken',
+};
+
+const STATUS_ICON_TONE: Readonly<Record<PendingApprovalStatus, string>> = {
+  idle: 'text-warn',
+  pending: 'text-warn',
+  approved: 'text-ok',
+  denied: 'text-danger',
+  cancelled: 'text-fg-3',
+  expired: 'text-fg-3',
 };
 
 function StatusIcon({ status }: { status: PendingApprovalStatus }) {
@@ -69,6 +78,7 @@ export function ApprovalCard({
   allowLabel, rejectLabel, allowAlwaysLabel, onAllow, onReject, onAlways,
 }: ApprovalCardProps) {
   const answerable = status === 'pending';
+  const risky = warning !== undefined && (status === 'pending' || status === 'idle');
   const answer = (send: () => void) => {
     if (!answerable) return;
     send();
@@ -86,27 +96,28 @@ export function ApprovalCard({
     event.stopPropagation();
     answer(event.key === 'Enter' ? onAllow : onReject);
   };
-  return <div className="w-full overflow-hidden rounded-xl card-surface" data-approval-key={requestKey}
+  return <div className={cn('w-full overflow-hidden rounded-2xl bg-card ring-1 shadow-[inset_0_1px_0_var(--surface-edge),0_1px_2px_rgba(0,0,0,.05),0_10px_24px_-18px_rgba(0,0,0,.22)]',
+    risky ? 'ring-danger/35' : 'ring-line')} data-approval-key={requestKey}
     data-approval-status={status} onKeyDown={keydown}>
-    <div role="status" className={cn('flex items-center gap-2 px-4 py-2.5 text-[12.5px] font-medium', STATUS_TONE[status])}>
-      <StatusIcon status={status} />{STATUS_LABEL[status]}
+    <div role="status" className={cn('flex items-center gap-2 border-b border-line px-4 py-2 text-[12px] font-medium text-fg', STATUS_TONE[status])}>
+      <span className={cn('inline-flex shrink-0', STATUS_ICON_TONE[status])}><StatusIcon status={status} /></span>{STATUS_LABEL[status]}
     </div>
-    <div className="flex flex-col gap-2 px-4 pt-3" role="group" aria-label="审批详情">
-      {subject !== undefined && <div className="flex items-center gap-2.5 text-[15px] text-heading">
+    <div className="flex flex-col gap-2 px-4 pt-3 pb-3" role="group" aria-label="审批详情">
+      {subject !== undefined && <div className="flex items-start gap-2.5 text-[15px] text-heading">
         {subject.icon !== undefined && <img src={subject.icon} alt="" width={40} height={40}
           draggable={false} className="size-10 shrink-0 rounded-lg object-contain" />}
-        <strong className="font-medium">{subject.name}</strong>
+        <strong className="min-w-0 font-medium [overflow-wrap:anywhere]">{subject.name}</strong>
       </div>}
-      <p className="m-0 text-[15px] font-medium leading-6 text-heading">{title}</p>
+      <p className="m-0 [overflow-wrap:anywhere] text-[15px] font-medium leading-6 text-heading">{title}</p>
       {warning !== undefined && <ApprovalWarning warning={warning} />}
-      {description !== undefined && <p className="m-0 text-[13px] leading-5 text-fg-2">{description}</p>}
-      {detail !== undefined && <div className="rounded-lg bg-sunken px-3 py-2 font-mono text-[12.5px] text-fg-2">{detail}</div>}
+      {description !== undefined && <p className="m-0 [overflow-wrap:anywhere] text-[13px] leading-5 text-fg-2">{description}</p>}
+      {detail !== undefined && <div className="scroll-contain overflow-x-auto rounded-lg bg-code px-3 py-2.5 font-mono text-[12.5px] leading-[1.6] text-fg-2 ring-1 ring-line ring-inset">{detail}</div>}
     </div>
-    <div role="group" aria-label="审批操作" className="flex justify-end gap-2 px-4 py-3">
+    <div role="group" aria-label="审批操作" className="flex flex-wrap justify-end gap-2 border-t border-line bg-sunken/40 px-4 py-2.5">
       <Button variant="danger" disabled={!answerable} onClick={() => { answer(onReject); }}>{rejectLabel ?? '拒绝'}</Button>
-      <Button variant={onAlways === undefined ? 'primary' : 'secondary'} disabled={!answerable}
+      <Button variant={risky || onAlways === undefined ? 'primary' : 'secondary'} disabled={!answerable}
         onClick={() => { answer(onAllow); }}>{allowLabel ?? '允许一次'}</Button>
-      {onAlways !== undefined && <Button variant="primary" disabled={!answerable}
+      {onAlways !== undefined && <Button variant={risky ? 'secondary' : 'primary'} disabled={!answerable}
         onClick={() => { answer(onAlways); }}>{allowAlwaysLabel ?? '始终允许'}</Button>}
     </div>
   </div>;

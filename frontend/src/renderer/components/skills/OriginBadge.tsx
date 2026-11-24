@@ -1,12 +1,12 @@
 import { originLabel } from '../../services/skillsMarketApi';
 
 const TONE: Record<string, string> = {
-  marketplace: 'bg-brand-soft text-fg',
-  plugin: 'bg-sunken text-fg-2',
-  project: 'bg-ok-soft text-fg',
+  marketplace: 'bg-brand-soft text-brand',
+  plugin: 'bg-info-soft text-info',
+  project: 'bg-ok-soft text-ok',
   user: 'bg-sunken text-fg-2',
-  local_recorded: 'bg-brand-soft text-fg',
-  local_evolved: 'bg-ok-soft text-fg',
+  local_recorded: 'bg-brand-soft text-brand',
+  local_evolved: 'bg-ok-soft text-ok',
 };
 
 /** 技能来源徽标：市场 / 插件 / 项目 / 用户 / 本机录制 / 自学候选。 */

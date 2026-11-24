@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type MutableRefObject } from 'react';
 import { Virtuoso, type StateSnapshot, type VirtuosoHandle } from 'react-virtuoso';
-import { BookOpenText, History, ListChecks } from 'lucide-react';
+import { ArrowDown, BookOpenText, History, ListChecks, Search } from 'lucide-react';
 import type { ConversationMessage as ConversationMessageData } from '@atlas/backend-adapter';
 import { useAtlasStore } from '../store/useAtlasStore';
 import { TimelineRow } from './ConversationActivity';
@@ -25,7 +25,7 @@ import { ConversationSlotOutlet } from '../shell/slots';
 /** 每个会话最近一次的虚拟列表滚动状态，切回来时原位恢复。 */
 const savedScrollStates = new Map<string, StateSnapshot>();
 /** 向上翻页会在头部插入行；每个会话记住已插入多少行，滚动锚点和恢复的存档才不会错位。 */
-const firstItemIndexByConversation = new Map<string, number>();
+const INITIAL_ITEM_INDEX = 1_000_000;
 
 const EMPTY_EVENTS: AgentEvent[] = [];
 /** 长会话按块懒渲染：每次先挂最近这么多条历史，往上翻再分块补 80 条。 */
@@ -149,6 +149,54 @@ function searchTextForRow(row: ThreadRow): string {
   return values.join('\n');
 }
 
+function placeThreadRect(parent: HTMLDivElement, rect: DOMRect, offset: number): boolean {
+  const delta = rect.top - parent.getBoundingClientRect().top - offset;
+  const to = Math.max(0, Math.min(parent.scrollHeight - parent.clientHeight, parent.scrollTop + delta));
+  if (Math.abs(to - parent.scrollTop) <= 2) return true;
+  parent.scrollTop = to;
+  return false;
+}
+
+/** Wait for Virtuoso to mount and measure the destination after paging or changing views. */
+function revealThreadRow(handle: VirtuosoHandle, parent: HTMLDivElement, index: number, rowId: string,
+  place: (root: HTMLElement) => boolean, onSettled: () => void) {
+  let frame = 0;
+  let attempts = 0;
+  let steady = 0;
+  const selector = '[data-thread-row="' + CSS.escape(rowId) + '"]';
+  const locate = () => {
+    const root = parent.querySelector<HTMLElement>(selector);
+    steady = root && place(root) ? steady + 1 : 0;
+    if ((steady >= 5 && attempts >= 12) || attempts >= 90) { onSettled(); return; }
+    if (!root && attempts % 12 === 0) handle.scrollToIndex({ index, align: 'center', behavior: 'auto' });
+    attempts++;
+    frame = requestAnimationFrame(locate);
+  };
+  frame = requestAnimationFrame(locate);
+  return () => cancelAnimationFrame(frame);
+}
+
+/** Keep the end in view while the virtual list measures newly mounted rows. */
+function settleThreadBottom(parent: HTMLDivElement) {
+  let frame = 0;
+  let attempts = 0;
+  let steady = 0;
+  let height = -1;
+  const input = new AbortController();
+  const release = () => { cancelAnimationFrame(frame); input.abort(); };
+  for (const type of ['wheel', 'pointerdown', 'keydown']) parent.addEventListener(type, release, { signal: input.signal });
+  const place = () => {
+    const nextHeight = parent.scrollHeight;
+    parent.scrollTop = nextHeight;
+    steady = nextHeight === height ? steady + 1 : 0;
+    height = nextHeight;
+    if (attempts++ < 36 && (attempts < 12 || steady < 5)) frame = requestAnimationFrame(place);
+    else release();
+  };
+  frame = requestAnimationFrame(place);
+  return release;
+}
+
 export interface MessageThreadProps {
   /** 历史消息（已按分叉备注排好序、去掉当前运行那一轮）。 */
   history: ConversationMessageData[];
@@ -182,6 +230,7 @@ export default function MessageThread({ history, componentSelections = {}, usern
     const run = state.runs.find((item) => item.id === state.activeRunId);
     return run?.eventsTruncated ? (run.droppedEventCount ?? 0) : 0;
   });
+  const runStatus = useAtlasStore((state) => state.runs.find((run) => run.id === state.activeRunId)?.status);
   const working = useAtlasStore((state) => state.busy && !state.paused);
   const answers = useAtlasStore((state) => state.answers);
   const apiBaseUrl = useAtlasStore((state) => state.apiBaseUrl);
@@ -201,22 +250,28 @@ export default function MessageThread({ history, componentSelections = {}, usern
   });
   const [presentation, setPresentation] = useThreadPresentationSettings();
   const [searchOpen, setSearchOpen] = useState(false);
+  const [atLatest, setAtLatest] = useState(true);
+  const positionedListRef = useRef('');
+  const releaseLatestRef = useRef<(() => void) | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeSearchKey, setActiveSearchKey] = useState<string | null>(null);
   const [searchHistoryLoading, setSearchHistoryLoading] = useState(false);
   const [searchHistoryIncomplete, setSearchHistoryIncomplete] = useState(false);
-  const [externalJump, setExternalJump] = useState<{ conversationId: string; messageId: string } | null>(null);
+  const [externalJump, setExternalJump] = useState<{ conversationId: string; rowId: string } | null>(null);
   const virtuosoRef = useRef<VirtuosoHandle>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const searchButtonRef = useRef<HTMLButtonElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const historyLoadAttemptRef = useRef<string | null>(null);
   const searchTargetRef = useRef('');
   const scrollStateKey = `${conversationId}:${searchOpen ? 'search' : JSON.stringify(presentation)}`;
-  const scrollStateKeyRef = useRef(scrollStateKey);
   const lastAnnouncedReplyRef = useRef<{ conversationId: string; eventId: string } | null>(null);
   const [screenReaderAnnouncement, setScreenReaderAnnouncement] = useState('');
-  scrollStateKeyRef.current = scrollStateKey;
-  const previousHistory = useRef({ conversationId: '', length: 0 });
+  const previousList = useRef({ key: '', firstHistoryId: '', anchorIndex: 0, firstItemIndex: INITIAL_ITEM_INDEX });
+  const bindScrollParent = useCallback((element: HTMLDivElement | null) => {
+    threadRef.current = element;
+    setScrollParent(element);
+  }, [threadRef]);
 
   useEffect(() => {
     const onSpeed = (event: Event) => {
@@ -242,12 +297,20 @@ export default function MessageThread({ history, componentSelections = {}, usern
   }, [scrollParent, scrollSpeed]);
 
   useEffect(() => {
-    const onJump = (event: Event) => {
+    const onMessage = (event: Event) => {
       const detail = (event as CustomEvent<{ conversationId?: string; messageId?: string }>).detail;
-      if (detail?.conversationId && detail.messageId) setExternalJump({ conversationId: detail.conversationId, messageId: detail.messageId });
+      if (detail?.conversationId && detail.messageId) setExternalJump({ conversationId: detail.conversationId, rowId: 'h-' + detail.messageId });
     };
-    window.addEventListener('atlas:jump-message', onJump);
-    return () => window.removeEventListener('atlas:jump-message', onJump);
+    const onRow = (event: Event) => {
+      const detail = (event as CustomEvent<{ conversationId?: string; rowId?: string }>).detail;
+      if (detail?.conversationId && detail.rowId) setExternalJump({ conversationId: detail.conversationId, rowId: detail.rowId });
+    };
+    window.addEventListener('atlas:jump-message', onMessage);
+    window.addEventListener('atlas:jump-thread-row', onRow);
+    return () => {
+      window.removeEventListener('atlas:jump-message', onMessage);
+      window.removeEventListener('atlas:jump-thread-row', onRow);
+    };
   }, []);
 
   const timelineProjectionRef = useRef<{ runId: string | null; projection: TimelineProjection } | null>(null);
@@ -288,9 +351,9 @@ export default function MessageThread({ history, componentSelections = {}, usern
     [hiddenHistoryCount, history],
   );
   useEffect(() => {
-    const jumpTarget = externalJump?.conversationId === conversationId ? externalJump.messageId : '';
+    const jumpTarget = externalJump?.conversationId === conversationId ? externalJump.rowId : '';
     if (!searchOpen && !jumpTarget) return;
-    if (searchOpen || history.some((message) => String(message.id) === jumpTarget)) growHistoryBudget(history.length);
+    if (searchOpen || history.some((message) => 'h-' + message.id === jumpTarget)) growHistoryBudget(history.length);
   }, [conversationId, externalJump, growHistoryBudget, history, searchOpen]);
 
   const selectedComponents = useMemo(() => {
@@ -435,14 +498,27 @@ export default function MessageThread({ history, componentSelections = {}, usern
     : presentRows(rows, presentation, answers), [answers, presentation, rows, searchOpen]);
   useEffect(() => {
     if (!externalJump || externalJump.conversationId !== conversationId) return;
-    const matchesMessage = (row: ThreadRow) => row.kind === 'history' && String(row.message.id) === externalJump.messageId;
+    if (conversationView === 'trajectory') {
+      setConversationView('chat');
+      return;
+    }
     const index = displayRows.findIndex((entry) => entry.kind === 'row'
-      ? matchesMessage(entry.row)
-      : entry.rows.some(matchesMessage));
-    if (index < 0) return;
-    virtuosoRef.current?.scrollToIndex({ index, align: 'center', behavior: 'smooth' });
-    setExternalJump(null);
-  }, [conversationId, displayRows, externalJump]);
+      ? entry.id === externalJump.rowId
+      : entry.rows.some((row) => row.id === externalJump.rowId));
+    const handle = virtuosoRef.current;
+    if (index < 0 || !handle || !scrollParent) return;
+    return revealThreadRow(handle, scrollParent, index, externalJump.rowId, (root) => {
+      const details = root.closest('details[data-timeline-class]') as HTMLDetailsElement | null;
+      if (details) details.open = true;
+      const message = root.firstElementChild;
+      if (!(message instanceof HTMLElement)) return false;
+      const area = scrollParent.getBoundingClientRect();
+      const rect = message.getBoundingClientRect();
+      if (!rect.height) return false;
+      const offset = Math.max(16, (area.height - rect.height) / 2);
+      return placeThreadRect(scrollParent, rect, offset);
+    }, () => setExternalJump(null));
+  }, [conversationId, conversationView, displayRows, externalJump, scrollParent]);
   const latestCompletedEvent = useMemo(() => [...events].reverse().find((event) => event.type === 'message.completed'), [events]);
 
   useEffect(() => {
@@ -466,48 +542,69 @@ export default function MessageThread({ history, componentSelections = {}, usern
   const activeSearchIndex = activeSearchKey ? searchMatches.findIndex((match) => match.key === activeSearchKey) : -1;
   const activeSearchMatch = searchMatches[activeSearchIndex >= 0 ? activeSearchIndex : 0];
 
-  const openSearch = useCallback(() => {
-    if (!searchOpen && document.activeElement instanceof HTMLElement) previousFocusRef.current = document.activeElement;
-    setSearchOpen(true);
-    requestAnimationFrame(() => searchInputRef.current?.focus());
-  }, [searchOpen]);
+  const saveScrollState = useCallback(() => {
+    virtuosoRef.current?.getState((state) => { savedScrollStates.set(scrollStateKey, state); });
+  }, [scrollStateKey]);
+  useEffect(() => {
+    const handle = virtuosoRef.current;
+    return () => {
+      try { handle?.getState((state) => { savedScrollStates.set(scrollStateKey, state); }); }
+      catch { /* The list has already been released. */ }
+    };
+  }, [scrollStateKey, conversationView, loading, scrollParent]);
 
   const closeSearch = useCallback(() => {
     setSearchOpen(false);
+    setSearchQuery('');
+    setActiveSearchKey(null);
+    historyLoadAttemptRef.current = null;
     clearConversationHighlights();
-    requestAnimationFrame(() => previousFocusRef.current?.focus());
+    requestAnimationFrame(() => {
+      const previous = previousFocusRef.current;
+      (previous?.isConnected ? previous : searchButtonRef.current)?.focus({ preventScroll: true });
+    });
   }, []);
+
+  const openSearch = useCallback(() => {
+    if (!searchOpen) {
+      previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      saveScrollState();
+      setSearchOpen(true);
+    }
+    setConversationView('chat');
+    requestAnimationFrame(() => searchInputRef.current?.focus());
+  }, [saveScrollState, searchOpen]);
 
   const moveSearch = useCallback((direction: number) => {
     if (!searchMatches.length) return;
-    const current = activeSearchIndex < 0 ? 0 : activeSearchIndex;
+    const current = Math.max(0, activeSearchIndex);
     setActiveSearchKey(searchMatches[(current + direction + searchMatches.length) % searchMatches.length].key);
   }, [activeSearchIndex, searchMatches]);
 
   useEffect(() => {
+    setSearchOpen(false);
+    setSearchQuery('');
+    setActiveSearchKey(null);
+    setSearchHistoryLoading(false);
+    setSearchHistoryIncomplete(false);
+    historyLoadAttemptRef.current = null;
+    setConversationView('chat');
+    setAtLatest(true);
+    return clearConversationHighlights;
+  }, [conversationId]);
+
+  useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if ((event.target as HTMLElement | null)?.closest?.('[data-shortcut-recorder]')) return;
+      const target = event.target instanceof HTMLElement ? event.target : null;
+      if (target?.closest('[data-shortcut-recorder], [role=dialog], [role=menu]')) return;
       const isSearchShortcut = (event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'f';
-      if (isSearchShortcut && !event.defaultPrevented && !matchShortcut(event, loadBindings())) {
-        event.preventDefault();
-        event.stopPropagation();
-        openSearch();
-        return;
-      }
-      if (!searchOpen) return;
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        closeSearch();
-      } else if (event.key === 'Enter') {
-        event.preventDefault();
-        event.stopPropagation();
-        moveSearch(event.shiftKey ? -1 : 1);
-      }
+      if (!isSearchShortcut || event.defaultPrevented || event.isComposing || matchShortcut(event, loadBindings())) return;
+      event.preventDefault();
+      openSearch();
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  }, [closeSearch, moveSearch, openSearch, searchOpen]);
+  }, [openSearch]);
 
   // Searching the whole conversation intentionally pages older history in through the store's existing API.
   useEffect(() => {
@@ -539,89 +636,68 @@ export default function MessageThread({ history, componentSelections = {}, usern
       searchTargetRef.current = '';
       return;
     }
-    const targetSignature = `${conversationId}:${searchQuery}:${activeSearchMatch.key}`;
-    if (searchTargetRef.current === targetSignature) return;
-    searchTargetRef.current = targetSignature;
+    const targetSignature = conversationId + ':' + searchQuery + ':' + activeSearchMatch.key;
+    const handle = virtuosoRef.current;
+    if (searchTargetRef.current === targetSignature || !handle || !scrollParent) return;
     const index = rows.findIndex((row) => row.id === activeSearchMatch.rowId);
     if (index < 0) return;
-    virtuosoRef.current?.scrollToIndex({ index, align: 'center', behavior: 'smooth' });
-
-    let attempts = 0;
-    let frame = 0;
-    const reveal = () => {
-      const root = Array.from(threadRef.current?.querySelectorAll<HTMLElement>('[data-conversation-search-row]') ?? [])
-        .find((element) => element.dataset.conversationSearchRow === activeSearchMatch.rowId);
-      if (!root && attempts++ < 16) { frame = requestAnimationFrame(reveal); return; }
-      if (!root) return;
-      const range = highlightConversationRow(root, searchQuery, activeSearchMatch.occurrence);
-      if (!range) return;
-      const rect = range.getBoundingClientRect();
-      const parent = threadRef.current;
-      if (!parent || !rect.height) return;
-      const parentRect = parent.getBoundingClientRect();
-      parent.scrollTo({ top: parent.scrollTop + rect.top - parentRect.top - Math.min(120, parent.clientHeight * 0.2), behavior: 'smooth' });
-    };
-    frame = requestAnimationFrame(reveal);
-    return () => cancelAnimationFrame(frame);
-  }, [activeSearchMatch, conversationId, rows, searchOpen, searchQuery, threadRef]);
+    return revealThreadRow(handle, scrollParent, index, activeSearchMatch.rowId, (root) => {
+      const content = root.querySelector<HTMLElement>('[data-message-content]') ?? root;
+      const range = highlightConversationRow(content, searchQuery, activeSearchMatch.occurrence);
+      for (let details = range?.startContainer.parentElement?.closest('details'); details && root.contains(details); details = details.parentElement?.closest('details')) {
+        details.open = true;
+      }
+      const area = scrollParent.getBoundingClientRect();
+      const rect = range?.getBoundingClientRect() ?? root.firstElementChild?.getBoundingClientRect();
+      if (!rect?.height) return false;
+      return placeThreadRect(scrollParent, rect, Math.min(96, area.height * 0.2));
+    }, () => { searchTargetRef.current = targetSignature; });
+  }, [activeSearchMatch, conversationId, rows, scrollParent, searchOpen, searchQuery]);
 
   const context = useMemo(() => ({ events, store: activityStore, username, setTab, busy: working, onOpenBrowser }), [events, activityStore, username, setTab, working, onOpenBrowser]);
 
-  // 会话切换：卸载前把当前滚动位置存起来；新会话没有存档就从最新一条开始。
-  useEffect(() => {
-    const handle = virtuosoRef.current;
-    return () => {
-      try {
-        handle?.getState((state) => { savedScrollStates.set(conversationId, state); });
-      } catch { /* 列表已卸载，忽略 */ }
-    };
-  }, [conversationId]);
-
-  // 向上翻页或展开更早的历史块都会在头部插入新行：调高 firstItemIndex，Virtuoso 保持视口不动。
-  // 必须在渲染期算好（Virtuoso 同一帧就要用到），按 (conversationId, 可见行数) 幂等。
-  if (previousHistory.current.conversationId !== conversationId || previousHistory.current.length !== visibleHistory.length) {
-    const previous = previousHistory.current;
-    if (previous.conversationId === conversationId && visibleHistory.length > previous.length) {
-      const current = firstItemIndexByConversation.get(conversationId) ?? 0;
-      firstItemIndexByConversation.set(conversationId, current + (visibleHistory.length - previous.length));
+  // When paging backwards, Virtuoso keeps its anchor if the first logical index
+  // decreases by the number of rendered rows prepended. A new reply is an append.
+  const firstHistoryId = displayRows.find((entry) => entry.kind === 'row' && entry.row.kind === 'history')?.id ?? '';
+  const anchorIndex = displayRows.findIndex((entry) => entry.id === firstHistoryId);
+  const priorList = previousList.current;
+  let firstItemIndex = priorList.key === scrollStateKey ? priorList.firstItemIndex : INITIAL_ITEM_INDEX;
+  let prepended = false;
+  if (priorList.key === scrollStateKey && priorList.firstHistoryId && priorList.firstHistoryId !== firstHistoryId) {
+    const oldAnchor = displayRows.findIndex((entry) => entry.id === priorList.firstHistoryId);
+    if (oldAnchor > priorList.anchorIndex) {
+      firstItemIndex -= oldAnchor - priorList.anchorIndex;
+      prepended = true;
     }
-    if (visibleHistory.length === 0) firstItemIndexByConversation.delete(conversationId);
-    previousHistory.current = { conversationId, length: visibleHistory.length };
   }
-  const firstItemIndex = firstItemIndexByConversation.get(conversationId) ?? 0;
-
-  // 每次滚动停下就存档一次，切会话/切视图时最多丢最后半屏的精确位置。
-  const saveScrollState = useCallback(() => {
-    const key = scrollStateKeyRef.current;
-    virtuosoRef.current?.getState((state) => { savedScrollStates.set(key, state); });
-  }, []);
+  previousList.current = { key: scrollStateKey, firstHistoryId, anchorIndex, firstItemIndex };
 
   const startReached = useCallback(() => {
     // 本地还有未展开的历史块时先让用户按块展开，避免一次把整段会话全拉回来。
-    if (hiddenHistoryCount > 0) return;
+    if (hiddenHistoryCount > 0 || searchOpen) return;
     const state = useAtlasStore.getState();
     if (state.loadingEarlierConversationId || state.messagesHasEarlier[conversationId] === false) return;
     if (!state.conversationMessages[conversationId]?.length) return;
     void state.loadEarlier(conversationId).then(() => growHistoryBudget(Number.MAX_SAFE_INTEGER));
-  }, [conversationId, growHistoryBudget, hiddenHistoryCount]);
+  }, [conversationId, growHistoryBudget, hiddenHistoryCount, searchOpen]);
 
   const renderRow = useCallback((row: ThreadRow) => {
     switch (row.kind) {
       case 'load-earlier':
         return <div className="flex justify-center py-2">
           {loadingEarlier
-            ? <span className="flex items-center gap-2 text-[12.5px] text-fg-3">正在载入更早的消息…</span>
-            : <Button size="sm" variant="ghost" onClick={() => void loadEarlier(conversationId).then(() => growHistoryBudget(Number.MAX_SAFE_INTEGER))}><History size={14} />载入更早的消息</Button>}
+            ? <span className="flex items-center gap-2 text-[12.5px] text-fg-2">正在载入更早的消息…</span>
+            : <Button size="sm" variant="ghost" className="tabular-nums" onClick={() => void loadEarlier(conversationId).then(() => growHistoryBudget(Number.MAX_SAFE_INTEGER))}><History size={14} />载入更早的消息</Button>}
         </div>;
       case 'history-chunk':
         return <div className="flex justify-center py-2">
-          <Button size="sm" variant="ghost" onClick={() => growHistoryBudget(historyBudget + HISTORY_RENDER_CHUNK)}>
+          <Button size="sm" variant="ghost" className="tabular-nums" onClick={() => growHistoryBudget(historyBudget + HISTORY_RENDER_CHUNK)}>
             <History size={14} />显示更早的 {Math.min(row.count, HISTORY_RENDER_CHUNK)} 条消息（还有 {row.count} 条）
           </Button>
         </div>;
       case 'truncated':
-        return <div className="my-3 flex items-center gap-2 text-[12.5px] text-fg-3" role="note">
-          <History size={13} className="shrink-0 text-fg-3" />已折叠早期事件（{row.count} 条）
+        return <div className="my-3 flex items-center gap-2 text-[12.5px] tabular-nums text-fg-2" role="note">
+          <History size={13} className="shrink-0 text-fg-2" />已折叠早期事件（{row.count} 条）
         </div>;
       case 'history':
         if (row.message.role === 'user' && isTodoEdit(row.message.content)) return <div className="my-3 flex items-center gap-2 text-[12.5px] text-fg-2">
@@ -631,7 +707,7 @@ export default function MessageThread({ history, componentSelections = {}, usern
         const memoryCitations = Array.isArray(metadata.memory_citations) ? metadata.memory_citations.filter((ref): ref is string => typeof ref === 'string') : [];
         return <ConversationMessage id={String(row.message.id)} role={row.message.role === 'user' ? 'user' : 'assistant'} content={row.message.content} username={username} continued={row.continued} actions={historyActions(row.message)} memoryCitations={memoryCitations} createdAt={row.message.created_at} />;
       case 'subtask': return <SubtaskActivityCard activity={row.activity} />;
-      case 'recap': return <article className="my-3 rounded-xl border border-brand/20 bg-brand-soft/50 px-3.5 py-3" aria-label="自动回顾"><div className="flex items-center gap-2 text-[11px] font-medium text-brand"><BookOpenText size={13} />本轮自动回顾{row.createdAt ? ` · ${new Date(row.createdAt).toLocaleString()}` : ''}</div><div className="mt-2 whitespace-pre-wrap text-[12.5px] leading-relaxed text-fg-2">{row.summary}</div></article>;
+      case 'recap': return <article className="my-3 rounded-xl bg-card px-3.5 py-3 ring-1 ring-line shadow-[inset_0_1px_0_var(--surface-edge)]" aria-label="自动回顾"><div className="flex items-center gap-2 text-[11px] font-medium tabular-nums text-brand"><BookOpenText size={13} className="shrink-0" />本轮自动回顾{row.createdAt ? ` · ${new Date(row.createdAt).toLocaleString()}` : ''}</div><div className="mt-2 whitespace-pre-wrap [overflow-wrap:anywhere] text-[12.5px] leading-relaxed text-fg-2">{row.summary}</div></article>;
       case 'empty':
         return emptyState;
       case 'timeline':
@@ -660,11 +736,11 @@ export default function MessageThread({ history, componentSelections = {}, usern
   }, [conversationId]);
 
   const renderDisplayRow = useCallback((displayRow: ThreadDisplayRow) => {
-    if (displayRow.kind === 'row') return renderRow(displayRow.row);
+    if (displayRow.kind === 'row') return <div data-thread-row={displayRow.id} style={{ display: 'contents' }}>{renderRow(displayRow.row)}</div>;
     const label = THREAD_CLASSES.find(({ id }) => id === displayRow.classId)?.label ?? displayRow.classId;
     return <ThreadClassGroup key={displayRow.id} classId={displayRow.classId} label={label} count={displayRow.rows.length}
       collapsed={presentation.collapsed[displayRow.classId]}>
-      {displayRow.rows.map((row) => <div key={row.id}>{renderRow(row)}</div>)}
+      {displayRow.rows.map((row) => <div key={row.id} data-thread-row={row.id}>{renderRow(row)}</div>)}
     </ThreadClassGroup>;
   }, [presentation.collapsed, renderRow]);
 
@@ -684,66 +760,97 @@ export default function MessageThread({ history, componentSelections = {}, usern
       threadRef.current?.scrollBy({ top: (event.key === 'PageDown' ? 1 : -1) * threadRef.current.clientHeight * 0.88, behavior: 'smooth' });
       return;
     }
-    if (editable || event.defaultPrevented || event.altKey || event.shiftKey || !event.ctrlKey || event.metaKey || event.key.toLowerCase() !== 'o') return;
+    if (conversationView !== 'chat' || editable || event.defaultPrevented || event.altKey || event.shiftKey || !event.ctrlKey || event.metaKey || event.key.toLowerCase() !== 'o') return;
     event.preventDefault();
     const modes: ThreadPresentationMode[] = hasReasoning
       ? ['normal', 'thinking', 'verbose']
       : ['normal', 'verbose'];
     const current = modes.indexOf(presentation.mode);
+    saveScrollState();
     setPresentation(settingsForMode(modes[(current + 1 + modes.length) % modes.length]));
   };
 
-  return <div
-    ref={(element) => { threadRef.current = element; setScrollParent(element); }}
-    role="region"
-    aria-label="任务活动"
-    aria-describedby="thread-keyboard-help"
-    aria-keyshortcuts={tuiFullscreen ? 'PageUp PageDown Escape Control+Shift+C Control+O' : 'Control+O'}
-    tabIndex={0}
-    onKeyDown={onThreadKeyDown}
-    className="min-h-0 flex-1 overflow-auto px-8 pt-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand focus-visible:outline-offset-[-2px]"
-  >
-    <span id="thread-keyboard-help" className="sr-only">对话活动区域。{tuiFullscreen ? '全屏时按 Page Up 或 Page Down 翻页；按 Escape 退出；选中对话文字后按 Ctrl+Shift+C 复制。' : ''}焦点在此区域时，按 Ctrl 加 O 在常规、思考和详细显示方式间切换。按 Tab 访问消息操作与活动设置。</span>
-    <div className="mx-auto flex w-[min(760px,100%)] justify-end gap-1 py-1" role="group" aria-label="会话视图">
-      <button type="button" aria-pressed={conversationView === 'chat'} onClick={() => setConversationView('chat')} className="rounded-md px-2 py-1 text-[11px] text-fg-2 hover:bg-hover">对话</button>
-      <button type="button" aria-pressed={conversationView === 'trajectory'} onClick={() => setConversationView('trajectory')} className="rounded-md px-2 py-1 text-[11px] text-fg-2 hover:bg-hover">轨迹</button>
+  useEffect(() => {
+    if (working && atLatest && !searchOpen && !externalJump && conversationView === 'chat') virtuosoRef.current?.autoscrollToBottom();
+  }, [atLatest, conversationView, events, externalJump, searchOpen, working]);
+
+  // The first measurement uses estimated row heights. Keep a fresh conversation
+  // at the end while its real row sizes settle, without moving a restored view.
+  const endRowId = displayRows.at(-1)?.id;
+  useEffect(() => {
+    if (!scrollParent || typeof scrollParent.scrollHeight !== 'number' || !endRowId || loading || searchOpen || externalJump || conversationView !== 'chat') return;
+    if (positionedListRef.current === scrollStateKey) return;
+    positionedListRef.current = scrollStateKey;
+    if (savedScrollStates.has(scrollStateKey)) return;
+    return settleThreadBottom(scrollParent);
+  }, [conversationView, endRowId, externalJump, loading, scrollParent, scrollStateKey, searchOpen]);
+
+  useEffect(() => () => releaseLatestRef.current?.(), [scrollParent, scrollStateKey, conversationView]);
+  const goToLatest = () => {
+    if (!scrollParent) return;
+    releaseLatestRef.current?.();
+    virtuosoRef.current?.scrollToIndex({ index: 'LAST', align: 'end', behavior: 'auto' });
+    releaseLatestRef.current = settleThreadBottom(scrollParent);
+  };
+
+  const selectView = (view: 'chat' | 'trajectory') => {
+    if (view === conversationView) return;
+    saveScrollState();
+    if (searchOpen) closeSearch();
+    setConversationView(view);
+  };
+  return <>
+    <div className="z-20 shrink-0 px-3 @min-[520px]:px-8">
+      <div className="mx-auto grid w-full max-w-[740px] gap-2 border-b border-line/70 py-2">
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1">
+          <div className="flex min-w-0 items-center gap-0.5" role="group" aria-label="会话视图">
+            <Button size="sm" variant={conversationView === 'chat' ? 'secondary' : 'ghost'} aria-pressed={conversationView === 'chat'} onClick={() => selectView('chat')}>对话</Button>
+            <Button size="sm" variant={conversationView === 'trajectory' ? 'secondary' : 'ghost'} aria-pressed={conversationView === 'trajectory'} onClick={() => selectView('trajectory')}>轨迹</Button>
+          </div>
+          <div className="flex min-w-0 flex-wrap items-center gap-0.5">
+            {conversationView === 'chat' && <>
+              {!atLatest && !searchOpen && <Button size="sm" variant="ghost" onClick={goToLatest}><ArrowDown aria-hidden="true" />最新消息</Button>}
+              <ThreadPresentationControls settings={presentation} onChange={(settings) => { saveScrollState(); setPresentation(settings); }} hasReasoning={hasReasoning} />
+            </>}
+            <Button ref={searchButtonRef} size="sm" variant={searchOpen ? 'secondary' : 'ghost'} onClick={openSearch} aria-label="在当前对话中查找" aria-expanded={searchOpen} aria-controls={searchOpen ? 'thread-search' : undefined} aria-keyshortcuts="Control+f Meta+f"><Search aria-hidden="true" />查找</Button>
+          </div>
+        </div>
+        {searchOpen && <ConversationSearch query={searchQuery}
+          active={searchMatches.length ? Math.max(0, activeSearchIndex) + 1 : 0} total={searchMatches.length}
+          historyLoading={searchHistoryLoading} historyIncomplete={searchHistoryIncomplete} inputRef={searchInputRef}
+          onQueryChange={(value) => { setSearchQuery(value); setActiveSearchKey(null); }}
+          onPrevious={() => moveSearch(-1)} onNext={() => moveSearch(1)} onClose={closeSearch}
+          onRetry={() => { historyLoadAttemptRef.current = null; setSearchHistoryIncomplete(false); }}
+        />}
+      </div>
     </div>
-    {conversationView === 'trajectory' ? <div className="mx-auto w-[min(760px,100%)] pb-8"><ConversationTrajectory events={events} /></div> : <>
-    <ThreadPresentationControls settings={presentation} onChange={setPresentation} hasReasoning={hasReasoning} />
-    <ConversationSearch
-      open={searchOpen}
-      query={searchQuery}
-      active={searchMatches.length ? (activeSearchIndex >= 0 ? activeSearchIndex : 0) + 1 : 0}
-      total={searchMatches.length}
-      historyLoading={searchHistoryLoading}
-      historyIncomplete={searchHistoryIncomplete}
-      inputRef={searchInputRef}
-      onOpen={openSearch}
-      onQueryChange={(value) => { setSearchQuery(value); setActiveSearchKey(null); }}
-      onPrevious={() => moveSearch(-1)}
-      onNext={() => moveSearch(1)}
-      onClose={closeSearch}
-    />
-    <div className="mx-auto w-[min(760px,100%)] pb-8">
+    <div ref={bindScrollParent} role="region" aria-label="任务活动" aria-describedby="thread-keyboard-help"
+      aria-keyshortcuts={tuiFullscreen ? 'PageUp PageDown Escape Control+Shift+C Control+O' : 'Control+O'}
+      tabIndex={0} onKeyDown={onThreadKeyDown} data-thread-view={conversationView}
+      className="scroll-contain min-h-0 flex-1 overflow-auto px-3 pt-2 @min-[520px]:px-8 focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand focus-visible:outline-offset-[-2px]">
+    <span id="thread-keyboard-help" className="sr-only">对话活动区域。{tuiFullscreen ? '全屏时按 Page Up 或 Page Down 翻页；按 Escape 退出；选中对话文字后按 Ctrl+Shift+C 复制。' : ''}焦点在此区域时，按 Ctrl 加 O 在常规、思考和详细显示方式间切换。按 Tab 访问消息操作与活动设置。</span>
+    {conversationView === 'trajectory' ? <ConversationTrajectory events={events} messages={history} conversationId={conversationId} runStatus={runStatus} eventsTruncated={truncatedCount > 0} droppedEventCount={truncatedCount} /> : <>
+    <div className="mx-auto w-full max-w-[740px] pb-8">
       {scrollParent && !loading && <Virtuoso
         key={scrollStateKey}
         ref={virtuosoRef}
         customScrollParent={scrollParent}
         data={displayRows}
         computeItemKey={(_index, row) => row.id}
-        itemContent={(_index, row) => <div data-conversation-search-row={row.kind === 'row' ? row.id : row.rows[0]?.id} style={{ display: 'contents' }}>{renderDisplayRow(row)}</div>}
+        itemContent={(_index, row) => renderDisplayRow(row)}
         increaseViewportBy={{ top: 600, bottom: 600 }}
-        atBottomThreshold={160}
-        followOutput={(isAtBottom: boolean) => (isAtBottom ? 'auto' : false)}
+        atBottomThreshold={96}
+        atBottomStateChange={setAtLatest}
+        followOutput={(isAtBottom) => isAtBottom && !searchOpen && !externalJump && !prepended ? 'auto' : false}
         startReached={startReached}
         isScrolling={(scrolling) => { if (!scrolling) saveScrollState(); }}
-        initialTopMostItemIndex={Math.max(0, displayRows.length - 1)}
+        initialTopMostItemIndex={{ index: 'LAST', align: 'end' }}
         firstItemIndex={firstItemIndex}
         restoreStateFrom={savedScrollStates.get(scrollStateKey)}
       />}
-      {loading && <p className="py-6 text-center text-[13px] text-fg-3" role="status">正在载入这段对话…</p>}
+      {loading && <p className="py-6 text-center text-[13px] text-fg-2" role="status">正在载入这段对话…</p>}
       {!focusMode && presentation.show.tools && <ComputerUseTrail events={events} />}
-      {!focusMode && thinking && <div className="my-5 flex items-center gap-3 text-[13px] text-fg-3" aria-label="Atlas 正在思考">
+      {!focusMode && thinking && <div className="my-5 flex items-center gap-3 text-[13px] text-fg-2" aria-label="Atlas 正在思考">
         <Mark className="size-[26px]" working />正在想…
       </div>}
       {!focusMode && <ConversationSlotOutlet conversationId={conversationId} apiBaseUrl={apiBaseUrl} connected={connected} />}
@@ -752,7 +859,8 @@ export default function MessageThread({ history, componentSelections = {}, usern
     </div>
     <FeedbackHost events={events} conversationId={conversationId} />
     </>}
-  </div>;
+    </div>
+  </>;
 }
 
 function SubtaskActivityCard({ activity }: { activity: Record<string, unknown> }) {
@@ -764,8 +872,8 @@ function SubtaskActivityCard({ activity }: { activity: Record<string, unknown> }
   const title = String(activity.title ?? activity.goal ?? `子任务 ${subtaskId.slice(0, 8)}`);
   const detail = String(activity.summary ?? activity.text ?? '');
   if (!subtaskId) return null;
-  return <article data-subtask-card={subtaskId} tabIndex={-1} className="my-3 rounded-xl border border-line bg-sunken px-3.5 py-3 outline-none focus-visible:ring-2 focus-visible:ring-brand">
+  return <article data-subtask-card={subtaskId} tabIndex={-1} className="my-3 rounded-xl bg-card px-3.5 py-3 ring-1 ring-line shadow-[inset_0_1px_0_var(--surface-edge)] outline-none focus-visible:ring-2 focus-visible:ring-brand">
     <div className="flex items-center gap-2"><span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-fg">子任务：{title}</span><span className="shrink-0 rounded-full bg-brand/10 px-2 py-0.5 text-[10.5px] text-brand">{status}</span></div>
-    {detail && <p className="mb-0 mt-1.5 whitespace-pre-wrap break-words text-[12px] leading-5 text-fg-2">{detail}</p>}
+    {detail && <p className="mb-0 mt-1.5 whitespace-pre-wrap [overflow-wrap:anywhere] text-[12px] leading-5 text-fg-2">{detail}</p>}
   </article>;
 }
