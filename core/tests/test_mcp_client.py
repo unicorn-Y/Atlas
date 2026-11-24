@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -41,9 +43,10 @@ def test_node_release_manifest_pins_official_binary_and_sha256():
     manifest_path = Path(__file__).resolve().parents[2] / "frontend" / "node-runtime.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
 
-    assert manifest["version"] == NODE_VERSION.removeprefix("v")
-    assert manifest["archive"] == "node-v22.23.3-win-x64.zip"
-    assert manifest["source"].startswith("https://nodejs.org/dist/v22.23.3/")
+    version = NODE_VERSION.removeprefix("v")
+    assert manifest["version"] == version
+    assert manifest["archive"] == f"node-v{version}-win-x64.zip"
+    assert manifest["source"].startswith(f"https://nodejs.org/dist/v{version}/")
     assert manifest["sha256"] == NODE_ARCHIVE_SHA256
 
 
@@ -95,7 +98,19 @@ async def test_start_records_runtime_config_discovery_and_restart_state():
         MCPServerConfig(name="filesystem", command="npx", args=["-y", "example"]),
     ]), patch.object(client, "_connect_stdio", side_effect=connect_stdio):
         await client.start()
-        state = client.get_runtime_status()
+        # Background handshakes settle asynchronously; poll for the connected
+        # state instead of racing the startup task (bounded, fail loud on timeout).
+        async def _wait_connected(deadline: float = 5.0):
+            waited = 0.0
+            while waited < deadline:
+                state = client.get_runtime_status()
+                if state["servers"][0]["connected"]:
+                    return state
+                await asyncio.sleep(0.05)
+                waited += 0.05
+            return client.get_runtime_status()
+
+        state = await _wait_connected()
         assert state["servers"][0]["configured"] is True
         assert state["servers"][0]["connected"] is True
         assert state["servers"][0]["tool_discovery"] == "complete"
@@ -117,7 +132,21 @@ async def test_failed_configured_server_blocks_mcp_runtime_without_echoing_argum
     ):
         await client.start()
 
-    status = client.get_runtime_status()
+        # The start attempt runs as a background task; let it settle while the
+        # patches are still active so the failure is the patched one, then the
+        # fail-closed assertions below hold deterministically.
+        async def _wait_failed(deadline: float = 5.0):
+            waited = 0.0
+            while waited < deadline:
+                status = client.get_runtime_status()
+                if status["servers"][0]["state"] == "failed":
+                    return status
+                await asyncio.sleep(0.05)
+                waited += 0.05
+            return client.get_runtime_status()
+
+        status = await _wait_failed()
+
     assert status["available"] is False
     assert status["servers"][0]["state"] == "failed"
     assert secret_argument not in status["blocking_reason"]
