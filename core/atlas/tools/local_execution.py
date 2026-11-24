@@ -93,29 +93,6 @@ class SearchCancelledError(Exception):
     """Raised when a running Atlas search is cancelled by its owning run."""
 
 
-def _git_child_environment() -> dict[str, str]:
-    """Keep repo-selection variables from the parent from redirecting a local_git call."""
-    from atlas.engine.tools.child_process_env import child_process_env
-
-    environment = child_process_env()
-    for name in tuple(environment):
-        upper = name.upper()
-        if (upper in _GIT_LOCAL_ENV_NAMES
-                or upper.startswith("GIT_CONFIG_KEY_")
-                or upper.startswith("GIT_CONFIG_VALUE_")):
-            environment.pop(name, None)
-    environment.update({
-        "GIT_OPTIONAL_LOCKS": "0",
-        "GIT_PAGER": "cat",
-        "GIT_TERMINAL_PROMPT": "0",
-        "PAGER": "cat",
-        "TERM": "dumb",
-        "LC_ALL": "C",
-        "LANG": "C",
-    })
-    return environment
-
-
 def _git_child_env_overrides() -> dict[str, object]:
     """Explicit overrides for _spawn; None removes inherited repo selection state."""
     return {
@@ -862,6 +839,7 @@ class LocalProcess:
     conversation_id: str = ""
     terminal_owner_id: str | None = None
     terminal_session_id: str | None = None
+    terminal_workspace_root: str | None = None
     notification_task: asyncio.Task[None] | None = None
     notification_sequence: int = 0
     notify_on_complete: bool = False
@@ -1058,23 +1036,48 @@ class LocalExecutionRuntime:
     ) -> dict[str, Any]:
         from atlas import secrets_store
         args = dict(arguments or {})
-        sandbox_request = None
-        if "sandbox_permissions" in args:
-            from atlas.engine.tool_permissions import normalize_sandbox_escalation
+        explicit_sandbox_request = "sandbox_permissions" in args
+        if explicit_sandbox_request:
+            from atlas.safety.sandbox_escalation import (
+                SandboxEscalationError,
+                approve_escalation,
+                escalation_request_from_arguments,
+            )
+            from atlas.safety.sandbox_policy import SandboxPolicyError
+
+            if name not in {"local_shell", "local_exec", "local_git"}:
+                return self._error("Per-call sandbox permissions require a local execution tool.")
+
+            async def ask(payload: dict[str, Any]) -> Any:
+                command = {key: args[key] for key in (
+                    "command", "cmd", "executable", "args", "cwd", "repo", "action",
+                ) if key in args}
+                arguments = _redact_nested(
+                    {**command, **payload["arguments"], "_approval_no_always": True},
+                    secrets_store.redact,
+                )
+                return await approval(
+                    "escalation", name, arguments, secrets_store.redact(payload["reason"]),
+                    payload["risk"], payload["operation"],
+                )
 
             try:
-                sandbox_request = normalize_sandbox_escalation(args)
-            except ValueError as exc:
-                return self._error(str(exc))
-            authorization = args.pop("_sandbox_approval_outcome", None)
-            if authorization != "allowed-once":
-                return self._error(
-                    "Sandbox permission request must receive a one-call approval before execution."
+                request = escalation_request_from_arguments(
+                    args, effective_mode=self._sandbox_policy(args).mode,
                 )
-            if sandbox_request["sandbox_permissions"] != "danger-full-access":
-                return self._error(
-                    "Native local execution cannot enforce read-only or workspace-write OS sandboxing."
+                if request is None:
+                    return self._error("Sandbox permission request requires a mode and justification.")
+                args["_atlas_sandbox_mode"] = await approve_escalation(
+                    request, approver=ask if approval is not None else None,
+                    agent=approval, call_id=f"sandbox:{name}", tool_name=name,
+                    signal=cancel_event,
                 )
+            except (SandboxEscalationError, SandboxPolicyError) as exc:
+                return self._error(secrets_store.redact(str(exc)))
+            if cancel_event is not None and cancel_event.is_set():
+                return self._error("Sandbox permission request was cancelled.")
+            args.pop("sandbox_permissions")
+            args.pop("justification")
         project_id = args.pop("_atlas_project_id", None)
         if isinstance(args.get("env"), dict):
             try:
@@ -1091,15 +1094,13 @@ class LocalExecutionRuntime:
         result = await self._call_tool_unredacted(name, args, run_id=run_id, output_callback=output_callback,
             event_callback=event_callback, cancel_event=cancel_event,
             terminal_owner_id=terminal_owner_id, approval=approval)
-        result = await self._maybe_escalate(
-            name, args, result,
-            run_id=run_id, output_callback=output_callback,
-            event_callback=event_callback, cancel_event=cancel_event,
-            approval=approval,
-        )
-        if sandbox_request is not None and isinstance(result.get("data"), dict):
-            result["data"]["sandbox_permissions"] = sandbox_request["sandbox_permissions"]
-            result["data"]["sandbox_enforced"] = True
+        if not explicit_sandbox_request:
+            result = await self._maybe_escalate(
+                name, args, result,
+                run_id=run_id, output_callback=output_callback,
+                event_callback=event_callback, cancel_event=cancel_event,
+                approval=approval,
+            )
         return _redact_nested(result, secrets_store.redact)
 
     async def _call_tool_unredacted(
@@ -1258,16 +1259,21 @@ class LocalExecutionRuntime:
                     "terminal_open is not available under read-only: an interactive "
                     "PowerShell cannot enforce the read-only policy."
                 )
-            if policy.mode != "danger-full-access":
-                # A PTY child cannot carry a restricted token; the one check the
-                # terminal path can apply is that its start directory is inside
-                # the writable grant, so a `cd` away cannot silently widen it.
-                self._shell_executor("powershell").validate_workdir(str(cwd), policy)
             executable = shutil.which("pwsh.exe") or shutil.which("powershell.exe") or "powershell.exe"
+            argv = [executable, "-NoLogo", "-NoProfile", "-NoExit"]
+            spawn_env = None
+            provider = self._confine_provider(policy)
+            if provider is not None:
+                cwd = Path(self._shell_executor("powershell").validate_workdir(str(cwd), policy))
+                confined = await provider.confine([*argv, "-Command", "-"], policy)
+                if confined.enforcement != "full":
+                    raise RuntimeError(f"Cannot enforce {policy.mode} for the terminal.")
+                argv = list(confined.argv)
+                spawn_env = self._runner_env()
             session_id = f"pty-{uuid.uuid4().hex}"
             spawn = asyncio.create_task(self._spawn(
-                [executable, "-NoLogo", "-NoProfile", "-NoExit"], cwd, None, None,
-                True, None, None, keep_stdin=True, pty=True,
+                argv, cwd, spawn_env, None,
+                True, None, None, keep_stdin=True, pty=provider is None,
                 max_log_bytes=MAX_TERMINAL_LOG_BYTES,
                 terminal_owner_id=terminal_owner_id,
                 terminal_session_id=session_id,
@@ -1298,6 +1304,9 @@ class LocalExecutionRuntime:
                     raise
                 await self._cancel_process(record)
                 raise
+            record.sandbox_mode = policy.mode
+            record.sandbox_confined = provider is not None
+            record.terminal_workspace_root = policy.workspace_root
             self._terminal_sessions[session_id] = record.execution_id
             return self._terminal_result(self._terminal_summary(record))
 
@@ -1327,8 +1336,13 @@ class LocalExecutionRuntime:
             if policy.mode == "read-only":
                 raise PermissionError(
                     "terminal_send is not available under read-only: the session's "
-                    "interactive shell is not confined."
+                    "interactive shell cannot accept commands in this mode."
                 )
+            if policy.mode == "workspace-write" and (
+                not record.sandbox_confined or record.sandbox_mode != policy.mode
+                or record.terminal_workspace_root != policy.workspace_root
+            ):
+                raise PermissionError("Open a terminal for the current workspace and sandbox policy before sending commands.")
             from atlas.safety.shell_sandbox import precheck_command
 
             advisory = precheck_command(text, shell="pwsh", workdir=record.cwd)
@@ -1400,6 +1414,8 @@ class LocalExecutionRuntime:
             "cwd": record.cwd,
             "state": record.state,
             "startedAt": record.started_at,
+            "sandboxMode": record.sandbox_mode,
+            "sandboxWrapped": record.sandbox_confined,
         }
 
     @staticmethod
@@ -2299,31 +2315,24 @@ class LocalExecutionRuntime:
         command.extend(extra_args)
         repo = self._path(args["repo"])
         timeout = git_command_timeout(action, args.get("timeout"))
+        invocation = {
+            **{key: value for key, value in args.items() if key.startswith("_atlas_")},
+            "executable": "git", "args": command, "cwd": str(repo),
+            "env": _git_child_env_overrides(),
+        }
+        cleared = ("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")
         if action == "push":
-            branch = await asyncio.create_subprocess_exec(
-                "git", "symbolic-ref", "--quiet", "--short", "HEAD",
-                cwd=str(repo), stdin=asyncio.subprocess.DEVNULL,
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
-                env=_git_child_environment(),
+            branch = await self._start_from_exec(
+                {**invocation, "args": ["symbolic-ref", "--quiet", "--short", "HEAD"]},
+                run_id, None, clear_env_prefixes=cleared,
             )
-            try:
-                branch_bytes, _ = await asyncio.wait_for(branch.communicate(), timeout=3.0)
-            except TimeoutError:
-                branch.kill()
-                await branch.wait()
+            branch_result = (await self._wait_result(branch, 3.0))["data"]
+            if branch_result.get("timed_out"):
                 raise TimeoutError("Timed out checking the current Git branch before push.")
-            branch_name = branch_bytes.decode("utf-8", errors="replace").strip()
-            if branch.returncode != 0 or not branch_name:
+            if branch_result.get("exit_code") != 0 or not branch_result["stdout"].strip():
                 raise ValueError("Git push requires a non-empty local branch; detached HEAD was not pushed.")
-        process = await self._spawn(
-            ["git", *command],
-            cwd=repo,
-            env=_git_child_env_overrides(),
-            stdin=None,
-            detached=False,
-            run_id=run_id,
-            callback=callback,
-            clear_env_prefixes=("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"),
+        process = await self._start_from_exec(
+            invocation, run_id, callback, clear_env_prefixes=cleared,
         )
         waited = await self._wait_result(process, timeout)
         result = waited["data"]
@@ -2456,7 +2465,8 @@ class LocalExecutionRuntime:
         return record
 
     async def _start_from_exec(
-        self, args: dict[str, Any], run_id: str | None, callback: OutputCallback | None
+        self, args: dict[str, Any], run_id: str | None, callback: OutputCallback | None,
+        *, clear_env_prefixes: tuple[str, ...] = (),
     ) -> LocalProcess:
         executable = os.path.expandvars(os.path.expanduser(str(args["executable"])))
         command_args = [str(item) for item in args.get("args", [])]
@@ -2494,6 +2504,7 @@ class LocalExecutionRuntime:
             callback,
             bool(args.get("keep_stdin")),
             bool(args.get("pty")) and not confined,
+            clear_env_prefixes=clear_env_prefixes,
         )
         record.exit_code_command = " ".join([executable, *command_args])
         record.direct_exec = True

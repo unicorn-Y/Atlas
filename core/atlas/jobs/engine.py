@@ -49,9 +49,12 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 import structlog
+
+if TYPE_CHECKING:
+    from atlas.safety.sandbox_policy import SandboxExecutionPolicy
 
 from atlas import atomic_io
 from atlas.engine.agent.deadline import kill_process_tree
@@ -361,6 +364,7 @@ class _JobSpec:
     cwd: str | None
     env: dict[str, str] | None
     max_runtime: float | None
+    sandbox_policy: SandboxExecutionPolicy | None = None
 
 
 @dataclass
@@ -691,6 +695,7 @@ class JobEngine:
         cwd: str | Path | None = None,
         env: dict[str, str] | None = None,
         max_runtime: float | None = None,
+        sandbox_policy: SandboxExecutionPolicy | None = None,
     ) -> JobView:
         """Register a job and return its ``queued`` view immediately.
 
@@ -730,6 +735,7 @@ class JobEngine:
                 kind=normalized_kind, label=label.strip()[:500], runner=runner,
                 command=command_spec, cwd=cwd_value, env=dict(env) if env else None,
                 max_runtime=limit,
+                sandbox_policy=sandbox_policy,
             ),
         )
         self._jobs[job.id] = job
@@ -828,11 +834,20 @@ class JobEngine:
         # Never hand the daemon's full environment to a background command:
         # child_process_env applies the configured inherit/scrub policy and
         # removes model-provider credentials, while caller overrides survive.
-        spec = ProcessSpec(
-            argv=job.spec.command or (),
-            cwd=job.spec.cwd,
-            env=child_process_env(job.spec.env),
-        )
+        argv = job.spec.command or ()
+        env = child_process_env(job.spec.env)
+        policy = job.spec.sandbox_policy
+        if policy is not None and policy.mode != "danger-full-access":
+            from atlas.safety.sandbox_provider import core_pythonpath, resolve_sandbox_provider
+
+            provider = resolve_sandbox_provider(policy)
+            confined = await provider.confine(argv, policy)
+            if confined.enforcement != "full":
+                raise JobEngineError(f"Cannot enforce {policy.mode} for the background process.")
+            argv = confined.argv
+            if core := core_pythonpath():
+                env["PYTHONPATH"] = core
+        spec = ProcessSpec(argv=argv, cwd=job.spec.cwd, env=env)
         process = await self._launcher(spec)
         job.process = process
         job.pid = int(getattr(process, "pid", 0) or 0) or None

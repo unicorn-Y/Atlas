@@ -2149,6 +2149,7 @@ async def execute_tools_node(
                 # Assign, never setdefault: these are runtime facts, and a
                 # model-supplied value must not be able to widen its own fence.
                 fn_args["_atlas_sandbox_mode"] = sandbox_mode
+                fn_args["_atlas_workspace"] = workspace
                 additional_roots = _sandbox_additional_roots(ctx)
                 if additional_roots:
                     fn_args["_atlas_additional_roots"] = additional_roots
@@ -2209,12 +2210,16 @@ async def execute_tools_node(
                     ssh_refusal = await _ssh_sandbox_guard(
                         fn_name, fn_args, str(workspace), sandbox_mode,
                     )
+                explicit_sandbox_request = "sandbox_permissions" in fn_args
+                if explicit_sandbox_request and (workspace or "").startswith("ssh://"):
+                    raise PermissionError("Per-call sandbox permissions require a target-native SSH sandbox.")
                 if ssh_refusal is not None:
                     result = ssh_refusal
-                elif getattr(ctx, "exec_manager", None) is not None and fn_name in {
+                elif (not explicit_sandbox_request and getattr(ctx, "exec_manager", None) is not None
+                      and fn_name in {
                     "local_shell", "local_exec", "local_process",
                     "job_list", "job_output", "job_kill",
-                }:
+                }):
                     result = await ctx.exec_manager.execute(fn_name, fn_args)
                 elif (ssh_tool_callback and (workspace or "").startswith("ssh://")
                         and fn_name in {
@@ -2239,21 +2244,6 @@ async def execute_tools_node(
                         action=str(fn_args["action"]), path=str(fn_args["path"]),
                         content=str(fn_args.get("content", "")))
                 else:
-                    if fn_name == "job_engine_start":
-                        # R1-3 made the job toolset enforce the sandbox fence.
-                        # The kernel owns these runtime facts: a model-supplied
-                        # mode/workspace must never widen its own fence, and a
-                        # read-only conversation must refuse a background argv.
-                        fn_args["_atlas_sandbox_mode"] = _execution_sandbox_mode(
-                            ctx, permission_mode,
-                        )
-                        if workspace and not str(workspace).startswith("ssh://"):
-                            fn_args["_atlas_workspace"] = workspace
-                    if fn_name in {"local_file", "local_edit", "local_edit_batch"}:
-                        fn_args["_atlas_workspace"] = workspace
-                    if (fn_name in {"local_shell", "local_exec", "local_process"}
-                            and not str(workspace or "").startswith("ssh://")):
-                        fn_args["_atlas_workspace"] = workspace
                     if fn_name in {"local_shell", "local_exec", "local_process"} and getattr(ctx, "project_id", None):
                         fn_args["_atlas_project_id"] = ctx.project_id
                     terminal_owner_id = None

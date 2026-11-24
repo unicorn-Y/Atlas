@@ -1820,7 +1820,11 @@ class AtlasKernel:
                                    reason=reason)
                         proxy_runtime._preapproved_tool_call_ids.add(call_id)
                         pretool_blocked.discard(call_id)
-                if sandbox_escalation_requested and not callable(sandbox_callback):
+                native_sandbox_available = not remote_workspace and getattr(
+                    agent, "_local_execution", None,
+                ) is not None
+                if (sandbox_escalation_requested and not callable(sandbox_callback)
+                        and not native_sandbox_available):
                     authorization = await authorize_local_sandbox_request(
                         tool_args, getattr(proxy_runtime, "approval_callback", None),
                         tool_name=name, tool_call_id=call_id,

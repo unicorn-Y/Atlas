@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from atlas.jobs.engine import JobEngine, JobEngineError, JobNotFoundError, JobState
-from atlas.safety.sandbox_policy import SANDBOX_MODES
+from atlas.safety.sandbox_policy import SANDBOX_MODES, resolve_execution_policy
 
 JOB_ENGINE_TOOLSET = "jobs-engine"
 
@@ -227,12 +227,14 @@ def build_job_engine_tool_handlers(
             if cwd is not None and not Path(cwd).is_dir():
                 raise JobEngineError(f"job cwd does not exist: {cwd}")
             _precheck_job_command(argv, cwd or os.getcwd())
+            policy = resolve_execution_policy(mode, str(workspace)) if workspace is not None else None
             view = await engine.submit(
                 str(args.get("kind") or "command"),
                 label=str(args.get("label") or ""),
                 command=argv,
                 cwd=cwd,
                 max_runtime=args.get("timeout_seconds"),
+                sandbox_policy=policy,
             )
         except (JobEngineError, ValueError, TypeError) as exc:
             return _envelope({"error": str(exc)}, is_error=True)
@@ -280,6 +282,25 @@ def job_engine_tool_definitions() -> list[dict[str, Any]]:
 def job_engine_tool_registrations(engine: JobEngine) -> list[dict[str, Any]]:
     """Keyword dicts ready for ``registry.register`` (async handlers)."""
     handlers = build_job_engine_tool_handlers(engine)
+    start = handlers["job_engine_start"]
+
+    async def registered_start(
+        args: dict[str, Any], *, session_id: str = "",
+    ) -> dict[str, Any]:
+        from atlas.agent.tool_node import _execution_sandbox_mode
+        from atlas.engine.tool_registry import _active_contexts
+
+        active = _active_contexts.get(session_id)
+        runtime = active[1] if active else None
+        if runtime is None or getattr(runtime, "sandbox_enabled", False):
+            return _envelope({"error": "A native job requires an active local execution context."}, is_error=True)
+        workspace = getattr(runtime, "workspace", None)
+        if not workspace or str(workspace).startswith("ssh://"):
+            return _envelope({"error": "A native job requires a selected local workspace."}, is_error=True)
+        mode = _execution_sandbox_mode(runtime, str(getattr(runtime, "permission_mode", "")))
+        return await start({**args, "_atlas_workspace": workspace, "_atlas_sandbox_mode": mode})
+
+    handlers["job_engine_start"] = registered_start
     return [
         {
             "name": tool["name"],
