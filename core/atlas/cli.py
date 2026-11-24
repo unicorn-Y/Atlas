@@ -219,9 +219,26 @@ console = _LazyConsole()
 
 
 @click.group()
-def main() -> None:
+@click.option(
+    "--profile", "top_profile", default=None, metavar="NAME",
+    help="选择命名配置 profile；与 `dsh --profile` 一致，目前由 `atlas run` 消费。",
+)
+@click.pass_context
+def main(ctx: click.Context, top_profile: str | None) -> None:
     """Atlas — All-in-one AI Personal Assistant."""
-    pass
+    ctx.ensure_object(dict)
+    ctx.obj["profile"] = None
+    if top_profile is None:
+        return
+    # DSH's launcher parses --profile itself and rejects an empty name before any
+    # app boots. Atlas only has one command that consumes a profile (the one-shot
+    # headless run), so the launcher-level flag is rejected everywhere else
+    # instead of being silently ignored.
+    if not top_profile.strip():
+        raise click.UsageError("--profile needs a name")
+    if ctx.invoked_subcommand not in {None, "run"}:
+        raise click.UsageError("--profile is only supported by `atlas run`")
+    ctx.obj["profile"] = top_profile.strip()
 
 
 @main.group("marketplace")
@@ -512,30 +529,85 @@ def _cli_launcher_paths() -> set[Path]:
 
 
 def _is_cli_itself(path: Path) -> bool:
+    """Whether ``path`` is this CLI, including console scripts from other installs.
+
+    Name-and-location matching only knows the interpreter running this process.
+    A system-wide ``/usr/bin/atlas`` (or a pipx shim) installed beside another
+    Python is the same entry point and must not be started as the desktop app,
+    so a small text launcher that imports ``atlas.cli`` is also recognized by
+    its content. Packaged desktop binaries are executables, not such scripts.
+    """
     try:
-        return Path(path).resolve() in _cli_launcher_paths()
+        resolved = Path(path).resolve()
     except OSError:
         return False
+    if resolved in _cli_launcher_paths():
+        return True
+    try:
+        if not resolved.is_file() or resolved.stat().st_size > 64 * 1024:
+            return False
+        head = resolved.read_bytes()[:4096].decode("utf-8", "ignore")
+    except OSError:
+        return False
+    return "atlas.cli" in head and ("cli_main" in head or "from atlas.cli import" in head)
 
 
 def _packaged_desktop_executable() -> Path | None:
+    """First real packaged desktop executable, never this CLI itself.
+
+    ``shutil.which("atlas")`` resolves the console script installed next to the
+    interpreter on every platform, and the fixed Linux fallbacks
+    (``/usr/bin/atlas`` among them) are the same command in a distro package.
+    Starting either as the desktop app re-runs the CLI in a detached process,
+    which looks like a successful launch and does nothing. Every candidate —
+    configured path, PATH, and the platform fallbacks — therefore goes through
+    one selector that filters CLI launchers out.
+    """
     configured = os.environ.get("ATLAS_DESKTOP_EXECUTABLE", "").strip()
-    if configured and Path(configured).is_file() and not _is_cli_itself(Path(configured)):
-        return Path(configured)
-    on_path = shutil.which("Atlas") or shutil.which("atlas")
-    if on_path and not _is_cli_itself(Path(on_path)):
-        return Path(on_path)
-    if os.name == "nt":
-        roots = [Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Atlas" / "Atlas.exe"]
-        program_files = os.environ.get("ProgramFiles")
+    candidates: list[Path] = [Path(configured)] if configured else []
+    for name in ("Atlas", "atlas"):
+        found = shutil.which(name)
+        if found:
+            candidates.append(Path(found))
+    candidates.extend(_fallback_desktop_paths())
+    return _select_desktop_executable(candidates)
+
+
+def _fallback_desktop_paths(system: str | None = None) -> list[Path]:
+    """Platform-specific packaged-desktop locations, in preference order."""
+    system = system or platform.system()
+    if system == "Windows":
+        roots: list[Path] = []
+        local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+        if local_app_data:
+            roots.append(Path(local_app_data) / "Programs" / "Atlas" / "Atlas.exe")
+        program_files = os.environ.get("ProgramFiles", "").strip()
         if program_files:
             roots.append(Path(program_files) / "Atlas" / "Atlas.exe")
-        return next((path for path in roots if path.is_file() and not _is_cli_itself(path)), None)
-    if sys.platform == "darwin":
-        candidates = [Path("/Applications/Atlas.app/Contents/MacOS/Atlas"), Path.home() / "Applications/Atlas.app/Contents/MacOS/Atlas"]
-    else:
-        candidates = [Path("/usr/bin/atlas"), Path("/opt/Atlas/atlas"), Path("/opt/atlas/atlas")]
-    return next((path for path in candidates if path.is_file()), None)
+        return roots
+    if system == "Darwin":
+        return [
+            Path("/Applications/Atlas.app/Contents/MacOS/Atlas"),
+            Path.home() / "Applications" / "Atlas.app" / "Contents" / "MacOS" / "Atlas",
+        ]
+    # Linux distro packages put a desktop launcher at one of these fixed paths.
+    # They may also be the CLI's own console script, which the selector excludes.
+    return [Path("/usr/bin/atlas"), Path("/opt/Atlas/atlas"), Path("/opt/atlas/atlas")]
+
+
+def _select_desktop_executable(candidates: list[Path]) -> Path | None:
+    """Return the first existing candidate that is not this CLI process."""
+    for candidate in candidates:
+        try:
+            resolved = Path(candidate).expanduser().resolve()
+            if not resolved.is_file():
+                continue
+            if _is_cli_itself(resolved):
+                continue
+        except OSError:
+            continue
+        return resolved
+    return None
 
 
 def _vite_is_listening() -> bool:
@@ -2319,9 +2391,10 @@ def cli_main() -> None:
 # ---------------------------------------------------------------------------
 
 EXIT_OK = 0            # run completed (a client-side max-turns stop also counts as 0)
-EXIT_RUN_FAILED = 1    # run failed / cancelled / transport or startup error
+EXIT_RUN_FAILED = 1    # run failed / transport or startup error
 EXIT_USAGE = 2         # argument error
 EXIT_APPROVAL = 3      # approval (or workspace trust) was needed but nobody could approve
+EXIT_CANCELLED = 130   # the user or the server cancelled the turn (SIGINT convention)
 
 PERMISSION_MODES = ("full_access", "ask_each", "ask_writes", "auto_file", "plan", "read_only")
 OUTPUT_FORMATS = ("text", "json", "stream-json")
@@ -2517,6 +2590,32 @@ class _TurnRenderer:
             )
 
 
+def _profile_config_override(name: str) -> dict[str, Any]:
+    """Resolve one stored profile layer into a one-shot run config override.
+
+    DSH's launcher flag selects the profile whose tree an app boots; Atlas keeps
+    named profile layers in the plugin runtime state, so the closest honest
+    mapping is to apply that layer to the one headless run instead of
+    pretending the CLI can re-compose the running backend.
+    """
+    from atlas.project_context import validate_config_override
+
+    normalized = str(name or "").strip()
+    if not normalized:
+        raise ValueError("--profile needs a name")
+    try:
+        layers = _plugin_runtime().config_layers(profile=normalized)
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"cannot read the plugin profile state: {exc}") from exc
+    layer = layers.get("profile") if isinstance(layers, dict) else None
+    if not isinstance(layer, dict) or not layer:
+        raise ValueError(f"unknown or empty profile: {normalized!r}")
+    try:
+        return validate_config_override(layer)
+    except ValueError as exc:
+        raise ValueError(f"profile {normalized!r} is not a valid config override: {exc}") from exc
+
+
 async def _drive_turn(
     base_url: str,
     *,
@@ -2531,6 +2630,7 @@ async def _drive_turn(
     timeout: float,
     daybreak: bool,
     out: TextIO,
+    config_override: dict[str, Any] | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """One headless turn over the existing /ws/chat Runtime Event Protocol."""
     import uuid
@@ -2568,6 +2668,8 @@ async def _drive_turn(
         start_message["model"] = model
     if permission_mode:
         start_message["permission_mode"] = permission_mode
+    if config_override:
+        start_message["config_override"] = config_override
 
     async with connect(
         base_url.replace("http", "ws", 1) + "/ws/chat",
@@ -2709,6 +2811,10 @@ async def _drive_turn(
         return EXIT_APPROVAL, summary
     if result == "completed" or (result == "cancelled" and stop_reason == "max_turns"):
         return EXIT_OK, summary
+    if result == "cancelled":
+        # A cancellation nobody approved is not a runtime failure: scripts need
+        # to tell "the turn broke" (1) from "the turn was cancelled" (130).
+        return EXIT_CANCELLED, summary
     return EXIT_RUN_FAILED, summary
 
 
@@ -2726,6 +2832,7 @@ async def _run_headless(
     timeout: float,
     daybreak: bool,
     out: TextIO,
+    config_override: dict[str, Any] | None = None,
 ) -> int:
     import httpx
     from websockets import exceptions as websockets_exceptions
@@ -2759,6 +2866,7 @@ async def _run_headless(
                 max_turns=max_turns, output_format=output_format, timeout=timeout,
                 daybreak=daybreak,
                 out=out,
+                config_override=config_override,
             )
         except (OSError, ValueError, websockets_exceptions.WebSocketException) as exc:
             _error_line("server", f"运行时通信失败 {base_url}：{exc}")
@@ -2783,7 +2891,7 @@ def _validate_run_arguments(workspace: Path, max_turns: int | None, timeout: flo
 
 @main.command()
 @click.option("--print", "-p", "prompt_text", default=None,
-              help="本轮任务描述；缺省时从 stdin 读取")
+              help="本轮任务描述；缺省时从 stdin 读取；传 `-` 显式读取 stdin")
 @click.option("--attach", "attachments", multiple=True, type=click.Path(path_type=Path, exists=True, dir_okay=False),
               help="附加文件到首条消息（可重复指定；总大小最多 5 MiB）")
 @click.option("--workspace", default=None, help="工作目录（默认当前目录，须为绝对路径）")
@@ -2797,19 +2905,42 @@ def _validate_run_arguments(workspace: Path, max_turns: int | None, timeout: flo
 @click.option("--resume", "resume_id", default=None, help="继续既有会话的 conversation id")
 @click.option("--server", "server_url", default=None,
               help="连接已运行的后端 URL（默认进程内直接启动运行时）")
+@click.option("--profile", "profile_name", default=None, metavar="NAME",
+              help="应用一个命名配置 profile 层到本轮（同 `dsh --profile` 的无头用法）")
 @click.option("--timeout", default=1800.0, show_default=True, help="单轮整体超时秒数")
-def run(prompt_text: str | None, attachments: tuple[Path, ...], workspace: str | None, model: str | None,
-        permission_mode: str | None, output_format: str, max_turns: int | None,
-        resume_id: str | None, server_url: str | None, timeout: float) -> None:
+@click.pass_context
+def run(ctx: click.Context, prompt_text: str | None, attachments: tuple[Path, ...], workspace: str | None,
+        model: str | None, permission_mode: str | None, output_format: str, max_turns: int | None,
+        resume_id: str | None, server_url: str | None, profile_name: str | None,
+        timeout: float) -> None:
     """Headless one-shot run: start the Atlas runtime and serve one task.
 
-    Exit codes: 0 成功；1 运行失败；2 参数错误；3 非交互模式下需要审批（按拒绝处理）。
+    Exit codes: 0 成功；1 运行失败；2 参数错误；3 非交互模式下需要审批（按拒绝处理）；
+    130 本轮被取消（非 max-turns 的客户端/服务端取消）。
     """
-    prompt = prompt_text
-    if prompt is None and not sys.stdin.isatty():
+    if prompt_text == "-":
         prompt = sys.stdin.read()
+    else:
+        prompt = prompt_text
+        if prompt is None and not sys.stdin.isatty():
+            prompt = sys.stdin.read()
     if not prompt or not prompt.strip():
         _error_line("arguments", "缺少任务：用 -p \"<任务>\" 或通过 stdin 传入")
+        sys.exit(EXIT_USAGE)
+
+    if resume_id is not None and not resume_id.strip():
+        _error_line("arguments", "--resume requires a non-empty conversation id")
+        sys.exit(EXIT_USAGE)
+
+    selected_profile = (
+        profile_name if profile_name is not None else (ctx.obj or {}).get("profile")
+    )
+    try:
+        config_override = (
+            _profile_config_override(selected_profile) if selected_profile is not None else None
+        )
+    except ValueError as exc:
+        _error_line("arguments", str(exc))
         sys.exit(EXIT_USAGE)
 
     workspace_path = Path(workspace or os.getcwd()).expanduser().resolve()
@@ -2857,6 +2988,7 @@ def run(prompt_text: str | None, attachments: tuple[Path, ...], workspace: str |
             timeout=timeout,
             daybreak=_daybreak_enabled(),
             out=out,
+            config_override=config_override,
         ))
     finally:
         if not server_url:
@@ -3064,21 +3196,190 @@ def _check_mcp() -> dict[str, Any]:
     }
 
 
+#: CLI runtime distributions whose absence would make `atlas` a broken install.
+#: Version floors mirror the ones declared in core/pyproject.toml.
+_CLI_DISTRIBUTIONS: tuple[tuple[str, str], ...] = (
+    ("click", "8.1"),
+    ("httpx", "0.27"),
+    ("websockets", "13.0"),
+    ("structlog", "24.4"),
+    ("rich", "13.9"),
+    ("pydantic", "2.9"),
+    ("jsonschema", "4.0"),
+    ("uvicorn", "0.30"),
+    ("fastapi", "0.115"),
+    ("psutil", "6.0"),
+)
+
+
+def _distribution_version(name: str) -> str | None:
+    try:
+        return importlib.metadata.version(name)
+    except importlib.metadata.PackageNotFoundError:
+        return None
+
+
+def _version_at_least(installed: str, minimum: str) -> bool:
+    """Compare packaging versions without making `packaging` a doctor hard dependency."""
+    try:
+        from packaging.version import Version
+
+        return Version(installed) >= Version(minimum)
+    except (ImportError, ValueError):
+        def parts(value: str) -> tuple[int, ...]:
+            numeric = []
+            for piece in value.split("."):
+                digits = "".join(ch for ch in piece if ch.isdigit())
+                if not digits:
+                    break
+                numeric.append(int(digits))
+            return tuple(numeric)
+
+        return parts(installed) >= parts(minimum)
+
+
+def _check_environment() -> dict[str, Any]:
+    """Report the live interpreter, platform and desktop prerequisites."""
+    from atlas.config import DATA_ROOT, PROJECT_ROOT
+
+    supported = sys.version_info[:2] >= (3, 11)
+    node_path = shutil.which("node")
+    node_version = ""
+    if node_path:
+        try:
+            completed = subprocess.run(
+                [node_path, "--version"], capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=3,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            node_version = (completed.stdout or "").strip()
+        except (OSError, subprocess.SubprocessError):
+            node_version = ""
+    return {
+        "ok": supported,
+        "python_version": platform.python_version(),
+        "python_executable": sys.executable,
+        "python_supported": supported,
+        "requires_python": ">=3.11",
+        "platform": platform.platform(),
+        "machine": platform.machine(),
+        "os_name": os.name,
+        "cwd": str(Path.cwd()),
+        "project_root": str(PROJECT_ROOT),
+        "data_root": str(DATA_ROOT),
+        "safe_mode": os.environ.get("ATLAS_SAFE_MODE") == "1",
+        "node_executable": node_path or "",
+        "node_version": node_version,
+        "node_available": bool(node_path),
+    }
+
+
+def _check_ports() -> dict[str, Any]:
+    """Probe the configured API port on loopback; never binds it for the app."""
+    from atlas.config import get_config
+    from atlas.port_guard import describe, probe
+
+    cfg = get_config()
+    host = cfg.server_host
+    raw_port = os.environ.get("ATLAS_PORT", "").strip()
+    port = int(raw_port) if raw_port.isdigit() and 0 < int(raw_port) < 65536 else cfg.server_port
+    result = probe(host, port)
+    atlas_pids = list(result.get("atlas_pids") or [])
+    pids = list(result.get("pids") or [])
+    foreign_pids = [pid for pid in pids if pid not in atlas_pids]
+    # An Atlas backend holding its own port is healthy; a foreign process on it
+    # is the condition that makes the next `atlas serve` fail late and opaquely.
+    ok = not foreign_pids
+    return {
+        "ok": ok,
+        "host": result.get("host", host),
+        "port": result.get("port", port),
+        "listening": bool(result.get("listening")),
+        "bindable": bool(result.get("bindable")),
+        "pids": pids,
+        "atlas_pids": atlas_pids,
+        "foreign_pids": foreign_pids,
+        "bind_error": str(result.get("bind_error") or ""),
+        "detail": describe(result),
+    }
+
+
+def _check_dependencies() -> dict[str, Any]:
+    """Verify the CLI's real installed runtime versions against declared floors."""
+    packages: dict[str, str] = {}
+    missing: list[dict[str, str]] = []
+    outdated: list[dict[str, str]] = []
+    for name, minimum in _CLI_DISTRIBUTIONS:
+        installed = _distribution_version(name)
+        if installed is None:
+            missing.append({"module": name, "required": minimum})
+            continue
+        packages[name] = installed
+        if not _version_at_least(installed, minimum):
+            outdated.append({"module": name, "installed": installed, "required": minimum})
+    return {
+        "ok": not missing and not outdated,
+        "checked": [name for name, _ in _CLI_DISTRIBUTIONS],
+        "packages": packages,
+        "missing": missing,
+        "outdated": outdated,
+        "node_required_for_desktop": True,
+    }
+
+
+def _check_sandbox() -> dict[str, Any]:
+    """Report which real execution boundary this host can enforce (PACK-27)."""
+    try:
+        from atlas.windows_job_sandbox import sandbox_capabilities
+
+        capabilities = sandbox_capabilities()
+    except Exception as exc:  # noqa: BLE001 - diagnostics must report, not crash
+        return {"ok": False, "error": f"无法查询沙箱能力：{type(exc).__name__}: {exc}"}
+    docker_path = shutil.which("docker")
+    acl_module = importlib.util.find_spec("atlas.safety.windows_acl_sandbox") is not None
+    acl_available = bool(acl_module and os.name == "nt")
+    job_available = bool(capabilities.get("available"))
+    # A Windows host with neither a Job Object backend nor Docker cannot enforce
+    # any tool boundary: that is a real degraded state, not a style preference.
+    # Non-Windows hosts are expected to have no Job Object and stay informational.
+    ok = job_available or bool(docker_path) or os.name != "nt"
+    return {
+        "ok": ok,
+        "job_object": capabilities,
+        "docker_executable": docker_path or "",
+        "docker_available": bool(docker_path),
+        "acl_module_importable": acl_module,
+        "acl_available": acl_available,
+    }
+
+
+_DOCTOR_CHECKS = {
+    "config": _check_config,
+    "environment": _check_environment,
+    "ports": _check_ports,
+    "dependencies": _check_dependencies,
+    "sandbox": _check_sandbox,
+    "sessions": _check_sessions,
+    "models": _check_models,
+    "mcp": _check_mcp,
+}
+
+
 @main.command()
-@click.argument("check", required=False, type=click.Choice(["sessions"]))
+@click.argument("check", required=False, type=click.Choice(tuple(_DOCTOR_CHECKS)))
 @click.option("--json", "as_json", is_flag=True, help="输出机器可读 JSON")
 def doctor(as_json: bool, check: str | None) -> None:
-    """Diagnose config, sessions, model connectivity and MCP status.
+    """Diagnose environment, ports, dependencies, sandbox and runtime state.
 
     Exit codes: 0 全部检查通过；1 存在未通过的检查。
     """
-    checks = {"sessions": _check_sessions()} if check == "sessions" else {
-        "config": _check_config(), "sessions": _check_sessions(),
-        "models": _check_models(), "mcp": _check_mcp(),
-    }
+    names = [check] if check else list(_DOCTOR_CHECKS)
+    checks = {name: _DOCTOR_CHECKS[name]() for name in names}
     all_ok = all(item.get("ok") is True for item in checks.values())
     if as_json:
-        _write_line({"type": "doctor", "ok": all_ok, "checks": checks}, sys.stdout)
+        _write_line({
+            "schema_version": 1, "type": "doctor", "ok": all_ok, "checks": checks,
+        }, sys.stdout)
     else:
         for name, detail in checks.items():
             mark = "[green]ok[/green]" if detail.get("ok") else "[red]fail[/red]"

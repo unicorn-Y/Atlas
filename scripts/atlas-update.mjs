@@ -222,7 +222,9 @@ function postMerge() {
 // the operator explicitly opts in with a valid port. No wildcard origin allowlist
 // is ever passed: that combination was a 0-click RCE.
 function debugPortFromEnv() {
-  const raw = String(process.env.ATLAS_DEBUG_PORT ?? '').trim();
+  // ATLAS_DEV_DEBUG_PORT is an explicit alias for development tooling; it is
+  // never a default, and the port is validated before it reaches Electron.
+  const raw = String(process.env.ATLAS_DEBUG_PORT ?? process.env.ATLAS_DEV_DEBUG_PORT ?? '').trim();
   if (!/^\d+$/.test(raw)) return null;
   const parsed = Number(raw);
   return Number.isInteger(parsed) && parsed >= 1024 && parsed <= 65535 ? parsed : null;
