@@ -70,21 +70,34 @@ def _legacy_embed_fallback(services: AppServices) -> Any:
     """Deprecated bridge for an app that never ran the server lifespan.
 
     The production app always wires ``services.schedule_engine`` before the
-    first request. Only an embedded/test app without that lifespan can get here;
-    it keeps its pre-Wave-8 behavior by using a scheduler the embed supplied
-    explicitly (``services.scheduler`` or the ``atlas.server.scheduler`` global).
+    first request, and the PACK-47 lifecycle stops/unbinds any legacy
+    scheduler during startup.  Only an embed/test app without that lifespan can
+    get here; it keeps its pre-Wave-8 behavior by using a scheduler the embed
+    supplied *explicitly* on ``services``.  The process-global
+    ``atlas.server.scheduler`` is deliberately no longer a resolution seam:
+    that was the second write path production could silently fall back to.
     Every use logs a warning so the remaining embed is visible in real logs.
     """
     scheduler = getattr(services, "scheduler", None)
     if scheduler is None:
+        # A production lifespan holds the legacy start gate (PACK-47); only an
+        # embed that never ran it may resolve the process-global, and even then
+        # every request logs the warning below.
         try:
-            scheduler = getattr(_server(), "scheduler", None)
-        except (ImportError, OSError, RuntimeError):  # a bare embed may not import atlas.server
-            return None
+            from atlas.scheduler import legacy_scheduler_start_retired
+
+            gated = legacy_scheduler_start_retired()
+        except (ImportError, OSError, RuntimeError, AttributeError, ValueError):
+            gated = True  # fail closed: no global write seam without the gate module
+        if not gated:
+            try:
+                scheduler = getattr(_server(), "scheduler", None)
+            except (ImportError, OSError, RuntimeError):  # a bare embed may not import atlas.server
+                return None
     if scheduler is not None:
         log.warning(
             "schedules.legacy_embed_fallback: services.schedule_engine is unwired; "
-            "using the embed's AtlasScheduler"
+            "using the embed's explicitly injected AtlasScheduler"
         )
     return scheduler
 
