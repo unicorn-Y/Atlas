@@ -23,6 +23,8 @@ from urllib.parse import quote, unquote, urlsplit
 
 import logging
 
+from atlas.ssh_lifecycle import ProcessOutputAccess
+
 try:  # asyncssh is a declared dependency; keep the module importable without it
     import asyncssh
 except ImportError:  # pragma: no cover - asyncssh is a declared dependency
@@ -91,7 +93,7 @@ class _SSHProcessRecord:
     cwd: str
     started_monotonic: float
     started_at: str
-    owner_run_id: str | None
+    access: ProcessOutputAccess
     detached: bool
     pty: bool
     state: str = "starting"
@@ -113,6 +115,10 @@ class _SSHProcessRecord:
     lease_released: bool = False
     sandbox_backend: str | None = None
     sandbox_permissions: str | None = None
+
+    @property
+    def owner_run_id(self) -> str | None:
+        return self.access.owner_run_id
 
     def summary(self) -> dict[str, Any]:
         return {
@@ -1694,18 +1700,12 @@ class SSHWorkspaceManager:
         ]
 
     @staticmethod
-    def _process_owner_allowed(record: _SSHProcessRecord, run_id: str | None) -> bool:
-        return record.owner_run_id is None or (
-            run_id is not None and record.owner_run_id == run_id
-        )
-
-    @staticmethod
     def _ssh_process_result(data: dict[str, Any], *, is_error: bool = False) -> dict[str, Any]:
         return {
             "data": data,
             "content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False, default=str)}],
             "is_error": is_error,
-            "outcome": data.get("state", "unknown"),
+            "outcome": data.get("state", "failed" if is_error else "completed"),
         }
 
     def _process_cwd(self, workspace: str, cwd_value: Any) -> tuple[str, str]:
@@ -1971,7 +1971,7 @@ class SSHWorkspaceManager:
 
     async def call_sandboxed_process(
         self, arguments: dict[str, Any], workspace: str, run_id: str | None, *,
-        runner: dict[str, str], mode: str, network: bool,
+        runner: dict[str, str], mode: str, network: bool, conversation_id: str | None = None,
     ) -> dict[str, Any]:
         action = str(arguments.get("action") or "start")
         if action != "start":
@@ -1981,7 +1981,10 @@ class SSHWorkspaceManager:
                 return self._ssh_process_result(
                     {"error": "Unknown sandboxed SSH execution_id."}, is_error=True,
                 )
-            return await self.call_process(arguments, workspace, run_id)
+            return await self.call_process(
+                arguments, workspace, run_id,
+                expected_authority_id=runner["authority_id"], conversation_id=conversation_id,
+            )
 
         host, lexical_cwd = self._process_cwd(workspace, arguments.get("cwd"))
         if host != runner.get("host"):
@@ -2020,7 +2023,7 @@ class SSHWorkspaceManager:
         })
         result = await self.call_process(
             process_args, workspace, run_id,
-            expected_authority_id=runner["authority_id"],
+            expected_authority_id=runner["authority_id"], conversation_id=conversation_id,
         )
         data = result.get("data")
         if isinstance(data, dict):
@@ -2035,7 +2038,7 @@ class SSHWorkspaceManager:
 
     async def _start_process(
         self, arguments: dict[str, Any], workspace: str, run_id: str | None,
-        *, expected_authority_id: str | None = None,
+        *, expected_authority_id: str | None = None, conversation_id: str | None = None,
     ) -> dict[str, Any]:
         host, cwd = self._process_cwd(workspace, arguments.get("cwd"))
         command = await self._process_command(
@@ -2050,11 +2053,16 @@ class SSHWorkspaceManager:
             raise ValueError("SSH process env must map environment names to string values")
 
         conn = await self._connect(host, expected_authority_id=expected_authority_id)
+        if conn.authority is None:
+            raise PermissionError("A verified SSH authority is required to start a managed process.")
+        if not run_id and not conversation_id:
+            raise PermissionError("A run or conversation is required to own a managed SSH process.")
         execution_id = str(uuid.uuid4())
         record = _SSHProcessRecord(
             execution_id=execution_id, process=None, connection=conn, command=command,
             cwd=cwd, started_monotonic=time.monotonic(), started_at=datetime.now(UTC).isoformat(),
-            owner_run_id=run_id, detached=bool(arguments.get("detached")),
+            access=ProcessOutputAccess(conn.authority.id, run_id, conversation_id),
+            detached=bool(arguments.get("detached")),
             pty=bool(arguments.get("pty")), last_output_monotonic=time.monotonic(),
         )
         conn.active_leases += 1
@@ -2190,29 +2198,32 @@ class SSHWorkspaceManager:
 
     async def call_process(
         self, arguments: dict[str, Any], workspace: str, run_id: str | None = None, *,
-        expected_authority_id: str | None = None,
+        expected_authority_id: str | None = None, conversation_id: str | None = None,
     ) -> dict[str, Any]:
         action = str(arguments.get("action") or "start")
         if action == "start":
             return await self._start_process(
-                arguments, workspace, run_id, expected_authority_id=expected_authority_id,
+                arguments, workspace, run_id,
+                expected_authority_id=expected_authority_id, conversation_id=conversation_id,
             )
         host, _ = self.parse_workspace(workspace)
+        authority = await self.resolve_authority(host)
+        if expected_authority_id and authority.id != expected_authority_id:
+            return self._ssh_process_result({"error": "SSH authority changed during the run."}, is_error=True)
+        access_context = {"authority_id": authority.id, "run_id": run_id, "conversation_id": conversation_id}
         execution_id = str(arguments.get("execution_id") or arguments.get("session_id") or "")
         if action == "list":
             processes = [
                 record.summary() for record in self._processes.values()
-                if record.connection.authority and record.connection.authority.alias == host
-                and record.state == "running"
-                and (record.owner_run_id is None or record.owner_run_id == run_id)
+                if record.state == "running" and record.access.allows(**access_context)
             ]
             return self._ssh_process_result({"processes": processes})
         record = self._processes.get(execution_id)
         if record is None:
             return self._ssh_process_result({"error": "Unknown SSH execution_id."}, is_error=True)
-        if not record.connection.authority or record.connection.authority.alias != host:
+        if record.access.authority_id != authority.id:
             return self._ssh_process_result({"error": "SSH process belongs to a different authority."}, is_error=True)
-        if not self._process_owner_allowed(record, run_id):
+        if not record.access.allows(**access_context):
             return self._ssh_process_result({"error": "SSH process belongs to a different run."}, is_error=True)
         if action in {"status", "poll"}:
             data = record.summary()
@@ -2276,8 +2287,11 @@ class SSHWorkspaceManager:
         if action == "handoff":
             if record.state != "running":
                 return self._ssh_process_result({"error": "Only a running process can be handed off."}, is_error=True)
+            try:
+                record.access.handoff(**access_context)
+            except PermissionError as error:
+                return self._ssh_process_result({"error": str(error)}, is_error=True)
             record.detached = True
-            record.owner_run_id = None
             return self._ssh_process_result(record.summary())
         return self._ssh_process_result({"error": f"Unsupported SSH process action: {action}"}, is_error=True)
 

@@ -144,7 +144,8 @@ import HomeView, { type Suggestion } from './shell/HomeView';
 import type { InspectorTab } from './shell/Inspector';
 import type { PickedElement } from './shell/panels/BrowserPanel';
 import { THEMES, applyStoredTheme, clearCustomTheme, initialTheme, nextTheme, themeInfo, type Theme } from './shell/themes';
-import { observeLocalizedCopy, readLocale, saveLocale, t } from './services/i18n';
+import { readLocale, saveLocale, t } from './services/i18n';
+import { useLegacyLocaleSurface } from './services/i18nLocaleResources/useLegacyLocaleSurface';
 import { api, relativeTime } from './services/api';
 import { isReadyComponent, probeBackendHealth, WebConnectionSupervisor } from './services/webConnection';
 import { extractMemoryMarkers } from './services/memoryMarkers';
@@ -742,19 +743,10 @@ function AppContent() {
   const [previewFile, setPreviewFile] = useState('');
   const [fullScreenDiff, setFullScreenDiff] = useState(false);
   const [theme, setTheme] = useState<Theme>(() => initialTheme());
-  useEffect(() => {
-    saveLocale(readLocale());
-    const root = document.getElementById('root');
-    if (!root) return;
-    let stop = observeLocalizedCopy(root, readLocale());
-    const onLocaleChange = (event: Event) => {
-      stop();
-      const locale = (event as CustomEvent<'zh-CN' | 'en-US'>).detail;
-      stop = observeLocalizedCopy(root, locale);
-    };
-    window.addEventListener('atlas:locale-change', onLocaleChange);
-    return () => { stop(); window.removeEventListener('atlas:locale-change', onLocaleChange); };
-  }, []);
+  useEffect(() => { saveLocale(readLocale()); }, []);
+  const attachMainLocale = useLegacyLocaleSurface<HTMLElement>();
+  const attachSettingsNavLocale = useLegacyLocaleSurface<HTMLElement>();
+  const attachLegacySettingsContent = useLegacyLocaleSurface<HTMLDivElement>();
   useEffect(() => {
     const saved = (() => { try { return localStorage.getItem('atlas.code-theme') || 'auto'; } catch { return 'auto'; } })();
     document.documentElement.dataset.codeTheme = saved === 'auto' ? (theme === 'dark' ? 'dark-vivid' : 'light-soft') : saved;
@@ -786,7 +778,11 @@ function AppContent() {
   useEffect(() => { if (sheet !== 'pets') setPetHatchOnOpen(false); }, [sheet]);
   const [settingsQuery, setSettingsQuery] = useState('');
   const [settingControlMatches, setSettingControlMatches] = useState<Array<{ id: string; label: string; pane: SheetPane }>>([]);
-  const settingsContentRef = useRef<HTMLDivElement>(null);
+  const settingsContentRef = useRef<HTMLDivElement | null>(null);
+  const attachSettingsContent = useCallback((element: HTMLDivElement | null) => {
+    settingsContentRef.current = element;
+    attachLegacySettingsContent(element);
+  }, [attachLegacySettingsContent]);
   useEffect(() => { settingsContentRef.current?.scrollTo({ top: 0, behavior: 'instant' }); }, [sheet]);
   useEffect(() => {
     const query = settingsQuery.trim().toLocaleLowerCase();
@@ -3979,7 +3975,7 @@ function AppContent() {
         onChooseWorkspace={() => void chooseWorkspace()} onDraftWorkspace={(workspace) => store.setDraftWorkspace(workspace)} onOpenActiveTasks={openActiveTasks} /></div>}
       right={inspectorPane ? <div className="contents" data-no-i18n>{inspectorPane}</div> : null}>
 
-      <main className={cn('@container relative flex min-w-0 flex-1 flex-col overflow-hidden', focusedLayout ? 'rounded-none' : 'rounded-2xl')}
+      <main ref={attachMainLocale} className={cn('@container relative flex min-w-0 flex-1 flex-col overflow-hidden', focusedLayout ? 'rounded-none' : 'rounded-2xl')}
         onDragOver={onWindowDragOver} onDragLeave={(event) => {
           if (!event.currentTarget.contains(event.relatedTarget as Node | null)) { setWindowFileDrop(false); setWindowFileDropCount(0); }
         }} onDrop={onWindowDrop}>
@@ -4150,7 +4146,7 @@ function AppContent() {
     <ErrorBoundary label="设置"><Suspense fallback={<div aria-label="正在加载设置" className="fixed inset-0 z-50 grid place-items-center bg-black/20 text-[12px] text-fg-3" aria-busy="true">正在加载设置…</div>}>
     <Dialog open={Boolean(sheet)} onOpenChange={(open) => { if (!open) { setSheet(null); setSettingsQuery(''); setFallbackOpen(false); } }} label="设置"
       className="atlas-settings grid h-[min(780px,calc(100dvh-42px))] w-[min(1040px,calc(100vw-32px))] grid-cols-[clamp(158px,22vw,228px)_minmax(0,1fr)]">
-      <nav aria-label="设置分类" className="atlas-settings-nav min-h-0 min-w-0 overflow-y-auto overscroll-contain bg-sunken px-2.5 pb-5 shadow-[inset_-1px_0_0_var(--line)]">
+      <nav ref={attachSettingsNavLocale} aria-label="设置分类" className="atlas-settings-nav min-h-0 min-w-0 overflow-y-auto overscroll-contain bg-sunken px-2.5 pb-5 shadow-[inset_-1px_0_0_var(--line)]">
         <div className="sticky top-0 z-10 border-b border-line bg-overlay px-1 pb-3 pt-4">
         <h2 className="m-0 px-1 pb-2.5 text-[18px] font-semibold text-heading">{t('设置', readLocale())}</h2>
         <label className="flex h-9 min-w-0 items-center gap-2 rounded-lg bg-sunken px-2 shadow-[inset_0_0_0_1px_var(--line)] focus-within:shadow-[inset_0_0_0_1px_var(--brand)]">
@@ -4189,7 +4185,7 @@ function AppContent() {
       </nav>
       <div className="relative flex min-h-0 min-w-0 flex-col">
         <button type="button" aria-label="关闭设置" onClick={() => { setSheet(null); setSettingsQuery(''); setFallbackOpen(false); }} className="absolute top-3.5 right-4 z-20 grid size-8 place-items-center rounded-lg bg-overlay text-fg-2 hover:bg-hover hover:text-fg"><X size={17} aria-hidden="true" /></button>
-      <div ref={settingsContentRef} className="atlas-settings-content min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain px-[clamp(16px,3vw,34px)] pt-7 pb-8">
+      <div ref={attachSettingsContent} className="atlas-settings-content min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain px-[clamp(16px,3vw,34px)] pt-7 pb-8">
         {sheet === 'models' && <SettingsPage onOpenFallback={() => setFallbackOpen(true)} username={username} onSaveUsername={saveUsername} apiBaseUrl={store.apiBaseUrl} providerBaseUrl={store.providerBaseUrl} connected={store.connected} apiKeyConfigured={store.apiKeyConfigured} busy={store.settingsBusy} connectionTest={store.connectionTest} error={store.error} errorDetail={store.errorDetail} models={store.models} selectedModel={store.model} subagentsEnabled={store.subagentsEnabled} subagentDefaultModel={store.subagentDefaultModel} subagentMaxConcurrent={store.subagentMaxConcurrent} onSaveSubagentSettings={(enabled, model, maxConcurrent) => store.saveSubagentSettings(enabled, model, maxConcurrent)} providers={store.providers} reasoningStages={store.reasoningStages} onBack={() => setSheet(null)} onSelectModel={(model) => void store.selectModel(model)} onSaveProvider={(baseUrl, apiKey) => store.saveProviderSettings(baseUrl, apiKey)} onAddModel={(model) => store.addCustomModel(model)} onTestConnection={(model) => void store.testModelConnection(model)} statusBar={statusBar} onStatusBarChange={updateStatusBar} statusBarVisible={statusBarVisible} onStatusBarVisibleChange={(visible) => { setStatusBarVisible(visible); setPref('statusbar-visible', String(visible)); }} onLoadProviders={store.loadProviders} onSaveProviderConfig={store.saveProviderConfig} onAddProviderKey={(providerId, secret, label) => store.addProviderKey(providerId, secret, label)} onRemoveProviderKey={(providerId, keyId) => void store.removeProviderKey(providerId, keyId)} onUpdateModel={(modelId, patch) => store.updateCustomModel(modelId, patch)} onDeleteModel={(modelId) => store.deleteCustomModel(modelId)} onSaveReasoningStages={(config) => store.saveReasoningStages(config)} />}
         {sheet === 'advanced' && <section>
           <header className="settings-pane-heading"><h1>高级设置</h1><p>配置会话压缩使用的辅助模型。</p></header>

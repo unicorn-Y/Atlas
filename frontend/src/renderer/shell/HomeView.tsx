@@ -1,8 +1,10 @@
 import { useState, type ReactNode } from 'react';
-import { ArrowUpRight, ChevronDown, ChevronLeft, ChevronRight, Lightbulb, MessageSquare } from 'lucide-react';
+import { ChevronDown, ChevronLeft, ChevronRight, Lightbulb, MessageSquare } from 'lucide-react';
 import type { ConversationSummary } from '@atlas/backend-adapter';
 import { relativeTime } from '../services/api';
 import Mark from '../components/Mark';
+import { RecommendationList } from '../components/recommendations';
+import { RecommendationPreferencesStore, type Recommendation } from '../components/recommendations/model';
 
 export interface Suggestion { label: string; text: string; mode?: string }
 
@@ -32,7 +34,15 @@ export default function HomeView({ username, composer, notice, recent, onOpen, o
   suggestions?: Suggestion[];
 }) {
   const [tipIndex, setTipIndex] = useState(0);
+  const [recommendationPreferences] = useState(() => new RecommendationPreferencesStore());
   const tip = SUGGESTIONS[tipIndex % SUGGESTIONS.length];
+  const recommendations: Recommendation[] = suggestions.map((suggestion) => ({
+    id: recommendationId(suggestion),
+    capabilityId: `home:${suggestion.mode ?? 'chat'}`,
+    title: suggestion.label,
+    description: '',
+    prompt: suggestion.text,
+  }));
 
   return <div className="scroll-contain relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
     <div className="@container mx-auto w-full max-w-[936px] px-[clamp(16px,4vw,44px)] pt-[clamp(28px,8vh,72px)] pb-10">
@@ -60,16 +70,11 @@ export default function HomeView({ username, composer, notice, recent, onOpen, o
           </div>
         </section>}
 
-        {suggestions.length > 0 && <section aria-labelledby="atlas-home-shortcuts">
-          <h2 id="atlas-home-shortcuts" className="m-0 border-b border-line px-2 pb-2.5 text-[13px] font-semibold text-heading">快捷开始</h2>
-          <div className={recent.length > 0 ? 'grid' : 'grid @min-[460px]:grid-cols-2 @min-[460px]:gap-x-5'}>
-            {suggestions.map((suggestion) => <button key={suggestion.label} type="button" onClick={() => onSuggest(suggestion)}
-              className="pressable flex min-h-11 min-w-0 items-center gap-2.5 rounded-md px-2 py-2 text-left hover:bg-hover">
-              <ArrowUpRight size={15} aria-hidden="true" className="shrink-0 text-brand" />
-              <span className="min-w-0 text-[13px] text-fg [overflow-wrap:anywhere]">{suggestion.label}</span>
-            </button>)}
-          </div>
-        </section>}
+        {suggestions.length > 0 && <RecommendationList items={recommendations} preferences={recommendationPreferences}
+          onChoose={(choice) => {
+            const selected = suggestions.find((suggestion) => recommendationId(suggestion) === choice.recommendationId);
+            if (selected) onSuggest(selected);
+          }} />}
       </div>
 
       <details className="group mt-5 max-w-full border-t border-line text-[12px] text-fg-2">
@@ -93,4 +98,11 @@ export default function HomeView({ username, composer, notice, recent, onOpen, o
       </details>
     </div>
   </div>;
+}
+
+function recommendationId(suggestion: Suggestion): string {
+  let hash = 2166136261;
+  const value = `${suggestion.label}\u0000${suggestion.text}\u0000${suggestion.mode ?? 'chat'}`;
+  for (let index = 0; index < value.length; index += 1) hash = Math.imul(hash ^ value.charCodeAt(index), 16777619);
+  return `home-suggestion-${(hash >>> 0).toString(16)}`;
 }

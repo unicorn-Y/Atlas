@@ -4262,9 +4262,11 @@ async def _execute_run(
                         call_args, workspace, owner_run_id or run.run_id,
                         runner=remote_sandbox_runner, mode=mode,
                         network=bool(run.sandbox.get("network", False)),
+                        conversation_id=run.conversation_id,
                     )
                 return await ssh_workspaces.call_process(
                     arguments, workspace, run_id=owner_run_id or run.run_id,
+                    conversation_id=run.conversation_id,
                 )
             if run.sandbox and name in {"local_shell", "local_exec", "local_git"}:
                 raise PermissionError(
