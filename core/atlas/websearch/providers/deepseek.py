@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import re
 import sys
 import threading
 import time
@@ -101,13 +102,48 @@ def resolve_deepseek_key(settings: WebSettings, provider_name: str) -> str:
 
 def deepseek_key_available(settings: WebSettings) -> bool:
     """Cheap presence check for settings UIs and provider availability."""
-    return bool(resolve_deepseek_key(settings, DEEPSEEK_OFFICIAL))
+    return bool(resolve_deepseek_key(settings, DEEPSEEK_OFFICIAL) or _account_token())
 
 
 def clear_deepseek_key_cache() -> None:
     """Drop the short-lived keyring fallback cache (tests and key changes)."""
     with _KEY_CACHE_LOCK:
         _KEY_CACHE.clear()
+
+
+# --- DeepSeek account seam ----------------------------------------------------
+# The account service (atlas.credentials.deepseek_account) is the only source of
+# a sign-in grant. Installed by the server lifespan; ``None`` keeps API-key-only
+# behaviour so a standalone provider still works in tests and tools.
+
+_ACCOUNT_TOKEN_SOURCE: Any = None
+_ACCOUNT_TOKEN_REJECT: Any = None
+
+
+def set_account_token_source(read: Any, *, reject: Any = None) -> None:
+    """Install (or with ``read=None`` remove) the account inference-token seam."""
+    global _ACCOUNT_TOKEN_SOURCE, _ACCOUNT_TOKEN_REJECT
+    _ACCOUNT_TOKEN_SOURCE = read
+    _ACCOUNT_TOKEN_REJECT = reject if read is not None else None
+
+
+def _account_token() -> str:
+    if _ACCOUNT_TOKEN_SOURCE is None:
+        return ""
+    try:
+        token = _ACCOUNT_TOKEN_SOURCE()
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError):
+        return ""
+    return token.strip() if isinstance(token, str) else ""
+
+
+def _reject_account_token(token: str) -> None:
+    if _ACCOUNT_TOKEN_REJECT is None:
+        return
+    try:
+        _ACCOUNT_TOKEN_REJECT(token)
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError):
+        pass
 
 
 def _missing_key_message(provider_label: str) -> str:
@@ -269,13 +305,14 @@ class DeepSeekOfficialProvider(WebProvider):
 
     def available(self, settings: WebSettings) -> bool:
         base = settings.deepseek_base_url or DEEPSEEK_OFFICIAL_DEFAULT_BASE
-        return bool(resolve_deepseek_key(settings, self.name)) and valid_base_url(base)
+        return bool(resolve_deepseek_key(settings, self.name) or _account_token()) and valid_base_url(base)
 
     async def search(self, query: str, limit: int, settings: WebSettings, *,
                      cancel_event: Any | None = None,
                      request_recorder: Any = None) -> dict[str, Any]:
-        key = resolve_deepseek_key(settings, self.name)
-        if not key:
+        account_token = _account_token()
+        key = resolve_deepseek_key(settings, self.name) if not account_token else ""
+        if not account_token and not key:
             return search_fail(_missing_key_message(self.display_name))
         base = (settings.deepseek_base_url or DEEPSEEK_OFFICIAL_DEFAULT_BASE).rstrip("/")
         endpoint = f"{base}/messages"
@@ -318,15 +355,19 @@ class DeepSeekOfficialProvider(WebProvider):
         if cancel_event is not None and cancel_event.is_set():
             raise WebSearchCancelledError("web search cancelled by the caller")
         try:
+            headers = {
+                "anthropic-version": "2023-06-01",
+                "accept": "application/json",
+                "user-agent": _USER_AGENT,
+            }
+            if account_token:
+                headers["x-dsh-auth-token"] = account_token
+            else:
+                headers["x-api-key"] = key
+                headers["authorization"] = f"Bearer {key}"
             payload = await post_json(
                 endpoint, body,
-                headers={
-                    "x-api-key": key,
-                    "authorization": f"Bearer {key}",
-                    "anthropic-version": "2023-06-01",
-                    "accept": "application/json",
-                    "user-agent": _USER_AGENT,
-                },
+                headers=headers,
                 timeout=90.0,
                 cancel_event=cancel_event,
                 reject_redirects=True,
@@ -334,8 +375,18 @@ class DeepSeekOfficialProvider(WebProvider):
         except WebSearchCancelledError:
             raise
         except VENDOR_ERRORS as exc:
+            detail = describe(exc)
+            if account_token and re.search(r"\b401\b", detail):
+                # The service released this token only for its inference origin;
+                # invalidate exactly the token the status rejected and tell the
+                # model to ask for a fresh sign-in rather than an endpoint change.
+                _reject_account_token(account_token)
+                return search_fail(
+                    "DeepSeek 拒绝了本次搜索使用的账户登录，请在 Atlas 设置中重新登录 DeepSeek 账户"
+                    "（搜索 endpoint 无需修改）。"
+                )
             return search_fail(_endpoint_error(
-                endpoint, f"DeepSeek 服务端搜索请求失败：{describe(exc)}",
+                endpoint, f"DeepSeek 服务端搜索请求失败：{detail}",
                 self.display_name, "deepseek_base_url",
             ))
         try:

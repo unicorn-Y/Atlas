@@ -715,6 +715,24 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # S2.4: plugin_runtime.load_all(...) + _refresh_extension_sources() are the
         # deferred ``plugins`` component (after the initial skill scan).
 
+        # B-F06: the DeepSeek account session (browser authorization + grant in
+        # the OS credential store). Construction only reads the stored grant, so
+        # it can stay on the critical path; the callback listener starts on the
+        # first sign-in. The web-search provider asks this service for an
+        # inference token only while no API key is configured.
+        from atlas.credentials.deepseek_account import AccountConfig, DeepSeekAccountService
+        from atlas.websearch.providers.deepseek import set_account_token_source
+
+        account_config_raw = get_config().get("account.deepseek", {})
+        deepseek_account_service = DeepSeekAccountService(
+            AccountConfig.from_config(account_config_raw if isinstance(account_config_raw, dict) else {}),
+        )
+        services.deepseek_account = deepseek_account_service
+        set_account_token_source(
+            deepseek_account_service.token_for_inference,
+            reject=deepseek_account_service.invalidate_token,
+        )
+
         # (S2.5) H3/H5 seam: the once-per-process engine registrations moved to the
         # deferred ``engine_registrations`` component.
 
@@ -1391,6 +1409,21 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 await asyncio.to_thread(_telemetry.shutdown)
         except Exception:
             log.warning("telemetry.shutdown_failed", exc_info=True)
+        # B-F06: a sign-in callback listener and an in-flight revocation belong to
+        # this app; undbind the search-provider token seam before the loop exits so
+        # a later app in this process never reads a closed service.
+        try:
+            from atlas.websearch.providers.deepseek import set_account_token_source
+
+            set_account_token_source(None)
+        except (ImportError, AttributeError, TypeError):
+            pass
+        account_service = getattr(services, "deepseek_account", None)
+        if account_service is not None:
+            try:
+                await account_service.aclose()
+            except (OSError, RuntimeError, ValueError, AttributeError, asyncio.CancelledError):
+                log.warning("deepseek_account.shutdown_failed", exc_info=True)
         if resume_task is not None:
             resume_task.cancel()
             with suppress(asyncio.CancelledError, Exception):

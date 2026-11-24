@@ -25,6 +25,10 @@ class AppServices:
     config: Any = None
     model_mgr: Any = None
     asr_manager: Any = None
+    # Browser-authorized DeepSeek account session (grant in the OS credential
+    # store); the web-search provider reads its inference token through the
+    # account-token seam installed in the same lifespan.
+    deepseek_account: Any = None
     memory: Any = None
     orchestrator: Any = None
     mcp_client: Any = None
