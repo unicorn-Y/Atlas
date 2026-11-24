@@ -145,6 +145,7 @@ import type { PickedElement } from './shell/panels/BrowserPanel';
 import { THEMES, applyStoredTheme, clearCustomTheme, initialTheme, nextTheme, themeInfo, type Theme } from './shell/themes';
 import { observeLocalizedCopy, readLocale, saveLocale, t } from './services/i18n';
 import { api, relativeTime } from './services/api';
+import { isReadyComponent, probeBackendHealth, WebConnectionSupervisor } from './services/webConnection';
 import { extractMemoryMarkers } from './services/memoryMarkers';
 import { filterSafeSuggestions } from './services/suggestionSafety';
 import { TimelineProjection, projectMessageDeltaText } from './components/timelineProjection';
@@ -714,6 +715,7 @@ function AppContent() {
   const contextUsage = useMemo(() => contextUsageFromData(latestUsage), [latestUsage]);
   const [startupProgress, setStartupProgress] = useState<BackendStartupProgress | null>(null);
   const [pendingComponents, setPendingComponents] = useState<string[]>([]);
+  const connectionRef = useRef<WebConnectionSupervisor | null>(null);
   const [view, setView] = useState<View>('home');
   const [userSidebarPages, setUserSidebarPages] = useState<UserSidebarPageDefinition[]>(readUserSidebarPages);
   const [selectedUserSidebarPageId, setSelectedUserSidebarPageId] = useState('');
@@ -1480,35 +1482,33 @@ function AppContent() {
     useAtlasStore.getState().applyStartupProgress(progress);
   }), []);
   useEffect(() => {
-    let stale = false;
-    const refreshHealth = async () => {
-      try {
-        const response = await fetch(`${store.apiBaseUrl.replace(/\/$/, '')}/api/health`, { signal: AbortSignal.timeout(2500) });
-        if (!response.ok) return;
-        const health = await response.json() as { components?: Record<string, unknown> };
-        const components = Object.entries(health.components ?? {})
-          .filter(([, value]) => {
-            if (value && typeof value === 'object') {
-              const status = String((value as { status?: unknown }).status ?? '').toLowerCase();
-              return status && !['ok', 'ready', 'loaded', 'healthy', 'disabled'].includes(status);
-            }
-            return !['ok', 'ready', 'loaded', 'healthy', 'disabled'].includes(String(value).toLowerCase());
-          })
-          .map(([name]) => name);
-        if (!stale) setPendingComponents(components);
-      } catch { /* the startup banner handles connection failures */ }
+    const connection = new WebConnectionSupervisor(
+      (signal) => probeBackendHealth(store.apiBaseUrl, signal),
+      async () => {
+        const current = useAtlasStore.getState();
+        if (!current.connected && !current.backendStarting && !current.conversationsLoading) {
+          await current.initialize();
+        }
+      },
+    );
+    connectionRef.current = connection;
+    const unsubscribe = connection.subscribe((state) => {
+      setPendingComponents(state.components.filter(({ status }) => !isReadyComponent(status)).map(({ name }) => name));
+      if (state.phase === 'offline' && state.consecutiveFailures >= 2 && useAtlasStore.getState().connected) {
+        useAtlasStore.setState({ connected: false });
+      }
+    });
+    const syncVisibility = () => connection.setVisible(document.visibilityState !== 'hidden');
+    document.addEventListener('visibilitychange', syncVisibility);
+    syncVisibility();
+    connection.start();
+    return () => {
+      document.removeEventListener('visibilitychange', syncVisibility);
+      unsubscribe();
+      connection.stop();
+      connectionRef.current = null;
     };
-    void refreshHealth();
-    const stopPolling = startVisibleInterval(() => void refreshHealth(), 2500);
-    return () => { stale = true; stopPolling(); };
   }, [store.apiBaseUrl]);
-  useEffect(() => {
-    const stopPolling = startVisibleInterval(() => {
-      const current = useAtlasStore.getState();
-      if (!current.connected && !current.backendStarting && !current.conversationsLoading) void current.initialize();
-    }, 5000);
-    return stopPolling;
-  }, []);
   useEffect(() => {
     let stale = false;
     const refresh = () => void backend.getProcesses().then((items) => { if (!stale) setProcessCount(items.filter((item) => item.status === 'running').length); }).catch(() => { if (!stale) setProcessCount(null); });
@@ -3871,7 +3871,7 @@ function AppContent() {
   const connection = !store.connected
     ? store.backendStarting
       ? <span className="inline-flex items-center gap-1.5 text-[12px] text-fg-2"><i className="size-1.5 animate-pulse rounded-full bg-fg-3" />后端启动中{store.startupDetail ? `（${store.startupDetail}）` : '…'}</span>
-      : <ConnectionRecovery onRetry={() => store.initialize()} onRestart={window.atlasDesktop?.restartBackend ? () => window.atlasDesktop!.restartBackend!(false) : undefined} />
+      : <ConnectionRecovery onRetry={() => connectionRef.current?.retryNow()} onRestart={window.atlasDesktop?.restartBackend ? () => window.atlasDesktop!.restartBackend!(false) : undefined} />
     : null;
   // 顶栏已经展示断连状态与「重试连接」，首页/输入舱不再重复同一条后端未连接红条（真实错误仍照常显示）。
   const pageErrorNote = connection && !rateFailure && !store.errorDetail ? null : errorNote;
