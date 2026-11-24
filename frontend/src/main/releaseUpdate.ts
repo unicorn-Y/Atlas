@@ -1,5 +1,8 @@
 import { createHash } from 'node:crypto';
-import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  closeSync, createWriteStream, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync,
+  realpathSync, rmSync, statSync, writeFileSync,
+} from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
 import { execFileSync, spawn } from 'node:child_process';
@@ -32,19 +35,41 @@ export function compareSemver(a: string, b: string): number {
   if (left.prerelease.length !== right.prerelease.length) return left.prerelease.length < right.prerelease.length ? -1 : 1;
   return 0;
 }
+/**
+ * Non-authoritative pre-check: does this PE *claim* to carry an Authenticode
+ * certificate table? This is only a screen that lets us refuse an obviously
+ * unsigned installer without spawning PowerShell; a forged directory entry
+ * still has to survive `Get-AuthenticodeSignature` below, so the cryptographic
+ * verdict is never taken from these bytes.
+ */
 export function hasAuthenticodeSignature(pe: Buffer): boolean {
   if (pe.length < 256 || pe.toString('ascii', 0, 2) !== 'MZ') return false;
   const peOffset = pe.readUInt32LE(0x3c);
-  if (peOffset + 24 > pe.length || pe.toString('ascii', peOffset, peOffset + 4) !== 'PE\0\0') return false;
+  if (peOffset < 0x40 || peOffset + 24 > pe.length || pe.toString('ascii', peOffset, peOffset + 4) !== 'PE\0\0') return false;
   const optional = peOffset + 24; const magic = pe.readUInt16LE(optional);
   const directoryOffset = magic === 0x10b ? 96 : magic === 0x20b ? 112 : 0;
   if (!directoryOffset) return false;
+  // IMAGE_DIRECTORY_ENTRY_SECURITY (index 4) holds the certificate table offset/length.
   const certEntry = optional + directoryOffset + (4 * 8);
-  return certEntry + 8 <= pe.length && pe.readUInt32LE(certEntry + 4) > 0;
+  return certEntry + 8 <= pe.length && pe.readUInt32LE(certEntry) > 0 && pe.readUInt32LE(certEntry + 4) > 0;
 }
 /** The unsigned build escape hatch is valid only for Electron's unpackaged default app. */
 export function allowUnsignedInstallerOverride(defaultApp: boolean | undefined, envValue: string | undefined): boolean {
   return defaultApp === true && envValue === '1';
+}
+/**
+ * Fail-closed signature policy for a downloaded Windows installer.
+ *
+ * A signed installer still has to pass `Get-AuthenticodeSignature`; an unsigned one is
+ * refused on Windows unless the explicit unpackaged-development escape hatch is set.
+ * Non-Windows installers are never executed by `launchVerifiedInstaller` at all.
+ */
+export function unsignedInstallerAllowed(
+  platform: NodeJS.Platform,
+  defaultApp: boolean | undefined,
+  envValue: string | undefined,
+): boolean {
+  return platform === 'win32' && allowUnsignedInstallerOverride(defaultApp, envValue);
 }
 function releasePrefsPath(userData: string) { return path.join(userData, 'release-update-prefs.json'); }
 function prefs(userData: string): { skipped?: string; remindAfter?: number } {
@@ -134,9 +159,11 @@ function abortedError(idle: IdleWindow, external: AbortSignal | undefined): Erro
 }
 
 const jsonFetch = async (url: string, signal?: AbortSignal) => {
-  assertTrustedReleaseUrl(url);
+  const trusted = assertTrustedReleaseUrl(url);
   const headers: Record<string, string> = { Accept: 'application/vnd.github+json', 'User-Agent': 'Atlas-Desktop-Updater' };
-  const token = /^https:\/\/api\.github\.com\//.test(url) ? githubToken() : null;
+  // The token only ever goes to the GitHub API host, decided on the parsed URL rather
+  // than on a string prefix that an evasive URL could satisfy.
+  const token = trusted.protocol === 'https:' && trusted.hostname === 'api.github.com' ? githubToken() : null;
   if (token) headers.Authorization = `Bearer ${token}`;
   const idle = idleWindow();
   const linked = combineSignals([idle.signal, signal]);
@@ -145,7 +172,7 @@ const jsonFetch = async (url: string, signal?: AbortSignal) => {
     if (response.status === 404) throw new Error('更新源没有找到发布版（仓库可能是私有的且未登录 gh，或还没有发布过 Release）');
     if (!response.ok) throw new Error(`更新服务返回 HTTP ${response.status}`);
     idle.arm();
-    return await response.json() as Promise<Record<string, any>>;
+    return await response.json() as Promise<Record<string, unknown>>;
   } catch (error) {
     throw abortedError(idle, signal) ?? error;
   } finally { idle.dispose(); linked.dispose(); }
@@ -155,6 +182,8 @@ const jsonFetch = async (url: string, signal?: AbortSignal) => {
  * Release downloads execute a binary, so the transport must be HTTPS and the host must
  * be one of the official GitHub release hosts. `ATLAS_RELEASE_HOSTS` (comma separated)
  * is an explicit opt-in for tests/self-hosted mirrors; it is never set in production.
+ * Allowlist entries themselves are validated so a malformed env value can never widen
+ * the policy (e.g. `evil.example/path` or `evil.example:8443`).
  */
 const DEFAULT_RELEASE_HOSTS = new Set([
   'api.github.com',
@@ -163,30 +192,133 @@ const DEFAULT_RELEASE_HOSTS = new Set([
   'release-assets.githubusercontent.com',
   'codeload.github.com',
 ]);
+const RELEASE_HOST_PATTERN = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/;
 function trustedReleaseHosts(): Set<string> {
   const extra = String(process.env.ATLAS_RELEASE_HOSTS ?? '')
-    .split(',').map((host) => host.trim().toLowerCase()).filter(Boolean);
+    .split(',').map((host) => host.trim().toLowerCase()).filter((host) => RELEASE_HOST_PATTERN.test(host));
   return new Set([...DEFAULT_RELEASE_HOSTS, ...extra]);
 }
 export function assertTrustedReleaseUrl(raw: string, label = '更新源'): URL {
+  if (typeof raw !== 'string' || !raw) throw new Error(`${label}不是合法的 URL。`);
+  // Control characters and backslashes are re-interpreted by the URL parser (they can
+  // turn an authority into a path or hide a second host). No legit release URL needs them.
+  if (/[\u0000-\u001f\u007f\\]/.test(raw)) throw new Error(`${label}包含非法字符。`);
   let parsed: URL;
   try { parsed = new URL(raw); } catch { throw new Error(`${label}不是合法的 URL。`); }
   if (parsed.protocol !== 'https:') throw new Error(`${label}必须使用 HTTPS。`);
   if (parsed.username || parsed.password) throw new Error(`${label}不能包含登录凭据。`);
-  if (!trustedReleaseHosts().has(parsed.hostname.toLowerCase())) {
+  // An explicit port bypasses the host-only allowlist (mirror/proxy squatting) and
+  // HTTPS on 443 is the only shape the release contract allows.
+  if (parsed.port) throw new Error(`${label}不能使用非标准端口：${parsed.port}`);
+  const hostname = parsed.hostname.toLowerCase();
+  // IP literals and trailing-dot hosts are never in the allowlist, but reject them with
+  // an explicit message so a future allowlist edit cannot silently trust an address.
+  if (!hostname || hostname.startsWith('[') || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(hostname)) {
+    throw new Error(`${label}必须使用受信的域名而不是 IP 地址：${hostname}`);
+  }
+  if (hostname.endsWith('.') || !RELEASE_HOST_PATTERN.test(hostname)) {
+    throw new Error(`${label}域名写法不受信任：${hostname}`);
+  }
+  if (!trustedReleaseHosts().has(hostname)) {
     throw new Error(`${label}域名不受信任：${parsed.hostname}`);
   }
   return parsed;
 }
+export function isTrustedReleaseUrl(raw: string, label = '更新源'): boolean {
+  try { assertTrustedReleaseUrl(raw, label); return true; } catch { return false; }
+}
 /** The installer name doubles as a file name on disk; reject separators and traversal. */
 function safeInstallerName(raw: unknown): string {
   const name = typeof raw === 'string' ? raw : '';
-  if (!name || name !== path.basename(name) || name.includes('..') || name.includes('/') || name.includes('\\')
+  if (!name || name.length > 128 || name !== path.basename(name) || name.includes('..') || name.includes('/') || name.includes('\\')
+      || name.startsWith('.') || /[\u0000-\u001f\u007f]/.test(name)
       || !/^[A-Za-z0-9._-]+setup\.exe$/i.test(name)) {
     throw new Error(`安装包文件名不合法，已拒绝安装：${name || '(空)'}`);
   }
   return name;
 }
+/**
+ * Resolve the only location a verified installer may be written to. `path.basename`
+ * plus the containment check make `../`, absolute and drive-qualified names impossible,
+ * and the caller additionally pins the directory to the real `userData/updates` path.
+ */
+export function resolveInstallerTarget(
+  userData: string,
+  rawName: unknown,
+): { readonly name: string; readonly directory: string; readonly target: string } {
+  if (typeof userData !== 'string' || !userData || !path.isAbsolute(userData)) {
+    throw new Error('更新下载目录必须是绝对路径，已拒绝安装。');
+  }
+  const name = safeInstallerName(rawName);
+  const directory = path.resolve(userData, 'updates');
+  const target = path.resolve(directory, name);
+  const relative = path.relative(directory, target);
+  if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)
+      || path.basename(target) !== name || path.dirname(target) !== directory) {
+    throw new Error(`安装包目标路径越出下载目录，已拒绝安装：${name}`);
+  }
+  return { name, directory, target };
+}
+/** A malicious (or compromised) mirror must not fill the disk before SHA256 is checked. */
+export function installerSizeLimitBytes(): number {
+  const configured = Number(process.env.ATLAS_DESKTOP_UPDATE_MAX_INSTALLER_BYTES ?? 1024 * 1024 * 1024);
+  return Number.isFinite(configured) && configured > 0 ? configured : 1024 * 1024 * 1024;
+}
+/** Bound the bytes read for the PE header pre-check; never load a whole installer. */
+const PE_HEADER_SCAN_BYTES = 1024 * 1024;
+
+function readHeaderBytes(file: string, limit = PE_HEADER_SCAN_BYTES): Buffer {
+  const size = statSync(file).size;
+  const header = Buffer.alloc(Math.min(size, limit));
+  const descriptor = openSync(file, 'r');
+  try { readSync(descriptor, header, 0, header.length, 0); } finally { closeSync(descriptor); }
+  return header;
+}
+
+function sha256FileSync(file: string, limit = installerSizeLimitBytes()): string {
+  const hash = createHash('sha256');
+  const descriptor = openSync(file, 'r');
+  try {
+    const chunk = Buffer.alloc(1024 * 1024);
+    let total = 0;
+    for (;;) {
+      const read = readSync(descriptor, chunk, 0, chunk.length, null);
+      if (!read) break;
+      total += read;
+      if (total > limit) throw new Error('安装包超出允许的大小上限，已拒绝安装。');
+      hash.update(chunk.subarray(0, read));
+    }
+  } finally { closeSync(descriptor); }
+  return hash.digest('hex');
+}
+
+/**
+ * The `updates` directory must be a real directory inside `userData`; a pre-created
+ * symlink there would otherwise redirect a verified write into an arbitrary folder.
+ */
+function assertRealDownloadDirectory(userData: string, targetDir: string): void {
+  let realRoot: string;
+  let realDir: string;
+  try {
+    realRoot = realpathSync(path.resolve(userData));
+    realDir = realpathSync(targetDir);
+  } catch {
+    throw new Error('更新下载目录不可用，已拒绝安装。');
+  }
+  const expected = path.join(realRoot, 'updates');
+  const normalize = (value: string) => process.platform === 'win32'
+    ? path.resolve(value).toLowerCase()
+    : path.resolve(value);
+  if (normalize(realDir) !== normalize(expected)) {
+    throw new Error('更新下载目录指向了其他位置，已拒绝安装。');
+  }
+}
+
+/**
+ * Installer paths verified in this process, keyed by resolved path with the SHA256 that
+ * was verified. Re-hashing at launch closes the verify-then-execute (TOCTOU) window.
+ */
+const verifiedInstallers = new Map<string, string>();
 export async function checkReleaseUpdate(source: string, current: string, userData: string, signal?: AbortSignal): Promise<ReleaseStatus> {
   if (!source.trim()) return { supported: false, available: false, current, error: '请在更新设置中配置 GitHub Releases 地址。' };
   try {
@@ -270,23 +402,42 @@ export async function downloadVerifiedInstaller(
     linked.dispose();
     throw new Error(`安装包下载失败：HTTP ${response.status}`);
   }
-  const targetDir = path.resolve(path.join(userData, 'updates'));
+  // Fail-closed download directory: absolute userData, basename-only file name, real
+  // directory containment (a symlinked `updates` folder is refused), exclusive create.
+  const { directory: targetDir, target } = resolveInstallerTarget(userData, installerName);
   mkdirSync(targetDir, { recursive: true });
-  const target = path.resolve(targetDir, installerName);
-  const relative = path.relative(targetDir, target);
-  if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)
-      || path.basename(target) !== installerName) {
-    throw new Error(`安装包目标路径越出下载目录，已拒绝安装：${installerName}`);
+  assertRealDownloadDirectory(userData, targetDir);
+  if (existsSync(target) && lstatSync(target).isSymbolicLink()) {
+    // Never write through a link planted in the download directory.
+    try { rmSync(target, { force: true }); } catch { /* best effort */ }
+    throw new Error(`安装包目标是一个符号链接，已拒绝安装：${installerName}`);
   }
-  const total = Number(response.headers.get('content-length') ?? 0); let received = 0;
+  try { rmSync(target, { force: true }); } catch { /* best effort */ }
+  const limit = installerSizeLimitBytes();
+  const declared = Number(response.headers.get('content-length') ?? 0);
+  if (Number.isFinite(declared) && declared > limit) {
+    idle.dispose(); linked.dispose();
+    throw new Error(`安装包超出允许的大小上限（${limit} 字节），已拒绝安装。`);
+  }
+  const total = Number(response.headers.get('content-length') ?? 0);
+  let received = 0;
+  const hash = createHash('sha256');
   const stream = Readable.fromWeb(response.body as import('node:stream/web').ReadableStream);
   stream.on('data', (chunk: Buffer) => {
     received += chunk.length;
+    if (received > limit) {
+      // Abort the transfer instead of filling the disk before SHA256 is ever checked.
+      stream.destroy(new Error(`安装包超出允许的大小上限（${limit} 字节），已拒绝安装。`));
+      return;
+    }
+    hash.update(chunk);
     idle.arm();
     if (total) progress(Math.min(99, Math.round(received * 100 / total)));
   });
   try {
-    await pipeline(stream, createWriteStream(target), { signal: linked.signal });
+    // `wx` refuses to open an existing path, so a link/file raced in after the unlink
+    // above cannot be followed or overwritten.
+    await pipeline(stream, createWriteStream(target, { flags: 'wx', mode: 0o600 }), { signal: linked.signal });
   } catch (error) {
     try { rmSync(target, { force: true }); } catch { /* best effort */ }
     throw abortedError(idle, options.signal) ?? error;
@@ -294,8 +445,7 @@ export async function downloadVerifiedInstaller(
     idle.dispose();
     linked.dispose();
   }
-  const installerBytes = readFileSync(target);
-  const actual = createHash('sha256').update(installerBytes).digest('hex');
+  const actual = hash.digest('hex');
   if (actual.toLowerCase() !== expected.toLowerCase()) {
     try { rmSync(target, { force: true }); } catch { /* best effort */ }
     throw new Error(`SHA256 不匹配：期望 ${expected}，实际 ${actual}；安装已拒绝。`);
@@ -303,11 +453,14 @@ export async function downloadVerifiedInstaller(
   if (process.platform === 'win32') {
     // An unsigned installer is executable code from the network: refuse it. The env
     // override exists only for local development builds and is never set by the app.
-    const allowUnsigned = allowUnsignedInstallerOverride(
+    // Only the PE header is read here; the bytes that decide whether it is trusted
+    // come from `Get-AuthenticodeSignature`, never from this pre-check.
+    const allowUnsigned = unsignedInstallerAllowed(
+      process.platform,
       (process as typeof process & { defaultApp?: boolean }).defaultApp,
       process.env.ATLAS_ALLOW_UNSIGNED_UPDATE,
     );
-    const signed = hasAuthenticodeSignature(installerBytes);
+    const signed = hasAuthenticodeSignature(readHeaderBytes(target));
     if (!signed) {
       if (!allowUnsigned) {
         try { rmSync(target, { force: true }); } catch { /* best effort */ }
@@ -318,19 +471,46 @@ export async function downloadVerifiedInstaller(
       const verifier = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(Get-AuthenticodeSignature -LiteralPath '${quote}').Status`], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
       const output: Buffer[] = []; verifier.stdout.on('data', (chunk) => output.push(Buffer.from(chunk)));
       const error: Buffer[] = []; verifier.stderr.on('data', (chunk) => error.push(Buffer.from(chunk)));
-      const status = await new Promise<string>((resolve, reject) => { verifier.once('error', reject); verifier.once('close', (code) => code === 0 ? resolve(Buffer.concat(output).toString('utf8').trim()) : reject(new Error(Buffer.concat(error).toString('utf8') || 'Authenticode 校验失败'))); });
+      let status: string;
+      try {
+        status = await new Promise<string>((resolve, reject) => { verifier.once('error', reject); verifier.once('close', (code) => code === 0 ? resolve(Buffer.concat(output).toString('utf8').trim()) : reject(new Error(Buffer.concat(error).toString('utf8') || 'Authenticode 校验失败'))); });
+      } catch (verificationError) {
+        // A verifier that cannot run is a failed verification, never a pass.
+        try { rmSync(target, { force: true }); } catch { /* best effort */ }
+        throw verificationError;
+      }
       if (status !== 'Valid') {
         try { rmSync(target, { force: true }); } catch { /* best effort */ }
         throw new Error(`Windows Authenticode 签名无效：${status}`);
       }
     }
   }
+  // Register only after every gate (SHA256, download-dir containment, Authenticode)
+  // passed; `launchVerifiedInstaller` re-hashes this exact path before executing it.
+  verifiedInstallers.set(path.resolve(target), actual.toLowerCase());
   progress(100); return target;
 }
 export function launchVerifiedInstaller(installerPath: string, appExecutable: string, onExit: () => void, onError: (error: Error) => void): void {
-  if (!existsSync(installerPath)) throw new Error('已验证的安装包不存在，请重新下载。');
+  if (typeof installerPath !== 'string' || !path.isAbsolute(installerPath)) {
+    throw new Error('安装包路径无效，已拒绝执行。');
+  }
+  if (typeof appExecutable !== 'string' || !path.isAbsolute(appExecutable)) {
+    throw new Error('应用可执行文件路径无效，已拒绝执行安装包。');
+  }
+  const resolved = path.resolve(installerPath);
+  safeInstallerName(path.basename(resolved));
+  if (!existsSync(resolved)) throw new Error('已验证的安装包不存在，请重新下载。');
   if (process.platform !== 'win32') throw new Error('发布版重启安装目前只支持 Windows 安装包。');
-  const quoted = installerPath.replace(/'/g, "''"); const executable = appExecutable.replace(/'/g, "''");
+  // Verify-then-execute must not trust a path alone: the file has to be the one this
+  // process downloaded and verified, byte for byte, or it is not executed at all.
+  const expected = verifiedInstallers.get(resolved);
+  if (!expected) throw new Error('安装包未经本次启动的完整性校验，已拒绝执行。');
+  const actual = sha256FileSync(resolved);
+  if (actual !== expected) {
+    verifiedInstallers.delete(resolved);
+    throw new Error('安装包在下载后被修改，已拒绝执行。');
+  }
+  const quoted = resolved.replace(/'/g, "''"); const executable = appExecutable.replace(/'/g, "''");
   const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `Start-Sleep -Seconds 2; $p=Start-Process -FilePath '${quoted}' -ArgumentList '/S' -PassThru -Wait; if($p.ExitCode -eq 0 -and (Test-Path '${executable}')){Start-Process -FilePath '${executable}'}; exit $p.ExitCode`], { windowsHide: true, stdio: 'ignore', detached: true });
   child.once('error', onError); child.once('spawn', () => { child.unref(); onExit(); });
 }
