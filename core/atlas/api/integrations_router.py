@@ -6,23 +6,31 @@ injection — never a module-level singleton — so two app instances stay isola
 
 from __future__ import annotations
 
+import asyncio
+import json
+from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel
 
 from atlas.api.app_services import AppServices
 from atlas.api.dependencies import get_app_services
-import asyncio
-import json
-
-from pathlib import Path
-
-from fastapi import Response
-
 from atlas.config import get_config
-from atlas.ssh import ssh_workspaces
+from atlas.connectors.authorization_flows import TRANSPORT, authorize_connector
+from atlas.connectors.registry import (
+    ConnectorRequestError,
+    default_registry,
+)
+from atlas.credentials.authorization import AuthorizationError
+from atlas.credentials.connector_credentials import (
+    ConnectorCredentialError,
+    ConnectorCredentialNotConfigured,
+    connector_credentials,
+)
 from atlas.runtime import hub_control
+from atlas.ssh import ssh_workspaces
+
 router = APIRouter()
 
 
@@ -34,29 +42,43 @@ async def google_connector_search(source: str, query: str) -> dict[str, Any]:
     return await google_items(source=source, q=query[:200])
 
 
+def _catalog_entry(status: dict[str, Any]) -> dict[str, Any]:
+    """One connector-catalog row built from the registry's local status."""
+    return {
+        "id": status["id"],
+        "name": status["name"],
+        "version": "1",
+        "description": status["description"],
+        "authorization": "secret-handle",
+        "installed": bool(status["installed"]),
+        "configured": bool(status["configured"]),
+        "connected": bool(status["connected"]),
+        "account": status["account"],
+        "capabilities": list(status["capabilities"]),
+        "state": status["state"],
+    }
+
+
 @router.get("/api/connectors")
 async def list_connectors() -> dict[str, Any]:
-    """Return the user-facing connector catalog with live local authorization state."""
+    """Return the user-facing connector catalog with live local authorization state.
+
+    The Google entry keeps its own OAuth surface; every secret-handle connector
+    is described by the registry, which resolves its state from the single
+    credential store (a legacy slot is adopted there, never read here).
+    """
     from atlas.api.cloud_documents_router import google_status
     google = await google_status()
-    try:
-        from atlas import secrets_store
-        linear_configured = secrets_store.resolve_secret("ATLAS_LINEAR_API_KEY") is not None
-    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError,
-            RuntimeError):
-        linear_configured = False
     connectors = [
         {"id": "google-workspace", "name": "Google Drive 与 Gmail", "version": "1",
          "description": "本机 OAuth 授权；只读搜索并导入用户选中的内容。",
          "authorization": "oauth-localhost", "installed": True,
          "configured": bool(google["configured"]), "connected": bool(google["connected"]),
          "account": google["account"], "capabilities": ["drive.search", "gmail.search"]},
-        {"id": "linear", "name": "Linear", "version": "1",
-         "description": "本机保存个人 API key；查看团队并管理 issue。",
-         "authorization": "secret-handle", "installed": True,
-         "configured": linear_configured, "connected": linear_configured,
-         "account": None, "capabilities": ["issues.list", "issues.create", "comments.create"]},
     ]
+    registry = default_registry()
+    for connector in registry.list():
+        connectors.append(_catalog_entry(registry.status(connector.id)))
     return {"connectors": connectors, "count": len(connectors)}
 
 
@@ -420,3 +442,175 @@ async def set_integration_enabled(
 # ---------------------------------------------------------------------------
 # MCP Server Management
 # ---------------------------------------------------------------------------
+
+
+# ---------------------------------------------------------------------------
+# Upstream Skills connector + unified connector credential surface
+# ---------------------------------------------------------------------------
+
+UPSTREAM_SKILLS_ID = "upstream-skills"
+
+
+def _raise_connector_failure(exc: ConnectorRequestError) -> Any:
+    raise HTTPException(
+        status_code=exc.status_code,
+        detail={"code": exc.code, "message": str(exc)},
+    ) from exc
+
+
+def _raise_credential_failure(exc: BaseException) -> Any:
+    if isinstance(exc, ConnectorCredentialNotConfigured):
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "not_configured", "message": str(exc)},
+        ) from exc
+    if isinstance(exc, AuthorizationError):
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail={"code": exc.code, "message": str(exc)},
+        ) from exc
+    raise HTTPException(
+        status_code=503,
+        detail={"code": "credential_store_error", "message": str(exc)[:300]},
+    ) from exc
+
+
+def _transport_target() -> dict[str, Any]:
+    """The one transport seam shared by every connector read on this route."""
+    return {
+        "http": TRANSPORT.http,
+        "endpoint": TRANSPORT.endpoint_for(UPSTREAM_SKILLS_ID),
+    }
+
+
+@router.get("/api/integrations/credentials")
+async def list_connector_credentials(
+    connector_id: str | None = None,
+) -> dict[str, Any]:
+    """Every connector binding with its lifecycle state — masked, never a secret.
+
+    This is the one enumeration of workspace/profile-scoped connectors, so a
+    surface can show what the user authorized without a provider round trip.
+    """
+    try:
+        bindings = connector_credentials().bindings(connector_id)
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    rows = [binding.to_dict() for binding in bindings]
+    return {"count": len(rows), "credentials": rows}
+
+
+@router.get("/api/integrations/upstream-skills/status")
+async def upstream_skills_status(
+    workspace: str = "", profile: str = "default",
+) -> dict[str, Any]:
+    """Local authorization and lifecycle state for the catalog connector."""
+    return default_registry().status(
+        UPSTREAM_SKILLS_ID, workspace=workspace, profile=profile,
+    )
+
+
+@router.get("/api/integrations/upstream-skills/health")
+async def upstream_skills_health(
+    workspace: str = "", profile: str = "default",
+) -> dict[str, Any]:
+    """One live catalog call proving the stored token is still accepted."""
+    target = _transport_target()
+    health = await default_registry().health(
+        UPSTREAM_SKILLS_ID,
+        workspace=workspace,
+        profile=profile,
+        http=target["http"],
+        endpoint=target["endpoint"],
+    )
+    if not health.ok and health.state == "missing_credentials":
+        raise HTTPException(
+            status_code=503,
+            detail={"code": "not_configured", "message": "尚未连接上游技能目录。"},
+        )
+    return health.to_dict()
+
+
+@router.put("/api/integrations/upstream-skills/credential")
+async def save_upstream_skills_credential(request: Request) -> dict[str, Any]:
+    """Verify, then bind one catalog token through the authorization flow."""
+    try:
+        body = await request.json()
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=422, detail="请求体必须是 JSON") from exc
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=422, detail="请求体必须是 JSON 对象")
+    token = str(body.get("token") or "").strip()
+    if not token or len(token) > 1024:
+        raise HTTPException(status_code=422, detail="token 不能为空且不超过 1024 字符")
+    workspace = str(body.get("workspace") or "")
+    profile = str(body.get("profile") or "default")
+    try:
+        outcome = await authorize_connector(
+            UPSTREAM_SKILLS_ID, token, workspace=workspace, profile=profile,
+        )
+    except ConnectorRequestError as exc:
+        _raise_connector_failure(exc)
+    except (AuthorizationError, ConnectorCredentialError) as exc:
+        _raise_credential_failure(exc)
+    if not outcome.authorized:
+        raise HTTPException(status_code=422, detail="上游技能目录 token 未通过验证。")
+    return {
+        "configured": True,
+        "status": outcome.to_dict(),
+        **default_registry().status(
+            UPSTREAM_SKILLS_ID, workspace=workspace, profile=profile,
+        ),
+    }
+
+
+@router.delete("/api/integrations/upstream-skills/credential")
+async def delete_upstream_skills_credential(
+    workspace: str = "", profile: str = "default",
+) -> dict[str, Any]:
+    """Erase the catalog token from disk and memory; the report proves it."""
+    try:
+        report = connector_credentials().disconnect(
+            UPSTREAM_SKILLS_ID, workspace=workspace, profile=profile,
+        )
+    except (OSError, RuntimeError, ValueError, TypeError) as exc:
+        raise HTTPException(status_code=503, detail="系统凭据库删除失败。") from exc
+    return {"ok": True, "configured": False, **report.to_dict()}
+
+
+@router.get("/api/integrations/upstream-skills/catalog")
+async def upstream_skills_catalog(
+    page_size: int = 50, workspace: str = "", profile: str = "default",
+) -> dict[str, Any]:
+    """List the catalog's skills through the allow-listed read operation."""
+    target = _transport_target()
+    try:
+        return await default_registry().read(
+            UPSTREAM_SKILLS_ID, "catalog",
+            workspace=workspace, profile=profile,
+            http=target["http"], endpoint=target["endpoint"],
+            page_size=max(1, min(200, int(page_size))),
+        )
+    except ConnectorCredentialNotConfigured as exc:
+        _raise_credential_failure(exc)
+    except ConnectorRequestError as exc:
+        _raise_connector_failure(exc)
+
+
+@router.get("/api/integrations/upstream-skills/skills/{name}")
+async def upstream_skills_read(
+    name: str, workspace: str = "", profile: str = "default",
+) -> dict[str, Any]:
+    """Read one skill by validated name (never by path)."""
+    target = _transport_target()
+    try:
+        return await default_registry().read(
+            UPSTREAM_SKILLS_ID, "skill",
+            workspace=workspace, profile=profile,
+            http=target["http"], endpoint=target["endpoint"],
+            name=name,
+        )
+    except ConnectorCredentialNotConfigured as exc:
+        _raise_credential_failure(exc)
+    except ConnectorRequestError as exc:
+        _raise_connector_failure(exc)
