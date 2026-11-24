@@ -4,7 +4,7 @@ import json
 import os
 import time
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
 
@@ -465,6 +465,28 @@ class GoalManager:
         if not goal: raise ValueError("goal text is empty")
         self._state = GoalState(goal=goal, max_turns=int(max_turns or self.default_max_turns), created_at=time.time(), contract=contract or GoalContract())
         self.arm()
+        return self._save()
+    def edit(self, goal: str, *, contract: GoalContract | None = None) -> GoalState:
+        """Change the objective of the current goal in place.
+
+        DSH's ``/goal edit <objective>`` keeps the goal identity, revision
+        lineage, phase, activation and spent round budget; it only replaces the
+        objective (and, in Atlas, an explicitly supplied completion contract).
+        A terminal goal is not resurrected — the command layer creates a new one.
+        """
+        goal = (goal or "").strip()
+        if not goal: raise ValueError("goal text is empty")
+        state = self._require()
+        if state.status not in RESUMABLE_STATUSES:
+            raise RuntimeError(
+                f"goal is {state.status!r}; a terminal goal must be replaced, not edited"
+            )
+        # Replace the state object instead of mutating it in place: command
+        # adapters snapshot the previous state (to classify created/replaced
+        # events), and an aliased mutation would erase the comparison target.
+        self._state = replace(
+            state, goal=goal, contract=(state.contract if contract is None else contract),
+        )
         return self._save()
     def set_contract(self, contract: GoalContract):
         if self._state: self._state.contract = contract or GoalContract(); return self._save()
