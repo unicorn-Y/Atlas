@@ -17622,6 +17622,75 @@
       ]
     },
     {
+      "path": "/api/import/deepseek",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "import_deepseek_export_route_api_import_deepseek_post",
+          "parameters": [],
+          "request_body": {
+            "content": {
+              "multipart/form-data": {
+                "schema": {
+                  "$ref": "#/components/schemas/Body_import_deepseek_export_route_api_import_deepseek_post"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Import Deepseek Export Route Api Import Deepseek Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/import/deepseek/limits",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "deepseek_import_limits_api_import_deepseek_limits_get",
+          "parameters": [],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Deepseek Import Limits Api Import Deepseek Limits Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          }
+        }
+      ]
+    },
+    {
       "path": "/api/import/external",
       "operations": [
         {
@@ -42520,6 +42589,42 @@
           }
         },
         "title": "BoardUpdate",
+        "type": "object"
+      },
+      "Body_import_deepseek_export_route_api_import_deepseek_post": {
+        "properties": {
+          "file": {
+            "contentMediaType": "application/octet-stream",
+            "title": "File",
+            "type": "string"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          },
+          "workspace": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspace"
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "title": "Body_import_deepseek_export_route_api_import_deepseek_post",
         "type": "object"
       },
       "Body_install_pet_api_pets_install_post": {

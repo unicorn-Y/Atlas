@@ -28,6 +28,7 @@ from atlas.api.dashboard_router import router as dashboard_router
 from atlas.api.deliverables_router import router as deliverables_router
 from atlas.api.device_router import router as device_router
 from atlas.api.diagnostics_router import router as diagnostics_router
+from atlas.api.deepseek_import_router import router as deepseek_import_router
 from atlas.api.dns_router import router as dns_router
 from atlas.api.evolution_router import evolution_router
 from atlas.api.expert_mode_router import router as expert_mode_router
@@ -221,6 +222,7 @@ def create_app(
     model_routes_router,
     plan_simulate_router,
         external_history_router,
+        deepseek_import_router,
         workspace_trust_settings_router,
         run_limits_router,
         network_settings_router,
