@@ -7,10 +7,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import subprocess
+import time
 from typing import Any
 
 from atlas.approval_outcome import ALLOWED, normalize as normalize_approval
+from atlas.plugins.build_approval import carries_credential, with_next_step
 
 
 PLUGIN_MANAGER_TOOLS = frozenset({
@@ -21,6 +24,97 @@ PLUGIN_MANAGER_TOOLS = frozenset({
 _PLUGIN_MANAGER_WRITES = frozenset({
     "request_plugin_install", "update_plugin", "set_plugin_enabled", "uninstall_plugin",
 })
+#: Install-operation states that already carry a usable answer back to the model.
+_SETTLED_INSTALL_STATES = frozenset({
+    "completed", "failed", "cancelled", "too_late", "unknown", "awaiting_approval",
+})
+_PACKAGE_NAME_MAX_LENGTH = 214
+
+
+def _approval_profile(arguments: dict[str, Any]) -> str:
+    """The profile an install decision belongs to; tools act on ``default``."""
+    value = str(arguments.get("profile") or "default").strip() or "default"
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", value) or value in {".", ".."}:
+        raise ValueError("profile must be a simple name")
+    return value
+
+
+def _approved_build_names(value: Any) -> list[str]:
+    """Validate the exact package names a model may approve for this profile."""
+    if value is None:
+        return []
+    if not isinstance(value, list) or len(value) > 100:
+        raise ValueError("approvedBuilds must be an array of package names")
+    names: list[str] = []
+    for raw in value:
+        name = str(raw).strip()
+        if (not name or "*" in name or "?" in name
+                or len(name) > _PACKAGE_NAME_MAX_LENGTH or carries_credential(name)):
+            raise ValueError("approvedBuilds must be exact package names")
+        if name not in names:
+            names.append(name)
+    return names
+
+
+async def _await_install(runtime: Any, request_id: str, *, wait_ms: Any) -> dict[str, Any]:
+    """Wait for one install/update operation without blocking on a user decision.
+
+    ``awaiting_approval`` returns immediately so the model can ask the user and
+    retry with the same ``requestId`` and ``approvedBuilds``; the operation stays
+    alive and its native approval card stays actionable.
+    """
+    try:
+        budget = float(wait_ms if wait_ms is not None else 30_000)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("wait_ms must be a number") from exc
+    deadline = time.monotonic() + max(0.0, min(budget, 300_000.0)) / 1000.0
+    snapshot = await runtime.wait_install_operation(request_id, wait_seconds=0)
+    while snapshot.get("status") not in _SETTLED_INSTALL_STATES:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        await asyncio.sleep(min(0.25, remaining))
+        snapshot = await runtime.wait_install_operation(request_id, wait_seconds=0)
+    return snapshot
+
+
+def _install_payload(action: str, snapshot: dict[str, Any]) -> dict[str, Any]:
+    """Shape an install-operation snapshot the way the model tool reports it."""
+    payload = dict(snapshot)
+    payload["action"] = action
+    status = str(payload.get("status") or "")
+    if status == "completed":
+        payload["applied"] = True
+        payload["application"] = "applied"
+    elif status == "awaiting_approval":
+        payload["applied"] = False
+        payload["application"] = "blocked"
+    elif status == "cancelled":
+        payload["applied"] = False
+        payload["application"] = "cancelled"
+    elif status in {"failed", "too_late", "unknown"}:
+        payload["applied"] = False
+        payload["application"] = "failed"
+    return with_next_step(payload)
+
+
+def _stale_approval_payload(
+    action: str, runtime: Any, profile: str, names: list[str],
+) -> dict[str, Any]:
+    """DSH ``stale-approval``: only names still pending may become persistent."""
+    pending = runtime.pending_builds(profile)
+    payload = {
+        "action": action, "status": "failed", "application": "failed",
+        "code": "stale-approval", "error": "stale-approval",
+        "profile": profile, "rejectedBuilds": list(names),
+        "pendingBuilds": pending.get("pendingBuilds", []),
+        "approvedBuilds": pending.get("approvedBuilds", []),
+        "nextStep": (
+            "Call this action again without approvedBuilds to read the current "
+            "pendingBuilds; approve only names the user explicitly accepted."
+        ),
+    }
+    return payload
 
 
 def plugin_runtime_for(agent: Any) -> Any:
@@ -114,25 +208,73 @@ async def execute_plugin_manager_tool(
                     ) if key in item})
             result = {"plugins": plugins[:limit]}
         elif name == "request_plugin_install":
-            result = await asyncio.to_thread(
-                plugin_runtime.install_marketplace_plugin,
-                str(arguments.get("marketplace") or ""),
-                str(arguments.get("plugin_name") or ""),
+            marketplace = str(arguments.get("marketplace") or "")
+            target_plugin = str(arguments.get("plugin_name") or "")
+            if not marketplace or not target_plugin:
+                raise ValueError("marketplace and plugin_name are required")
+            profile = _approval_profile(arguments)
+            approved = _approved_build_names(arguments.get("approvedBuilds"))
+            if approved:
+                from atlas.plugins.build_approval import StaleBuildApprovalError
+
+                try:
+                    plugin_runtime.approve_builds(approved, profile=profile)
+                except StaleBuildApprovalError:
+                    # Only a name the previous attempt reported as pending may
+                    # become a persistent profile permission.
+                    payload = _stale_approval_payload(name, plugin_runtime, profile, approved)
+                    return {"content": json.dumps(payload, ensure_ascii=False),
+                            "data": payload, "is_error": True, "outcome": "failed"}
+            if not hasattr(plugin_runtime, "start_install_operation"):
+                raise RuntimeError("plugin runtime does not support governed installs")
+
+            async def _reload_after_install() -> Any:
+                return await plugin_runtime.load_all(
+                    hook_bus=getattr(agent, "hooks", None),
+                    mcp_client=getattr(agent, "_mcp", None),
+                    capabilities=getattr(agent, "capabilities", None),
+                )
+
+            snapshot = await plugin_runtime.start_install_operation(
+                f"marketplace:{marketplace}/{target_plugin}",
+                request_id=str(arguments.get("requestId") or "") or None,
+                source_type="marketplace", marketplace=marketplace,
+                plugin_name=target_plugin, on_complete=_reload_after_install,
+                approval_profile=profile,
             )
-            result["load_report"] = await plugin_runtime.load_all(
-                hook_bus=getattr(agent, "hooks", None),
-                mcp_client=getattr(agent, "_mcp", None),
-                capabilities=getattr(agent, "capabilities", None),
+            snapshot = await _await_install(
+                plugin_runtime, str(snapshot.get("requestId") or ""),
+                wait_ms=arguments.get("wait_ms"),
             )
+            result = _install_payload(name, snapshot)
         elif name == "update_plugin":
-            result = await asyncio.to_thread(
-                plugin_runtime.update, str(arguments.get("plugin_name") or ""),
-            )
-            result["load_report"] = await plugin_runtime.load_all(
-                hook_bus=getattr(agent, "hooks", None),
-                mcp_client=getattr(agent, "_mcp", None),
-                capabilities=getattr(agent, "capabilities", None),
-            )
+            target_plugin = str(arguments.get("plugin_name") or "")
+            profile = _approval_profile(arguments)
+            if hasattr(plugin_runtime, "start_update_operation"):
+                async def _reload_after_update() -> Any:
+                    return await plugin_runtime.load_all(
+                        hook_bus=getattr(agent, "hooks", None),
+                        mcp_client=getattr(agent, "_mcp", None),
+                        capabilities=getattr(agent, "capabilities", None),
+                    )
+
+                snapshot = await plugin_runtime.start_update_operation(
+                    target_plugin,
+                    request_id=str(arguments.get("requestId") or "") or None,
+                    on_complete=_reload_after_update, approval_profile=profile,
+                )
+                snapshot = await _await_install(
+                    plugin_runtime, str(snapshot.get("requestId") or ""),
+                    wait_ms=arguments.get("wait_ms"),
+                )
+                result = _install_payload(name, snapshot)
+            else:
+                result = await asyncio.to_thread(plugin_runtime.update, target_plugin)
+                result["load_report"] = await plugin_runtime.load_all(
+                    hook_bus=getattr(agent, "hooks", None),
+                    mcp_client=getattr(agent, "_mcp", None),
+                    capabilities=getattr(agent, "capabilities", None),
+                )
         elif name == "set_plugin_enabled":
             plugin_name = str(arguments.get("plugin_name") or "")
             enabled = arguments.get("enabled")
@@ -173,6 +315,14 @@ async def execute_plugin_manager_tool(
                 mcp_client=getattr(agent, "_mcp", None),
                 capabilities=getattr(agent, "capabilities", None),
             )
+        if isinstance(result, dict) and result.get("status") in {
+            "failed", "cancelled", "too_late", "unknown",
+        }:
+            # An install/update operation that did not apply is a failed tool
+            # result, but its fields (pendingBuilds, rollback, nextStep) are
+            # still the diagnostic the model must read.
+            return {"content": json.dumps(result, ensure_ascii=False, default=str),
+                    "data": result, "is_error": True, "outcome": "failed"}
         return {"content": json.dumps(result, ensure_ascii=False, default=str),
                 "data": result, "outcome": "completed"}
     except (KeyError, OSError, RuntimeError, ValueError, PermissionError,

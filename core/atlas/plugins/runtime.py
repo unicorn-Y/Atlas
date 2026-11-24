@@ -3019,6 +3019,52 @@ class PluginRuntime:
             return {"name": name, "path": str(target)}
         raise ValueError(f"plugin has no update source: {name}")
 
+    async def start_update_operation(
+        self, name: str, *, request_id: str | None = None, on_complete: Any = None,
+        approval_profile: str | None = None,
+    ) -> dict[str, Any]:
+        """Upgrade one installed plugin through the governed install transaction.
+
+        ``update`` copies files directly, which reinstalls neither dependencies
+        nor build-script approvals. An upgrade must run the same staged install
+        as a first install so a new postinstall script is gated by the profile
+        policy and a failed build rolls back to the previous version. This
+        method only chooses the source; every decision stays in the transaction.
+        """
+        source = self._state.get("sources", {}).get(name)
+        if not isinstance(source, dict):
+            raise ValueError(f"plugin has no update source: {name}")
+        kind = source.get("source")
+        if kind == "local":
+            path = str(source.get("path") or "")
+            if not path:
+                raise ValueError(f"plugin has no update source: {name}")
+            return await self.start_install_operation(
+                path, request_id=request_id, source_type="local",
+                on_complete=on_complete, approval_profile=approval_profile,
+            )
+        if kind == "marketplace":
+            marketplace = str(source.get("marketplace") or "")
+            record = self._state.get("marketplaces", {}).get(marketplace)
+            if not isinstance(record, dict):
+                raise ValueError(f"plugin marketplace is no longer configured: {name}")
+            if record.get("type") == "git":
+                await asyncio.to_thread(self.update_marketplace, marketplace)
+            return await self.start_install_operation(
+                f"marketplace:{marketplace}/{name}", request_id=request_id,
+                source_type="marketplace", marketplace=marketplace, plugin_name=name,
+                on_complete=on_complete, approval_profile=approval_profile,
+            )
+        if kind == "git":
+            url = str(source.get("url") or "")
+            if not url:
+                raise ValueError(f"plugin has no update source: {name}")
+            return await self.start_install_operation(
+                url, ref=source.get("ref"), request_id=request_id, source_type="git",
+                on_complete=on_complete, approval_profile=approval_profile,
+            )
+        raise ValueError(f"plugin has no update source: {name}")
+
     async def load_all(
         self, *, hook_bus: Any = None, mcp_client: Any = None, capabilities: Any = None,
     ) -> dict[str, Any]:

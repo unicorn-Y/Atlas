@@ -459,7 +459,25 @@ async def update_plugin(
     if plugin_runtime is None:
         raise HTTPException(status_code=503, detail="插件服务尚未就绪")
     try:
+        if hasattr(plugin_runtime, "start_update_operation"):
+            # An upgrade runs the same staged transaction as a first install:
+            # dependencies are reinstalled, a new build script needs the
+            # profile's approval, and a failure restores the previous version.
+            operation = await plugin_runtime.start_update_operation(
+                name, on_complete=_server()._reload_extensions,
+            )
+            snapshot = await plugin_runtime.wait_install_operation(
+                str(operation.get("requestId") or ""), wait_seconds=120,
+            )
+            if str(snapshot.get("status") or "") in {"failed", "cancelled"}:
+                raise HTTPException(status_code=400, detail={
+                    "message": str(snapshot.get("error") or snapshot.get("status")),
+                    **snapshot,
+                })
+            return {**snapshot, "name": name}
         result = await asyncio.to_thread(plugin_runtime.update, name)
+    except HTTPException:
+        raise
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {**result, "report": await _server()._reload_extensions()}

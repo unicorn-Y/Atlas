@@ -1,0 +1,26 @@
+[04:15:15] SERVER healthy status=ok components={'dbos': 'starting', 'mcp': 'starting', 'skills': 'ready', 'plugins': 'starting', 'engine_registrations': 'ready', 'channels': 'ready', 'automation': 'starting', 'scheduler': 'ready', 'telegram': 'ready', 'extensions': 'ready', 'session_migration': 'ready'}
+[04:15:16] MARKETPLACE registered status=200 name=fixture-market plugins=3
+[04:15:16] MARKETPLACE catalog plugins=['scripted', 'denied', 'cancelled-one']
+[04:15:17] INSTALL v1 request=dbae5a5ff49b4e74bbf105e8b46bc59b status=awaiting_approval pending=['scripted-plugin'] scripts=['postinstall'] nextStep=Ask the user whether to allow the install scripts of scripted-plugin; if approved, POST those names to the install build approval route for this profile, then retry the install.
+[04:15:17] POLICY file=C:\Users\youdu\.zcode\workspace\draft-661ba536-1ffd-43c5-8d39-2342b2f54eeb\coord\data\B\f09\http\data\plugins\build-approval\default\pnpm-workspace.yaml content='allowBuilds:\n  scripted-plugin: set this to true or false'
+[04:15:19] INSTALL v1 approved -> status=completed executedBuildPackages=['scripted-plugin'] rollback=None
+[04:15:19] PLUGIN installed name=scripted version=1.0.0 path=C:\Users\youdu\.zcode\workspace\draft-661ba536-1ffd-43c5-8d39-2342b2f54eeb\coord\data\B\f09\http\data\plugins\scripted built='v1'
+[04:15:19] POLICY persisted=true other-profile pending=[]
+[04:15:20] UPGRADE v2 status=200 body_status=completed version=scripted error=None
+[04:15:20] UPGRADE v2 applied version=2.0.0 built=v2
+[04:15:21] UPGRADE v3 failed status=400 body_status=failed error=package_manager_failed rollback=['package.json', 'pnpm-lock.yaml']
+[04:15:22] UPGRADE rollback restored version=2.0.0 built=v2
+[04:15:23] INSTALL denied ask=f28a1f7e7e1244d8bd7586eae05549ca decision=rejected status=failed error=build_approval_denied rollback=['package.json', 'pnpm-lock.yaml']
+[04:15:23] INSTALL denied left no installed directory
+[04:15:24] INSTALL cancelled request=7049132bc1364cf7afe0bdbf4e68de11 status=cancelled application=None
+[04:15:24] INSTALL cancelled left no installed directory
+[04:15:26] TOOL schema exposes approvedBuilds
+[04:15:26] TOOL per-call denied outcome=denied content=Plugin management action was not approved.
+[04:15:26] TOOL install blocked outcome=completed status=awaiting_approval pending=['scripted-plugin'] nextStep=Ask the user whether to allow the install scripts of scripted-plugin; if approved, POST those names to the install build approval route for this profile, then retry the install.
+[04:15:27] TOOL install approved outcome=completed status=completed applied=True executed=['scripted-plugin']
+[04:15:27] TOOL profile policy persisted=C:\Users\youdu\.zcode\workspace\draft-661ba536-1ffd-43c5-8d39-2342b2f54eeb\coord\data\B\f09\tool\build-approval\default\pnpm-workspace.yaml approved=scripted-plugin
+[04:15:27] TOOL stale approval outcome=failed code=stale-approval pending=[] nextStep=Call this action again without approvedBuilds to read the current pendingBuilds; approve only names the user explicitly accepted.
+[04:15:28] TOOL upgrade outcome=completed status=completed applied=True
+[04:15:28] TOOL upgrade applied version=2.0.0 built=v2
+[04:15:28] TOOL approval service pending=()
+[04:15:28] ALL RECEIPTS PASSED
