@@ -1,10 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
-import { hasFileDropPayload, isBlockedFileDropTarget, readDroppedItems } from './fileDrop';
+import { dropItemCount, hasFileDropPayload, isBlockedFileDropTarget, readDroppedItems } from './fileDrop';
 
 describe('file drop routing', () => {
   it('recognizes native file payloads and ignores internal text drags', () => {
     expect(hasFileDropPayload({ types: ['Files'] } as unknown as DataTransfer)).toBe(true);
     expect(hasFileDropPayload({ types: ['text/plain'] } as unknown as DataTransfer)).toBe(false);
+  });
+
+  it('counts drag items before drop and falls back to files', () => {
+    expect(dropItemCount({ items: [{}, {}, {}], files: [] } as unknown as DataTransfer)).toBe(3);
+    expect(dropItemCount({ items: [], files: [{}, {}] } as unknown as DataTransfer)).toBe(2);
+    expect(dropItemCount({} as DataTransfer)).toBe(0);
   });
 
   it('keeps drops on interactive controls and dedicated drag surfaces out of the window handler', () => {

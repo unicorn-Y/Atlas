@@ -4,6 +4,16 @@ export function hasFileDropPayload(dataTransfer: Pick<DataTransfer, 'types'>): b
   return Array.from(dataTransfer.types).includes('Files');
 }
 
+/**
+ * 拖入过程中浏览器可能只填充 `items`，`files` 要到 drop 才有内容；
+ * 先给出一个可显示的数量，拿不到就返回 0 并让 UI 用通用文案。
+ */
+export function dropItemCount(dataTransfer: Pick<DataTransfer, 'items' | 'files'>): number {
+  const items = Array.from(dataTransfer.items ?? []).length;
+  if (items > 0) return items;
+  return Array.from(dataTransfer.files ?? []).length;
+}
+
 /** Keep native file drops from taking over controls and widgets with their own drag behavior. */
 export function isBlockedFileDropTarget(target: EventTarget | null): boolean {
   const element = target as (EventTarget & { closest?: (selector: string) => Element | null }) | null;

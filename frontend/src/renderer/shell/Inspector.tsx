@@ -305,9 +305,9 @@ export default function Inspector({ tab, onTab, onClose, fullScreenDiff = false,
       {tab === 'android' && <AndroidEmulatorPanel apiBaseUrl={apiBaseUrl} workspace={worktree?.path ?? workspace} connected={connected} />}
 
       {tab === 'specs' && <SpecsPanel workspace={worktree?.path ?? workspace} onChooseWorkspace={onChooseWorkspace} refreshKey={refreshKey} onAsk={onAsk} />}
-      {tab === 'files' && <FilesPanel workspace={worktree?.path ?? workspace} onChooseWorkspace={onChooseWorkspace} refreshKey={refreshKey} onPreview={onPreview} runEvents={run?.events} onShowChanges={() => onTab('changes')} initialFilePath={previewPath} onCiteToChat={onCiteToChat} />}
+      {tab === 'files' && <FilesPanel workspace={worktree?.path ?? workspace} onChooseWorkspace={onChooseWorkspace} refreshKey={refreshKey} onPreview={onPreview} runEvents={run?.events} onShowChanges={() => onTab('changes')} initialFilePath={previewPath} onCiteToChat={onCiteToChat} onToast={onToast} />}
       {tab === 'treemap' && <RepoTreemapPanel workspace={worktree?.path ?? workspace} onChooseWorkspace={onChooseWorkspace} onOpenFile={(path) => { useAtlasStore.getState().requestFileOpen(path); onTab('files'); }} />}
-      {tab === 'preview' && <FilesPanel workspace={worktree?.path ?? workspace} onChooseWorkspace={onChooseWorkspace} refreshKey={refreshKey} onPreview={onPreview} previewOnly previewPath={previewPath} onCiteToChat={onCiteToChat} />}
+      {tab === 'preview' && <FilesPanel workspace={worktree?.path ?? workspace} onChooseWorkspace={onChooseWorkspace} refreshKey={refreshKey} onPreview={onPreview} previewOnly previewPath={previewPath} onCiteToChat={onCiteToChat} onToast={onToast} />}
       {tab === 'canvas' && <AgentCanvasPanel events={canvasEvents} />}
 
       {terminalOpened && <div className={cn('h-full', tab !== 'terminal' && 'hidden')}>

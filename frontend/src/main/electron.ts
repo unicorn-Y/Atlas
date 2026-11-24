@@ -2126,6 +2126,15 @@ ipcMain.handle('window:set-fullscreen', (event, enabled: unknown) => {
   if (win.isFullScreen() !== enabled) win.setFullScreen(enabled);
   return win.isFullScreen();
 });
+// Developer-tools setting (B-F03-SETTINGS-09): the renderer asks for DevTools on its own
+// window only; detached mode keeps the app layout visible while inspecting.
+ipcMain.handle('window:open-devtools', (event) => {
+  assertTrustedAppSender(event);
+  const win = senderWindow(event);
+  if (!win || win.isDestroyed()) return false;
+  win.webContents.openDevTools({ mode: 'detach' });
+  return true;
+});
 ipcMain.on('window:set-title', (event, value: unknown) => {
   assertTrustedAppSender(event);
   const win = senderWindow(event);

@@ -2,7 +2,7 @@ import { lazy, startTransition, Suspense, useCallback, useEffect, useMemo, useRe
 import { useShallow } from 'zustand/react/shallow';
 import {
   AudioLines, Bell, BookMarked, Brain, CalendarClock, Copy, Cpu, Keyboard, Monitor, Radio, Smartphone, Wrench, Sparkles, Laptop, Webhook, Server, ShieldCheck, ShieldAlert as ShieldAsk, Lock, Download, FolderOpen, GitBranch, GitBranchPlus, MessagesSquare, UserCog, Image as ImageIcon, ListChecks, MessageCircle, MessageSquareX, Undo2, Minus, Moon, Columns3, PanelLeft, PanelRight, PanelsTopLeft, PanelTop, Pause, Pencil, Play, Plus, Puzzle, RotateCcw, Settings,
-  SlidersHorizontal, Square, Sun, Zap, FileCog, Volume2, X, Gauge, Search, Pin, HardDrive, File as FileIcon, ScanSearch,
+  SlidersHorizontal, Square, Sun, Zap, FileCog, Volume2, X, Gauge, Search, Pin, HardDrive, File as FileIcon, ScanSearch, Code2,
 } from 'lucide-react';
 import { backend, useAtlasStore } from './store/useAtlasStore';
 import type { ConversationMessage as HistoryMessage, RunFile } from '@atlas/backend-adapter';
@@ -16,9 +16,9 @@ import KeymapDialog from './components/KeymapDialog';
 import { resolveMessageSkillReferences } from './components/skillMentions';
 import { cancelRoutedSpeech, speakRouted } from './services/speechPlayback';
 import { getSelectedInputStream } from './services/audioDevices';
-import { hasFileDropPayload, isBlockedFileDropTarget, readDroppedItems } from './services/fileDrop';
+import { dropItemCount, hasFileDropPayload, isBlockedFileDropTarget, readDroppedItems } from './services/fileDrop';
 import { loadStagedAttachment, stageAttachment, type StagedAttachment } from './services/attachmentStaging';
-import { readComposerDraft, serializeMentionContext, writeComposerDraft } from './services/composerDraft';
+import { quotedMessageIds, readComposerDraft, serializeMentionContext, writeComposerDraft } from './services/composerDraft';
 import { appendCitation } from './shell/panels/document-preview/document/citation';
 import { PendingApprovalDock } from './components/ConversationActivity';
 import { registerSlashCommands, useSlashCommandSourcesVersion } from './services/slashCommands';
@@ -94,6 +94,7 @@ const ImportPanel = lazy(() => import('./components/ImportPanel'));
 const McpServersPanel = lazy(() => import('./components/settings/McpServersPanel'));
 const ConfigTransferPanel = lazy(() => import('./components/settings/ConfigTransferPanel'));
 const DiagnosticsPanel = lazy(() => import('./components/settings/DiagnosticsPanel'));
+const DeveloperToolsPanel = lazy(() => import('./components/settings/DeveloperToolsPanel'));
 const IntrospectionPanel = lazy(() => import('./components/settings/IntrospectionPanel'));
 const RecipeManagerPanel = lazy(() => import('./components/settings/RecipeManagerPanel'));
 const ExtensionPackagesPanel = lazy(() => import('./components/settings/ExtensionPackagesPanel'));
@@ -163,7 +164,7 @@ import BlockLoading from './components/BlockLoading';
 import Toaster, { useToastQueue, type ToastLevel } from './components/Toaster';
 const ScreenRecorderDialog = lazy(() => import('./components/ScreenRecorderDialog'));
 
-type SheetPane = 'models' | 'advanced' | 'usage' | 'limits' | 'profiles' | 'hooks' | 'tools' | 'telegram' | 'mobile' | 'channels' | 'devices' | 'localModels' | 'shortcuts' | 'appearance' | 'u4' | 'plugins' | 'mcp' | 'skills' | 'recipes' | 'extensions' | 'transfer' | 'diagnostics' | 'introspection' | 'security' | 'commands' | 'platform' | 'integrations' | 'network' | 'webSearch' | 'expert' | 'mainConfig' | 'storage' | 'memories' | 'teach' | 'secrets' | 'pets';
+type SheetPane = 'models' | 'advanced' | 'usage' | 'limits' | 'profiles' | 'hooks' | 'tools' | 'telegram' | 'mobile' | 'channels' | 'devices' | 'localModels' | 'shortcuts' | 'appearance' | 'u4' | 'plugins' | 'mcp' | 'skills' | 'recipes' | 'extensions' | 'transfer' | 'diagnostics' | 'developer' | 'introspection' | 'security' | 'commands' | 'platform' | 'integrations' | 'network' | 'webSearch' | 'expert' | 'mainConfig' | 'storage' | 'memories' | 'teach' | 'secrets' | 'pets';
 type MemoryMarkerDraft = { text: string; path: string; session?: string; ref?: string };
 
 const SETTINGS_NAV: Array<[SheetPane, string, typeof Bell, string]> = [
@@ -197,6 +198,7 @@ const SETTINGS_NAV: Array<[SheetPane, string, typeof Bell, string]> = [
   ['extensions', '扩展目录与来源', Puzzle, 'extension package registry catalog 扩展 包 目录 来源'],
   ['transfer', '配置导入导出', Download, 'settings config export import backup 配置 导入 导出 备份'],
   ['diagnostics', '诊断', ShieldCheck, 'diagnostics health config errors 诊断 健康 配置 错误'],
+  ['developer', '开发者工具', Code2, 'developer tools devtools debug heap trace 开发者工具 调试 堆快照 性能追踪'],
   ['introspection', '运行时自省', ScanSearch, 'introspect inspect provider 自省 内省 服务图谱 接口面 工具面 事件契约 上下文压力 就绪度 运行时 只读查询 遮挡路由 shadowed'],
   ['storage', '存储与保留', HardDrive, 'storage disk cache retention data clear 存储 占用 保留期限 清理'],
   ['platform', '平台集成', Laptop, 'desktop platform global shortcut hotkey always on top VS Code JetBrains deep link'],
@@ -209,7 +211,7 @@ const SETTINGS_GROUPS: Array<[string, SheetPane[]]> = [
   ['模型与能力', ['models', 'localModels', 'secrets', 'network', 'advanced', 'u4', 'usage', 'limits', 'profiles']],
   ['外观与交互', ['appearance', 'shortcuts', 'pets', 'teach']],
   ['工具与扩展', ['mcp', 'skills', 'plugins', 'hooks', 'tools', 'commands', 'recipes', 'extensions', 'expert', 'integrations', 'channels', 'telegram', 'devices']],
-  ['安全与系统', ['security', 'diagnostics', 'introspection', 'storage', 'transfer', 'mainConfig', 'platform']],
+  ['安全与系统', ['security', 'diagnostics', 'developer', 'introspection', 'storage', 'transfer', 'mainConfig', 'platform']],
 ];
 
 const TERMINAL = ['completed', 'failed', 'cancelled'];
@@ -716,6 +718,8 @@ function AppContent() {
   const [selectedUserSidebarPageId, setSelectedUserSidebarPageId] = useState('');
   useEffect(() => { try { localStorage.setItem(USER_SIDEBAR_PAGES_KEY, JSON.stringify(userSidebarPages)); } catch { /* local page storage unavailable */ } }, [userSidebarPages]);
   const [windowFileDrop, setWindowFileDrop] = useState(false);
+  // 拖入过程中浏览器可能只暴露 items，先把数量记下来，松开/离开时清空。
+  const [windowFileDropCount, setWindowFileDropCount] = useState(0);
   const [inspectorOpen, setInspectorOpen] = useState(() => pref('canvas') === 'true');
   const [focusMode, setFocusMode] = useState(() => pref('focus-mode') === 'true');
   const [tuiFullscreen, setTuiFullscreen] = useState(() => {
@@ -1757,7 +1761,8 @@ function AppContent() {
         store.beginConversationDraft(defaultWorkspace || null);
       }
     }
-    const refs = { files: mentions.filter((item) => item.kind === 'file').map((item) => item.id), conversations: [] };
+    const quoted = quotedMessageIds(mentions);
+    const refs = { files: mentions.filter((item) => item.kind === 'file').map((item) => item.id), conversations: [], ...(quoted.length ? { quotes: quoted } : {}) };
     setMentions([]);
     const messageSkills = resolveMessageSkillReferences(text, store.skills.map((skill) => skill.name));
     const existingOverrides = useAtlasStore.getState().pendingRunOverrides;
@@ -1826,12 +1831,14 @@ function AppContent() {
     if (!isWindowFileDrop(event)) return;
     event.preventDefault();
     setWindowFileDrop(true);
+    setWindowFileDropCount(dropItemCount(event.dataTransfer));
   };
   const onWindowDrop = (event: ReactDragEvent<HTMLElement>) => {
-    if (!isWindowFileDrop(event)) { setWindowFileDrop(false); return; }
+    if (!isWindowFileDrop(event)) { setWindowFileDrop(false); setWindowFileDropCount(0); return; }
     event.preventDefault();
     event.stopPropagation();
     setWindowFileDrop(false);
+    setWindowFileDropCount(0);
     void readDroppedItems(event.dataTransfer).then(({ files: droppedFiles, folders }) => {
       if (folders.length) addFolderReferences(folders);
       if (droppedFiles.length) addFiles(droppedFiles);
@@ -2219,8 +2226,22 @@ function AppContent() {
   });
   useEffect(() => {
     const onSelectionToDraft = (event: Event) => {
-      const text = (event as CustomEvent<{ text?: unknown }>).detail?.text;
+      const detail = (event as CustomEvent<{ text?: unknown; messageId?: unknown }>).detail;
+      const text = detail?.text;
       if (typeof text !== 'string' || !text.trim()) return;
+      const messageId = typeof detail?.messageId === 'string' ? detail.messageId : '';
+      // 有原文消息 id 时走引用芯片：后端按 id 重读原文，避免把同一段文字重复塞进提示词。
+      if (messageId && useAtlasStore.getState().activeConversationId) {
+        const label = text.trim().replace(/\s+/g, ' ').slice(0, 80);
+        setMentions((current) => [
+          ...current.filter((item) => !(item.kind === 'quote' && item.id === messageId)),
+          { kind: 'quote', id: messageId, label, hint: text.trim().slice(0, 300) },
+        ]);
+        go('chat');
+        setToast('已引用这段消息；发送时会附上原文');
+        requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="消息内容"]')?.focus());
+        return;
+      }
       const quote = text.trim().split(/\r?\n/).map((line) => `> ${line}`).join('\n');
       go('chat');
       setInput((current) => `${current.trim() ? `${current.trimEnd()}\n\n` : ''}${quote}\n\n`);
@@ -3943,10 +3964,10 @@ function AppContent() {
 
       <main className={cn('@container relative flex min-w-0 flex-1 flex-col overflow-hidden', focusedLayout ? 'rounded-none' : 'rounded-2xl')}
         onDragOver={onWindowDragOver} onDragLeave={(event) => {
-          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setWindowFileDrop(false);
+          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) { setWindowFileDrop(false); setWindowFileDropCount(0); }
         }} onDrop={onWindowDrop}>
         {windowFileDrop && <div role="status" aria-label="窗口文件拖放目标" className="pointer-events-none absolute inset-0 z-[70] grid place-items-center bg-brand/10 text-[15px] font-semibold text-brand backdrop-blur-[1px]">
-          松开即可添加到当前会话草稿（文件与文件夹）
+          {windowFileDropCount > 0 ? `松开即可添加 ${windowFileDropCount} 个项目到当前会话草稿（文件与文件夹）` : '松开即可添加到当前会话草稿（文件与文件夹）'}
         </div>}
         <header className="drag flex h-11 shrink-0 items-center gap-1 pr-1.5 pl-2.5 @min-[560px]:pl-5">
           {tuiFullscreen ? <div className="flex min-w-0 flex-1 items-center gap-3"><span className="text-[12px] text-fg-3">全屏渲染</span><span className="min-w-0 flex-1 truncate text-[13px] text-fg-2">{activeConversation?.title ?? '当前对话'}</span><button type="button" className="no-drag rounded-lg px-3 py-1.5 text-[12px] text-fg-2 hover:bg-hover" onClick={() => setTuiFullscreenMode(false)}>退出全屏 · Esc</button></div> : focusMode ? <div className="flex min-w-0 flex-1 items-center gap-3"><span className="text-[12px] text-fg-3">专注视图</span><span className="min-w-0 flex-1 truncate text-[13px] text-fg-2">{activeConversation?.title ?? '当前对话'}</span><button type="button" className="no-drag rounded-lg px-3 py-1.5 text-[12px] text-fg-2 hover:bg-hover" onClick={() => { setFocusMode(false); setPref('focus-mode', 'false'); }}>退出专注视图 · Ctrl+Shift+O</button></div> : <>
@@ -4225,9 +4246,10 @@ function AppContent() {
         {sheet === 'skills' && <section><header className="settings-pane-heading"><h1>Skills</h1><p>搜索、安装和审阅技能；外部技能会先进入安全复核。</p></header><SkillsMarketPage apiBaseUrl={store.apiBaseUrl} onToast={notify} onTryInConversation={(name) => { store.applySkill(name); go('chat'); setSheet(null); }} /></section>}
         {sheet === 'webSearch' && <section><header className="settings-pane-heading"><h1>网页搜索</h1><p>选择网页搜索提供方。自动选择按调用搜索的模型路由决定首选；也可以固定一个提供方并配置它的 endpoint。</p></header><WebSearchSettingsPanel apiBaseUrl={store.apiBaseUrl} /></section>}
         {sheet === 'recipes' && <RecipeManagerPanel apiBaseUrl={store.apiBaseUrl} models={store.models} providers={store.providers} onLaunch={launchRecipeTemplate} />}
-        {sheet === 'extensions' && <div className="grid gap-8"><ExtensionCatalogPanel apiBaseUrl={store.apiBaseUrl} /><ExtensionPackagesPanel apiBaseUrl={store.apiBaseUrl} /></div>}
+        {sheet === 'extensions' && <div className="grid gap-8"><ExtensionCatalogPanel apiBaseUrl={store.apiBaseUrl} onToast={notify} /><ExtensionPackagesPanel apiBaseUrl={store.apiBaseUrl} /></div>}
         {sheet === 'transfer' && <section><header className="settings-pane-heading"><h1>配置导入导出</h1><p>转移允许携带的本地偏好；密钥、地址和路径不会进入导出文件。</p></header><ConfigTransferPanel apiBaseUrl={store.apiBaseUrl} /></section>}
         {sheet === 'diagnostics' && <section><header className="settings-pane-heading"><h1>本机诊断</h1><p>查看配置来源、告警历史、运行时调试和后台任务。密钥值会隐藏。</p></header><DiagnosticsPanel apiBaseUrl={store.apiBaseUrl} workspacePath={typeof activeConversation?.workspace === 'string' ? activeConversation.workspace : ''} /></section>}
+        {sheet === 'developer' && <section><header className="settings-pane-heading"><h1>开发者工具</h1><p>本机调试入口：实时浮层、DevTools、堆快照与性能追踪。默认关闭，偏好只存在这台机器上。</p></header><ErrorBoundary label="开发者工具" compact><Suspense fallback={<BlockLoading label="开发者工具" />}><DeveloperToolsPanel /></Suspense></ErrorBoundary></section>}
         {sheet === 'introspection' && <section><header className="settings-pane-heading"><h1>运行时自省</h1><p>向正在运行的 Atlas 提只读问题：服务接线、接口遮挡、工具与事件的真实形状、上下文压力、模型与办公组件就绪度。</p></header><ErrorBoundary label="运行时自省" compact><Suspense fallback={<div className="text-[11px] text-fg-3">正在加载自省面板…</div>}><IntrospectionPanel apiBaseUrl={store.apiBaseUrl} /></Suspense></ErrorBoundary></section>}
         {sheet === 'security' && <section><header className="settings-pane-heading"><h1>工作区安全与会话设置</h1><p>管理当前对话后续运行的权限、Docker 隔离、模型和凭据。</p></header>{activeConversation ? <><WorkspaceSecurityPanel apiBaseUrl={store.apiBaseUrl} conversation={activeConversation} onChange={(patch) => store.setConversationSettings(activeConversation.id, patch)} /><ErrorBoundary label="会话模型" compact><Suspense fallback={<div className="text-[11px] text-fg-3">正在加载会话模型设置…</div>}><ConversationModelSettings apiBaseUrl={store.apiBaseUrl} conversationId={activeConversation.id} onToast={notify} /></Suspense></ErrorBoundary></> : <div className="rounded-xl bg-sunken p-4 text-[13px] text-fg-3">先打开一个对话，再配置其工作区权限、模型与凭据。</div>}</section>}
         {sheet === 'memories' && (activeConversation ? <ConversationMemoryPanel apiBaseUrl={store.apiBaseUrl} conversationId={activeConversation.id} /> : <p className="m-0 rounded-xl bg-sunken p-4 text-[13px] text-fg-3">先打开一个对话，再设置该对话的记忆读取与生成。</p>)}
