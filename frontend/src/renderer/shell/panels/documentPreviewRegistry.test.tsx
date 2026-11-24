@@ -5,7 +5,7 @@ import { canPreviewDocument, DocumentPreview, documentPreviewRenderer, registerD
 
 describe('document preview renderer registry', () => {
   it('resolves all built-in preview families with case-insensitive extensions', () => {
-    for (const [path, id] of [['notes.MD', 'markdown'], ['image.png', 'image'], ['report.PDF', 'pdf'], ['index.html', 'html'], ['workbook.xlsx', 'office'], ['slides.pptx', 'office']]) {
+    for (const [path, id] of [['notes.MD', 'markdown'], ['image.png', 'image'], ['report.PDF', 'pdf'], ['index.html', 'html'], ['workbook.xlsx', 'office'], ['legacy.XLS', 'office'], ['slides.pptx', 'office']]) {
       expect(documentPreviewRenderer(path)?.id).toBe(id);
     }
     expect(canPreviewDocument('plain.txt')).toBe(false);
