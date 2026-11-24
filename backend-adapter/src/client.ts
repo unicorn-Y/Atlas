@@ -449,7 +449,7 @@ export class BackendAdapter {
   async getSandboxStatus(): Promise<SandboxStatus> {
     return this.live ? this.request('/api/sandbox/status') : { docker: { available: false, version: null, detail: '' } };
   }
-  /** Static HTML rendering of a .docx / .xlsx / .pptx, served sandboxed with no scripts. */
+  /** Static HTML rendering of a .docx / .xlsx / .pptx / .xls, served sandboxed with no scripts. */
   officePreviewUrl(root: string, path: string): string {
     return `${this.baseUrl}/api/workspace/preview?${new URLSearchParams({ root, path })}`;
   }
