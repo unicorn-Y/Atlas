@@ -356,6 +356,18 @@ def test_index_ranks_recent_updates_and_drops_duplicates() -> None:
 def _route_client(tmp_path: Path, project_path: Path | None = None) -> TestClient:
     from types import SimpleNamespace
 
+    class FakeMemory:
+        def __init__(self) -> None:
+            self.created: dict[str, str] = {}
+            self.updated: dict[str, dict[str, Any]] = {}
+
+        async def save_conversation_metadata(self, conversation_id: str, *, title_hint: str = "") -> None:
+            self.created[conversation_id] = title_hint
+
+        async def update_conversation(self, conversation_id: str, **fields: Any) -> bool:
+            self.updated[conversation_id] = fields
+            return True
+
     class FakeProjects:
         def __init__(self) -> None:
             self.attached: list[tuple[str, str]] = []
@@ -372,6 +384,7 @@ def _route_client(tmp_path: Path, project_path: Path | None = None) -> TestClien
     app = FastAPI()
     services = AppServices()
     services.projects = FakeProjects()
+    services.memory = FakeMemory()
     app.state.services = services
     app.include_router(deepseek_import_router)
     return TestClient(app)
@@ -402,6 +415,13 @@ def test_route_imports_export_and_attaches_every_session(tmp_path: Path, monkeyp
     attached = client.app.state.services.projects.attached
     assert {session_id for _project, session_id in attached} == set(payload["sessionIds"])
     assert (home / "state.db").is_file()
+    # Every imported session gets the sidebar metadata row the conversations list reads.
+    memory = client.app.state.services.memory
+    assert set(memory.created) == set(payload["sessionIds"])
+    assert {item["title"] for item in memory.updated.values()} == {"Atlas search smoke", "撤回与失败",
+                                                                   "最旧的一条"}
+    assert all(item["source"] == "deepseek-chat-export" for item in memory.updated.values())
+    assert all(item["workspace"] == str(workspace) for item in memory.updated.values())
 
     with archive.open("rb") as handle:
         bad = client.post(

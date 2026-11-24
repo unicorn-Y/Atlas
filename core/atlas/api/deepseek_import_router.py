@@ -84,6 +84,40 @@ async def _workspace_path(
     return None
 
 
+async def _register_conversations(services: AppServices, sessions: list[dict[str, Any]]) -> None:
+    """Create the sidebar metadata row for every imported SessionDB session.
+
+    The transcript lives in SessionDB, but ``/api/conversations`` lists
+    ``memory.conversations`` rows; without this mirror an imported session is
+    readable only by id and never appears in the sidebar.
+    """
+    if not sessions:
+        return
+    memory = getattr(services, "memory", None)
+    if memory is None:
+        from atlas import server as _atlas_server
+
+        memory = getattr(_atlas_server, "memory", None)
+    if memory is None:
+        log.warning("deepseek_import.memory_unbound")
+        return
+    for item in sessions:
+        session_id = str(item.get("id") or "")
+        if not session_id:
+            continue
+        title = str(item.get("title") or "DeepSeek 导入会话")
+        workspace = item.get("workspace")
+        try:
+            await memory.save_conversation_metadata(session_id, title_hint=title)
+            await memory.update_conversation(
+                session_id, title=title,
+                workspace=str(workspace) if workspace else None,
+                source="deepseek-chat-export",
+            )
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError) as exc:
+            log.warning("deepseek_import.metadata_failed", session=session_id, error=str(exc))
+
+
 async def _attach(services: AppServices, project_id: str | None, session_ids: list[str]) -> None:
     if not project_id or not session_ids:
         return
@@ -141,6 +175,7 @@ async def import_deepseek_export_route(
                     "workspace-not-found": 404,
                 }.get(exc.reason, 422)
                 raise HTTPException(status_code=status, detail=exc.reason) from exc
+        await _register_conversations(services, result.get("sessions") or [])
         await _attach(services, project_id, result.get("sessionIds") or [])
         return result
     finally:
