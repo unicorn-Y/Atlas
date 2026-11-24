@@ -10,9 +10,12 @@ from __future__ import annotations
 import hashlib
 import os
 import posixpath
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
+
+TransferConflict = Literal["error", "overwrite", "skip"]
 
 
 @dataclass(frozen=True)
@@ -24,7 +27,7 @@ class WorkspaceAuthority:
     root: str
 
     @classmethod
-    def local(cls, root: str | os.PathLike[str]) -> "WorkspaceAuthority":
+    def local(cls, root: str | os.PathLike[str]) -> WorkspaceAuthority:
         canonical = Path(root).expanduser().resolve(strict=True)
         if not canonical.is_dir():
             raise NotADirectoryError(f"Workspace root is not a directory: {canonical}")
@@ -32,7 +35,7 @@ class WorkspaceAuthority:
         return cls("local", authority_id, str(canonical))
 
     @classmethod
-    def ssh(cls, root: str, *, authority_id: str) -> "WorkspaceAuthority":
+    def ssh(cls, root: str, *, authority_id: str) -> WorkspaceAuthority:
         """Bind a remote root to an ID obtained from resolved SSH config."""
         if not authority_id or not isinstance(authority_id, str):
             raise ValueError("An authenticated SSH authority id is required")
@@ -50,6 +53,38 @@ class ResolvedWorkspaceTarget:
     authority_id: str
     root: str
     path: str
+
+
+@dataclass(frozen=True)
+class TransferPlan:
+    """A source/destination pair plus the resolved conflict decision."""
+
+    source: ResolvedWorkspaceTarget
+    destination: ResolvedWorkspaceTarget
+    overwrite: bool
+    skip: bool
+
+
+def _normalize_ssh_candidate(root: str, raw: str) -> str:
+    """Bring model spellings into the remote POSIX namespace, then fence them.
+
+    Windows hosts spell remote paths as ``D:\\Atlas\\x`` or ``D:/Atlas`` while
+    Atlas keeps them POSIX-style as ``/D:/Atlas``.  The same spelling on a POSIX
+    root becomes ``/D:/Atlas`` and is rejected by the containment check.
+    """
+    value = raw.replace("\\", "/")
+    if value.startswith("~"):
+        # The remote home directory is not resolvable without remote I/O; a
+        # literal "~" directory under the workspace would be a silent mismatch.
+        raise ValueError("SSH transfer paths cannot use '~'; spell the remote path explicitly")
+    drive = re.match(r"^([A-Za-z]):(/|$)", value)
+    if drive:
+        value = "/" + drive.group(1).upper() + ":/" + value[drive.end():]
+    unresolved = value if value.startswith("/") else posixpath.join(root, value)
+    normalized = posixpath.normpath(unresolved)
+    if normalized != root and not normalized.startswith(root.rstrip("/") + "/"):
+        raise PermissionError("Transfer target is outside the authorized SSH workspace")
+    return normalized
 
 
 def resolve_target(
@@ -77,18 +112,17 @@ def resolve_target(
         proposed = Path(raw).expanduser()
         if not proposed.is_absolute():
             proposed = root / proposed
+        # ``resolve`` follows every existing symlink; an in-workspace link to
+        # an outside file or directory therefore fails the containment check.
         target = proposed.resolve(strict=False)
         if not target.is_relative_to(root):
             raise PermissionError("Transfer target is outside the authorized workspace")
         return ResolvedWorkspaceTarget("local", authority.authority_id, str(root), str(target))
 
-    root = posixpath.normpath(authority.root)
-    proposed = raw.replace("\\", "/")
-    unresolved = proposed if proposed.startswith("/") else posixpath.join(root, proposed)
-    target = posixpath.normpath(unresolved)
-    if target != root and not target.startswith(root.rstrip("/") + "/"):
-        raise PermissionError("Transfer target is outside the authorized SSH workspace")
-    return ResolvedWorkspaceTarget("ssh", authority.authority_id, root, target)
+    return ResolvedWorkspaceTarget(
+        "ssh", authority.authority_id, authority.root,
+        _normalize_ssh_candidate(authority.root, raw),
+    )
 
 
 def assert_same_authority(
@@ -98,3 +132,32 @@ def assert_same_authority(
     """Reject a transfer whose endpoints are resolved by different authorities."""
     if (source.transport, source.authority_id) != (destination.transport, destination.authority_id):
         raise PermissionError("Workspace transfer endpoints belong to different authorities")
+
+
+def plan_transfer(
+    source: ResolvedWorkspaceTarget,
+    destination: ResolvedWorkspaceTarget,
+    *,
+    conflict: TransferConflict = "error",
+    destination_exists: bool = False,
+) -> TransferPlan:
+    """Apply the upload/download conflict policy to one resolved pair.
+
+    The caller supplies ``destination_exists`` because this module performs no
+    I/O.  The default fails closed instead of silently overwriting; a caller
+    which already verified the existing destination may opt into
+    ``overwrite``/``skip`` explicitly.
+    """
+    if conflict not in {"error", "overwrite", "skip"}:
+        raise ValueError("conflict must be 'error', 'overwrite' or 'skip'")
+    assert_same_authority(source, destination)
+    if source.path == destination.path:
+        raise PermissionError("Transfer source and destination are the same path")
+    if destination_exists and conflict == "error":
+        raise FileExistsError(f"Transfer destination already exists: {destination.path}")
+    return TransferPlan(
+        source=source,
+        destination=destination,
+        overwrite=bool(destination_exists and conflict == "overwrite"),
+        skip=bool(destination_exists and conflict == "skip"),
+    )

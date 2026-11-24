@@ -1,3 +1,5 @@
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -7,6 +9,22 @@ from atlas.workspace_transfer import (
     assert_same_authority,
     resolve_target,
 )
+
+
+def _make_directory_alias(link: Path, target: Path) -> bool:
+    """Create a directory symlink, or a Windows junction without admin rights."""
+    try:
+        link.symlink_to(target, target_is_directory=True)
+        return True
+    except (OSError, NotImplementedError):
+        pass
+    if os.name != "nt":
+        return False
+    result = subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(link), str(target)],
+        capture_output=True, text=True, timeout=20,
+    )
+    return result.returncode == 0 and link.exists()
 
 
 def test_local_target_resolves_under_canonical_workspace(tmp_path: Path):
@@ -37,10 +55,8 @@ def test_local_target_rejects_symlink_escape_when_supported(tmp_path: Path):
     root.mkdir()
     outside.mkdir()
     authority = WorkspaceAuthority.local(root)
-    try:
-        (root / "escape").symlink_to(outside, target_is_directory=True)
-    except (OSError, NotImplementedError):
-        pytest.skip("The current Windows account cannot create symlinks")
+    if not _make_directory_alias(root / "escape", outside):
+        pytest.skip("The current Windows account cannot create symlinks or junctions")
     with pytest.raises(PermissionError, match="outside"):
         resolve_target(authority, "escape/file", expected_authority_id=authority.authority_id)
 
