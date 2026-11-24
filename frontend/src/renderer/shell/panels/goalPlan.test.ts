@@ -54,6 +54,15 @@ describe('Plan Mode progress', () => {
     expect(planProgressFromEvents([])).toEqual({ steps: [], source: 'none', completed: 0, total: 0, percent: 0 });
     expect(planProgressFromEvents([event('run.plan.updated', { plan: { subtasks: [] } })])).toMatchObject({ source: 'none', total: 0 });
   });
+
+  it('does not resurrect steps after an explicit empty snapshot', () => {
+    expect(planProgressFromEvents([
+      event('run.plan.updated', { plan: { subtasks: ['旧计划'] } }),
+      event('run.todos', { todos: ['旧待办'] }),
+      event('run.plan.updated', { plan: { subtasks: [] } }),
+      event('run.todos', { todos: [] }),
+    ])).toMatchObject({ source: 'none', total: 0 });
+  });
 });
 
 describe('Goal budget and actions', () => {

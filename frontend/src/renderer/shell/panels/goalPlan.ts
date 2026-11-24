@@ -50,13 +50,14 @@ function parsePlanItems(value: unknown): PlanStep[] {
 }
 
 /** The plan snapshot lives under `data.plan`; older/todo frames place the list directly in `data`. */
-function planStepsOf(data: Record<string, unknown>): PlanStep[] {
+function planStepsOf(data: Record<string, unknown>): PlanStep[] | undefined {
   // The kernel emits a plan snapshot whose payload nests the plan one level
   // deeper ({"plan": {"plan": {"subtasks": ...}}}); the older callback emits
   // the plan directly. Accept both, like the progress capsule does.
   const outer = asRecord(data.plan) ?? data;
   const plan = asRecord(outer.plan) ?? outer;
-  return parsePlanItems(plan.subtasks ?? plan.steps);
+  const steps = plan.subtasks ?? plan.steps;
+  return Array.isArray(steps) ? parsePlanItems(steps) : undefined;
 }
 
 /** Latest Plan Mode steps, falling back to the Agent's todo list (the same order the capsule uses). */
@@ -65,13 +66,16 @@ export function planProgressFromEvents(events: readonly AgentEvent[]): PlanProgr
     const event = events[index];
     if (event.type !== 'run.plan.updated' && event.type !== 'run.plan.proposed') continue;
     const steps = planStepsOf(event.data);
+    if (!steps) continue;
     if (steps.length) return progressOf(steps, 'plan');
+    break;
   }
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const event = events[index];
-    if (event.type !== 'run.todos') continue;
+    if (event.type !== 'run.todos' || !Array.isArray(event.data.todos)) continue;
     const todos = parsePlanItems(event.data.todos);
     if (todos.length) return progressOf(todos, 'todos');
+    break;
   }
   return { steps: [], source: 'none', completed: 0, total: 0, percent: 0 };
 }
