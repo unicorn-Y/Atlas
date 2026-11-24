@@ -21,6 +21,7 @@ import tempfile
 import sysconfig
 import sys
 import uuid
+from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Any
@@ -438,7 +439,8 @@ async def get_workspace_trust(
     services: Annotated[AppServices, Depends(get_app_services)],
     root: str,
 ) -> dict[str, Any]:
-    return {"root": root, "trusted": bool(_server()._workspace_trust().get(root))}
+    trusted = await asyncio.to_thread(_workspace_trusted, root)
+    return {"root": root, "trusted": trusted}
 
 
 @router.delete("/api/workspace/trust")
@@ -446,33 +448,24 @@ async def revoke_workspace_trust(
     services: Annotated[AppServices, Depends(get_app_services)],
     root: str,
 ) -> dict[str, Any]:
-    _server()._set_workspace_trusted(root, False)
+    await asyncio.to_thread(_server()._set_workspace_trusted, root, False)
     return {"root": root, "trusted": False}
 
 
-@router.get("/api/workspace/tree")
-async def workspace_tree(
-    services: Annotated[AppServices, Depends(get_app_services)],
-    root: str, path: str = "",
-) -> dict[str, Any]:
-    if root.startswith("ssh://"):
-        host, base = ssh_workspaces.parse_workspace(root)
-        relative = Path(path)
-        if relative.is_absolute() or ".." in relative.parts:
-            raise HTTPException(status_code=400, detail="path escapes workspace root")
-        remote = str(PurePosixPath(base).joinpath(*relative.parts))
-        try:
-            entries = await ssh_workspaces.list_dir(host, remote)
-        except Exception as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
-        return {"root": root, "path": path, "entries": entries}
-    base, directory = _server()._workspace_path(root, path)
+def _local_workspace_tree(
+    base: Path, directory: Path, ignores: set[str],
+) -> list[dict[str, Any]]:
+    """Blocking half of ``GET /api/workspace/tree`` (worker thread only).
+
+    The git status probe, the directory scan and every per-entry stat run here
+    so a slow repository or network share cannot stall the event loop.
+    """
     if not base.is_dir() or not directory.is_dir():
         raise HTTPException(status_code=404, detail="Workspace directory not found")
     git_status: dict[str, str] = {}
     try:
-        result = await asyncio.to_thread(
-            subprocess.run, ["git", "-C", str(base), "status", "--porcelain=v1", "-z", "--untracked-files=all"],
+        result = subprocess.run(
+            ["git", "-C", str(base), "status", "--porcelain=v1", "-z", "--untracked-files=all"],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5,
         )
         status_records = result.stdout.split("\0")
@@ -502,13 +495,36 @@ async def workspace_tree(
                 directory_git_status[parent] = status
     entries = []
     for item in sorted(directory.iterdir(), key=lambda entry: (not entry.is_dir(), entry.name.casefold())):
-        if item.name in _server()._WORKSPACE_IGNORES:
+        if item.name in ignores:
             continue
         rel = item.relative_to(base).as_posix()
         entries.append({"name": item.name, "path": rel,
                         "type": "dir" if item.is_dir() else "file",
                         "size": None if item.is_dir() else item.stat().st_size,
                         "git": git_status.get(rel) or directory_git_status.get(rel)})
+    return entries
+
+
+@router.get("/api/workspace/tree")
+async def workspace_tree(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    root: str, path: str = "",
+) -> dict[str, Any]:
+    if root.startswith("ssh://"):
+        host, base = ssh_workspaces.parse_workspace(root)
+        relative = Path(path)
+        if relative.is_absolute() or ".." in relative.parts:
+            raise HTTPException(status_code=400, detail="path escapes workspace root")
+        remote = str(PurePosixPath(base).joinpath(*relative.parts))
+        try:
+            entries = await ssh_workspaces.list_dir(host, remote)
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        return {"root": root, "path": path, "entries": entries}
+    base, directory = _server()._workspace_path(root, path)
+    entries = await asyncio.to_thread(
+        _local_workspace_tree, base, directory, set(_server()._WORKSPACE_IGNORES),
+    )
     return {"root": str(base), "path": Path(path).as_posix() if path else "",
             "entries": entries}
 
@@ -555,11 +571,28 @@ async def workspace_treemap(
     """Summarize local workspace file sizes for a bounded interactive treemap."""
     if root.startswith("ssh://"):
         raise HTTPException(status_code=400, detail="文件树图目前只支持本地工作区")
-    base, _ = _server()._workspace_path(root, "")
-    if not base.is_dir():
+    base, _ = await asyncio.to_thread(_server()._workspace_path, root, "")
+    if not await asyncio.to_thread(base.is_dir):
         raise HTTPException(status_code=404, detail="Workspace directory not found")
     result = await asyncio.to_thread(_scan_workspace_treemap, base, set(_server()._WORKSPACE_IGNORES), max_files)
     return {"root": str(base), **result}
+
+
+def _local_workspace_file_target(
+    root: str, path: str, *, max_bytes: int | None = None, max_detail: str = "",
+) -> tuple[Path, Path, int]:
+    """Resolve a local workspace file and probe its size on a worker thread."""
+    base, target = _server()._workspace_path(root, path)
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="Workspace file not found")
+    try:
+        size = target.stat().st_size
+    except OSError as exc:
+        # The entry disappeared between the probe and the size read.
+        raise HTTPException(status_code=404, detail="Workspace file not found") from exc
+    if max_bytes is not None and size > max_bytes:
+        raise HTTPException(status_code=413, detail=max_detail)
+    return base, target, size
 
 
 @router.get("/api/workspace/file")
@@ -584,9 +617,7 @@ async def workspace_file(
             text, binary = "", True
         return {"path": path, "content": "" if binary else text,
                 "truncated": len(raw) > 512 * 1024, "binary": binary}
-    base, target = _server()._workspace_path(root, path)
-    if not target.is_file():
-        raise HTTPException(status_code=404, detail="Workspace file not found")
+    base, target, _size = await asyncio.to_thread(_local_workspace_file_target, root, path)
     raw = await asyncio.to_thread(target.read_bytes)
     sample = raw[: min(len(raw), 512 * 1024)]
     try:
@@ -615,9 +646,7 @@ async def save_workspace_file(
         raise HTTPException(status_code=501, detail="Saving SSH workspace files is not supported")
     if len(payload.content.encode("utf-8")) > 512 * 1024:
         raise HTTPException(status_code=413, detail="Edited files are limited to 512 KiB")
-    base, target = _server()._workspace_path(root, path)
-    if not target.is_file():
-        raise HTTPException(status_code=404, detail="Workspace file not found")
+    base, target, _size = await asyncio.to_thread(_local_workspace_file_target, root, path)
     try:
         current = await asyncio.to_thread(target.read_bytes)
     except OSError as exc:
@@ -681,11 +710,10 @@ async def workspace_raw(
         if content_type in _SCRIPTABLE_TYPES:
             headers["Content-Security-Policy"] = "sandbox allow-scripts allow-forms allow-popups allow-modals"
         return StreamingResponse(iter([raw]), media_type=content_type, headers=headers)
-    base, target = _server()._workspace_path(root, path)
-    if not target.is_file():
-        raise HTTPException(status_code=404, detail="Workspace file not found")
-    if target.stat().st_size > 50 * 1024 * 1024:
-        raise HTTPException(status_code=413, detail="file exceeds 50 MB limit")
+    base, target, _size = await asyncio.to_thread(
+        _local_workspace_file_target, root, path,
+        max_bytes=50 * 1024 * 1024, max_detail="file exceeds 50 MB limit",
+    )
     content_type = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
     headers = {"Content-Disposition": "inline", "X-Content-Type-Options": "nosniff"}
     if content_type in _SCRIPTABLE_TYPES:
@@ -727,11 +755,11 @@ async def workspace_preview(
             remote_path = ssh_workspaces._remote_path(remote_root, path)
             raw = await ssh_workspaces.read_bytes(host, remote_path)
         else:
-            _base, target = _server()._workspace_path(root, path)
-            if not target.is_file():
-                raise HTTPException(status_code=404, detail="Workspace file not found")
-            if target.stat().st_size > MAX_PREVIEW_BYTES:
-                raise HTTPException(status_code=413, detail="Document preview is limited to 10 MB")
+            _base, target, _size = await asyncio.to_thread(
+                _local_workspace_file_target, root, path,
+                max_bytes=MAX_PREVIEW_BYTES,
+                max_detail="Document preview is limited to 10 MB",
+            )
             raw = await asyncio.to_thread(target.read_bytes)
         rendered, render_mode = await asyncio.to_thread(render_isolated_preview, raw, suffix)
     except HTTPException:
@@ -766,6 +794,64 @@ async def workspace_sandbox_status() -> dict[str, Any]:
                 "message": "无法读取 Windows Sandbox 状态；如需虚拟机级隔离，请以管理员运行：Enable-WindowsOptionalFeature -Online -FeatureName Containers-DisposableClientVM"}
 
 
+def _prepare_sandbox_preview_job(
+    root: str, relative: str, suffix: str, job_id: str,
+) -> tuple[Path, Path, str]:
+    """Stage the Windows Sandbox preview tree on a worker thread.
+
+    Every filesystem call (workspace resolution, source stat/read, temp tree
+    creation, runtime-path resolution and the WSB manifest write) happens here;
+    the async route only awaits this helper and then spawns the sandbox.
+    """
+    _base, source = _server()._workspace_path(root, relative)
+    if not source.is_file():
+        raise HTTPException(status_code=404, detail="Workspace file not found")
+    if source.stat().st_size > MAX_PREVIEW_BYTES:
+        raise HTTPException(status_code=413, detail="Document preview is limited to 10 MB")
+    sandbox_exe = shutil.which("WindowsSandbox.exe")
+    if not sandbox_exe:
+        raise HTTPException(status_code=503, detail="Windows Sandbox executable was not found")
+    job_root = Path(tempfile.mkdtemp(prefix=f"atlas-vm-preview-{job_id[:8]}-"))
+    try:
+        input_root = job_root / "input"
+        output_root = job_root / "output"
+        input_root.mkdir(); output_root.mkdir()
+        (input_root / ("input" + suffix)).write_bytes(source.read_bytes())
+        python_root = Path(sys.base_prefix).resolve()
+        python_exe = python_root / "python.exe"
+        if not python_exe.is_file():
+            python_exe = Path(sys.executable).resolve()
+            python_root = python_exe.parent
+        package_root = Path(sysconfig.get_paths()["purelib"]).resolve()
+        core_root = Path(__file__).resolve().parents[2]
+        command = ("$env:PATH='C:\\AtlasRuntime;' + $env:PATH; & 'C:\\AtlasRuntime\\" + python_exe.name +
+                   "' -I 'C:\\AtlasCore\\scripts\\isolated_preview_worker.py' 'C:\\AtlasInput\\input" + suffix +
+                   "' '" + suffix + "' '' 'C:\\AtlasOutput\\result.json' 'C:\\AtlasPackages'; exit $LASTEXITCODE")
+        # XML escaping prevents a local workspace path from changing the sandbox command.
+        wsb = job_root / "preview.wsb"
+        wsb.write_text(
+            "<Configuration><Networking>Disable</Networking><MappedFolders>" +
+            "<MappedFolder><HostFolder>" + xml_escape(str(input_root)) + "</HostFolder><SandboxFolder>C:\\AtlasInput</SandboxFolder><ReadOnly>true</ReadOnly></MappedFolder>" +
+            "<MappedFolder><HostFolder>" + xml_escape(str(output_root)) + "</HostFolder><SandboxFolder>C:\\AtlasOutput</SandboxFolder></MappedFolder>" +
+            "<MappedFolder><HostFolder>" + xml_escape(str(python_root)) + "</HostFolder><SandboxFolder>C:\\AtlasRuntime</SandboxFolder><ReadOnly>true</ReadOnly></MappedFolder>" +
+            "<MappedFolder><HostFolder>" + xml_escape(str(package_root)) + "</HostFolder><SandboxFolder>C:\\AtlasPackages</SandboxFolder><ReadOnly>true</ReadOnly></MappedFolder>" +
+            "<MappedFolder><HostFolder>" + xml_escape(str(core_root)) + "</HostFolder><SandboxFolder>C:\\AtlasCore</SandboxFolder><ReadOnly>true</ReadOnly></MappedFolder>" +
+            "</MappedFolders><LogonCommand><Command>powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command &quot;" +
+            xml_escape(command) + "&quot;</Command></LogonCommand></Configuration>", encoding="utf-8",
+        )
+    except BaseException:
+        shutil.rmtree(job_root, ignore_errors=True)
+        raise
+    return job_root, wsb, sandbox_exe
+
+
+def _read_sandbox_result(output: Path) -> dict[str, Any] | None:
+    """Read the sandbox's result manifest, or ``None`` while the job runs."""
+    if not output.is_file():
+        return None
+    return json.loads(output.read_text(encoding="utf-8"))
+
+
 @router.post("/api/workspace/sandbox/preview")
 async def start_workspace_sandbox_preview(
     services: Annotated[AppServices, Depends(get_app_services)], request: Request,
@@ -782,43 +868,9 @@ async def start_workspace_sandbox_preview(
         raise HTTPException(status_code=415, detail="Only Office documents and PDF files can use this preview")
     if root.startswith("ssh://"):
         raise HTTPException(status_code=400, detail="Windows Sandbox requires a local workspace file")
-    _base, source = _server()._workspace_path(root, relative)
-    if not source.is_file():
-        raise HTTPException(status_code=404, detail="Workspace file not found")
-    if source.stat().st_size > MAX_PREVIEW_BYTES:
-        raise HTTPException(status_code=413, detail="Document preview is limited to 10 MB")
-    sandbox_exe = shutil.which("WindowsSandbox.exe")
-    if not sandbox_exe:
-        raise HTTPException(status_code=503, detail="Windows Sandbox executable was not found")
     job_id = uuid.uuid4().hex
-    job_root = Path(tempfile.mkdtemp(prefix=f"atlas-vm-preview-{job_id[:8]}-"))
-    input_root = job_root / "input"
-    output_root = job_root / "output"
-    input_root.mkdir(); output_root.mkdir()
-    await asyncio.to_thread(
-        (input_root / ("input" + suffix)).write_bytes, await asyncio.to_thread(source.read_bytes),
-    )
-    python_root = Path(sys.base_prefix).resolve()
-    python_exe = python_root / "python.exe"
-    if not python_exe.is_file():
-        python_exe = Path(sys.executable).resolve()
-        python_root = python_exe.parent
-    package_root = Path(sysconfig.get_paths()["purelib"]).resolve()
-    core_root = Path(__file__).resolve().parents[2]
-    command = ("$env:PATH='C:\\AtlasRuntime;' + $env:PATH; & 'C:\\AtlasRuntime\\" + python_exe.name +
-               "' -I 'C:\\AtlasCore\\scripts\\isolated_preview_worker.py' 'C:\\AtlasInput\\input" + suffix +
-               "' '" + suffix + "' '' 'C:\\AtlasOutput\\result.json' 'C:\\AtlasPackages'; exit $LASTEXITCODE")
-    # XML escaping prevents a local workspace path from changing the sandbox command.
-    wsb = job_root / "preview.wsb"
-    wsb.write_text(
-        "<Configuration><Networking>Disable</Networking><MappedFolders>" +
-        "<MappedFolder><HostFolder>" + xml_escape(str(input_root)) + "</HostFolder><SandboxFolder>C:\\AtlasInput</SandboxFolder><ReadOnly>true</ReadOnly></MappedFolder>" +
-        "<MappedFolder><HostFolder>" + xml_escape(str(output_root)) + "</HostFolder><SandboxFolder>C:\\AtlasOutput</SandboxFolder></MappedFolder>" +
-        "<MappedFolder><HostFolder>" + xml_escape(str(python_root)) + "</HostFolder><SandboxFolder>C:\\AtlasRuntime</SandboxFolder><ReadOnly>true</ReadOnly></MappedFolder>" +
-        "<MappedFolder><HostFolder>" + xml_escape(str(package_root)) + "</HostFolder><SandboxFolder>C:\\AtlasPackages</SandboxFolder><ReadOnly>true</ReadOnly></MappedFolder>" +
-        "<MappedFolder><HostFolder>" + xml_escape(str(core_root)) + "</HostFolder><SandboxFolder>C:\\AtlasCore</SandboxFolder><ReadOnly>true</ReadOnly></MappedFolder>" +
-        "</MappedFolders><LogonCommand><Command>powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command &quot;" +
-        xml_escape(command) + "&quot;</Command></LogonCommand></Configuration>", encoding="utf-8",
+    job_root, wsb, sandbox_exe = await asyncio.to_thread(
+        _prepare_sandbox_preview_job, root, relative, suffix, job_id,
     )
     try:
         await asyncio.to_thread(
@@ -827,7 +879,7 @@ async def start_workspace_sandbox_preview(
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
     except OSError as exc:
-        shutil.rmtree(job_root, ignore_errors=True)
+        await asyncio.to_thread(shutil.rmtree, job_root, True)
         raise HTTPException(status_code=503, detail=f"无法启动 Windows Sandbox：{exc}") from exc
     _sandbox_previews[job_id] = (job_root, asyncio.get_running_loop().time())
     _ensure_sandbox_preview_sweeper()
@@ -845,10 +897,10 @@ async def get_workspace_sandbox_preview(job_id: str) -> dict[str, Any]:
         await asyncio.to_thread(shutil.rmtree, job_root, True)
         raise HTTPException(status_code=504, detail="Windows Sandbox preview timed out; isolated child-process preview remains available")
     output = job_root / "output" / "result.json"
-    if not output.is_file():
+    result = await asyncio.to_thread(_read_sandbox_result, output)
+    if result is None:
         return {"id": job_id, "status": "running"}
     try:
-        result = json.loads(output.read_text(encoding="utf-8"))
         if result.get("error"):
             raise HTTPException(status_code=422, detail=str(result["error"]))
         return {"id": job_id, "status": "complete", "html": result["html"], "mode": result.get("mode", "sandbox")}
@@ -1188,8 +1240,8 @@ async def workspace_search(
             return {"files": files}
         except Exception as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
-    base, _ = _server()._workspace_path(root)
-    if not base.is_dir():
+    base, _ = await asyncio.to_thread(_server()._workspace_path, root)
+    if not await asyncio.to_thread(base.is_dir):
         raise HTTPException(status_code=404, detail="Workspace directory not found")
     try:
         listing = await asyncio.to_thread(
@@ -1209,14 +1261,20 @@ async def workspace_search(
     return {"files": await asyncio.to_thread(_rank_search_hits, paths, needle, limit)}
 
 
+def _local_git_branch_root(root: str) -> Path:
+    """Resolve a git workspace and confirm its ``.git`` entry on a worker thread."""
+    base, _ = _server()._workspace_path(root)
+    if not (base / ".git").exists():
+        raise HTTPException(status_code=400, detail="workspace is not a git repository")
+    return base
+
+
 @router.get("/api/git/branches")
 async def git_branches(
     services: Annotated[AppServices, Depends(get_app_services)],
     root: str,
 ) -> dict[str, Any]:
-    base, _ = _server()._workspace_path(root)
-    if not (base / ".git").exists():
-        raise HTTPException(status_code=400, detail="workspace is not a git repository")
+    base = await asyncio.to_thread(_local_git_branch_root, root)
 
     def _branches() -> tuple[str, list[str]]:
         worktrees = _server()._worktrees()
@@ -1560,10 +1618,12 @@ async def update_git_branch(services: Annotated[AppServices, Depends(get_app_ser
         memory = _service("memory", services)
         if memory is not None:
             conversation = await memory.get_conversation(conversation_id)
-            workspace, _ = _server()._workspace_path(root)
             if conversation and conversation.get("worktree_path"):
-                conversation_root, _ = _server()._workspace_path(str(conversation["worktree_path"]))
-                if os.path.normcase(str(workspace.resolve())) == os.path.normcase(str(conversation_root.resolve())):
+                workspace, _ = await asyncio.to_thread(_server()._workspace_path, root)
+                conversation_root, _ = await asyncio.to_thread(
+                    _server()._workspace_path, str(conversation["worktree_path"]),
+                )
+                if await asyncio.to_thread(_same_local_workspace, workspace, conversation_root):
                     await memory.update_conversation(conversation_id, worktree_branch=name)
     return snapshot
 
@@ -1770,6 +1830,25 @@ async def ssh_test(
     return await ssh_workspaces.test(host)
 
 
+def _same_local_workspace(left: Path, right: Path) -> bool:
+    """Compare two local workspace paths by resolved, case-normalized spelling."""
+    return os.path.normcase(str(left.resolve())) == os.path.normcase(str(right.resolve()))
+
+
+def _conversation_workspace(value: str) -> Path:
+    """Validate a conversation's workspace directory on a worker thread."""
+    workspace = Path(value).expanduser().resolve()
+    if not workspace.is_dir():
+        raise HTTPException(status_code=409, detail="Conversation workspace is missing")
+    if not (workspace / ".git").exists():
+        raise HTTPException(status_code=409, detail="Workspace is not a git repository")
+    return workspace
+
+
+def _resolved_path(value: str) -> Path:
+    return Path(value).expanduser().resolve()
+
+
 @router.post("/api/conversations/{conversation_id}/worktree")
 async def create_conversation_worktree(
     services: Annotated[AppServices, Depends(get_app_services)],
@@ -1791,11 +1870,7 @@ async def create_conversation_worktree(
     workspace_value = str(conv.get("workspace") or "").strip()
     if not workspace_value:
         raise HTTPException(status_code=409, detail="Conversation has no workspace")
-    workspace = Path(workspace_value).expanduser().resolve()
-    if not workspace.is_dir():
-        raise HTTPException(status_code=409, detail="Conversation workspace is missing")
-    if not (workspace / ".git").exists():
-        raise HTTPException(status_code=409, detail="Workspace is not a git repository")
+    workspace = await asyncio.to_thread(_conversation_workspace, workspace_value)
     payload = req or {}
     name = str(payload.get("name") or "").strip() or None
     base_branch = str(payload.get("base_branch") or "").strip() or None
@@ -1893,7 +1968,7 @@ async def sync_conversation_worktree(
     conv = await memory.get_conversation(conversation_id)
     if not conv or not conv.get("worktree_path"):
         raise HTTPException(status_code=404, detail="Conversation worktree not found")
-    root = Path(str(conv["worktree_path"])).resolve()
+    root = await asyncio.to_thread(_resolved_path, str(conv["worktree_path"]))
     strategy = str(req.get("strategy", "merge"))
     if strategy not in {"merge", "rebase"}:
         raise HTTPException(status_code=400, detail="strategy must be merge or rebase")
@@ -2020,6 +2095,33 @@ async def workspace_rules(
     return await collect_workspace_rules(root)
 
 
+def _local_workspace_rule_files(
+    base: Path, rule_files: tuple[str, ...], notes_bound: Callable[[str], str],
+) -> list[dict[str, Any]]:
+    """Enumerate and read the local workspace rule files on a worker thread."""
+    candidates = [base / name for name in rule_files]
+    for directory, pattern in (
+        (".atlas/agents", "*.md"), (".claude/agents", "*.md"),
+        (".opencode/agent", "*.md"), (".opencode/agents", "*.md"),
+        (".codex/agents", "*.toml"), (".github/agents", "*.agent.md"),
+    ):
+        candidates.extend(sorted((base / directory).glob(pattern))[:20])
+    candidates = list(dict.fromkeys(candidates))
+    candidates.append(Path.home() / ".atlas" / "AGENTS.md")
+    files = []
+    for item in candidates:
+        if not item.is_file():
+            continue
+        raw = item.read_bytes()
+        content = raw[:65536].decode("utf-8", errors="replace")
+        if item.name == "NOTES.md" and item.parent.name == ".atlas":
+            content = notes_bound(content)
+        files.append({"path": str(item.resolve()), "bytes": len(raw),
+                      "content": content,
+                      "truncated": len(raw) > 65536})
+    return files
+
+
 async def collect_workspace_rules(root: str) -> dict[str, Any]:
     if root.startswith("ssh://"):
         host, base = ssh_workspaces.parse_workspace(root)
@@ -2035,29 +2137,25 @@ async def collect_workspace_rules(root: str) -> dict[str, Any]:
                           "content": raw[:65536].decode("utf-8", errors="replace"),
                           "truncated": len(raw) > 65536})
         return {"root": root, "files": files}
-    base, _ = _server()._workspace_path(root)
-    candidates = [base / name for name in _server()._RULE_FILES]
-    for directory, pattern in (
-        (".atlas/agents", "*.md"), (".claude/agents", "*.md"),
-        (".opencode/agent", "*.md"), (".opencode/agents", "*.md"),
-        (".codex/agents", "*.toml"), (".github/agents", "*.agent.md"),
-    ):
-        candidates.extend(sorted((base / directory).glob(pattern))[:20])
-    candidates = list(dict.fromkeys(candidates))
-    user_rules = Path.home() / ".atlas" / "AGENTS.md"
-    candidates.append(user_rules)
-    files = []
-    for item in candidates:
-        if not item.is_file():
-            continue
-        raw = await asyncio.to_thread(item.read_bytes)
-        content = raw[:65536].decode("utf-8", errors="replace")
-        if item.name == "NOTES.md" and item.parent.name == ".atlas":
-            content = _server()._bounded_project_notes(content)
-        files.append({"path": str(item.resolve()), "bytes": len(raw),
-                      "content": content,
-                      "truncated": len(raw) > 65536})
+    base, _ = await asyncio.to_thread(_server()._workspace_path, root)
+    files = await asyncio.to_thread(
+        _local_workspace_rule_files, base, tuple(_server()._RULE_FILES),
+        _server()._bounded_project_notes,
+    )
     return {"root": str(base), "files": files}
+
+
+def _workspace_notes_state(root: str) -> tuple[str, Path, bool]:
+    """Resolve the notes target and trust key on a worker thread."""
+    base, _ = _server()._workspace_path(root)
+    root_key = str(base.resolve())
+    path = base / ".atlas" / "NOTES.md"
+    return root_key, path, path.is_file()
+
+
+def _workspace_trusted(root_key: str) -> bool:
+    """Read the trust manifest on a worker thread (its JSON read is blocking)."""
+    return bool(_server()._workspace_trust().get(root_key, False))
 
 
 @router.get("/api/workspace/notes")
@@ -2065,12 +2163,10 @@ async def get_workspace_notes(
     services: Annotated[AppServices, Depends(get_app_services)],
     root: str,
 ) -> dict[str, Any]:
-    base, _ = _server()._workspace_path(root)
-    root_key = str(base.resolve())
-    if not _server()._workspace_trust().get(root_key, False):
+    root_key, path, exists = await asyncio.to_thread(_workspace_notes_state, root)
+    if not await asyncio.to_thread(_workspace_trusted, root_key):
         raise HTTPException(status_code=403, detail="Workspace is not trusted")
-    path = base / ".atlas" / "NOTES.md"
-    if not path.is_file():
+    if not exists:
         return {"root": root_key, "content": ""}
     return {"root": root_key, "content": (await asyncio.to_thread(path.read_text, encoding="utf-8"))[:65536]}
 
@@ -2084,11 +2180,9 @@ async def put_workspace_notes(
     content = req.get("content")
     if not isinstance(content, str) or len(content.encode("utf-8")) > 65536:
         raise HTTPException(status_code=422, detail="content must be a string up to 64 KiB")
-    base, _ = _server()._workspace_path(root)
-    root_key = str(base.resolve())
-    if not _server()._workspace_trust().get(root_key, False):
+    root_key, path, _exists = await asyncio.to_thread(_workspace_notes_state, root)
+    if not await asyncio.to_thread(_workspace_trusted, root_key):
         raise HTTPException(status_code=403, detail="Workspace is not trusted")
-    path = base / ".atlas" / "NOTES.md"
     await asyncio.to_thread(path.parent.mkdir, parents=True, exist_ok=True)
     await asyncio.to_thread(path.write_text, content, encoding="utf-8")
     return {"root": root_key, "bytes": len(content.encode("utf-8"))}
@@ -2351,12 +2445,18 @@ async def get_run_changes(
     return result
 
 
+def _resolve_local_directory(workspace: str, detail: str) -> Path:
+    """Resolve and validate a local workspace directory on a worker thread."""
+    root = Path(workspace).expanduser().resolve()
+    if not root.is_dir():
+        raise HTTPException(status_code=404, detail=detail)
+    return root
+
+
 @router.get("/api/workspace/git-diff")
 async def get_workspace_git_diff(workspace: str = Query(..., min_length=1)) -> dict[str, Any]:
     """Read the current local git worktree diff, including untracked text files."""
-    root = Path(workspace).expanduser().resolve()
-    if not root.is_dir():
-        raise HTTPException(status_code=404, detail="工作区目录不存在")
+    root = await asyncio.to_thread(_resolve_local_directory, workspace, "工作区目录不存在")
 
     def _read_diff() -> dict[str, Any]:
         def git(*args: str) -> subprocess.CompletedProcess[str]:
@@ -2399,22 +2499,30 @@ async def get_workspace_git_diff(workspace: str = Query(..., min_length=1)) -> d
     return await asyncio.to_thread(_read_diff)
 
 
-@router.get("/api/runs/{run_id}/rollout")
-async def get_run_rollout(run_id: str) -> dict[str, Any]:
-    """Expose the redacted JSONL diagnostic event archive for a run."""
-    import re
-    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", run_id):
-        raise HTTPException(status_code=400, detail="无效的运行 ID")
+def _find_run_archive(run_id: str) -> Path | None:
+    """Locate the newest run archive on a worker thread (glob + stat)."""
     from atlas.logs import LOG_DIR
-    from atlas.run_replay._util import open_run_log
 
     matches = [
         *(LOG_DIR / "runs").glob(f"*/{run_id}.jsonl"),
         *(LOG_DIR / "runs").glob(f"*/{run_id}.jsonl.zst"),
     ]
     if not matches:
+        return None
+    return max(matches, key=lambda value: value.stat().st_mtime)
+
+
+@router.get("/api/runs/{run_id}/rollout")
+async def get_run_rollout(run_id: str) -> dict[str, Any]:
+    """Expose the redacted JSONL diagnostic event archive for a run."""
+    import re
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", run_id):
+        raise HTTPException(status_code=400, detail="无效的运行 ID")
+    from atlas.run_replay._util import open_run_log
+
+    path = await asyncio.to_thread(_find_run_archive, run_id)
+    if path is None:
         return {"run_id": run_id, "exists": False, "path": None, "events": [], "error": "归档文件不存在"}
-    path = max(matches, key=lambda value: value.stat().st_mtime)
 
     def _load_archive() -> tuple[list[dict[str, Any]], int]:
         with open_run_log(path) as stream:
@@ -2567,16 +2675,17 @@ async def lsp_status(
     return {"servers": servers}
 
 
-@router.get("/api/lsp/diagnostics")
-async def lsp_workspace_diagnostics(workspace: str = Query(..., min_length=1)) -> dict[str, Any]:
-    """Fresh diagnostics for files already opened by language servers in this workspace."""
-    root = Path(workspace).expanduser().resolve()
-    if not root.is_dir():
-        raise HTTPException(status_code=404, detail="Workspace directory not found")
+def _collect_lsp_diagnostics(root: Path) -> tuple[bool, list[dict[str, Any]]]:
+    """Snapshot every opened file's diagnostics on a worker thread.
+
+    LSP clients perform synchronous socket round-trips for a fresh pull, so the
+    whole loop is off-loop; the async route only awaits the finished snapshot.
+    """
     from atlas.lsp import get_service
+
     service = get_service()
     if service is None:
-        return {"workspace": str(root), "available": False, "count": 0, "files": []}
+        return False, []
     files: list[dict[str, Any]] = []
     for client in list(getattr(service, "_clients", {}).values()):
         for path in list(getattr(client, "_docs", {})):
@@ -2594,5 +2703,15 @@ async def lsp_workspace_diagnostics(workspace: str = Query(..., min_length=1)) -
                     for d in diagnostics[:100]
                 ]})
     files.sort(key=lambda item: item["path"].casefold())
-    return {"workspace": str(root), "available": True,
-            "count": sum(item["count"] for item in files), "files": files}
+    return True, files
+
+
+@router.get("/api/lsp/diagnostics")
+async def lsp_workspace_diagnostics(workspace: str = Query(..., min_length=1)) -> dict[str, Any]:
+    """Fresh diagnostics for files already opened by language servers in this workspace."""
+    root = await asyncio.to_thread(
+        _resolve_local_directory, workspace, "Workspace directory not found",
+    )
+    available, files = await asyncio.to_thread(_collect_lsp_diagnostics, root)
+    return {"workspace": str(root), "available": available,
+            "count": sum(item["count"] for item in files) if available else 0, "files": files}
