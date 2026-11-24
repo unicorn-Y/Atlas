@@ -22,8 +22,8 @@ const GIT: Record<string, { label: string; tone: string }> = {
 const PREVIEWABLE = /\.(html?|pdf|svg|png|jpe?g|gif|webp)$/i;
 const IMAGE = /\.(png|jpe?g|gif|webp|svg)$/i;
 const MARKDOWN = /\.(md|markdown)$/i;
-const OFFICE = /\.(docx|xlsx|pptx)$/i;
-const XLSX = /\.xlsx$/i;
+const OFFICE = /\.(docx|xlsx|xls|pptx)$/i;
+const XLSX = /\.(xlsx|xls)$/i;
 const PDF = /\.pdf$/i;
 const canPreview = canPreviewDocument;
 const basename = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
@@ -407,7 +407,12 @@ export default function FilesPanel({ workspace, onChooseWorkspace, refreshKey, o
     const controller = new AbortController();
     setSheets([]); setWorkbookError(''); setWorkbookLoading(true); setSheetIndex(0);
     fetch(backend.officePreviewUrl(workspace, selected), { signal: controller.signal }).then(async (response) => {
-      if (!response.ok) throw new Error(response.status === 413 ? '这个工作簿超过 10 MB 的预览上限。' : `工作簿预览失败（HTTP ${response.status}）。`);
+      if (!response.ok) {
+        const tooLarge = response.status === 413;
+        let detail = '';
+        try { detail = ((await response.json()) as { detail?: string }).detail ?? ''; } catch { /* non-JSON error body */ }
+        throw new Error(tooLarge ? '这个工作簿超过 10 MB 的预览上限。' : detail || `工作簿预览失败（HTTP ${response.status}）。`);
+      }
       const parsed = workbookSheets(await response.text());
       if (!parsed.length) throw new Error('预览里没有可读取的工作表。');
       if (!stale) setSheets(parsed);

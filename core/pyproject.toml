@@ -71,6 +71,8 @@ dependencies = [
     "watchdog>=6.0.0",
     "python-docx>=1.1.2",
     "openpyxl>=3.1.5",
+    # Legacy BIFF .xls preview (read-only); pyproject is the packaging source of truth.
+    "xlrd>=2.0.1",
     "python-pptx>=1.0.2",
     "keyring>=25.0",
     "pypdf>=5.0",

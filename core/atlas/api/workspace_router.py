@@ -648,7 +648,7 @@ async def workspace_preview(
     root: str, path: str,
 ) -> Response:
     suffix = Path(path).suffix.casefold()
-    if suffix not in {".docx", ".xlsx", ".pptx", ".pdf"}:
+    if suffix not in {".docx", ".xlsx", ".xls", ".pptx", ".pdf"}:
         raise HTTPException(status_code=415, detail="Only Office documents and PDF files can use this preview")
     try:
         if root.startswith("ssh://"):
@@ -710,7 +710,7 @@ async def start_workspace_sandbox_preview(
     root = str(payload.get("root") or "")
     relative = str(payload.get("path") or "")
     suffix = Path(relative).suffix.casefold()
-    if suffix not in {".docx", ".xlsx", ".pptx", ".pdf"}:
+    if suffix not in {".docx", ".xlsx", ".xls", ".pptx", ".pdf"}:
         raise HTTPException(status_code=415, detail="Only Office documents and PDF files can use this preview")
     if root.startswith("ssh://"):
         raise HTTPException(status_code=400, detail="Windows Sandbox requires a local workspace file")
