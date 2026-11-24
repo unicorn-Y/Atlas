@@ -45,7 +45,12 @@ from atlas.runtime.external_agents import normalize_external_event
 from atlas.runtime.hooks import HookStore
 from atlas.scheduler import ScheduledTask, TaskStatus
 from atlas.session_projections import SessionProjections
-from atlas.skills import SkillManager, plugin_skill_sources
+from atlas.skills import (
+    PROJECT_SKILL_SOURCE_NAMES,
+    SkillManager,
+    plugin_skill_sources,
+    project_skill_sources,
+)
 from atlas.skills.registry import SkillRegistry
 from atlas.ssh import ssh_workspaces
 from atlas.task_artifacts import TomlRecordStore, WorktreeService, seed_profiles
@@ -800,7 +805,9 @@ async def _automation_dispatch_turn(payload: dict[str, Any]) -> dict[str, str]:
         *([str(skill) for skill in preset_skills] if isinstance(preset_skills, list) else []),
         *([str(skill) for skill in requested_skills] if isinstance(requested_skills, list) else []),
     ]))
-    skill_instructions = await _server()._resolve_active_skill_instructions(skills) if skills else []
+    skill_instructions = await _server()._resolve_active_skill_instructions(
+        skills, workspace=str(payload.get("workspace") or "") or None,
+    ) if skills else []
     text = await _server()._collect_orchestrator_text(
         str(payload.get("message") or ""), conversation_id,
         model=model,
@@ -1843,10 +1850,13 @@ async def _handle_run_start_inner(
             "category": "validation", "detail": "daybreak must be a boolean",
         }))
         return
+    # Shape/cap validation stays here so malformed payloads fail before any
+    # workspace worktree is created; content resolution is workspace-scoped and
+    # runs once the effective workspace is known (_resolve_run_skill_instructions).
     try:
-        active_skill_instructions = await _server()._resolve_active_skill_instructions(
-            effective_skills
-        )
+        _validate_active_skill_names(effective_skills)
+        active_skill_instructions: list[dict[str, str]] = []
+        skills_resolved = False
     except (TypeError, ValueError, PermissionError) as exc:
         invalid_run = RunState(
             run_id,
@@ -2353,6 +2363,15 @@ async def _handle_run_start_inner(
         # workspace metadata. The local-workspace branch below has the same guard.
         if memory is not None and not run.ephemeral:
             await memory.update_conversation(conv_id, workspace=run.workspace)
+        resolved_skills = await _resolve_run_skill_instructions(
+            effective_skills, run.workspace,
+            run_id=run_id, conversation_id=conv_id, model_id=model_id,
+            conn_id=conn_id, manager=manager,
+        )
+        if resolved_skills is None:
+            return
+        active_skill_instructions = [*resolved_skills, *active_skill_instructions]
+        skills_resolved = True
     elif workspace:
         workspace_path = Path(workspace).expanduser().resolve()
         if not workspace_path.is_dir():
@@ -2418,6 +2437,15 @@ async def _handle_run_start_inner(
                 await memory.update_conversation(conv_id, workspace=str(Path(workspace).expanduser().resolve()))
             except (OSError, ValueError, RuntimeError) as exc:
                 log.warning("run.workspace_persist_failed", conversation_id=conv_id, error=str(exc))
+        resolved_skills = await _resolve_run_skill_instructions(
+            effective_skills, run.workspace,
+            run_id=run_id, conversation_id=conv_id, model_id=model_id,
+            conn_id=conn_id, manager=manager,
+        )
+        if resolved_skills is None:
+            return
+        active_skill_instructions = [*resolved_skills, *active_skill_instructions]
+        skills_resolved = True
     if context_files and not run.workspace:
         invalid_run = RunState(run_id, conv_id, model_id or model_mgr.current_model)
         await manager.send(conn_id, invalid_run.next_envelope("run.failed", {
@@ -2561,6 +2589,17 @@ async def _handle_run_start_inner(
             "files": [{"path": item["path"], "bytes": item["bytes"]}
                       for item in run.workspace_rules],
         }))
+    # No-workspace runs (and any path that skipped the two workspace branches)
+    # still resolve Skills, but against base sources only: no project roots.
+    if not skills_resolved:
+        resolved_skills = await _resolve_run_skill_instructions(
+            effective_skills, run.workspace,
+            run_id=run_id, conversation_id=conv_id, model_id=model_id,
+            conn_id=conn_id, manager=manager,
+        )
+        if resolved_skills is None:
+            return
+        active_skill_instructions = [*resolved_skills, *active_skill_instructions]
     # Bind the prompt to the run outside every workspace branch. It used to be set
     # only inside the ``elif workspace`` block, so any run without a workspace
     # reached ``persist_run`` below with ``user_input`` still "", and the stored
@@ -2672,20 +2711,90 @@ async def _execute_after_rule_trust(run: RunState, execution: Any) -> None:
     await execution
 
 
-async def _resolve_active_skill_instructions(
-    names: Any,
-) -> list[dict[str, str]]:
-    """Resolve client-selected Skill names through the canonical activation gate."""
+def _workspace_skill_manager(workspace: str | None) -> Any:
+    """Skill index scoped to one run's workspace (base sources + this workspace).
+
+    The shared manager assembled at server startup is intentionally
+    workspace-independent, so a session may only see the project roots of its
+    own workspace: ``<workspace>/.dsh/skills`` (40), ``<workspace>/.agents/skills``
+    (38) and the existing ``<workspace>/.claude/skills`` (30) behavior. An
+    empty or ``ssh://`` workspace adds no project root. Any stale
+    project-family source inherited from the base manager is dropped from the
+    view, never from the base manager itself.
+    """
+    base = _server().skill_mgr
+    if base is None:
+        return None
+    builder = getattr(base, "with_sources", None)
+    if not callable(builder):
+        # Test doubles / legacy managers expose only get_skill + activate.
+        return base
+    project = (
+        project_skill_sources(workspace)
+        if workspace and not str(workspace).startswith("ssh://")
+        else []
+    )
+    base_sources = getattr(base, "_sources", {})
+    if not project and not any(
+        name in PROJECT_SKILL_SOURCE_NAMES for name in base_sources
+    ):
+        return base
+    return builder(project, drop_sources=tuple(PROJECT_SKILL_SOURCE_NAMES))
+
+
+def _validate_active_skill_names(names: Any) -> None:
+    """Shape/cap validation for run-selected Skills (no workspace lookup)."""
     if names is None:
-        names = []
+        return
     if not isinstance(names, list) or any(not isinstance(name, str) for name in names):
         raise ValueError("active_skills must be a list of Skill names")
     if len(names) > 8:
         raise ValueError("at most eight Skills may be active for one run")
-    if _server().skill_mgr is None:
-        if names:
-            raise ValueError("Skill Manager is unavailable")
+
+
+async def _resolve_run_skill_instructions(
+    names: Any,
+    workspace: str | None,
+    *,
+    run_id: str,
+    conversation_id: str,
+    model_id: str | None,
+    conn_id: str,
+    manager: Any,
+) -> list[dict[str, str]] | None:
+    """Resolve run Skills; report a skill-category run.failed and return None."""
+    try:
+        return await _server()._resolve_active_skill_instructions(
+            names, workspace=workspace,
+        )
+    except (TypeError, ValueError, PermissionError) as exc:
+        invalid_run = RunState(run_id, conversation_id, model_id or "")
+        await manager.send(conn_id, invalid_run.next_envelope("run.failed", {
+            "category": "skill", "detail": str(exc),
+        }))
+        return None
+
+
+async def _resolve_active_skill_instructions(
+    names: Any,
+    *,
+    workspace: str | None = None,
+) -> list[dict[str, str]]:
+    """Resolve client-selected Skill names through the canonical activation gate.
+
+    Resolution runs against the workspace-scoped view of the shared index, so
+    project Skills come from this run's workspace only. ``workspace=None``
+    means no project roots are added (automation/heartbeat turns without a
+    directory keep the old workspace-independent behavior).
+    """
+    _validate_active_skill_names(names)
+    if names is None:
+        names = []
+    if not names:
         return []
+    skill_mgr = _workspace_skill_manager(workspace)
+    if skill_mgr is None:
+        raise ValueError("Skill Manager is unavailable")
 
     result: list[dict[str, str]] = []
     seen: set[str] = set()
@@ -2695,7 +2804,7 @@ async def _resolve_active_skill_instructions(
         if name in seen:
             continue
         seen.add(name)
-        info = _server().skill_mgr.get_skill(name)
+        info = skill_mgr.get_skill(name)
         if info is None:
             raise ValueError(f"Skill not found: {name}")
         record = _server().skill_registry.get(name, info.version) if _server().skill_registry else None
@@ -2704,7 +2813,7 @@ async def _resolve_active_skill_instructions(
             "state"
         ) in {"quarantined", "removed"}:
             raise PermissionError(f"Skill lifecycle policy blocks activation: {name}")
-        content = await _server().skill_mgr.activate(
+        content = await skill_mgr.activate(
             name,
             connected_servers=connected,
             configured_servers=configured,

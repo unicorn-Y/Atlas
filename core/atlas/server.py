@@ -493,12 +493,20 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # E2: feed the one shared skill index from every source. Engine skills are
         # strictly opt-in via `extensions.hermes_skills` in atlas.toml; plugin skill
         # dirs join through _refresh_extension_sources once plugin_runtime exists.
+        # DSH-parity roots are production-configurable through the same extension
+        # point: `extensions.custom_skill_dirs` / `runtime_skills_dir` /
+        # `bundled_skills_dir`; absent directories leave the source ladder as-is.
+        # The shared manager holds only workspace-independent sources: project
+        # roots (.dsh/.agents/.claude) are composed per run from the session
+        # workspace inside run_drive, never from this process-wide default.
+        from atlas.skills import skill_source_config_overrides
+
         hermes_skills = cfg.get("extensions.hermes_skills")
         for source in default_skill_sources(
-            workspace=_default_workspace(),
             hermes_skills_dir=(
                 Path(str(hermes_skills).strip()) if isinstance(hermes_skills, str) and hermes_skills.strip() else None
             ),
+            **skill_source_config_overrides(cfg),
         ):
             skill_mgr.register_skill_source(source)
         # S2.3: skill_mgr.scan_skills() is the deferred ``skills`` component; the
