@@ -1,9 +1,10 @@
 import { defineConfig, type Plugin } from 'vite';
 import { resolve, join, dirname } from 'node:path';
 import { createRequire } from 'node:module';
-import { createReadStream, cpSync, existsSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { createReadStream, cpSync, existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
+import { createTrustedBootManifest, type TrustedBootWire } from './src/renderer/boot/trustedManifest';
 
 /**
  * pdf.js reads CJK CMaps and the standard fonts from their own URLs rather than
@@ -62,9 +63,71 @@ function pdfjsStaticAssets(): Plugin {
   };
 }
 
+/**
+ * B-F03-RENDER-08: emit the trusted renderer boot manifest from the actual
+ * Vite build output. The manifest is injected into the built index.html before
+ * the module entry runs and is also written to dist/boot-manifest.json for
+ * release inspection. Only local emitted assets are ever referenced.
+ */
+function atlasBootManifestPlugin(): Plugin {
+  let manifest: TrustedBootWire | undefined;
+  let outDirFile: string | undefined;
+
+  return {
+    name: 'atlas-boot-manifest',
+    apply: 'build',
+    configResolved(config) {
+      outDirFile = resolve(config.root, config.build.outDir, 'boot-manifest.json');
+    },
+    transformIndexHtml: {
+      order: 'post',
+      handler(html, context) {
+        if (!/(^|[\\/])index\.html$/.test(context.filename)) return html;
+        const bundle = context.bundle;
+        if (!bundle) throw new Error('[atlas-boot-manifest] build bundle is unavailable');
+        const entry = Object.values(bundle).find(
+          (output): output is import('vite').OutputChunk => output.type === 'chunk' && output.isEntry && output.name === 'app',
+        );
+        if (!entry) throw new Error('[atlas-boot-manifest] app entry chunk not found in Vite bundle');
+        const style = Object.values(bundle).find(
+          (output): output is import('vite').OutputAsset => output.type === 'asset' && /(^|[\\/])app-[^/\\]*\.css$/.test(output.fileName),
+        );
+        if (!style) throw new Error('[atlas-boot-manifest] app stylesheet not found in Vite bundle');
+        const packageVersion = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version as string;
+        manifest = createTrustedBootManifest({
+          version: packageVersion,
+          commit: process.env.ATLAS_BUILD_COMMIT,
+          entryUrl: `./${entry.fileName}`,
+          styleUrl: `./${style.fileName}`,
+        });
+        const serialized = JSON.stringify(manifest)
+          .replace(/</g, '\\u003c')
+          .replace(/\u2028/g, '\\u2028')
+          .replace(/\u2029/g, '\\u2029');
+        console.log(
+          `[atlas-boot-manifest] rev=${manifest.rev} entry=./${entry.fileName} styles=./${style.fileName} entries=${manifest.entries.length}`,
+        );
+        return {
+          html,
+          tags: [{
+            tag: 'script',
+            attrs: { 'data-atlas-boot-manifest': '' },
+            children: `window.__ATLAS_BOOT_MANIFEST__=${serialized};`,
+            injectTo: 'head-prepend',
+          }],
+        };
+      },
+    },
+    closeBundle() {
+      if (!manifest || !outDirFile) return;
+      writeFileSync(outDirFile, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+    },
+  };
+}
+
 export default defineConfig({
   define: { __APP_VERSION__: JSON.stringify(JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version) },
-  plugins: [react(), tailwindcss(), pdfjsStaticAssets()],
+  plugins: [react(), tailwindcss(), pdfjsStaticAssets(), atlasBootManifestPlugin()],
   root: '.',
   base: './',
   build: {

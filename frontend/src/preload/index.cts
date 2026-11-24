@@ -1,7 +1,8 @@
-import { contextBridge, ipcRenderer } from 'electron';
-import type { AtlasDeepLink, AtlasDesktopApi, BackendLifecycleEvent, BackendStartupProgress, PlatformEditorId, ReleaseUpdateStatus } from '../shared/ipc.js';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
+import type { AtlasDeepLink, AtlasDesktopApi, BackendLifecycleEvent, BackendStartupProgress, ClipboardImageResult, FileDragValidationRequest, FileDragValidationResult, PlatformEditorId, ReleaseUpdateStatus, TitlebarAppearance, TitlebarAppearanceState, UpdateChannel, UpdateChannelChangeResult, UpdateChannelState } from '../shared/ipc.js';
 
 const BACKEND_STARTUP_CHANNEL = 'backend:startup-progress';
+const UPDATE_CHANNEL_CHANNEL = 'update-channel:changed';
 
 const desktopApi: AtlasDesktopApi = {
   platform: process.platform,
@@ -29,6 +30,18 @@ const desktopApi: AtlasDesktopApi = {
   startPerformanceTrace: () => ipcRenderer.invoke('diagnostics:trace-start') as Promise<void>,
   stopPerformanceTrace: () => ipcRenderer.invoke('diagnostics:trace-stop') as Promise<string | null>,
   setTheme: (theme) => ipcRenderer.send('window:theme', theme),
+  readClipboardImage: () => ipcRenderer.invoke('clipboard:read-image') as Promise<ClipboardImageResult>,
+  validateFileDrag: (request: FileDragValidationRequest) => ipcRenderer.invoke('file-drag:validate', request) as Promise<FileDragValidationResult>,
+  getPathForFile: (file: File) => { try { return webUtils.getPathForFile(file); } catch { return ''; } },
+  getDeviceInfo: () => ipcRenderer.invoke('device:info') as Promise<string>,
+  getUpdateChannel: () => ipcRenderer.invoke('update-channel:get') as Promise<UpdateChannelState>,
+  setUpdateChannel: (channel: UpdateChannel) => ipcRenderer.invoke('update-channel:set', channel) as Promise<UpdateChannelChangeResult>,
+  onUpdateChannelChange: (callback: (state: UpdateChannelState) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, state: UpdateChannelState) => callback(state);
+    ipcRenderer.on(UPDATE_CHANNEL_CHANNEL, listener);
+    return () => ipcRenderer.removeListener(UPDATE_CHANNEL_CHANNEL, listener);
+  },
+  applyTitlebarColor: (appearance?: Partial<TitlebarAppearance>) => ipcRenderer.invoke('window:apply-titlebar-color', appearance) as Promise<TitlebarAppearanceState>,
   checkForUpdate: () => ipcRenderer.invoke('update:check'),
   applyUpdate: () => ipcRenderer.invoke('update:apply') as Promise<boolean>,
   checkReleaseUpdate: (source: string) => ipcRenderer.invoke('update:release-check', source) as Promise<ReleaseUpdateStatus>,
