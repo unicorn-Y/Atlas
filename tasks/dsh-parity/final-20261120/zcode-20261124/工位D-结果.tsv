@@ -27,7 +27,7 @@ B-F04-PYSDK-close-01	完成	754530ec	test_harness_run（stdin closed）+ 有界 
 B-F04-PYSDK-harnessconfig-01	部分	754530ec	config 构造与启动被覆盖；provider/model/profile/patches 无 Atlas 语义	sdk/python/atlas_sdk/harness.py	无	字段接受但记录为 no-op
 B-F04-PYSDK-deepseekharnessconfig-01	部分	754530ec	同上；DSH 别名可用	sdk/python/atlas_sdk/harness.py	无	provider/model 未映射到 Atlas 路由
 B-F04-PYSDK-session-prompt-01	剩余	—	未提供返回 messageId 的 session_prompt 收据方法	—	—	Session.run 内部走 session/prompt；收据面待补
-B-F04-PYSDK-office-convert-01	剩余	—	未实现	—	—	需 atlas office CLI 与 sdk/python/atlas_sdk/office.py
+B-F04-PYSDK-office-convert-01	完成	a8517018	atlas office convert + atlas_sdk.office.convert（扩展名路由/已存在拒绝/失败清理/CSV sheet 名→序号）；core tests/test_office_cli_convert.py 9 passed；sdk tests/test_office.py 8 passed；SDK→CLI→stand-in 引擎子进程 e2e OK；本机无 LibreOffice，真实格式导出待主机复验；evidence/D/B-F04-PYSDK-office-convert-01.log	core/atlas/libreoffice.py; core/atlas/cli.py; sdk/python/atlas_sdk/office.py; sdk/python/tests/test_office.py; sdk/python/tests/fixtures/office_cli.py; core/tests/test_office_cli_convert.py	无	新增 office CLI 组与 SDK 模块；未改既有 office_router/office.py
 B-F04-PYSDK-office-recalculate-01	剩余	—	未实现	—	—	同上
 B-F04-PYSDK-office-render-images-01	剩余	—	未实现	—	—	同上
 B-F04-SDKPROT-session-query-01	完成	df56dcc4	test_session_query_returns_receipt_and_completion_notification；非法块/未知会话拒绝	sdk/python/atlas_sdk/app_server.py	core/atlas/tools/app_server.py	返回 {kind:prompt,messageId}，只接受 text 块
@@ -43,7 +43,7 @@ B-F04-SDKPROT-initialize-01	已对齐	—	core/tests/test_app_server_sdk_lifecyc
 B-F04-SDKPROT-session-event-01	已对齐	—	test_session_query... 与既有 prompt 用例消费 session/event	—	—	既有实现；新增 subagent 邻接通知
 B-F04-SERVER-max-tokens-01	剩余	—	未实现 maxTokensAsSuccess 部署映射	—	—	Atlas 终态缺 max-tokens reason
 B-F04-SERVER-apply-01	剩余	—	未做 sdk-jsonrpc-server 插件装配	—	—	既有 serve_stdio 生命周期
-B-F04-SERVER-schedule-restore-01	剩余	—	未做 schedule/resolve-agent SDK 恢复	—	—
+B-F04-SERVER-schedule-restore-01	剩余	—	未做 schedule/resolve-agent SDK 恢复	—	—	
 B-F04-CLI-DIAG-01	剩余	—	未开始 startup-*.log 诊断落盘	—	—	15 分钟收尾窗口内未施工
 B-F04-CLI-DIAG-02	剩余	—	同上	—	—	
 B-F04-CLI-DIAG-03	剩余	—	同上	—	—	
@@ -54,7 +54,7 @@ B-F04-CLI-DUMP-04	剩余	—	同上	—	—
 B-F04-CLI-ARGS-01	剩余	—	未做 launcher profile/shorthand/--patch 参数族	—	—	整族（ARGS-01..13）未施工
 B-F04-CLI-PROFILE-01	剩余	—	未做 profile 启动器	—	—	整族（PROFILE-01..14）未施工
 B-F04-CLI-PROFILE-13	剩余	—	未做启动失败诊断落盘	—	—	与 DIAG 同源
-B-F04-CLI-APPS-01	剩余	—	未做 web/headless --json 应用旗标	—	—
+B-F04-CLI-APPS-01	剩余	—	未做 web/headless --json 应用旗标	—	—	
 B-F10-REMOTE-01	已覆盖(他工位)	b19f6876/cabc83f	他工位 remote ACL + follow stream 测试	d9b2d192...cabc83f4	—	b19f6876 已并入，本工位不再重复
 PKG-API-REMOTES	已覆盖(他工位)	b19f6876/cabc83f	同上	core/atlas/remote_access.py; core/atlas/api/remote_router.py	—	能力选择由他工位落地
 B-F02-HOST-04	已覆盖(他工位)	b19f6876/958c1d7	桌面 main-process IPC 测试（electron.desktopIpc）	frontend/src/main/electron.ts 等	—	宿主 IPC 已并入
@@ -62,4 +62,4 @@ B-F02-LIFE-04	剩余(待核)	—	未见 Host 认证/WS 头注入专项证据	—
 B-F02-PERM-01	剩余	—	未实现 setPermissionCheckHandler/RequestHandler 麦克风门控	—	—	本轮未施工
 B-F02-UPDATE-01	部分	4ad5d4e	updateChannel/version facts 已在他工位落地；更新协调器状态机未做	—	—	b19f6876 携带
 B-F02-UPDATE-02	剩余	—	checkForUpdates/渠道切换/强制更新/JSONL 取证未做	—	—	整族 UPDATE-02..16
-B-F02-UPDATE-15	剩余	—	桌面设置文件频道/弹窗偏好未做	—	—
+B-F02-UPDATE-15	剩余	—	桌面设置文件频道/弹窗偏好未做	—	—	
