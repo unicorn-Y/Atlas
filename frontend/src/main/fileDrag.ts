@@ -5,33 +5,23 @@ import type { DroppedPathAccepted, DroppedPathRejected, FileDragValidationResult
 export const MAX_DROPPED_PATHS = 32;
 const MAX_PATH_LENGTH = 4096;
 
-const grantedRoots = new Set<string>();
+export class FileDragGrants {
+  private readonly roots = new Set<string>();
 
-/**
- * Explicitly authorize a directory for future drops. Only user-driven choices (the
- * native folder picker) and tests call this; dragging itself can never grant a root.
- * Returns the canonical root, or null when the argument is not an existing directory.
- */
-export function grantDropRoot(root: unknown): string | null {
-  if (typeof root !== 'string' || !path.isAbsolute(root) || root.includes('\0')) return null;
-  try {
-    const canonical = realpathSync(root);
-    if (!statSync(canonical).isDirectory()) return null;
-    grantedRoots.add(normalizeForCompare(canonical));
-    return canonical;
-  } catch {
-    return null;
+  grant(root: unknown): string | null {
+    if (typeof root !== 'string' || !path.isAbsolute(root) || root.includes('\0')) return null;
+    try {
+      const canonical = canonicalRoot(root);
+      this.roots.add(canonical);
+      return canonical;
+    } catch {
+      return null;
+    }
   }
-}
 
-/** Canonical roots explicitly authorized by the user for this session. */
-export function grantedDropRoots(): string[] {
-  return [...grantedRoots];
-}
-
-/** Tests and data-root switches can drop session grants without touching the filesystem. */
-export function clearGrantedDropRoots(): void {
-  grantedRoots.clear();
+  getRoots(): string[] {
+    return [...this.roots];
+  }
 }
 
 function normalizeForCompare(value: string): string {
@@ -63,6 +53,7 @@ function rejection(raw: unknown, reason: string): DroppedPathRejected {
 export function validateDroppedPaths(
   request: unknown,
   authorizedRoots: readonly string[] = [],
+  useWorkspaceRoot = true,
 ): FileDragValidationResult {
   if (!request || typeof request !== 'object') throw new Error('拖入路径请求无效。');
   const payload = request as Record<string, unknown>;
@@ -88,7 +79,7 @@ export function validateDroppedPaths(
       // A stale session grant is ignored; the other roots still apply.
     }
   }
-  if (payload.workspaceRoot !== undefined && payload.workspaceRoot !== '') addRoot(payload.workspaceRoot);
+  if (useWorkspaceRoot && payload.workspaceRoot) addRoot(payload.workspaceRoot);
 
   const accepted: DroppedPathAccepted[] = [];
   const rejected: DroppedPathRejected[] = [];

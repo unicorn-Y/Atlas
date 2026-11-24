@@ -1,8 +1,8 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { clearGrantedDropRoots, grantDropRoot, grantedDropRoots, MAX_DROPPED_PATHS, validateDroppedPaths } from './fileDrag.js';
+import { FileDragGrants, MAX_DROPPED_PATHS, validateDroppedPaths } from './fileDrag.js';
 
 const base = process.env.ATLAS_TEST_TMP || tmpdir();
 let root = '';
@@ -30,8 +30,6 @@ afterAll(() => {
   rmSync(outside, { recursive: true, force: true });
 });
 
-beforeEach(() => clearGrantedDropRoots());
-
 describe('file drag path validation', () => {
   it('accepts multiple files and a folder inside an explicit workspace', () => {
     const result = validateDroppedPaths({ paths: [insideFile, insideOther, insideDirectory], workspaceRoot: root });
@@ -43,9 +41,10 @@ describe('file drag path validation', () => {
   });
 
   it('accepts paths under a root the user explicitly granted via the folder picker', () => {
-    expect(grantDropRoot(root)).not.toBeNull();
-    expect(grantedDropRoots()).toHaveLength(1);
-    const result = validateDroppedPaths({ paths: [insideFile] }, grantedDropRoots());
+    const grants = new FileDragGrants();
+    expect(grants.grant(root)).not.toBeNull();
+    expect(grants.getRoots()).toHaveLength(1);
+    const result = validateDroppedPaths({ paths: [insideFile] }, grants.getRoots());
     expect(result.accepted).toHaveLength(1);
     expect(result.rejected).toEqual([]);
   });
@@ -89,8 +88,9 @@ describe('file drag path validation', () => {
   });
 
   it('refuses invalid explicit grants', () => {
-    expect(grantDropRoot('relative')).toBeNull();
-    expect(grantDropRoot(outsideFile)).toBeNull();
-    expect(grantedDropRoots()).toEqual([]);
+    const grants = new FileDragGrants();
+    expect(grants.grant('relative')).toBeNull();
+    expect(grants.grant(outsideFile)).toBeNull();
+    expect(grants.getRoots()).toEqual([]);
   });
 });

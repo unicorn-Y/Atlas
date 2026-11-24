@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => {
       send: vi.fn(),
       setWindowOpenHandler: vi.fn(),
       on: vi.fn((event: string, handler: Handler) => { (handlers[`wc:${event}`] ??= []).push(handler); }),
+      removeListener: vi.fn(),
       reload: vi.fn(),
       isLoading: vi.fn(() => false),
       getURL: vi.fn(() => 'http://127.0.0.1:5173/'),
@@ -24,6 +25,7 @@ const mocks = vi.hoisted(() => {
       handlers,
       on: vi.fn((event: string, handler: Handler) => { (handlers[event] ??= []).push(handler); }),
       once: vi.fn(),
+      removeListener: vi.fn(),
       loadURL: vi.fn(async () => undefined),
       loadFile: vi.fn(async () => undefined),
       isDestroyed: vi.fn(() => false),
@@ -247,11 +249,11 @@ describe('desktop IPC: file drag validation', () => {
     expect(result.rejected).toEqual([{ path: outsideFile, reason: '路径不在授权工作区内。' }]);
   });
 
-  it('accepts an explicitly supplied workspace root without a stored grant', async () => {
+  it('requires a picker grant before accepting a renderer workspace root', async () => {
     const win = mainWindow();
     const result = await invoke('file-drag:validate', trusted(win), { paths: [insideFile], workspaceRoot: root }) as { accepted: unknown[]; rejected: unknown[] };
-    expect(result.accepted).toHaveLength(1);
-    expect(result.rejected).toHaveLength(0);
+    expect(result.accepted).toHaveLength(0);
+    expect(result.rejected).toHaveLength(1);
   });
 
   it('rejects malformed requests and untrusted senders', async () => {

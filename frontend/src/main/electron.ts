@@ -14,7 +14,8 @@ import { checkReleaseUpdate, downloadVerifiedInstaller, launchVerifiedInstaller,
 import { DesktopUpdateCoordinator } from './updateCoordinator.js';
 import { clipboardImageLimits, readClipboardImage } from './clipboardImage.js';
 import { readDeviceInfo } from './deviceInfo.js';
-import { grantDropRoot, grantedDropRoots, validateDroppedPaths } from './fileDrag.js';
+import { FileDragGrants, validateDroppedPaths } from './fileDrag.js';
+import { OwnerScopedFileActions } from './fileActions/index.js';
 import { initialUpdateChannelState, packagedUpdateChannel, isUpdateChannel } from './updateChannel.js';
 import { applyTitlebarAppearance, bindTitlebarAppearance, isTitlebarColor, resolveTitlebarAppearance, TITLEBAR_HEIGHT } from './titlebar.js';
 import { assertReleaseIntegrity } from './releaseIntegrity.js';
@@ -1797,10 +1798,10 @@ ipcMain.handle('device:info', (event) => {
   assertTrustedAppSender(event);
   return readDeviceInfo();
 });
+const fileDropGrants = new WeakMap<Electron.WebContents, FileDragGrants>();
 ipcMain.handle('file-drag:validate', (event, request: unknown) => {
   assertTrustedAppSender(event);
-  // Roots come from the native folder picker or the trusted workspace path; never from the drag itself.
-  return validateDroppedPaths(request, grantedDropRoots());
+  return validateDroppedPaths(request, fileDropGrants.get(event.sender)?.getRoots(), false);
 });
 ipcMain.handle('update-channel:get', (event) => {
   assertTrustedAppSender(event);
@@ -2268,15 +2269,30 @@ ipcMain.on('window:theme', (event, theme: unknown) => {
   const win = senderWindow(event);
   if (icon && win && !win.isDestroyed()) win.setIcon(icon);
 });
+const nativeFileActions = new OwnerScopedFileActions<BrowserWindow>({
+  resolveOwner: ({ sender, senderFrame }) => {
+    const contents = sender as Electron.WebContents;
+    const frame = senderFrame as Electron.WebFrameMain | null;
+    const owner = appWindowForContents(contents)?.window;
+    if (!owner || !frame || frame !== contents.mainFrame || !isTrustedAtlasPageUrl(frame.url)) {
+      throw new Error('Directory selection requires its owning Atlas page.');
+    }
+    return owner;
+  },
+  showDirectoryDialog: (owner, options) => dialog.showOpenDialog(owner, {
+    ...options, properties: [...options.properties],
+  }),
+});
+
 ipcMain.handle('dialog:open-directory', async (event, defaultPath?: unknown) => {
-  assertTrustedAppSender(event);
-  const owner = BrowserWindow.fromWebContents(event.sender);
-  const options = { title: '选择工作目录', properties: ['openDirectory' as const], defaultPath: typeof defaultPath === 'string' ? defaultPath : undefined };
-  const result = owner ? await dialog.showOpenDialog(owner, options) : await dialog.showOpenDialog(options);
-  if (result.canceled) return null;
-  const selected = result.filePaths[0] ?? null;
-  // The native picker is the explicit user grant that makes drop validation possible.
-  if (selected) grantDropRoot(selected);
+  const selected = await nativeFileActions.selectDirectory(
+    event, typeof defaultPath === 'string' ? defaultPath : undefined,
+  );
+  // Only a live owner can turn an explicit native selection into a drop root.
+  if (selected) {
+    const grants = fileDropGrants.get(event.sender) ?? new FileDragGrants();
+    if (grants.grant(selected)) fileDropGrants.set(event.sender, grants);
+  }
   return selected;
 });
 // Anything Windows would execute on double-click. Opening these from the renderer would let a
