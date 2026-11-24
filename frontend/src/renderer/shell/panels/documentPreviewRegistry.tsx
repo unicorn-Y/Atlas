@@ -33,7 +33,7 @@ const BuiltinPreview = ({ fallback }: DocumentPreviewProps) => <>{fallback}</>;
 
 for (const [id, extensions] of Object.entries({
   markdown: ['md', 'markdown'], image: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'],
-  pdf: ['pdf'], html: ['html', 'htm'], office: ['docx', 'xlsx', 'pptx'],
+  pdf: ['pdf'], html: ['html', 'htm'], office: ['docx', 'xlsx', 'xls', 'pptx'],
 })) renderers.set(id, { id, extensions, renderer: BuiltinPreview });
 
 /** Later registrations take precedence over built-in file formats until disposed. */
