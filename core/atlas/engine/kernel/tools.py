@@ -458,7 +458,7 @@ def kernel_tool_schemas(*, include_workflow: bool) -> list[dict[str, Any]]:
             "marketplace": {"type": "string"}, "plugin_name": {"type": "string"},
             "approvedBuilds": {
                 "type": "array", "items": {"type": "string"},
-                "description": "Pass names from the previous attempt's pendingBuilds only after the user explicitly approves running their install scripts; this grants persistent permission for this profile.",
+                "description": "Names from the waiting operation's pendingBuilds that the user was asked about. This only records the requested scope with requestId; it grants nothing. The persistent decision must come from the user's build-approval route or approval card.",
             },
             "requestId": {"type": "string", "description": "Reuse the previous operation id to poll or resume after a build decision."},
             "profile": {"type": "string", "description": "Profile scope for the persistent build approval; default is the active profile."},

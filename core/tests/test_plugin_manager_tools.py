@@ -24,6 +24,8 @@ class _Runtime:
         self.install_status = "completed"
         self.update_status = "completed"
         self.operations = {}
+        self.scope_requests = []
+        self.approve_builds_calls = 0
 
     def discover(self):
         return [{"name": "demo", "description": "Demo plugin", "enabled": self.enabled}]
@@ -39,21 +41,29 @@ class _Runtime:
         return {"name": plugin_name}
 
     async def start_install_operation(self, source, **kwargs):
+        request_id = kwargs.get("request_id") or "req-install"
+        if request_id in self.operations:
+            return dict(self.operations[request_id])
         self.calls.append(("install", source, kwargs.get("marketplace"), kwargs.get("plugin_name")))
-        request_id = kwargs.get("requestId") or "req-install"
         self.operations[request_id] = {
             "requestId": request_id, "status": self.install_status,
             "pluginName": kwargs.get("plugin_name"),
+            "profile": kwargs.get("approval_profile") or "default",
+            "pendingBuilds": list(self.pending) if self.install_status == "awaiting_approval" else [],
             "phase": "complete" if self.install_status == "completed" else "build_approval",
         }
         return dict(self.operations[request_id])
 
     async def start_update_operation(self, plugin_name, **kwargs):
+        request_id = kwargs.get("request_id") or "req-update"
+        if request_id in self.operations:
+            return dict(self.operations[request_id])
         self.calls.append(("update-operation", plugin_name))
-        request_id = kwargs.get("requestId") or "req-update"
         self.operations[request_id] = {
             "requestId": request_id, "status": self.update_status,
             "pluginName": plugin_name,
+            "profile": kwargs.get("approval_profile") or "default",
+            "pendingBuilds": list(self.pending) if self.update_status == "awaiting_approval" else [],
             "phase": "complete" if self.update_status == "completed" else "build_approval",
         }
         return dict(self.operations[request_id])
@@ -61,7 +71,20 @@ class _Runtime:
     async def wait_install_operation(self, request_id, *, wait_seconds=0):
         return dict(self.operations.get(request_id, {"requestId": request_id, "status": "unknown"}))
 
+    def request_build_scope(self, request_id, names, *, profile="default"):
+        operation = self.operations.get(request_id)
+        if (operation is None or operation.get("status") != "awaiting_approval"
+                or operation.get("profile") != profile):
+            raise StaleBuildApprovalError(list(names))
+        stale = [name for name in names if name not in operation.get("pendingBuilds", [])]
+        if stale:
+            raise StaleBuildApprovalError(stale)
+        operation["requestedBuilds"] = list(names)
+        self.scope_requests.append((request_id, list(names)))
+        return dict(operation)
+
     def approve_builds(self, names, *, profile="default"):
+        self.approve_builds_calls += 1
         stale = [name for name in names if name not in self.pending]
         if stale:
             raise StaleBuildApprovalError(stale)
@@ -245,40 +268,87 @@ async def test_install_reports_pending_builds_and_does_not_claim_application():
 
 
 @pytest.mark.asyncio
-async def test_install_approved_builds_persist_and_retry_completes():
+async def test_install_approved_builds_record_scope_but_grant_nothing():
     agent = _Agent()
-    agent._plugin_runtime.pending = ["scripted"]
+    runtime = agent._plugin_runtime
+    runtime.install_status = "awaiting_approval"
+    runtime.pending = ["scripted"]
 
-    result = await execute_plugin_manager_tool(
+    blocked = await execute_plugin_manager_tool(
         "request_plugin_install",
-        {"marketplace": "official", "plugin_name": "new", "approvedBuilds": ["scripted"],
-         "requestId": "req-1"},
+        {"marketplace": "official", "plugin_name": "new", "requestId": "req-1"},
+        agent=agent, approve=lambda *_: "allow",
+    )
+    assert blocked["data"]["status"] == "awaiting_approval", blocked
+
+    annotated = await execute_plugin_manager_tool(
+        "request_plugin_install",
+        {"marketplace": "official", "plugin_name": "new",
+         "approvedBuilds": ["scripted"], "requestId": "req-1"},
         agent=agent, approve=lambda *_: "allow",
     )
 
-    assert result["outcome"] == "completed", result
-    assert result["data"]["status"] == "completed"
-    assert result["data"]["applied"] is True
-    assert agent._plugin_runtime.approved == ["scripted"]
-    assert agent._plugin_runtime.pending == []
+    # The model may only name the scope; the install stays blocked and no
+    # persistent approval is written.
+    assert annotated["data"]["status"] == "awaiting_approval", annotated
+    assert annotated["data"]["applied"] is False
+    assert annotated["data"]["requestedBuilds"] == ["scripted"]
+    assert runtime.scope_requests == [("req-1", ["scripted"])]
+    assert runtime.approve_builds_calls == 0
+    assert runtime.approved == []
+    assert runtime.pending == ["scripted"]
+
+    # A real user decision settles the operation; the same request id then
+    # reports completion.
+    runtime.approved = ["scripted"]
+    runtime.pending = []
+    runtime.install_status = "completed"
+    runtime.operations["req-1"]["status"] = "completed"
+    completed = await execute_plugin_manager_tool(
+        "request_plugin_install",
+        {"marketplace": "official", "plugin_name": "new", "requestId": "req-1"},
+        agent=agent, approve=lambda *_: "allow",
+    )
+    assert completed["outcome"] == "completed", completed
+    assert completed["data"]["status"] == "completed"
+    assert completed["data"]["applied"] is True
+    assert runtime.approve_builds_calls == 0
 
 
 @pytest.mark.asyncio
 async def test_install_stale_build_approval_is_refused_before_the_runtime_runs():
     agent = _Agent()
-    agent._plugin_runtime.pending = []
-
-    result = await execute_plugin_manager_tool(
+    runtime = agent._plugin_runtime
+    runtime.install_status = "awaiting_approval"
+    runtime.pending = ["scripted"]
+    await execute_plugin_manager_tool(
         "request_plugin_install",
-        {"marketplace": "official", "plugin_name": "new", "approvedBuilds": ["not-pending"]},
+        {"marketplace": "official", "plugin_name": "new", "requestId": "req-1"},
         agent=agent, approve=lambda *_: "allow",
     )
+    installs_before = [call for call in runtime.calls if call[0] == "install"]
 
-    assert result["outcome"] == "failed"
-    assert result["is_error"] is True
-    assert result["data"]["code"] == "stale-approval"
-    assert result["data"]["pendingBuilds"] == []
-    assert not any(call[0] == "install" for call in agent._plugin_runtime.calls)
+    stale_name = await execute_plugin_manager_tool(
+        "request_plugin_install",
+        {"marketplace": "official", "plugin_name": "new",
+         "approvedBuilds": ["not-pending"], "requestId": "req-1"},
+        agent=agent, approve=lambda *_: "allow",
+    )
+    assert stale_name["outcome"] == "failed"
+    assert stale_name["data"]["code"] == "stale-approval"
+    assert stale_name["data"]["pendingBuilds"] == ["scripted"]
+    assert [call for call in runtime.calls if call[0] == "install"] == installs_before
+    assert runtime.approve_builds_calls == 0
+    assert runtime.scope_requests == []
+
+    no_request = await execute_plugin_manager_tool(
+        "request_plugin_install",
+        {"marketplace": "official", "plugin_name": "new", "approvedBuilds": ["scripted"]},
+        agent=agent, approve=lambda *_: "allow",
+    )
+    assert no_request["outcome"] == "failed"
+    assert no_request["data"]["code"] == "stale-approval"
+    assert no_request["data"]["nextStep"]
 
 
 @pytest.mark.asyncio

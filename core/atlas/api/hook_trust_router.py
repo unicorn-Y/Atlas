@@ -62,6 +62,9 @@ async def set_hook_trust(
 
 
 class InstallBuildApprovalRequest(BaseModel):
+    #: The waiting install/upgrade operation this decision belongs to. A user
+    #: approval is never accepted without naming the operation it settles.
+    requestId: str = Field(min_length=1, max_length=128)
     builds: list[str] = Field(min_length=1, max_length=100)
     profile: str | None = None
     workspace: str | None = None
@@ -95,7 +98,11 @@ async def list_install_build_approvals(
         slug = _install_approval_profile(profile, workspace)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return plugin_runtime.pending_builds(slug)
+    result = plugin_runtime.pending_builds(slug)
+    # The settings page needs the operation a decision settles, not only the
+    # profile's package names; one waiting operation per installed plugin.
+    result["waitingOperations"] = plugin_runtime.waiting_build_operations(slug)
+    return result
 
 
 @router.post("/api/plugins/build-approvals/approve")
@@ -125,10 +132,16 @@ async def approve_install_builds(
         if name not in names:
             names.append(name)
     try:
-        return plugin_runtime.approve_builds(names, profile=slug)
+        # Binding: request id + profile + current pending names. A stale name,
+        # another profile's operation, or an operation that is no longer
+        # waiting is refused before the policy is written.
+        return plugin_runtime.approve_builds_for_operation(
+            request.requestId, names, profile=slug,
+        )
     except StaleBuildApprovalError as exc:
         raise HTTPException(status_code=409, detail={
             "code": "stale-approval", "names": exc.names,
+            "requestId": request.requestId, "profile": slug,
             "message": "build approval is stale; read pending builds again",
         }) from exc
     except ValueError as exc:

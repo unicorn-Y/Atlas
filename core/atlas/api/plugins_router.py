@@ -398,6 +398,7 @@ async def install_plugin(
             source, ref=req.get("ref"), registry=req.get("registry"),
             fallback_registries=_fallback_registries(req), request_id=req.get("requestId"),
             on_complete=_server()._reload_extensions, source_type=source_type,
+            approval_profile=req.get("approvalProfile") or req.get("profile"),
         )
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -445,7 +446,10 @@ async def grant_plugin_script_approval(
         raise HTTPException(status_code=422, detail="requestId is required")
     expires_at = (datetime.now(timezone.utc) + timedelta(days=days)).isoformat()
     try:
-        return plugin_runtime.grant_script_approval(package_name, expires_at=expires_at, request_id=request_id)
+        return plugin_runtime.grant_script_approval(
+            package_name, expires_at=expires_at, request_id=request_id,
+            profile=req.get("profile"),
+        )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -454,17 +458,21 @@ async def grant_plugin_script_approval(
 async def update_plugin(
     services: Annotated[AppServices, Depends(get_app_services)],
     name: str,
+    req: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     plugin_runtime = _service("plugin_runtime", services)
     if plugin_runtime is None:
         raise HTTPException(status_code=503, detail="插件服务尚未就绪")
     try:
         if hasattr(plugin_runtime, "start_update_operation"):
+            request = req if isinstance(req, dict) else {}
             # An upgrade runs the same staged transaction as a first install:
             # dependencies are reinstalled, a new build script needs the
             # profile's approval, and a failure restores the previous version.
             operation = await plugin_runtime.start_update_operation(
-                name, on_complete=_server()._reload_extensions,
+                name, request_id=request.get("requestId"),
+                on_complete=_server()._reload_extensions,
+                approval_profile=request.get("approvalProfile") or request.get("profile"),
             )
             snapshot = await plugin_runtime.wait_install_operation(
                 str(operation.get("requestId") or ""), wait_seconds=120,
@@ -704,6 +712,7 @@ async def install_marketplace_plugin(
             source_type="marketplace", marketplace=name, plugin_name=plugin_name,
             registry=req.get("registry"), fallback_registries=_fallback_registries(req),
             on_complete=_server()._reload_extensions,
+            approval_profile=req.get("approvalProfile") or req.get("profile"),
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc.args[0] if exc.args else exc)) from exc

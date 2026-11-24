@@ -111,7 +111,8 @@ def _stale_approval_payload(
         "approvedBuilds": pending.get("approvedBuilds", []),
         "nextStep": (
             "Call this action again without approvedBuilds to read the current "
-            "pendingBuilds; approve only names the user explicitly accepted."
+            "pendingBuilds. Do not treat approvedBuilds as consent: only the user's "
+            "build-approval route or approval card can grant an install script."
         ),
     }
     return payload
@@ -214,14 +215,23 @@ async def execute_plugin_manager_tool(
                 raise ValueError("marketplace and plugin_name are required")
             profile = _approval_profile(arguments)
             approved = _approved_build_names(arguments.get("approvedBuilds"))
+            request_id_value = str(arguments.get("requestId") or "") or None
             if approved:
+                # The model can only *name* the scope the user was asked about.
+                # This validates against the waiting operation and records it
+                # for display; it writes no policy and satisfies no approval.
+                # The install still waits for the user's own decision.
                 from atlas.plugins.build_approval import StaleBuildApprovalError
 
+                if not request_id_value or not hasattr(plugin_runtime, "request_build_scope"):
+                    payload = _stale_approval_payload(name, plugin_runtime, profile, approved)
+                    return {"content": json.dumps(payload, ensure_ascii=False),
+                            "data": payload, "is_error": True, "outcome": "failed"}
                 try:
-                    plugin_runtime.approve_builds(approved, profile=profile)
+                    plugin_runtime.request_build_scope(
+                        request_id_value, approved, profile=profile,
+                    )
                 except StaleBuildApprovalError:
-                    # Only a name the previous attempt reported as pending may
-                    # become a persistent profile permission.
                     payload = _stale_approval_payload(name, plugin_runtime, profile, approved)
                     return {"content": json.dumps(payload, ensure_ascii=False),
                             "data": payload, "is_error": True, "outcome": "failed"}
@@ -237,7 +247,7 @@ async def execute_plugin_manager_tool(
 
             snapshot = await plugin_runtime.start_install_operation(
                 f"marketplace:{marketplace}/{target_plugin}",
-                request_id=str(arguments.get("requestId") or "") or None,
+                request_id=request_id_value,
                 source_type="marketplace", marketplace=marketplace,
                 plugin_name=target_plugin, on_complete=_reload_after_install,
                 approval_profile=profile,
