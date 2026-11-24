@@ -146,7 +146,9 @@ import { TimelineProjection, projectMessageDeltaText } from './components/timeli
 import { shouldSuggestSkillExtraction } from './services/skillExtraction';
 const ComputerEdgeBar = lazy(() => import('./components/x2').then((module) => ({ default: module.ComputerEdgeBar })));
 import UpdateBanner from './components/UpdateBanner';
-import DiagnosticsFloatingOverlay from './components/DiagnosticsFloatingOverlay';
+import { BUILTIN_DIAGNOSTICS_SLOT, installBuiltinSlots } from './slots/builtinSlots';
+import { declareSlot, registerSlot } from './slots/SlotRegistry';
+import { SlotOutlet } from './slots/SlotOutlet';
 import { Button } from './ui/Button';
 import { Dialog } from './ui/Dialog';
 import { Tip, TooltipProvider } from './ui/Tooltip';
@@ -3961,7 +3963,7 @@ function AppContent() {
 
     {view !== 'chat' && view !== 'home' && <ErrorBoundary label="专家模式" compact><Suspense fallback={<BlockLoading label="专家模式" />}><ExpertModeBadge apiBaseUrl={store.apiBaseUrl} onOpen={() => setSheet('expert')} /></Suspense></ErrorBoundary>}
     <ErrorBoundary label="模型建议" compact><Suspense fallback={<BlockLoading label="模型建议" />}><SettingsProposalCards apiBaseUrl={store.apiBaseUrl} onModel={(model) => void store.selectModel(model)} onToast={notify} currentModel={store.model} modelName={(id) => store.models.find((model) => model.id === id)?.name ?? id} /></Suspense></ErrorBoundary>
-    <DiagnosticsFloatingOverlay apiBaseUrl={store.apiBaseUrl} />
+    <SlotOutlet name={BUILTIN_DIAGNOSTICS_SLOT} props={{ apiBaseUrl: store.apiBaseUrl }} />
     {screenRecorderOpen && <ErrorBoundary label="录屏" compact><Suspense fallback={<BlockLoading label="录屏" variant="overlay" />}><ScreenRecorderDialog open onClose={() => setScreenRecorderOpen(false)} onToast={notify} onAttach={(file) => setFiles((current) => [...current, file])} /></Suspense></ErrorBoundary>}
     <Toaster items={toasts.items} onDismiss={toasts.dismiss} />
   </TooltipProvider>;
@@ -3972,12 +3974,23 @@ function AppContent() {
  * error shows a recoverable card instead of a white screen. `App` stays the
  * default export (and the only importer, main.tsx, is untouched).
  */
-export default function App() {
+function AppRoot() {
   return (
     <ErrorBoundary label="应用" className="grid h-full place-items-center p-6">
       <AppContent />
     </ErrorBoundary>
   );
+}
+
+// B-F03-RENDER-02: the application root is a single/root-scoped slot. App renders
+// only the outlet; the built-in shell occupies it. A second, different registration
+// into "app.root" is rejected by SlotRegistry instead of silently shadowing Atlas.
+installBuiltinSlots();
+declareSlot('app.root', { kind: 'single', scope: 'root', description: 'Atlas 应用根（唯一 root 槽）' });
+registerSlot('app.root', { id: 'atlas.app-root', component: AppRoot });
+
+export default function App() {
+  return <SlotOutlet name="app.root" />;
 }
 
 function TranscriptDialog({ conversationId, messages, events, onClose }: {
