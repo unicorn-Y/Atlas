@@ -1,5 +1,5 @@
 import { mockConversations, mockModels, mockProviders, mockReasoningStages, mockTools, streamMockRun } from './mock';
-import type { UsageGroup, UsageReport, AgentCapabilityInfo, ApprovalResponse, ConfigurationResponse, ConnectionTestResponse, ConversationCreateRequest, ConversationMessage, ConversationSummary, ConversationUpdate, CustomModelRequest, CustomModelUpdateRequest, CustomTool, CustomCommandInfo, CommandRenderResult, ExternalAgentInfo, ExternalImportScan, ExternalImportResult, InitApplyResult, InitProposal, KeySlotInfo, LspStatus, ModelInfo, ModelTestResponse, ProjectSource, ProjectSources, ProviderState, ReasoningStagesConfig, RewindResult, RunDiagnostics, SandboxStatus, TelegramSettings, WorkspaceVersion, KnowledgeEntry, MCPServerAddRequest, MCPServerInfo, MCPServerListResponse, ModelListResponse, AgentProfile, HookConfig, HookLog, MarketplaceInfo, MarketplacePluginEntry, PluginActionResult, PluginInfo, ProcessInfo, PullRequestInfo, Recipe, ResumeRequest, WorktreeInfo, RunChangeFile, RunStartRequest, RuntimeEventEnvelope, RuntimeStreamEvent, SkillInfo, ToolListResponse, WorkspaceEntry, WorkspaceFile, WorkspaceTreemapResult } from './types';
+import type { UsageGroup, UsageReport, AgentCapabilityInfo, ApprovalResponse, ConfigurationResponse, ConnectionTestResponse, ConversationCreateRequest, ConversationMessage, ConversationSummary, ConversationUpdate, CustomModelRequest, CustomModelUpdateRequest, CustomTool, CustomCommandInfo, CommandRenderResult, ExternalAgentInfo, ExternalImportScan, ExternalImportResult, InitApplyResult, InitProposal, KeySlotInfo, LspStatus, ModelInfo, ModelTestResponse, ProjectSource, ProjectSources, ProviderState, ReasoningStagesConfig, RewindResult, RunDiagnostics, SandboxStatus, TelegramSettings, WorkspaceVersion, KnowledgeEntry, MCPServerAddRequest, MCPServerInfo, MCPServerListResponse, ModelListResponse, AgentProfile, HookConfig, HookLog, MarketplaceInfo, MarketplacePluginEntry, PluginActionResult, PluginInfo, PluginInstallSnapshot, PluginRegistryVersions, ProcessInfo, PullRequestInfo, Recipe, ResumeRequest, WorktreeInfo, RunChangeFile, RunStartRequest, RuntimeEventEnvelope, RuntimeStreamEvent, SkillInfo, ToolListResponse, WorkspaceEntry, WorkspaceFile, WorkspaceTreemapResult } from './types';
 
 export interface BackendAdapterOptions {
   baseUrl: string;
@@ -161,7 +161,10 @@ export class BackendAdapter {
         ...init,
         headers: { 'Content-Type': 'application/json', ...init?.headers },
       });
-    } catch {
+    } catch (error) {
+      // A caller-supplied abort is not a connectivity failure: keep the
+      // adapter online and let the caller drop the stale response.
+      if ((error as { name?: string } | null)?.name === 'AbortError') throw error;
       this.live = false;
       this.availabilityError = '连不上 Atlas 后端，请确认它已经启动';
       throw new BackendError('连不上 Atlas 后端，请确认它已经启动', 'network request failed');
@@ -550,6 +553,65 @@ export class BackendAdapter {
   }
   async installMarketplacePlugin(marketplace: string, plugin: string): Promise<PluginActionResult> {
     return this.request(`/api/plugin-marketplaces/${encodeURIComponent(marketplace)}/install`, { method: 'POST', body: JSON.stringify({ plugin }) });
+  }
+
+  // -- Plugin versions ------------------------------------------------------
+
+  /**
+   * Read a registry packument through the backend: the installed version, the
+   * published versions newer than it, and the peerDependencies/deprecated/dsh
+   * facts of one target version. The backend applies the same registry plan as
+   * an install; `fallbackRegistries` are the public alternatives a request may
+   * use and are never contacted by this client.
+   */
+  async getPluginRegistryVersions(
+    name: string, registry: string, installed: string,
+    options: { version?: string; fallbackRegistries?: string[] } = {},
+  ): Promise<PluginRegistryVersions> {
+    const query = new URLSearchParams({ name, registry, installed });
+    if (options.version) query.set('version', options.version);
+    for (const fallback of options.fallbackRegistries ?? []) query.append('fallbackRegistries', fallback);
+    return this.request(`/api/plugins/registry/versions?${query.toString()}`);
+  }
+
+  /** Start a cancellable npm install of one package version through the backend installer. */
+  async installPluginVersion(
+    name: string, version: string,
+    options: { registry?: string; fallbackRegistries?: string[]; requestId?: string } = {},
+  ): Promise<PluginInstallSnapshot> {
+    const source = `${name}@${version}`;
+    return this.request('/api/plugins/install', {
+      method: 'POST',
+      body: JSON.stringify({
+        source, sourceType: 'npm', requestId: options.requestId,
+        ...(options.registry ? { registry: options.registry } : {}),
+        ...(options.fallbackRegistries?.length ? { fallbackRegistries: options.fallbackRegistries } : {}),
+      }),
+    });
+  }
+
+  /** Wait for one install operation (backend supplies its own wait); returns the current snapshot. */
+  async waitPluginInstall(requestId: string, waitMs = 1000, signal?: AbortSignal): Promise<PluginInstallSnapshot> {
+    return this.request(
+      `/api/plugins/install/${encodeURIComponent(requestId)}?wait_ms=${encodeURIComponent(String(waitMs))}`,
+      signal ? { signal } : undefined,
+    );
+  }
+
+  /** Read one install snapshot without waiting; the entry used after polling times out. */
+  async getPluginInstall(requestId: string): Promise<PluginInstallSnapshot> {
+    return this.request(`/api/plugins/install/${encodeURIComponent(requestId)}?wait_ms=0`);
+  }
+
+  async cancelPluginInstall(requestId: string): Promise<PluginInstallSnapshot> {
+    return this.request(`/api/plugins/install/${encodeURIComponent(requestId)}/cancel`, { method: 'POST' });
+  }
+
+  /** Allow one blocked dependency build script for the rest of the install request. */
+  async grantPluginScriptApproval(requestId: string, packageName: string, days = 30): Promise<{ status: string }> {
+    return this.request('/api/plugins/script-approvals', {
+      method: 'POST', body: JSON.stringify({ requestId, packageName, days }),
+    });
   }
 
   // -- Custom commands & external import -----------------------------------

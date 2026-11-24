@@ -1844,9 +1844,17 @@ def exec_command(
                     agent_skills = list(agent_skills)
             effective_preload = list(dict.fromkeys([*agent_skills, *requested_skills]))
             if effective_preload:
-                from atlas.skills import SkillManager, default_skill_sources
+                from atlas.config import get_config
+                from atlas.skills import (
+                    SkillManager,
+                    default_skill_sources,
+                    skill_source_config_overrides,
+                )
                 skill_manager = SkillManager()
-                for source in default_skill_sources(workspace=root):
+                for source in default_skill_sources(
+                    workspace=root,
+                    **skill_source_config_overrides(get_config()),
+                ):
                     skill_manager.register_skill_source(source)
                 await skill_manager.scan_skills()
                 unknown = [name for name in effective_preload if skill_manager.get_skill(name) is None]

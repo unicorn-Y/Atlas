@@ -112,6 +112,7 @@ const PlatformSettingsPanel = lazy(() => import('./components/settings/PlatformS
 const BackgroundTasksPanel = lazy(() => import('./components/settings/BackgroundTasksPanel'));
 const SettingsIntegrationsPanel = lazy(() => import('./components/settings/SettingsIntegrationsPanel'));
 const NetworkSettingsPanel = lazy(() => import('./components/settings/NetworkSettingsPanel'));
+const WebSearchSettingsPanel = lazy(() => import('./components/settings/WebSearchSettingsPanel'));
 const MainConfigPanel = lazy(() => import('./components/settings/MainConfigPanel'));
 const ExpertModePanel = lazy(() => import('./components/settings/ExpertModePanel'));
 const ExpertModeBadge = lazy(() => import('./components/settings/ExpertModePanel').then((module) => ({ default: module.ExpertModeBadge })));
@@ -148,7 +149,9 @@ import { TimelineProjection, projectMessageDeltaText } from './components/timeli
 import { shouldSuggestSkillExtraction } from './services/skillExtraction';
 const ComputerEdgeBar = lazy(() => import('./components/x2').then((module) => ({ default: module.ComputerEdgeBar })));
 import UpdateBanner from './components/UpdateBanner';
-import DiagnosticsFloatingOverlay from './components/DiagnosticsFloatingOverlay';
+import { BUILTIN_DIAGNOSTICS_SLOT, installBuiltinSlots } from './slots/builtinSlots';
+import { declareSlot, registerSlot } from './slots/SlotRegistry';
+import { SlotOutlet } from './slots/SlotOutlet';
 import { Button } from './ui/Button';
 import { Dialog } from './ui/Dialog';
 import { Tip, TooltipProvider } from './ui/Tooltip';
@@ -160,7 +163,7 @@ import BlockLoading from './components/BlockLoading';
 import Toaster, { useToastQueue, type ToastLevel } from './components/Toaster';
 const ScreenRecorderDialog = lazy(() => import('./components/ScreenRecorderDialog'));
 
-type SheetPane = 'models' | 'advanced' | 'usage' | 'limits' | 'profiles' | 'hooks' | 'tools' | 'telegram' | 'mobile' | 'channels' | 'devices' | 'localModels' | 'shortcuts' | 'appearance' | 'u4' | 'plugins' | 'mcp' | 'skills' | 'recipes' | 'extensions' | 'transfer' | 'diagnostics' | 'introspection' | 'security' | 'commands' | 'platform' | 'integrations' | 'network' | 'expert' | 'mainConfig' | 'storage' | 'memories' | 'teach' | 'secrets' | 'pets';
+type SheetPane = 'models' | 'advanced' | 'usage' | 'limits' | 'profiles' | 'hooks' | 'tools' | 'telegram' | 'mobile' | 'channels' | 'devices' | 'localModels' | 'shortcuts' | 'appearance' | 'u4' | 'plugins' | 'mcp' | 'skills' | 'recipes' | 'extensions' | 'transfer' | 'diagnostics' | 'introspection' | 'security' | 'commands' | 'platform' | 'integrations' | 'network' | 'webSearch' | 'expert' | 'mainConfig' | 'storage' | 'memories' | 'teach' | 'secrets' | 'pets';
 type MemoryMarkerDraft = { text: string; path: string; session?: string; ref?: string };
 
 const SETTINGS_NAV: Array<[SheetPane, string, typeof Bell, string]> = [
@@ -170,6 +173,7 @@ const SETTINGS_NAV: Array<[SheetPane, string, typeof Bell, string]> = [
   ['mainConfig', '主体配置', FileCog, 'atlas.toml config 配置 文件 user-settings 界面设置 当前生效 备份 恢复 编辑'],
   ['expert', '专家模式', Zap, 'expert 专家 模式 切换 覆盖 overlay 额外配置 附加说明 提示词 技能 插件 工具 MCP 同步 仓库 安装 卸载'],
   ['network', '模型网络', Server, 'proxy 代理 CA certificate certificate authority 网络 HTTPS TLS'],
+  ['webSearch', '网页搜索', Search, 'web search 搜索 provider 提供方 DeepSeek 服务端搜索 Search API 自动选择 模型路由 endpoint base url 引用 snippet 摘要'],
   ['security', '工作区安全', ShieldCheck, 'workspace trust 信任 sandbox 沙箱 network permission 权限 rules AGENTS CLAUDE 执行权限 文件写入 网络访问 命令 Docker 容器 隔离会话 当前会话模型 凭据'],
   ['channels', 'Gateway 与渠道账号', Radio, 'gateway channel 渠道 账号 bot token access policy dm group pairing allowlist 发送者 策略 配对 私聊 群聊 允许名单'],
   ['localModels', '本地模型', Cpu, 'local 本地模型'],
@@ -4219,6 +4223,7 @@ function AppContent() {
         {sheet === 'hooks' && <section><header className="settings-pane-heading"><h1>Hooks</h1><p>在任务开始、用工具前后、完成或失败时运行你自己的命令。</p></header><HooksPanel /></section>}
         {sheet === 'mcp' && <section><header className="settings-pane-heading"><h1>MCP 服务</h1><p>管理 Atlas 已支持的 MCP 服务，并浏览服务显式提供的资源。</p></header><div className="grid gap-8"><McpServersPanel apiBaseUrl={store.apiBaseUrl} /><McpResourcesPanel apiBaseUrl={store.apiBaseUrl} /></div></section>}
         {sheet === 'skills' && <section><header className="settings-pane-heading"><h1>Skills</h1><p>搜索、安装和审阅技能；外部技能会先进入安全复核。</p></header><SkillsMarketPage apiBaseUrl={store.apiBaseUrl} onToast={notify} onTryInConversation={(name) => { store.applySkill(name); go('chat'); setSheet(null); }} /></section>}
+        {sheet === 'webSearch' && <section><header className="settings-pane-heading"><h1>网页搜索</h1><p>选择网页搜索提供方。自动选择按调用搜索的模型路由决定首选；也可以固定一个提供方并配置它的 endpoint。</p></header><WebSearchSettingsPanel apiBaseUrl={store.apiBaseUrl} /></section>}
         {sheet === 'recipes' && <RecipeManagerPanel apiBaseUrl={store.apiBaseUrl} models={store.models} providers={store.providers} onLaunch={launchRecipeTemplate} />}
         {sheet === 'extensions' && <div className="grid gap-8"><ExtensionCatalogPanel apiBaseUrl={store.apiBaseUrl} /><ExtensionPackagesPanel apiBaseUrl={store.apiBaseUrl} /></div>}
         {sheet === 'transfer' && <section><header className="settings-pane-heading"><h1>配置导入导出</h1><p>转移允许携带的本地偏好；密钥、地址和路径不会进入导出文件。</p></header><ConfigTransferPanel apiBaseUrl={store.apiBaseUrl} /></section>}
@@ -4421,7 +4426,7 @@ function AppContent() {
 
     {view !== 'chat' && view !== 'home' && <ErrorBoundary label="专家模式" compact><Suspense fallback={<BlockLoading label="专家模式" />}><ExpertModeBadge apiBaseUrl={store.apiBaseUrl} onOpen={() => setSheet('expert')} /></Suspense></ErrorBoundary>}
     <ErrorBoundary label="模型建议" compact><Suspense fallback={<BlockLoading label="模型建议" />}><SettingsProposalCards apiBaseUrl={store.apiBaseUrl} onModel={(model) => void store.selectModel(model)} onToast={notify} currentModel={store.model} modelName={(id) => store.models.find((model) => model.id === id)?.name ?? id} /></Suspense></ErrorBoundary>
-    <DiagnosticsFloatingOverlay apiBaseUrl={store.apiBaseUrl} />
+    <SlotOutlet name={BUILTIN_DIAGNOSTICS_SLOT} props={{ apiBaseUrl: store.apiBaseUrl }} />
     {screenRecorderOpen && <ErrorBoundary label="录屏" compact><Suspense fallback={<BlockLoading label="录屏" variant="overlay" />}><ScreenRecorderDialog open onClose={() => setScreenRecorderOpen(false)} onToast={notify} onAttach={(file) => setFiles((current) => [...current, file])} /></Suspense></ErrorBoundary>}
     <Toaster items={toasts.items} onDismiss={toasts.dismiss} />
   </TooltipProvider>;
@@ -4432,12 +4437,23 @@ function AppContent() {
  * error shows a recoverable card instead of a white screen. `App` stays the
  * default export (and the only importer, main.tsx, is untouched).
  */
-export default function App() {
+function AppRoot() {
   return (
     <ErrorBoundary label="应用" className="grid h-full place-items-center p-6">
       <AppContent />
     </ErrorBoundary>
   );
+}
+
+// B-F03-RENDER-02: the application root is a single/root-scoped slot. App renders
+// only the outlet; the built-in shell occupies it. A second, different registration
+// into "app.root" is rejected by SlotRegistry instead of silently shadowing Atlas.
+installBuiltinSlots();
+declareSlot('app.root', { kind: 'single', scope: 'root', description: 'Atlas 应用根（唯一 root 槽）' });
+registerSlot('app.root', { id: 'atlas.app-root', component: AppRoot });
+
+export default function App() {
+  return <SlotOutlet name="app.root" />;
 }
 
 function TranscriptDialog({ conversationId, messages, events, onClose }: {

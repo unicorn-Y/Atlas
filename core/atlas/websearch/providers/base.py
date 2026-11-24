@@ -11,7 +11,9 @@ import logging
 from typing import Any
 from collections.abc import Awaitable, Callable
 
-from atlas.websearch.common import VENDOR_ERRORS, describe, extract_fail, search_fail
+from atlas.websearch.common import (
+    VENDOR_ERRORS, WebSearchCancelledError, describe, extract_fail, search_fail,
+)
 from atlas.websearch.settings import WebSettings
 
 logger = logging.getLogger("atlas.websearch")
@@ -29,7 +31,8 @@ class WebProvider:
         """Cheap check, no network: is this provider usable right now?"""
         return bool(settings.key(self.name)) if self.needs_key else True
 
-    async def search(self, query: str, limit: int, settings: WebSettings) -> dict[str, Any]:
+    async def search(self, query: str, limit: int, settings: WebSettings, *,
+                     cancel_event: Any | None = None) -> dict[str, Any]:
         return search_fail(f"{self.display_name} does not support search")
 
     async def extract(self, urls: list[str], settings: WebSettings) -> list[dict[str, Any]]:
@@ -40,6 +43,8 @@ class WebProvider:
     async def guard_search(self, body: Callable[[], Awaitable[dict[str, Any]]]) -> dict[str, Any]:
         try:
             return await body()
+        except WebSearchCancelledError:
+            raise
         except ValueError as exc:
             return search_fail(f"{self.display_name} search failed: {exc}")
         except VENDOR_ERRORS as exc:

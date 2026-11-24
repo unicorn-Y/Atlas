@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { comboFromEvent, defaultBindings, matchShortcut, SHORTCUTS } from './shortcuts';
+import { comboFromEvent, defaultBindings, loadBindings, matchShortcut, SHORTCUTS } from './shortcuts';
 
 describe('focus view shortcut', () => {
   afterEach(() => { vi.restoreAllMocks(); });
@@ -25,6 +25,22 @@ describe('focus view shortcut', () => {
       const event = { key: 'w', ctrlKey: true, metaKey: false, shiftKey: false, altKey: false, ...input } as unknown as KeyboardEvent;
       expect(comboFromEvent(event)).toBe('');
       expect(matchShortcut(event, defaultBindings())).toBeNull();
+    }
+  });
+
+  it('keeps the legacy single-string localStorage format readable as the local cache', () => {
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => key === 'atlas.shortcuts'
+        ? JSON.stringify({ palette: 'Ctrl+Alt+K', newTask: ['Ctrl+Alt+N', 'Ctrl+Alt+N'] })
+        : null,
+    });
+    try {
+      const loaded = loadBindings();
+      expect(loaded.palette).toEqual(['Ctrl+Alt+K']);
+      expect(loaded.newTask).toEqual(['Ctrl+Alt+N']);
+      expect(loaded.closeTab).toEqual(['Ctrl+W']);
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 });

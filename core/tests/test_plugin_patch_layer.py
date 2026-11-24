@@ -212,6 +212,34 @@ def test_carry_over_merges_when_the_new_release_ships_patches(tmp_path: Path) ->
     assert (new / "patches" / "files" / "skills/vendor/SKILL.md").is_file()
 
 
+def test_carry_over_refreshes_the_original_to_the_new_upstream(tmp_path: Path) -> None:
+    """A revert after an upgrade must restore v2, never the replaced v1."""
+    old = _plugin(tmp_path / "old", files={"skills/helper/SKILL.md": "shipped v1\n"})
+    patch_layer.write(old, "skills/helper/SKILL.md", "mine\n")
+    new = _plugin(tmp_path / "new", files={"skills/helper/SKILL.md": "shipped v2\n"})
+
+    patch_layer.carry_over(old, new)
+    patch_layer.reapply(new)
+    assert (new / "skills/helper/SKILL.md").read_text(encoding="utf-8") == "mine\n"
+
+    patch_layer.revert(new, "skills/helper/SKILL.md")
+    assert (new / "skills/helper/SKILL.md").read_text(encoding="utf-8") == "shipped v2\n"
+
+
+def test_carry_over_drops_an_original_when_upstream_removed_the_file(tmp_path: Path) -> None:
+    old = _plugin(tmp_path / "old", files={"skills/helper/SKILL.md": "shipped v1\n"})
+    patch_layer.write(old, "skills/helper/SKILL.md", "mine\n")
+    new = _plugin(tmp_path / "new")
+    (new / "skills/helper/SKILL.md").unlink()
+
+    patch_layer.carry_over(old, new)
+    patch_layer.reapply(new)
+    entry = patch_layer.list_patches(new)["patches"][0]
+    assert entry["added"] is True
+    assert entry["original_saved"] is False
+    assert (new / "skills/helper/SKILL.md").read_text(encoding="utf-8") == "mine\n"
+
+
 def test_runtime_copy_replace_carries_patches_through_an_install(tmp_path: Path) -> None:
     """End to end: the upgrade path in ``PluginRuntime._copy_replace``."""
     installed = _plugin(tmp_path / "installed", files={"skills/helper/SKILL.md": "v1\n"})

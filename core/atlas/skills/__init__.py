@@ -158,9 +158,15 @@ class SkillSource:
       Hermes bundled skills)
     - ``"flat"``: ``<root>/<skill>/SKILL.md`` (Claude Code skills dirs)
     - ``"single"``: ``<root>/SKILL.md`` (one plugin-contributed skill dir)
-    - ``"auto"``: either ``<root>/<skill>/SKILL.md`` or
+- ``"auto"``: either ``<root>/<skill>/SKILL.md`` or
       ``<root>/<category>/<skill>/SKILL.md`` (filesystem-provider roots that do
       not know which convention the user chose)
+
+    A source is always a real directory scanned with ``rglob``; it carries no
+    callable provider. The ``runtime`` source below is therefore a filesystem
+    root, not the seam for a future virtual provider that would synthesise
+    skills without SKILL.md files — that capability would need a source type
+    (or a ``SkillManager`` provider) that does not assume ``root``/``path``.
     """
 
     name: str
@@ -630,7 +636,12 @@ class SkillManager:
             self.register_skill_source(source)
         self.scan_skills_sync()
 
-    def with_sources(self, sources: list[SkillSource]) -> "SkillManager":
+    def with_sources(
+        self,
+        sources: list[SkillSource],
+        *,
+        drop_sources: Sequence[str] = (),
+    ) -> "SkillManager":
         """Build a request-scoped view using this same index/activation layer.
 
         Views are memoized per scope chain (X18): the cache key covers this
@@ -639,7 +650,12 @@ class SkillManager:
         SKILL.md edit on disk is still caught by the cached view's own
         ``_ensure_fresh`` fingerprint — the same invalidation contract as the
         base manager, no separate watcher.
+
+        ``drop_sources`` names base sources the view must not inherit (for
+        example a stale default-workspace ``project-dsh``): the base manager is
+        left untouched and only the returned view omits them.
         """
+        dropped = tuple(sorted(set(drop_sources)))
         key = (
             tuple(sorted(
                 (name, source.priority, source.layout, str(source.root))
@@ -649,13 +665,17 @@ class SkillManager:
                 (source.name, source.priority, source.layout, str(source.root))
                 for source in sources
             )),
+            dropped,
         )
         cached = self._scoped_views.get(key)
         if cached is not None:
             self._scoped_views.move_to_end(key)
             return cached
         scoped = SkillManager(self._skills_dir)
-        scoped._sources = dict(self._sources)
+        scoped._sources = {
+            name: source for name, source in self._sources.items()
+            if name not in dropped
+        }
         for source in sources:
             scoped.register_skill_source(source)
         scoped.scan_skills_sync()
@@ -1149,8 +1169,44 @@ class SkillManager:
 
 # Higher priority wins duplicate skill names. The ladder mirrors the custom
 # command sources (atlas/runtime/commands.py): bundled Atlas lowest, then
-# opt-in Hermes, user-level Claude, project-level Claude, plugins on top.
-SKILL_SOURCE_PRIORITY = {"atlas": 10, "library": 11, "atlas-user": 12, "hermes": 15, "claude-user": 20, "claude-project": 30, "plugin": 60}
+# opt-in Hermes, user-level Claude/DSH, project-level Claude/DSH, plugins on
+# top. DSH's own ladder is lower-wins, so its relative order is inverted here:
+# project-dsh > project-agents > runtime > custom > user-dsh > user-agents >
+# bundled.
+SKILL_SOURCE_PRIORITY = {
+    "atlas": 10, "library": 11, "atlas-user": 12, "hermes": 15,
+    "user-agents": 18, "user-dsh": 19, "claude-user": 20,
+    "custom": 22, "runtime": 25, "claude-project": 30,
+    "project-agents": 38, "project-dsh": 40, "plugin": 60, "bundled": 5,
+}
+
+# Sources whose roots belong to one workspace. The shared server manager must
+# never keep them for a process-wide default workspace; each run composes only
+# its own via :func:`project_skill_sources`.
+PROJECT_SKILL_SOURCE_NAMES = frozenset({"claude-project", "project-dsh", "project-agents"})
+
+
+def project_skill_sources(workspace: Path | str | None) -> list[SkillSource]:
+    """Sources rooted inside one workspace (DSH/Claude project conventions).
+
+    ``claude-project`` is always declared when a workspace exists (an absent
+    directory indexes nothing); the DSH roots join only when present, matching
+    :func:`default_skill_sources`. No workspace means no project sources.
+    """
+    if not workspace:
+        return []
+    project_root = Path(workspace).expanduser()
+    sources = [SkillSource(
+        "claude-project", project_root / ".claude" / "skills",
+        SKILL_SOURCE_PRIORITY["claude-project"],
+    )]
+    for name, root in (
+        ("project-dsh", project_root / ".dsh" / "skills"),
+        ("project-agents", project_root / ".agents" / "skills"),
+    ):
+        if root.is_dir():
+            sources.append(SkillSource(name, root, SKILL_SOURCE_PRIORITY[name]))
+    return sources
 
 
 def plugin_skill_sources(
@@ -1172,12 +1228,55 @@ def plugin_skill_sources(
     return sources
 
 
+def skill_source_config_overrides(config: Any | None) -> dict[str, Any]:
+    """Translate the ``[extensions]`` skill-root keys into source kwargs.
+
+    Reuses the plain-config convention already used for
+    ``extensions.hermes_skills`` (no separate schema registry): values are read
+    from ``atlas.toml``/the expert overlay through ``AtlasConfig.get``. The
+    keys are:
+
+    - ``extensions.custom_skill_dirs``: one path or a list of paths, each
+      becoming its own ``custom:<name>`` source (priority 22).
+    - ``extensions.runtime_skills_dir``: one directory (priority 25).
+    - ``extensions.bundled_skills_dir``: one directory (priority 5).
+
+    Missing, blank and wrongly-typed values are ignored, so a stale config can
+    never prevent boot. The returned paths are passed through unchanged to
+    :func:`default_skill_sources`, which drops any that are not directories.
+    """
+    if config is None:
+        return {}
+    overrides: dict[str, Any] = {}
+    custom = config.get("extensions.custom_skill_dirs", None)
+    if isinstance(custom, str):
+        custom = [custom]
+    if isinstance(custom, (list, tuple)):
+        directories = [
+            value.strip() for value in custom
+            if isinstance(value, str) and value.strip()
+        ]
+        if directories:
+            overrides["custom_skill_dirs"] = directories
+    for key, kwargs_key in (
+        ("extensions.runtime_skills_dir", "runtime_skills_dir"),
+        ("extensions.bundled_skills_dir", "bundled_skills_dir"),
+    ):
+        value = config.get(key, None)
+        if isinstance(value, str) and value.strip():
+            overrides[kwargs_key] = value.strip()
+    return overrides
+
+
 def default_skill_sources(
     workspace: Path | str | None = None,
     atlas_home: Path | str | None = None,
     plugin_skills: Mapping[str, Sequence[Path | str]] | None = None,
     hermes_skills_dir: Path | str | None = None,
     user_home: Path | str | None = None,
+    custom_skill_dirs: Sequence[Path | str] = (),
+    runtime_skills_dir: Path | str | None = None,
+    bundled_skills_dir: Path | str | None = None,
 ) -> list[SkillSource]:
     """Assemble every skill source feeding the single shared Atlas index.
 
@@ -1191,10 +1290,29 @@ def default_skill_sources(
       ``extensions.hermes_skills`` config point).
     - ``claude-user``: ``~/.claude/skills`` (priority 20).
     - ``claude-project``: ``<workspace>/.claude/skills`` (priority 30).
+    - ``user-dsh`` / ``user-agents``: ``~/.dsh/skills`` / ``~/.agents/skills``
+      (priorities 19/18), added only when the directory exists.
+    - ``project-dsh`` / ``project-agents``: ``<workspace>/.dsh/skills`` /
+      ``<workspace>/.agents/skills`` (priorities 40/38), added only when the
+      directory exists so the source list stays unchanged otherwise.
+    - ``custom:<name>``: caller-provided extra skill directories (priority 22);
+      each root is one source because a source owns exactly one directory.
+    - ``runtime`` / ``bundled``: optional runtime and packaged roots (priorities
+      25/5), added only when the caller passes an existing directory. The
+      ``runtime`` source is a filesystem directory scanned like every other
+      source; it is deliberately not a virtual provider hook — a provider that
+      materialises skills without SKILL.md files would need its own capability,
+      not this source list.
     - ``plugin:*``: caller-provided plugin skill dirs (priority 60).
     """
     atlas_root = Path(atlas_home).expanduser() / "skills" if atlas_home else SKILLS_DIR
     sources = [SkillSource("atlas", atlas_root, SKILL_SOURCE_PRIORITY["atlas"], layout="category")]
+    if bundled_skills_dir:
+        bundled_root = Path(bundled_skills_dir).expanduser()
+        if bundled_root.is_dir():
+            sources.append(SkillSource(
+                "bundled", bundled_root, SKILL_SOURCE_PRIORITY["bundled"], layout="category",
+            ))
     # Test/isolation seam: when ATLAS_SKILLS_HOME is set, BUILTIN skills keep
     # loading from the repository root (read-only) while user-acquired skills
     # (market installs, X2 recordings, X5 candidates) land in the temp root —
@@ -1221,10 +1339,29 @@ def default_skill_sources(
     sources.append(SkillSource(
         "claude-user", home / ".claude" / "skills", SKILL_SOURCE_PRIORITY["claude-user"],
     ))
+    for name, root in (
+        ("user-dsh", home / ".dsh" / "skills"),
+        ("user-agents", home / ".agents" / "skills"),
+    ):
+        if root.is_dir():
+            sources.append(SkillSource(name, root, SKILL_SOURCE_PRIORITY[name]))
     if workspace:
-        sources.append(SkillSource(
-            "claude-project", Path(workspace).expanduser() / ".claude" / "skills",
-            SKILL_SOURCE_PRIORITY["claude-project"],
-        ))
+        sources.extend(project_skill_sources(workspace))
+    if runtime_skills_dir:
+        runtime_root = Path(runtime_skills_dir).expanduser()
+        if runtime_root.is_dir():
+            sources.append(SkillSource(
+                "runtime", runtime_root, SKILL_SOURCE_PRIORITY["runtime"],
+            ))
+    seen_custom: set[str] = set()
+    for index, directory in enumerate(custom_skill_dirs):
+        custom_root = Path(directory).expanduser()
+        if not custom_root.is_dir():
+            continue
+        name = f"custom:{custom_root.name or index}"
+        if name in seen_custom:
+            name = f"{name}:{index}"
+        seen_custom.add(name)
+        sources.append(SkillSource(name, custom_root, SKILL_SOURCE_PRIORITY["custom"]))
     sources.extend(plugin_skill_sources(plugin_skills or {}))
     return sources

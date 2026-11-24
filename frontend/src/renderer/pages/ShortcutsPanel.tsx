@@ -1,45 +1,38 @@
-import { useEffect, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { Plus, RotateCcw, X } from 'lucide-react';
 import {
   comboFromEvent,
-  defaultBindings,
   findDuplicateBinding,
   findShortcutConflict,
-  loadBindings,
   matchesShortcutKey,
   matchesShortcutSearch,
   sameBindings,
-  saveBindings,
   SHORTCUTS,
   shortcutRejection,
   type ShortcutAction,
-  type ShortcutBindings,
 } from '../services/shortcuts';
 import { Kbd } from '../ui/Kbd';
 import { cn } from '../ui/cn';
-import { api } from '../services/api';
-import styles from '../App.module.css';
+import { KeybindingsConflictNotice } from '../shortcuts/KeybindingsConflictNotice';
+import { useKeybindings } from '../shortcuts/useKeybindings';
+import { referenceShortcutLabel } from '../shortcuts/referenceKeys';
 import type { ModelInfo } from '@atlas/backend-adapter';
 
 type RecordingTarget = { action: ShortcutAction; bindingIndex: number | null };
 
 /** Manage app shortcuts: search, record one or more bindings, clear, or restore defaults. */
 export default function ShortcutsPanel({ models = [], apiBaseUrl }: { models?: ModelInfo[]; apiBaseUrl: string }) {
-  const [bindings, setBindings] = useState<ShortcutBindings>(loadBindings);
-  useEffect(() => { const updateFromFile = () => setBindings(loadBindings()); window.addEventListener('atlas:shortcuts', updateFromFile); return () => window.removeEventListener('atlas:shortcuts', updateFromFile); }, []);
+  const {
+    bindings, defaults, note, setNote, conflict, replayConflicts, resolutions,
+    update, reloadFromFile, retrySave, chooseResolution, applyResolutions,
+  } = useKeybindings(apiBaseUrl);
   const [recording, setRecording] = useState<RecordingTarget | null>(null);
   const [query, setQuery] = useState('');
   const [keyFilter, setKeyFilter] = useState('');
   const [searchRecording, setSearchRecording] = useState(false);
-  const [note, setNote] = useState('');
-  const [showHints, setShowHints] = useState(() => { try { return localStorage.getItem('atlas.shortcut-hints') === 'true'; } catch { return false; } });
+  const [showHints, setShowHints] = useState(() => { try { return localStorage.getItem('atlas.shortcut-hints') !== 'false'; } catch { return true; } });
   const [cycleModels, setCycleModels] = useState<string[]>(() => { try { const value: unknown = JSON.parse(localStorage.getItem('atlas.model-cycle') ?? '[]'); return Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : []; } catch { return []; } });
 
-  const update = (next: ShortcutBindings) => {
-    setBindings(next); saveBindings(next);
-    void api(apiBaseUrl, '/api/u6/keybindings', { method: 'PUT', json: { bindings: next } }).then(() => setNote('快捷键已保存到 keybindings.json')).catch((error) => setNote(`已在本机保存；文件同步失败：${error instanceof Error ? error.message : String(error)}`));
-  };
-  const defaults = defaultBindings();
   const changed = SHORTCUTS.some(({ action }) => !sameBindings(bindings[action], defaults[action]));
 
   const restoreAction = (action: ShortcutAction) => {
@@ -50,7 +43,10 @@ export default function ShortcutsPanel({ models = [], apiBaseUrl }: { models?: M
       setNote(`${combo} 已分配给「${label}」，无法恢复此项默认快捷键`);
       return;
     }
-    update({ ...bindings, [action]: defaults[action] });
+    update(
+      { ...bindings, [action]: defaults[action] },
+      { kind: 'reset', action, bindings: defaults[action] },
+    );
     setNote('已恢复此项默认快捷键');
   };
 
@@ -68,7 +64,12 @@ export default function ShortcutsPanel({ models = [], apiBaseUrl }: { models?: M
       }
       const next = [...bindings[target.action]];
       next.splice(target.bindingIndex, 1);
-      update({ ...bindings, [target.action]: next });
+      update(
+        { ...bindings, [target.action]: next },
+        next.length
+          ? { kind: 'set', action: target.action, bindings: next }
+          : { kind: 'delete', action: target.action },
+      );
       setRecording(null);
       setNote(next.length ? '已清除这组按键' : '已清除最后一组按键，这个操作现在没有快捷键');
       return;
@@ -101,7 +102,10 @@ export default function ShortcutsPanel({ models = [], apiBaseUrl }: { models?: M
     const next = [...current];
     if (target.bindingIndex === null) next.push(combo);
     else next[target.bindingIndex] = combo;
-    update({ ...bindings, [target.action]: next });
+    update(
+      { ...bindings, [target.action]: next },
+      { kind: 'set', action: target.action, bindings: next },
+    );
     setRecording(null);
     setNote(`已设置 ${combo}`);
   };
@@ -131,113 +135,123 @@ export default function ShortcutsPanel({ models = [], apiBaseUrl }: { models?: M
     return textMatches && keyMatches;
   });
 
-  return <div className={styles.settingsPage} data-shortcut-recorder>
-    <section className={styles.settingsCard} aria-label="按键提示和模型循环">
-      <h2>按键提示与模型循环</h2>
-      <div className="set-list">
-        <div className="set-row">
-          <div className="min-w-0"><div className="text-fg">在输入框下方显示按键提示</div><small>把常用快捷键提示放在消息输入框下方</small></div>
-          <button type="button" role="switch" aria-checked={showHints} aria-label="在输入框下方显示按键提示" className="switch" onClick={() => { const enabled = !showHints; setShowHints(enabled); try { localStorage.setItem('atlas.shortcut-hints', String(enabled)); } catch { /* storage unavailable */ } window.dispatchEvent(new Event('atlas:shortcut-hints')); }} />
+  return <div className="grid gap-1" data-shortcut-recorder>
+    <div className="mb-3 grid gap-3 rounded-xl bg-sunken p-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="min-w-[180px] flex-1">
+          <div className="text-[12.5px] font-medium text-fg-2">快捷键参考</div>
+          <p className="m-0 text-[11.5px] text-fg-3">在一个列表里搜索、查看并直接录入；点按键开始录制。</p>
         </div>
-        <div className="set-row">
-          <div className="min-w-0"><div className="text-fg">Ctrl+P 模型循环</div><small>勾选常用模型；未选时会循环所有已配置模型。</small></div>
-          <span className="text-[12px] tabular-nums text-fg-3">{cycleModels.length} 个已选</span>
-        </div>
-        {models.length > 0 && <div className="grid gap-1 px-3.5 py-3">{models.map((model) => <label key={model.id} className="flex min-w-0 items-center gap-2 text-[12px] text-fg-2">
-          <input className="size-4! min-h-0! w-4! shrink-0 accent-brand" type="checkbox" checked={cycleModels.includes(model.id)} onChange={(event) => { const next = event.target.checked ? [...cycleModels, model.id] : cycleModels.filter((id) => id !== model.id); setCycleModels(next); try { localStorage.setItem('atlas.model-cycle', JSON.stringify(next)); } catch { /* storage unavailable */ } }} />
-          <span className="min-w-0 truncate">{model.name ?? model.id}</span>
-        </label>)}</div>}
+        <button
+          type="button"
+          data-open-shortcut-reference
+          onClick={() => window.dispatchEvent(new Event('atlas:open-shortcut-reference'))}
+          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-surface px-3 text-[12px] text-fg hover:bg-hover"
+        >打开参考 <Kbd>{referenceShortcutLabel()}</Kbd></button>
       </div>
-    </section>
-
-    <div className="grid gap-2 px-0.5">
+      <label className="flex items-center gap-2 text-[12.5px] text-fg-2"><input type="checkbox" checked={showHints} onChange={(event) => { const enabled = event.target.checked; setShowHints(enabled); try { localStorage.setItem('atlas.shortcut-hints', String(enabled)); } catch { /* storage unavailable */ } window.dispatchEvent(new Event('atlas:shortcut-hints')); }} />在输入框下方显示按键提示</label>
+      <div className="grid gap-1.5"><span className="text-[12.5px] font-medium text-fg-2">Ctrl+P 模型循环</span><p className="m-0 text-[11.5px] text-fg-3">勾选常用模型；未选时会循环所有已配置模型。</p>{models.map((model) => <label key={model.id} className="flex items-center gap-2 text-[12px] text-fg-2"><input type="checkbox" checked={cycleModels.includes(model.id)} onChange={(event) => { const next = event.target.checked ? [...cycleModels, model.id] : cycleModels.filter((id) => id !== model.id); setCycleModels(next); try { localStorage.setItem('atlas.model-cycle', JSON.stringify(next)); } catch { /* storage unavailable */ } }} />{model.name ?? model.id}</label>)}</div>
+    </div>
+    <KeybindingsConflictNotice
+      conflict={conflict}
+      replayConflicts={replayConflicts}
+      resolutions={resolutions}
+      onReload={reloadFromFile}
+      onRetry={retrySave}
+      onChooseResolution={chooseResolution}
+      onApplyResolutions={applyResolutions}
+    />
+    <div className="mb-2 grid gap-2 px-2">
       <input
         type="search"
         value={query}
         onChange={(event) => setQuery(event.target.value)}
-        placeholder="搜索操作或快捷键…"
+        placeholder="搜索操作或快捷键"
         aria-label="搜索操作或快捷键"
-        className="h-9 min-w-0 rounded-lg border border-line bg-sunken px-3 text-[13px] text-fg outline-none placeholder:text-fg-3 focus:border-brand"
+        className="h-9 rounded-lg border border-line bg-sheet px-3 text-[13px] text-fg outline-none placeholder:text-fg-3 focus:border-brand"
       />
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex items-center gap-2">
         <button
           type="button"
           onClick={() => { setSearchRecording((active) => !active); setRecording(null); setNote(''); }}
           onKeyDown={recordSearchKey}
           onBlur={() => { if (searchRecording) setSearchRecording(false); }}
           aria-label="按快捷键搜索"
-          className={cn('pressable h-8 rounded-lg px-2.5 text-[12px]', searchRecording ? 'bg-brand-soft text-fg' : 'text-fg-3 hover:bg-hover hover:text-fg')}
+          className={cn('h-7 rounded-md px-2 text-[12px]', searchRecording ? 'bg-brand-soft text-fg' : 'text-fg-3 hover:bg-hover hover:text-fg')}
         >{searchRecording ? '按下要搜索的组合键…' : '按键搜索'}</button>
-        {keyFilter && <button type="button" onClick={() => { setKeyFilter(''); setNote(''); }} className="pressable h-8 rounded-lg px-2 text-[12px] text-fg-3 hover:bg-hover hover:text-fg">
-          清除 {keyFilter} <X size={12} className="inline" aria-hidden />
+        {keyFilter && <button type="button" onClick={() => { setKeyFilter(''); setNote(''); }} className="text-[12px] text-fg-3 hover:text-fg">
+          清除 {keyFilter} <X size={12} className="inline" />
         </button>}
-        <span className="min-w-0 flex-1 text-right text-[12px] text-fg-3">可按操作名称或组合键过滤</span>
+        <span className="flex-1 text-right text-[12px] text-fg-3">可按操作名称或组合键过滤</span>
       </div>
     </div>
 
-    {visibleShortcuts.length > 0 && <div className="set-list">
-      {visibleShortcuts.map((item) => {
-        const combos = bindings[item.action];
-        const isDefault = sameBindings(combos, defaults[item.action]);
-        return <div key={item.action} className="set-row settings-adaptive-row min-h-[48px] hover:bg-hover">
-          <div className="min-w-0 text-[13.5px] text-fg">
-            {item.label}{item.hint && <small className="ml-2 inline text-[12px] text-fg-3">{item.hint}</small>}
-          </div>
-          <div className="settings-row-controls flex min-w-0 flex-wrap items-center justify-end gap-1.5">
-            {combos.length === 0 && <span className="px-2 text-[12px] text-fg-3">未设置</span>}
-            {combos.map((combo, index) => {
-              const target = { action: item.action, bindingIndex: index };
-              const active = recording?.action === item.action && recording.bindingIndex === index;
-              return <span key={`${combo}-${index}`} className="flex items-center gap-0.5 rounded-lg bg-surface px-1 shadow-[inset_0_0_0_1px_var(--line)]">
-                <button
-                  type="button"
-                  onClick={() => { setRecording(active ? null : target); setSearchRecording(false); setNote(''); }}
-                  onKeyDown={(event) => { if (active) record(target, event); }}
-                  onBlur={() => { if (active) setRecording(null); }}
-                  aria-label={`修改「${item.label}」的第 ${index + 1} 组快捷键`}
-                  className={cn('flex h-8 items-center gap-1 rounded-md px-1.5 text-[12px]', active ? 'bg-brand-soft text-fg shadow-[inset_0_0_0_1px_var(--brand)]' : 'text-fg-3 hover:text-fg')}
-                >
-                  {active ? '按下新组合键…' : combo.split('+').map((key, keyIndex) => <Kbd key={`${key}-${keyIndex}`}>{key}</Kbd>)}
-                </button>
-                <button
-                  type="button"
-                  title="清除这组快捷键"
-                  aria-label={`清除「${item.label}」的第 ${index + 1} 组快捷键`}
-                  onClick={() => {
-                    const next = combos.filter((_, currentIndex) => currentIndex !== index);
-                    update({ ...bindings, [item.action]: next });
-                    setNote(next.length ? '已清除这组按键' : '已清除最后一组按键，这个操作现在没有快捷键');
-                  }}
-                  className="grid size-6 place-items-center rounded text-fg-3 hover:bg-hover hover:text-fg"
-                ><X size={12} aria-hidden /></button>
-              </span>;
-            })}
-            <button
-              type="button"
-              onClick={() => { setRecording(recording?.action === item.action && recording.bindingIndex === null ? null : { action: item.action, bindingIndex: null }); setSearchRecording(false); setNote(''); }}
-              onKeyDown={(event) => { if (recording?.action === item.action && recording.bindingIndex === null) record({ action: item.action, bindingIndex: null }, event); }}
-              onBlur={() => { if (recording?.action === item.action && recording.bindingIndex === null) setRecording(null); }}
-              aria-label={`为「${item.label}」添加快捷键`}
-              title="添加另一组快捷键"
-              className={cn('grid h-8 min-w-8 place-items-center rounded-lg px-1 text-fg-3 hover:bg-hover hover:text-fg', recording?.action === item.action && recording.bindingIndex === null && 'bg-brand-soft text-fg')}
-            >{recording?.action === item.action && recording.bindingIndex === null ? '按键…' : <Plus size={14} aria-hidden />}</button>
-            <button
-              type="button"
-              title="恢复默认"
-              aria-label={`恢复「${item.label}」的默认快捷键`}
-              disabled={isDefault}
-              onClick={() => restoreAction(item.action)}
-              className="grid size-8 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg disabled:invisible"
-            ><RotateCcw size={13} aria-hidden /></button>
-          </div>
-        </div>;
-      })}
-    </div>}
+    {visibleShortcuts.map((item) => {
+      const combos = bindings[item.action];
+      const isDefault = sameBindings(combos, defaults[item.action]);
+      return <div key={item.action} className="flex flex-wrap items-center gap-3 rounded-lg px-2 py-2 hover:bg-hover">
+        <div className="min-w-[180px] flex-1 text-[13.5px] text-fg">
+          {item.label}{item.hint && <small className="ml-2 text-[12px] text-fg-3">{item.hint}</small>}
+        </div>
+        <div className="flex min-w-[160px] flex-wrap items-center justify-end gap-1">
+          {combos.length === 0 && <span className="px-2 text-[12px] text-fg-3">未设置</span>}
+          {combos.map((combo, index) => {
+            const target = { action: item.action, bindingIndex: index };
+            const active = recording?.action === item.action && recording.bindingIndex === index;
+            return <span key={`${combo}-${index}`} className="flex items-center gap-0.5 rounded-md bg-surface px-1 shadow-[inset_0_0_0_1px_var(--line)]">
+              <button
+                type="button"
+                onClick={() => { setRecording(active ? null : target); setSearchRecording(false); setNote(''); }}
+                onKeyDown={(event) => { if (active) record(target, event); }}
+                onBlur={() => { if (active) setRecording(null); }}
+                aria-label={`修改「${item.label}」的第 ${index + 1} 组快捷键`}
+                className={cn('flex h-7 items-center gap-1 rounded px-1.5 text-[12px]', active ? 'bg-brand-soft text-fg shadow-[inset_0_0_0_1px_var(--brand)]' : 'text-fg-3 hover:text-fg')}
+              >
+                {active ? '按下新组合键…' : combo.split('+').map((key, keyIndex) => <Kbd key={`${key}-${keyIndex}`}>{key}</Kbd>)}
+              </button>
+              <button
+                type="button"
+                title="清除这组快捷键"
+                aria-label={`清除「${item.label}」的第 ${index + 1} 组快捷键`}
+                onClick={() => {
+                  const next = combos.filter((_, currentIndex) => currentIndex !== index);
+                  update(
+                    { ...bindings, [item.action]: next },
+                    next.length
+                      ? { kind: 'set', action: item.action, bindings: next }
+                      : { kind: 'delete', action: item.action },
+                  );
+                  setNote(next.length ? '已清除这组按键' : '已清除最后一组按键，这个操作现在没有快捷键');
+                }}
+                className="grid size-6 place-items-center rounded text-fg-3 hover:bg-hover hover:text-fg"
+              ><X size={12} /></button>
+            </span>;
+          })}
+          <button
+            type="button"
+            onClick={() => { setRecording(recording?.action === item.action && recording.bindingIndex === null ? null : { action: item.action, bindingIndex: null }); setSearchRecording(false); setNote(''); }}
+            onKeyDown={(event) => { if (recording?.action === item.action && recording.bindingIndex === null) record({ action: item.action, bindingIndex: null }, event); }}
+            onBlur={() => { if (recording?.action === item.action && recording.bindingIndex === null) setRecording(null); }}
+            aria-label={`为「${item.label}」添加快捷键`}
+            title="添加另一组快捷键"
+            className={cn('grid h-7 min-w-7 place-items-center rounded-md px-1 text-fg-3 hover:bg-hover hover:text-fg', recording?.action === item.action && recording.bindingIndex === null && 'bg-brand-soft text-fg')}
+          >{recording?.action === item.action && recording.bindingIndex === null ? '按键…' : <Plus size={14} />}</button>
+        </div>
+        <button
+          type="button"
+          title="恢复默认"
+          aria-label={`恢复「${item.label}」的默认快捷键`}
+          disabled={isDefault}
+          onClick={() => restoreAction(item.action)}
+          className="grid size-7 place-items-center rounded-md text-fg-3 hover:bg-hover hover:text-fg disabled:invisible"
+        ><RotateCcw size={13} /></button>
+      </div>;
+    })}
 
-    {visibleShortcuts.length === 0 && <div className="px-1 py-4 text-center text-[12.5px] text-fg-3">没有匹配的快捷键</div>}
-    <div className="flex items-center gap-3 px-1 text-[12.5px] text-fg-3">
-      <span className="min-w-0 flex-1" role="status">{note || '点按键开始录入。Esc 取消，Backspace 或 Delete 清除当前绑定。'}</span>
-      {changed && <button type="button" onClick={() => { update(defaults); setRecording(null); setSearchRecording(false); setNote('已全部恢复默认'); }} className="pressable h-8 rounded-lg px-2.5 text-fg-2 hover:bg-hover hover:text-fg">全部恢复默认</button>}
+    {visibleShortcuts.length === 0 && <div className="px-2 py-4 text-center text-[12.5px] text-fg-3">没有匹配的快捷键</div>}
+    <div className="mt-2 flex items-center gap-3 text-[12.5px] text-fg-3">
+      <span className="flex-1" role="status">{note || '点按键开始录入。Esc 取消，Backspace 或 Delete 清除当前绑定。'}</span>
+      {changed && <button type="button" onClick={() => { update(defaults, { kind: 'reset-all', defaults }); setRecording(null); setSearchRecording(false); setNote('已全部恢复默认'); }} className="text-fg-2 hover:text-fg">全部恢复默认</button>}
     </div>
   </div>;
 }

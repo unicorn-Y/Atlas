@@ -13,6 +13,14 @@ from atlas.plugins.runtime import PluginRuntime
 pytestmark = pytest.mark.unit
 
 
+def _test_registry_port() -> int:
+    """Allow the local registry probes to use an explicit port from the
+    allocated 18950-18959 acceptance range; default to an ephemeral port so a
+    normal parallel test run keeps its current isolation."""
+    configured = os.environ.get("ATLAS_TEST_REGISTRY_PORT", "").strip()
+    return int(configured) if configured else 0
+
+
 def _local_package(tmp_path: Path, *, dependencies: dict[str, str] | None = None) -> Path:
     root = tmp_path / "source" / "fixture-plugin"
     root.mkdir(parents=True)
@@ -92,6 +100,64 @@ def test_git_manifest_identity_is_repo_slug_for_reinstall_and_contribution_valid
     asyncio.run(scenario())
 
 
+@pytest.mark.skipif(os.name != "nt", reason="the file-handle lock is Windows semantics")
+def test_git_reinstall_keeps_the_checkout_and_retries_after_a_reader_lock(tmp_path: Path) -> None:
+    import subprocess
+
+    async def scenario() -> None:
+        source = tmp_path / "git-source"
+        source.mkdir()
+        (source / "plugin.json").write_text(
+            json.dumps({"name": "git-lock-plugin", "version": "1.0.0"}), encoding="utf-8",
+        )
+        (source / "commands").mkdir()
+        (source / "commands" / "hello.md").write_text("v1", encoding="utf-8")
+        subprocess.run(["git", "init", "-b", "main", str(source)], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(source), "config", "user.email", "atlas-test@example.invalid"], check=True)
+        subprocess.run(["git", "-C", str(source), "config", "user.name", "Atlas test"], check=True)
+        subprocess.run(["git", "-C", str(source), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(source), "commit", "-m", "v1"], check=True, capture_output=True)
+        runtime = PluginRuntime([tmp_path / "installed"], tmp_path / "state.json")
+        first = await runtime.start_install_operation(str(source), source_type="git", ref="main")
+        assert (await runtime.wait_install_operation(first["requestId"], wait_seconds=15))["status"] == "completed"
+        target = tmp_path / "installed" / "git-source"
+        assert (target / "commands" / "hello.md").read_text(encoding="utf-8") == "v1"
+
+        (source / "plugin.json").write_text(
+            json.dumps({"name": "git-lock-plugin", "version": "2.0.0"}), encoding="utf-8",
+        )
+        (source / "commands" / "hello.md").write_text("v2", encoding="utf-8")
+        subprocess.run(["git", "-C", str(source), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(source), "commit", "-m", "v2"], check=True, capture_output=True)
+
+        # Same repo, same destination: one reader locks the installed target and
+        # another locks the recorded checkout, so both the target swap and
+        # ``.sources/.prepared -> .sources/<name>`` must retry instead of
+        # failing with the PermissionError that Windows raises on rename.
+        checkout = Path(runtime._state["sources"]["git-source"]["checkout"])
+        locked = open(target / "plugin.json", "r", encoding="utf-8")
+        locked_checkout = open(checkout / "plugin.json", "r", encoding="utf-8")
+        try:
+            second = await runtime.start_install_operation(str(source), source_type="git", ref="main")
+            await asyncio.sleep(0.2)
+            assert json.loads((target / "plugin.json").read_text(encoding="utf-8"))["version"] == "1.0.0"
+        finally:
+            locked.close()
+            locked_checkout.close()
+        result = await runtime.wait_install_operation(second["requestId"], wait_seconds=20)
+        assert result["status"] == "completed", result
+        assert (target / "commands" / "hello.md").read_text(encoding="utf-8") == "v2"
+        record = runtime._state["sources"]["git-source"]
+        assert record["source"] == "git"
+        assert (Path(record["checkout"]) / ".git").is_dir()
+        assert not list((tmp_path / "installed").glob(".transactions/*"))
+        assert not list((tmp_path / "installed" / ".sources").glob(".prepared-*"))
+        assert (await runtime.wait_install_operation(second["requestId"], wait_seconds=0))["status"] == "completed"
+        await runtime.close_install_operations()
+
+    asyncio.run(scenario())
+
+
 def test_install_upgrade_preserves_old_patch_and_revert_restores_new_upstream(tmp_path: Path) -> None:
     async def scenario() -> None:
         source = _local_package(tmp_path)
@@ -103,14 +169,97 @@ def test_install_upgrade_preserves_old_patch_and_revert_restores_new_upstream(tm
         first = await runtime.start_install_operation(str(source))
         assert (await runtime.wait_install_operation(first["requestId"], wait_seconds=5))["status"] == "completed"
         assert runtime.patch_file("fixture-plugin", "commands/hello.md", "local patch")
+        assert (await runtime.set_enabled("fixture-plugin", True)) is True
+        runtime.put_config_layer("patches", "fixture-plugin", {"row:hello": "kept"})
+        # An upgrade must migrate the same-name plugin's state, not just bytes.
+        (source / "plugin.json").write_text(
+            json.dumps({"name": "fixture-plugin", "version": "2.0.0"}), encoding="utf-8",
+        )
+        package = json.loads((source / "package.json").read_text(encoding="utf-8"))
+        package["version"] = "2.0.0"
+        (source / "package.json").write_text(json.dumps(package), encoding="utf-8")
         command.write_text("upstream v2", encoding="utf-8")
         second = await runtime.start_install_operation(str(source))
         result = await runtime.wait_install_operation(second["requestId"], wait_seconds=5)
         assert result["status"] == "completed", result
         installed_command = tmp_path / "installed" / "fixture-plugin" / "commands" / "hello.md"
         assert installed_command.read_text(encoding="utf-8") == "local patch"
+        plugin = next(item for item in runtime.discover() if item["name"] == "fixture-plugin")
+        assert plugin["version"] == "2.0.0"
+        assert plugin["source"] == "local"
+        assert runtime._state["sources"]["fixture-plugin"]["source"] == "local"
+        assert runtime._enabled["fixture-plugin"] is True
+        assert runtime.config_layers()["merged"]["hello"] == "kept"
+        assert runtime.list_patches("fixture-plugin")["count"] == 1
         assert runtime.revert_patch("fixture-plugin", "commands/hello.md")["reverted"] is True
         assert installed_command.read_text(encoding="utf-8") == "upstream v2"
+        # A finished operation remains verifiable, not just once.
+        assert (await runtime.wait_install_operation(second["requestId"], wait_seconds=0))["status"] == "completed"
+        await runtime.close_install_operations()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the file-handle lock is Windows semantics")
+def test_upgrade_keeps_old_install_readable_while_a_reader_holds_it(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        source = _local_package(tmp_path)
+        runtime = PluginRuntime([tmp_path / "installed"], tmp_path / "state.json")
+        first = await runtime.start_install_operation(str(source))
+        assert (await runtime.wait_install_operation(first["requestId"], wait_seconds=5))["status"] == "completed"
+        target = tmp_path / "installed" / "fixture-plugin"
+        (source / "plugin.json").write_text(
+            json.dumps({"name": "fixture-plugin", "version": "2.0.0"}), encoding="utf-8",
+        )
+        # Windows refuses to rename/delete a directory with an open handle in
+        # it (WinError 5/32). The old install must stay complete while we hold
+        # the reader; the upgrade then finishes once it is released.
+        locked = open(target / "plugin.json", "r", encoding="utf-8")
+        try:
+            second = await runtime.start_install_operation(str(source))
+            await asyncio.sleep(0.2)
+            assert json.loads((target / "plugin.json").read_text(encoding="utf-8"))["version"] == "1.0.0"
+            in_flight = await runtime.wait_install_operation(second["requestId"], wait_seconds=0)
+            assert in_flight["status"] in {"queued", "running"}, in_flight
+        finally:
+            locked.close()
+        result = await runtime.wait_install_operation(second["requestId"], wait_seconds=15)
+        assert result["status"] == "completed", result
+        assert json.loads((target / "plugin.json").read_text(encoding="utf-8"))["version"] == "2.0.0"
+        assert not list((tmp_path / "installed").glob(".transactions/*"))
+        await runtime.close_install_operations()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the file-handle lock is Windows semantics")
+def test_locked_upgrade_fails_cleanly_then_retries_safely(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        source = _local_package(tmp_path)
+        runtime = PluginRuntime([tmp_path / "installed"], tmp_path / "state.json")
+        first = await runtime.start_install_operation(str(source))
+        assert (await runtime.wait_install_operation(first["requestId"], wait_seconds=5))["status"] == "completed"
+        target = tmp_path / "installed" / "fixture-plugin"
+        (source / "plugin.json").write_text(
+            json.dumps({"name": "fixture-plugin", "version": "2.0.0"}), encoding="utf-8",
+        )
+        locked = open(target / "plugin.json", "r", encoding="utf-8")
+        try:
+            second = await runtime.start_install_operation(str(source))
+            result = await runtime.wait_install_operation(second["requestId"], wait_seconds=20)
+            assert result["status"] == "failed", result
+            assert result["failureType"] == "PermissionError", result
+            # The lock must never leave a half-deleted version behind.
+            assert json.loads((target / "plugin.json").read_text(encoding="utf-8"))["version"] == "1.0.0"
+            assert (await runtime.wait_install_operation(second["requestId"], wait_seconds=0))["status"] == "failed"
+        finally:
+            locked.close()
+        retry = await runtime.start_install_operation(str(source))
+        completed = await runtime.wait_install_operation(retry["requestId"], wait_seconds=15)
+        assert completed["status"] == "completed", completed
+        assert json.loads((target / "plugin.json").read_text(encoding="utf-8"))["version"] == "2.0.0"
+        assert not list((tmp_path / "installed").glob(".transactions/*"))
+        assert not list((tmp_path / "installed").glob(".*.incoming"))
         await runtime.close_install_operations()
 
     asyncio.run(scenario())
@@ -389,6 +538,90 @@ def test_git_and_marketplace_sources_share_dependency_approval_request_lifecycle
     asyncio.run(scenario())
 
 
+@pytest.mark.skipif(os.name != "nt", reason="the file-handle lock is Windows semantics")
+def test_marketplace_reinstall_after_approval_survives_reader_locks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import subprocess
+
+    async def scenario() -> None:
+        source = tmp_path / "market-source"
+        source.mkdir()
+        (source / "plugin.json").write_text(
+            json.dumps({"name": "market-plugin", "version": "1.0.0"}), encoding="utf-8",
+        )
+        (source / "package.json").write_text(json.dumps({
+            "name": "market-plugin", "version": "1.0.0",
+            "dependencies": {"direct-dep": "1.0.0"},
+        }), encoding="utf-8")
+        subprocess.run(["git", "init", "-b", "main", str(source)], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(source), "config", "user.email", "atlas-test@example.invalid"], check=True)
+        subprocess.run(["git", "-C", str(source), "config", "user.name", "Atlas test"], check=True)
+        subprocess.run(["git", "-C", str(source), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(source), "commit", "-m", "v1"], check=True, capture_output=True)
+        market = tmp_path / "market"
+        market.mkdir()
+        (market / "marketplace.json").write_text(json.dumps({"plugins": [{
+            "name": "market-plugin", "source": {"source": "url", "url": str(source), "ref": "main"},
+        }]}), encoding="utf-8")
+        runtime = PluginRuntime([tmp_path / "installed"], tmp_path / "state.json")
+        runtime.add_marketplace(market, name="approval-market")
+        calls = 0
+
+        async def pnpm(_request_id: str, _cwd: Path, _registry: str | None, _args: list[str]):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return 1, "ERR_PNPM_IGNORED_BUILDS\nIgnored build scripts: @fixture/approved-build@1.0.0"
+            return 0, "approved build completed"
+
+        runtime._run_package_manager = pnpm
+
+        async def install():
+            return await runtime.start_install_operation(
+                "marketplace:approval-market/market-plugin", source_type="marketplace",
+                marketplace="approval-market", plugin_name="market-plugin",
+            )
+
+        started = await install()
+        pending = await runtime.wait_install_operation(started["requestId"], wait_seconds=10)
+        assert pending["status"] == "awaiting_approval", pending
+        runtime.grant_script_approval(
+            "@fixture/approved-build", request_id=started["requestId"],
+            expires_at="2099-01-01T00:00:00Z",
+        )
+        first = await runtime.wait_install_operation(started["requestId"], wait_seconds=10)
+        assert first["status"] == "completed", first
+
+        (source / "plugin.json").write_text(
+            json.dumps({"name": "market-plugin", "version": "2.0.0"}), encoding="utf-8",
+        )
+        subprocess.run(["git", "-C", str(source), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(source), "commit", "-m", "v2"], check=True, capture_output=True)
+        target = tmp_path / "installed" / "market-plugin"
+        checkout = tmp_path / "installed" / ".sources" / "market-plugin"
+        locked = open(target / "plugin.json", "r", encoding="utf-8")
+        locked_checkout = open(checkout / "plugin.json", "r", encoding="utf-8")
+        try:
+            second = await install()
+            await asyncio.sleep(0.2)
+            assert json.loads((target / "plugin.json").read_text(encoding="utf-8"))["version"] == "1.0.0"
+        finally:
+            locked.close()
+            locked_checkout.close()
+        result = await runtime.wait_install_operation(second["requestId"], wait_seconds=20)
+        assert result["status"] == "completed", result
+        assert json.loads((target / "plugin.json").read_text(encoding="utf-8"))["version"] == "2.0.0"
+        assert (checkout / ".git").is_dir()
+        assert runtime._state["sources"]["market-plugin"]["source"] == "marketplace"
+        assert runtime._enabled["market-plugin"] is True
+        assert not list((tmp_path / "installed").glob(".transactions/*"))
+        assert not list((tmp_path / "installed" / ".sources").glob(".prepared-*"))
+        await runtime.close_install_operations()
+
+    asyncio.run(scenario())
+
+
 def test_scoped_npm_tarball_installs_from_local_registry_through_request_task(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import io
     import shutil
@@ -434,7 +667,7 @@ def test_scoped_npm_tarball_installs_from_local_registry_through_request_task(tm
         def log_message(self, _format: str, *_args: object) -> None:
             return
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), RegistryHandler)
+    server = ThreadingHTTPServer(("127.0.0.1", _test_registry_port()), RegistryHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     npm_cmd = shutil.which("npm")
@@ -659,6 +892,44 @@ def test_private_registry_is_used_without_public_registry_fallback(tmp_path: Pat
     asyncio.run(scenario())
 
 
+def test_pnpm_global_options_precede_the_subcommand(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def scenario() -> None:
+        runtime = PluginRuntime([tmp_path / "installed"], tmp_path / "state.json")
+        pnpm_entry = tmp_path / "pnpm.mjs"
+        pnpm_entry.write_text("// fixture entry\n", encoding="utf-8")
+        monkeypatch.setenv("ATLAS_PNPM_ENTRY", str(pnpm_entry))
+        captured: dict[str, list[str]] = {}
+
+        async def capture(_request_id: str, _cwd: Path, command: list[str], _env: dict[str, str], *, timeout: float | None = None):
+            captured["command"] = command
+            return 0, ""
+
+        monkeypatch.setattr(runtime, "_run_managed_command", capture)
+        work = tmp_path / "work"
+        work.mkdir()
+        code, _output = await runtime._run_package_manager(
+            "request", work, "https://registry.example.invalid/",
+            ["install", "--reporter=append-only"],
+        )
+        assert code == 0
+        command = captured["command"]
+        assert command[-2:] == ["install", "--reporter=append-only"]
+        # The pnpm 11.25.0 bundled with the Codex runtime rejects the bare
+        # --ignore-pnpmfile/--store-dir/--state-dir globals (12.x accepts
+        # them); both accept the --config.<name>= form, so pin that form and
+        # the fact that every global precedes the subcommand.
+        assert "--config.ignore-pnpmfile=true" in command
+        store = next(item for item in command if item.startswith("--config.store-dir="))
+        state = next(item for item in command if item.startswith("--config.state-dir="))
+        assert command.index(store) < command.index("install")
+        assert command.index(state) < command.index("install")
+        assert command.index("--registry=https://registry.example.invalid/") < command.index("install")
+        assert "--store-dir" not in command and "--state-dir" not in command
+        assert "--ignore-pnpmfile" not in command
+
+    asyncio.run(scenario())
+
+
 def test_install_waits_only_for_pnpm_reported_transitive_build_and_resumes_on_approval(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     async def scenario() -> None:
         runtime = PluginRuntime([tmp_path / "installed"], tmp_path / "state.json")
@@ -872,7 +1143,7 @@ def test_real_pnpm_blocks_transitive_script_until_scoped_approval(tmp_path: Path
             def log_message(self, _format: str, *_args: object) -> None:
                 return
 
-        server = ThreadingHTTPServer(("127.0.0.1", 0), RegistryHandler)
+        server = ThreadingHTTPServer(("127.0.0.1", _test_registry_port()), RegistryHandler)
         server_holder["server"] = server
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()

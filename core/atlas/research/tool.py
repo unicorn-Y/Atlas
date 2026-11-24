@@ -56,7 +56,10 @@ def _int(value: Any, default: int) -> int:
 
 
 async def run_deep_research_tool(agent: Any, args: dict[str, Any],
-                                 on_progress: Progress | None = None) -> dict[str, Any]:
+                                 on_progress: Progress | None = None,
+                                 llm_route: dict[str, Any] | None = None,
+                                 cancel_event: Any = None,
+                                 event_sink: Any = None) -> dict[str, Any]:
     model_id = _research_model(agent)
     router = agent._model_router
 
@@ -69,6 +72,7 @@ async def run_deep_research_tool(agent: Any, args: dict[str, Any],
         complete, agent._web,
         breadth=_int(args.get("breadth"), 3), depth=_int(args.get("depth"), 2),
         on_progress=on_progress,
+        llm_route=llm_route, cancel_event=cancel_event, event_sink=event_sink,
     )
     try:
         data = await researcher.run(str(args.get("question", "")))

@@ -953,6 +953,17 @@ async def complete_stream(
             if candidate_index + 1 < len(candidates):
                 continue
             raise last_error from exc
+        # Tool calls made after this response need the effective route of the model
+        # request that produced them (not merely the model id), so route-aware web
+        # search can classify official DeepSeek routes without guessing from a name.
+        try:
+            agent._last_model_route = {
+                "provider": str(route.provider or ""),
+                "model": str(route.model_id or candidate),
+                "base_url": str(route.base_url or ""),
+            }
+        except (AttributeError, TypeError):  # a foreign/frozen agent object must not break model calls
+            logging.getLogger(__name__).debug("model.route_attr_unavailable")
         wire_model = route.wire_model or route.model
         route_capabilities = getattr(route, "capabilities", {})
         service_tiers = route_capabilities.get("service_tiers", []) if isinstance(route_capabilities, dict) else []
