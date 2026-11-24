@@ -1,7 +1,7 @@
 {
   "build": {
     "server_source": "atlas\\server.py",
-    "fastapi_version": "0.133.1"
+    "fastapi_version": "0.165.0"
   },
   "routes": [
     {
@@ -9882,6 +9882,68 @@
                   "schema": {
                     "additionalProperties": true,
                     "title": "Response Conversation Worktree Api Conversations  Conversation Id  Worktree Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/conversations/{conversation_id}/worktree",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "create_conversation_worktree_api_conversations__conversation_id__worktree_post",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "conversation_id",
+              "required": true,
+              "schema": {
+                "title": "Conversation Id",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Req"
+                }
+              }
+            }
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Create Conversation Worktree Api Conversations  Conversation Id  Worktree Post",
                     "type": "object"
                   }
                 }
@@ -26312,6 +26374,104 @@
       ]
     },
     {
+      "path": "/api/plugins/registry/versions",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "list_registry_versions_api_plugins_registry_versions_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "name",
+              "required": true,
+              "schema": {
+                "title": "Name",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "registry",
+              "required": true,
+              "schema": {
+                "title": "Registry",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "installed",
+              "required": true,
+              "schema": {
+                "title": "Installed",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "version",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Version"
+              }
+            },
+            {
+              "in": "query",
+              "name": "fallbackRegistries",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Fallbackregistries"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response List Registry Versions Api Plugins Registry Versions Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
       "path": "/api/plugins/script-approvals",
       "operations": [
         {
@@ -38834,6 +38994,75 @@
       ]
     },
     {
+      "path": "/api/websearch/settings",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "get_websearch_settings_api_websearch_settings_get",
+          "parameters": [],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Get Websearch Settings Api Websearch Settings Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/websearch/settings",
+      "operations": [
+        {
+          "method": "PUT",
+          "operation_id": "save_websearch_settings_api_websearch_settings_put",
+          "parameters": [],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebSearchSettingsBody"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Save Websearch Settings Api Websearch Settings Put",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
       "path": "/api/workbench/agents",
       "operations": [
         {
@@ -46905,6 +47134,79 @@
           "password"
         ],
         "title": "VaultRotateRequest",
+        "type": "object"
+      },
+      "WebSearchSettingsBody": {
+        "description": "Editable web-search settings; ``None`` leaves a field unchanged.",
+        "properties": {
+          "deepseek_base_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deepseek Base Url"
+          },
+          "deepseek_max_uses": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deepseek Max Uses"
+          },
+          "deepseek_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deepseek Model"
+          },
+          "deepseek_search_base_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deepseek Search Base Url"
+          },
+          "deepseek_search_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deepseek Search Count"
+          },
+          "search_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Search Provider"
+          }
+        },
+        "title": "WebSearchSettingsBody",
         "type": "object"
       },
       "WorkflowLifecycleBody": {
