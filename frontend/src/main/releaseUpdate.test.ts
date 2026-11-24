@@ -50,4 +50,19 @@ describe('release update policy', () => {
     await expect(checkReleaseUpdate('https://updates.example/release', '2.1.0', 'unused-test-userdata'))
       .resolves.toMatchObject({ available: false, error: 'Release 的最低支持版本高于当前发布版本。' });
   });
+
+  it('aborts a release check that stops sending inside the configured idle window', async () => {
+    const previous = process.env.ATLAS_DESKTOP_UPDATE_HTTP_IDLE_TIMEOUT_MS;
+    process.env.ATLAS_DESKTOP_UPDATE_HTTP_IDLE_TIMEOUT_MS = '30';
+    try {
+      vi.stubGlobal('fetch', vi.fn((_url: string, init?: { signal?: AbortSignal }) => new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+      })));
+      await expect(checkReleaseUpdate('https://updates.example/release', '2.1.0', 'unused-test-userdata'))
+        .resolves.toMatchObject({ available: false, error: expect.stringContaining('空闲超时') as string });
+    } finally {
+      if (previous === undefined) delete process.env.ATLAS_DESKTOP_UPDATE_HTTP_IDLE_TIMEOUT_MS;
+      else process.env.ATLAS_DESKTOP_UPDATE_HTTP_IDLE_TIMEOUT_MS = previous;
+    }
+  });
 });

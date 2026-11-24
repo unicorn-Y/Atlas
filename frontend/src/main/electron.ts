@@ -11,6 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ensureBackendRunning, readRunningBackendPid, stopManagedBackend, terminateBackendPid } from './backendProcess.js';
 import { checkSourceUpdate, launchSourceUpdater, sourceRoot } from './sourceUpdate.js';
 import { checkReleaseUpdate, downloadVerifiedInstaller, launchVerifiedInstaller, setReleasePreference } from './releaseUpdate.js';
+import { DesktopUpdateCoordinator } from './updateCoordinator.js';
 import { clipboardImageLimits, readClipboardImage } from './clipboardImage.js';
 import { readDeviceInfo } from './deviceInfo.js';
 import { grantDropRoot, grantedDropRoots, validateDroppedPaths } from './fileDrag.js';
@@ -419,6 +420,9 @@ function switchUpdateChannel(channel: UpdateChannel): UpdateChannelChangeResult 
   try {
     savePlatformPreferences({ ...platformPreferences, updateChannel: channel });
     const state = publishUpdateChannel({ channel, packagedChannel: packagedUpdateChannel(app.isPackaged), changing: --updateChannelRequests > 0 });
+    // The prepared release belongs to the previous channel selection: drop it so a
+    // confirmation captured before this switch can never install it.
+    releaseUpdateCoordinator?.invalidate();
     return { kind: 'applied', state };
   } catch (error) {
     const state = publishUpdateChannel({
@@ -2165,7 +2169,39 @@ ipcMain.on('window:close', (event) => senderWindow(event)?.close());
 // Source mode (running from a git checkout without the Vite dev server): updates are
 // pulled and rebuilt by scripts/atlas-update.mjs instead of reinstalling a package.
 const updateRoot = () => (!app.isPackaged && !process.env.VITE_DEV_SERVER_URL ? sourceRoot(app.getAppPath()) : null);
-let releaseInstallerPath = '';
+let releaseUpdateSource = '';
+let releaseUpdateCoordinator: DesktopUpdateCoordinator | null = null;
+/**
+ * One coordinator owns the release update from check to handoff: stale confirmations,
+ * a channel switch mid-download, and a quit during install all settle here instead of
+ * racing the IPC handlers. Transport and installer launch stay in releaseUpdate.ts.
+ */
+function updateCoordinator(): DesktopUpdateCoordinator {
+  if (releaseUpdateCoordinator) return releaseUpdateCoordinator;
+  releaseUpdateCoordinator = new DesktopUpdateCoordinator(
+    (state) => {
+      if (state.percent !== undefined && windowRef && !windowRef.isDestroyed()) {
+        windowRef.webContents.send('update:release-progress', state.percent);
+      }
+    },
+    {
+      enabled: () => releaseUpdateSource.trim().length > 0,
+      currentVersion: () => app.getVersion(),
+      check: (source) => checkReleaseUpdate(source, app.getVersion(), app.getPath('userData')),
+      download: (source, version, onProgress, signal) =>
+        downloadVerifiedInstaller(source, version, app.getPath('userData'), onProgress, { signal }),
+      install: (installer) => launchVerifiedInstaller(
+        installer, app.getPath('exe'),
+        () => { explicitQuit = true; app.quit(); },
+        (error) => console.error(`Release installer failed to start: ${error.message}`),
+      ),
+      beforeRestart: async () => { await stopManagedBackend(); return true; },
+      isSwitching: () => updateChannelState.changing,
+    },
+    () => releaseUpdateSource,
+  );
+  return releaseUpdateCoordinator;
+}
 ipcMain.handle('update:check', (event) => { assertTrustedAppSender(event); return checkSourceUpdate(updateRoot()); });
 ipcMain.handle('update:apply', async (event) => {
   assertTrustedAppSender(event);
@@ -2176,24 +2212,35 @@ ipcMain.handle('update:apply', async (event) => {
   setImmediate(() => { explicitQuit = true; app.quit(); });
   return true;
 });
-ipcMain.handle('update:release-check', (event, source: unknown) => {
+ipcMain.handle('update:release-check', async (event, source: unknown) => {
   assertTrustedAppSender(event);
-  return checkReleaseUpdate(typeof source === 'string' ? source : '', app.getVersion(), app.getPath('userData'));
+  releaseUpdateSource = typeof source === 'string' ? source : '';
+  const coordinator = updateCoordinator();
+  const state = await coordinator.check(true);
+  const status = coordinator.lastStatus ?? {
+    supported: false, available: false, current: app.getVersion(),
+  };
+  if (state.phase === 'error') {
+    return { ...status, supported: true, available: false, current: app.getVersion(), error: state.message };
+  }
+  return status;
 });
 ipcMain.handle('update:release-download', async (event, source: unknown, version: unknown) => {
   assertTrustedAppSender(event);
   if (typeof source !== 'string' || typeof version !== 'string') throw new Error('更新源和版本号不能为空。');
-  releaseInstallerPath = await downloadVerifiedInstaller(source, version, app.getPath('userData'), (percent) => {
-    if (windowRef && !windowRef.isDestroyed()) windowRef.webContents.send('update:release-progress', percent);
-  });
-  return releaseInstallerPath;
+  releaseUpdateSource = source;
+  const coordinator = updateCoordinator();
+  const state = await coordinator.download(version);
+  if (state.phase === 'error') throw new Error(state.message ?? '更新下载失败。');
+  if (!coordinator.installerPath) throw new Error('更新包没有准备好。');
+  return coordinator.installerPath;
 });
 ipcMain.handle('update:release-install', async (event) => {
   assertTrustedAppSender(event);
-  if (!releaseInstallerPath) throw new Error('请先下载并验证更新包。');
-  await stopManagedBackend();
-  launchVerifiedInstaller(releaseInstallerPath, app.getPath('exe'), () => { explicitQuit = true; app.quit(); }, (error) => console.error(`Release installer failed to start: ${error.message}`));
-  return true;
+  const coordinator = updateCoordinator();
+  const state = await coordinator.install();
+  if (state.phase === 'error') throw new Error(state.message ?? '更新安装失败。');
+  return state.phase === 'installing';
 });
 ipcMain.handle('update:release-skip', (event, version: unknown) => {
   assertTrustedAppSender(event);

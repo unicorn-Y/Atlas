@@ -1,0 +1,353 @@
+/**
+ * One version-bound Desktop release, from check to install handoff.
+ *
+ * Atlas' `releaseUpdate.ts` owns the transport, signature verification and the
+ * installer launch; this coordinator owns the state machine around them so a
+ * stale confirmation, a channel switch, or a quit during download can never
+ * install the wrong thing. Semantics follow the Desktop update coordinator
+ * contract: checks never download, downloads never install without a separate
+ * confirmation, and a failed installation keeps the prepared target usable.
+ */
+
+import type { ReleaseStatus } from './releaseUpdate.js';
+
+export type UpdatePhase =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'downloading'
+  | 'verifying'
+  | 'ready'
+  | 'installing'
+  | 'error';
+
+export type UpdateFailedOperation = 'configuration' | 'check' | 'download' | 'install';
+
+export interface DesktopUpdateState {
+  phase: UpdatePhase;
+  version?: string;
+  percent?: number;
+  failedOperation?: UpdateFailedOperation;
+  message?: string;
+}
+
+export interface UpdateCoordinatorDeps {
+  /** Whether this process has a configured, packaged update source. */
+  enabled(): boolean;
+  currentVersion(): string;
+  /** Existing release check; returns `error` instead of throwing for policy failures. */
+  check(source: string): Promise<ReleaseStatus>;
+  /** Existing verified download; resolves with the local installer path. */
+  download(
+    source: string,
+    version: string,
+    onProgress: (percent: number) => void,
+    signal: AbortSignal,
+  ): Promise<string>;
+  /** Existing verified installer launch. Only called after `beforeRestart` approves. */
+  install(installerPath: string, silent: boolean, forceRunAfter: boolean): void;
+  /** Task authorization/admission/shutdown work that must finish before handoff. */
+  beforeRestart?(): boolean | Promise<boolean>;
+  /** A quit already started; an automatic handoff must not begin. */
+  isQuitting?(): boolean;
+  /** A channel selection is being persisted/switched. */
+  isSwitching?(): boolean;
+  journal?(action: string): void;
+  track?(event: string): void;
+}
+
+export interface SelectedUpdateVersion {
+  available: boolean;
+  reason?: 'invalid' | 'same' | 'downgrade' | 'prerelease';
+}
+
+/**
+ * Version policy for a checked feed: prereleases are allowed, downgrades are not.
+ * Throws `TypeError` for a feed version that is not semantic.
+ */
+export function selectUpdateVersion(
+  current: string,
+  latest: string,
+  options: { allowDowngrade?: boolean; allowPrerelease?: boolean } = {},
+): SelectedUpdateVersion {
+  const { allowDowngrade = false, allowPrerelease = true } = options;
+  if (!/\d+\.\d+\.\d+/.test(current) || !/\d+\.\d+\.\d+/.test(latest)) {
+    return { available: false, reason: 'invalid' };
+  }
+  const prerelease = latest.trim().replace(/^v/, '').split('-').length > 1;
+  if (prerelease && !allowPrerelease) return { available: false, reason: 'prerelease' };
+  let comparison: number;
+  try {
+    comparison = compareSemverLoose(latest, current);
+  } catch {
+    return { available: false, reason: 'invalid' };
+  }
+  if (comparison === 0) return { available: false, reason: 'same' };
+  if (comparison < 0) return { available: allowDowngrade, reason: allowDowngrade ? undefined : 'downgrade' };
+  return { available: true };
+}
+
+/** Local copy of the numeric comparison so this module does not import a stateful singleton. */
+function compareSemverLoose(a: string, b: string): number {
+  const parse = (raw: string) => {
+    const match = raw.trim().match(/^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/);
+    if (!match) throw new TypeError(`invalid semver: ${raw}`);
+    return {
+      core: [Number(match[1]), Number(match[2]), Number(match[3])] as const,
+      prerelease: (match[4] ?? '').split('.').filter(Boolean),
+    };
+  };
+  const left = parse(a);
+  const right = parse(b);
+  for (let index = 0; index < 3; index += 1) {
+    const diff = left.core[index] - right.core[index];
+    if (diff) return diff > 0 ? 1 : -1;
+  }
+  if (!left.prerelease.length || !right.prerelease.length) {
+    return left.prerelease.length === right.prerelease.length ? 0 : left.prerelease.length ? -1 : 1;
+  }
+  for (let index = 0; index < Math.min(left.prerelease.length, right.prerelease.length); index += 1) {
+    const l = left.prerelease[index];
+    const r = right.prerelease[index];
+    if (l === r) continue;
+    const lNumeric = /^\d+$/.test(l);
+    const rNumeric = /^\d+$/.test(r);
+    if (lNumeric && !rNumeric) return -1;
+    if (!lNumeric && rNumeric) return 1;
+    return l < r ? -1 : 1;
+  }
+  return left.prerelease.length - right.prerelease.length === 0
+    ? 0
+    : left.prerelease.length < right.prerelease.length ? -1 : 1;
+}
+
+type ReleaseRecord =
+  | { kind: 'none' }
+  | { kind: 'checked'; version: string }
+  | { kind: 'downloaded'; version: string }
+  | { kind: 'handed-off'; version: string };
+
+export class DesktopUpdateCoordinator {
+  private current: DesktopUpdateState = { phase: 'idle' };
+  private release: ReleaseRecord = { kind: 'none' };
+  private disposed = false;
+  private generation = 0;
+  private downloadGeneration = 0;
+  private cancellation: AbortController | undefined;
+  private checkOperation: Promise<DesktopUpdateState> | undefined;
+  private downloadOperation: Promise<DesktopUpdateState> | undefined;
+  private installOperation: Promise<DesktopUpdateState> | undefined;
+  private installer = '';
+  private status: ReleaseStatus | undefined;
+
+  constructor(
+    private readonly publish: (state: DesktopUpdateState) => void,
+    private readonly deps: UpdateCoordinatorDeps,
+    private readonly source: () => string,
+  ) {}
+
+  get state(): DesktopUpdateState {
+    return { ...this.current };
+  }
+
+  /** Revision captured by confirmations; a channel switch or invalidation bumps it. */
+  get revision(): number {
+    return this.generation;
+  }
+
+  /** Verified installer for the last completed download. Main-process owned. */
+  get installerPath(): string {
+    return this.installer;
+  }
+
+  /** Last release metadata returned by the check dependency. */
+  get lastStatus(): ReleaseStatus | undefined {
+    return this.status;
+  }
+
+  /**
+   * Check metadata without downloading. Automatic checks join a running check;
+   * a manual failure stays visible, an automatic one does not replace a download
+   * failure the user is already looking at.
+   */
+  async check(manual = false): Promise<DesktopUpdateState> {
+    this.assertLive();
+    if (
+      this.deps.isSwitching?.()
+      || this.downloadOperation !== undefined
+      || this.installOperation !== undefined
+      || this.downloaded
+    ) return this.state;
+    if (!manual && this.current.phase === 'error' && this.current.failedOperation === 'download') {
+      return this.state;
+    }
+    this.checkOperation ??= Promise.resolve()
+      .then(() => this.doCheck())
+      .finally(() => { this.checkOperation = undefined; });
+    const result = await this.checkOperation;
+    if (manual && result.phase === 'error') this.setState(result);
+    return result;
+  }
+
+  /**
+   * Download the checked candidate. `revision` binds the user's confirmation to
+   * the currently selected target; a channel switch in between rejects it.
+   */
+  async download(version: string, revision = this.generation): Promise<DesktopUpdateState> {
+    this.assertLive();
+    if (
+      revision !== this.generation
+      || this.deps.isSwitching?.()
+      || this.downloaded
+      || this.installOperation !== undefined
+    ) return this.state;
+    const generation = this.generation;
+    this.downloadGeneration = generation;
+    this.downloadOperation ??= Promise.resolve().then(async () => {
+      await this.checkOperation;
+      if (generation !== this.generation) return this.state;
+      this.assertLive();
+      const candidate = this.candidate;
+      if (candidate === undefined) throw new Error('没有已检查的更新可用。');
+      if (version !== candidate) throw new Error('下载确认已过期，请重新检查。');
+      this.deps.track?.('desktop_upgrade_click');
+      this.deps.journal?.('download-requested');
+      this.cancellation = new AbortController();
+      this.setState({ phase: 'downloading', version, percent: 0 });
+      try {
+        const installer = await this.deps.download(this.source(), version, (percent) => {
+          if (this.downloadGeneration !== this.generation || this.downloadOperation === undefined) return;
+          const clamped = Math.min(100, Math.max(0, percent));
+          this.setState({
+            phase: clamped >= 100 ? 'verifying' : 'downloading',
+            version,
+            percent: clamped,
+          });
+        }, this.cancellation.signal);
+        if (generation !== this.generation || this.disposed) return this.state;
+        this.installer = installer;
+        this.release = { kind: 'downloaded', version };
+        this.deps.journal?.('download-ready');
+        return this.setState({ phase: 'ready', version });
+      } catch (error) {
+        if (generation !== this.generation || this.disposed) return this.state;
+        this.release = { kind: 'checked', version };
+        this.deps.journal?.('download-failed');
+        return this.setState(this.failure(error, 'download'));
+      }
+    }).finally(() => { this.downloadOperation = undefined; });
+    return this.downloadOperation;
+  }
+
+  /**
+   * Install the prepared target after a separate user confirmation. Refuses a
+   * stale revision, a target that is not prepared, or a pending channel switch.
+   */
+  async install(version: string | undefined = this.candidate, revision = this.generation): Promise<DesktopUpdateState> {
+    this.assertLive();
+    if (revision !== this.generation) return this.state;
+    if (this.deps.isSwitching?.()) throw new Error('更新渠道切换尚未完成。');
+    if (!this.downloaded || this.downloadOperation !== undefined || version === undefined
+        || version !== this.candidate || !this.installer) {
+      throw new Error('确认的更新目标尚未就绪。');
+    }
+    this.installOperation ??= Promise.resolve().then(async () => {
+      this.setState({ phase: 'installing', version });
+      try {
+        if (!(await this.deps.beforeRestart?.() ?? true)) {
+          return this.setState({ phase: 'ready', version });
+        }
+        this.assertLive();
+        this.release = { kind: 'handed-off', version };
+        this.deps.install(this.installer, true, true);
+        return this.state;
+      } catch (error) {
+        if (this.current.phase === 'error' && this.current.failedOperation === 'install') return this.state;
+        return this.setState(this.failure(error, 'install'));
+      }
+    }).finally(() => { this.installOperation = undefined; });
+    return this.installOperation;
+  }
+
+  /** Cancel an in-flight download; the download promise settles with an error state. */
+  cancelDownload(): void {
+    this.cancellation?.abort(new Error('下载已取消。'));
+  }
+
+  /**
+   * The selected feed changed (or the prepared target is no longer valid):
+   * bump the revision, cancel in-flight work, and drop the candidate.
+   */
+  invalidate(): void {
+    if (this.disposed) return;
+    this.generation += 1;
+    this.cancellation?.abort(new Error('更新目标已失效。'));
+    this.cancellation = undefined;
+    this.release = { kind: 'none' };
+    this.installer = '';
+    this.setState({ phase: 'idle' });
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.cancellation?.abort(new Error('更新协调器已关闭。'));
+    void Promise.allSettled([
+      this.checkOperation, this.downloadOperation, this.installOperation,
+    ]);
+  }
+
+  private get candidate(): string | undefined {
+    return this.release.kind === 'none' ? undefined : this.release.version;
+  }
+
+  private get downloaded(): boolean {
+    return this.release.kind === 'downloaded' || this.release.kind === 'handed-off';
+  }
+
+  private assertLive(): void {
+    if (this.disposed) throw new Error('更新协调器已关闭。');
+  }
+
+  private setState(state: DesktopUpdateState): DesktopUpdateState {
+    if (!this.disposed) {
+      this.current = { ...state };
+      this.publish({ ...state });
+    }
+    return this.state;
+  }
+
+  private failure(error: unknown, failedOperation: UpdateFailedOperation): DesktopUpdateState {
+    return {
+      phase: 'error',
+      ...(this.candidate === undefined ? {} : { version: this.candidate }),
+      failedOperation,
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
+
+  private async doCheck(): Promise<DesktopUpdateState> {
+    const generation = this.generation;
+    try {
+      this.assertLive();
+      if (!this.deps.enabled()) throw new Error('desktop update: this application has no packaged update source');
+      const status = await this.deps.check(this.source());
+      if (generation !== this.generation || this.disposed) return this.state;
+      this.status = status;
+      if (status.error) throw new Error(status.error);
+      const latest = String(status.latest ?? '').trim();
+      const selected: SelectedUpdateVersion = latest
+        ? selectUpdateVersion(this.deps.currentVersion(), latest)
+        : { available: false };
+      if (selected.reason === 'invalid') throw new Error('更新源返回的版本号无效。');
+      this.release = status.available && selected.available && latest
+        ? { kind: 'checked', version: latest }
+        : { kind: 'none' };
+      return this.setState(
+        this.candidate === undefined ? { phase: 'idle' } : { phase: 'available', version: this.candidate },
+      );
+    } catch (error) {
+      if (generation !== this.generation || this.disposed) return this.state;
+      return this.failure(error, 'check');
+    }
+  }
+}
