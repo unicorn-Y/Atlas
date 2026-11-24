@@ -62,6 +62,7 @@ def test_query_tools_workspace_gate_exact_event_and_turn_trace(tmp_path):
     assert {item["function"]["name"] for item in query_tools()} == {
         "session_event_search", "session_trace", "session_event_trace",
         "session_event_read", "session_context_search", "session_context_read",
+        "session_list",
     }  # plus the pre-existing session_search, which has its own schema path
 
 

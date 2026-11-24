@@ -22497,6 +22497,51 @@
       ]
     },
     {
+      "path": "/api/mcp/servers/{name}/oauth/pending",
+      "operations": [
+        {
+          "method": "DELETE",
+          "operation_id": "cancel_mcp_oauth_route_api_mcp_servers__name__oauth_pending_delete",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "name",
+              "required": true,
+              "schema": {
+                "title": "Name",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Cancel Mcp Oauth Route Api Mcp Servers  Name  Oauth Pending Delete",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
       "path": "/api/mcp/servers/{name}/oauth/status",
       "operations": [
         {
@@ -26092,6 +26137,51 @@
       ]
     },
     {
+      "path": "/api/plugin-marketplaces/{name}/index",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "get_marketplace_index_api_plugin_marketplaces__name__index_get",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "name",
+              "required": true,
+              "schema": {
+                "title": "Name",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Get Marketplace Index Api Plugin Marketplaces  Name  Index Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
       "path": "/api/plugin-marketplaces/{name}/install",
       "operations": [
         {
@@ -26660,6 +26750,31 @@
       ]
     },
     {
+      "path": "/api/plugins/inventory",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "plugin_inventory_api_plugins_inventory_get",
+          "parameters": [],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Plugin Inventory Api Plugins Inventory Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          }
+        }
+      ]
+    },
+    {
       "path": "/api/plugins/registry/versions",
       "operations": [
         {
@@ -26752,6 +26867,31 @@
                 }
               },
               "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/plugins/reload",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "reload_all_plugins_api_plugins_reload_post",
+          "parameters": [],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Reload All Plugins Api Plugins Reload Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
             }
           }
         }
@@ -27324,6 +27464,170 @@
       ]
     },
     {
+      "path": "/api/plugins/{name}/trust",
+      "operations": [
+        {
+          "method": "DELETE",
+          "operation_id": "revoke_plugin_trust_api_plugins__name__trust_delete",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "name",
+              "required": true,
+              "schema": {
+                "title": "Name",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "hooks",
+              "required": false,
+              "schema": {
+                "default": true,
+                "title": "Hooks",
+                "type": "boolean"
+              }
+            },
+            {
+              "in": "query",
+              "name": "mcp",
+              "required": false,
+              "schema": {
+                "default": true,
+                "title": "Mcp",
+                "type": "boolean"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Revoke Plugin Trust Api Plugins  Name  Trust Delete",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/plugins/{name}/trust",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "get_plugin_trust_api_plugins__name__trust_get",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "name",
+              "required": true,
+              "schema": {
+                "title": "Name",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Get Plugin Trust Api Plugins  Name  Trust Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/plugins/{name}/trust",
+      "operations": [
+        {
+          "method": "PUT",
+          "operation_id": "grant_plugin_trust_api_plugins__name__trust_put",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "name",
+              "required": true,
+              "schema": {
+                "title": "Name",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginTrustRequest"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Grant Plugin Trust Api Plugins  Name  Trust Put",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
       "path": "/api/plugins/{name}/update",
       "operations": [
         {
@@ -27340,7 +27644,24 @@
               }
             }
           ],
-          "request_body": null,
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Req"
+                }
+              }
+            }
+          },
           "responses": {
             "200": {
               "content": {
@@ -32479,6 +32800,23 @@
                 "title": "Limit",
                 "type": "integer"
               }
+            },
+            {
+              "in": "query",
+              "name": "cursor",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "maxLength": 4096,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Cursor"
+              }
             }
           ],
           "request_body": null,
@@ -32487,12 +32825,20 @@
               "content": {
                 "application/json": {
                   "schema": {
-                    "items": {
-                      "additionalProperties": true,
-                      "type": "object"
-                    },
-                    "title": "Response Search Messages Api Search Get",
-                    "type": "array"
+                    "anyOf": [
+                      {
+                        "items": {
+                          "additionalProperties": true,
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      {
+                        "additionalProperties": true,
+                        "type": "object"
+                      }
+                    ],
+                    "title": "Response Search Messages Api Search Get"
                   }
                 }
               },
@@ -38854,6 +39200,77 @@
       ]
     },
     {
+      "path": "/api/ui/session-reading",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "get_session_read_receipts_api_ui_session_reading_get",
+          "parameters": [],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Get Session Read Receipts Api Ui Session Reading Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/ui/session-reading",
+      "operations": [
+        {
+          "method": "PUT",
+          "operation_id": "acknowledge_session_read_receipt_api_ui_session_reading_put",
+          "parameters": [],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionReadReceipt"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": {
+                      "type": "boolean"
+                    },
+                    "title": "Response Acknowledge Session Read Receipt Api Ui Session Reading Put",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
       "path": "/api/ultraplan",
       "operations": [
         {
@@ -42393,6 +42810,11 @@
     {
       "method": "GET",
       "earlier": "/api/plugins/install/{request_id}",
+      "later": "/api/plugins/{name}/trust"
+    },
+    {
+      "method": "GET",
+      "earlier": "/api/plugins/install/{request_id}",
       "later": "/api/plugins/{name}/patches"
     },
     {
@@ -44857,6 +45279,12 @@
             ],
             "title": "Profile"
           },
+          "requestId": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Requestid",
+            "type": "string"
+          },
           "workspace": {
             "anyOf": [
               {
@@ -44870,6 +45298,7 @@
           }
         },
         "required": [
+          "requestId",
           "builds"
         ],
         "title": "InstallBuildApprovalRequest",
@@ -45822,6 +46251,49 @@
           "items"
         ],
         "title": "PersonalTodosUpdate",
+        "type": "object"
+      },
+      "PluginTrustRequest": {
+        "description": "An explicit user grant; the fingerprint is the reviewed surface.",
+        "properties": {
+          "fingerprint": {
+            "maxLength": 64,
+            "minLength": 64,
+            "title": "Fingerprint",
+            "type": "string"
+          },
+          "hooks": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hooks"
+          },
+          "mcp": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mcp"
+          },
+          "trusted": {
+            "title": "Trusted",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "trusted",
+          "fingerprint"
+        ],
+        "title": "PluginTrustRequest",
         "type": "object"
       },
       "PolicySpec": {
@@ -46914,6 +47386,24 @@
           "conversation_id"
         ],
         "title": "SessionLinkPayload",
+        "type": "object"
+      },
+      "SessionReadReceipt": {
+        "properties": {
+          "conversation_id": {
+            "title": "Conversation Id",
+            "type": "string"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "conversation_id",
+          "run_id"
+        ],
+        "title": "SessionReadReceipt",
         "type": "object"
       },
       "SettingsBody": {

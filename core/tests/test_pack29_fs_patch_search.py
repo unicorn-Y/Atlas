@@ -71,7 +71,7 @@ def _make_dir_link(link: Path, target: Path) -> bool:
     if os.name == "nt":
         result = subprocess.run(
             ["cmd", "/c", "mklink", "/J", str(link), str(target)],
-            capture_output=True, text=True,
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         return result.returncode == 0
     return False

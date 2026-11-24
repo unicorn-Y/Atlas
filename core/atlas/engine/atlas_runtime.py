@@ -750,7 +750,7 @@ class AtlasRuntime:
             model_config = next((item for item in models if item.get("id") == model_id), {})
             with SessionDB(db_path=self.home / "state.db") as db:
                 history = db.get_messages_as_conversation(
-                    conversation_id, include_ancestors=True,
+                    conversation_id, include_ancestors=True, include_row_ids=True,
                 )
                 session = db.get_session(conversation_id) or {}
             if not history:
@@ -794,7 +794,8 @@ class AtlasRuntime:
                     method=result.method,
                 )
                 await asyncio.to_thread(
-                    compact_session_messages, self.home, conversation_id, holder, watermark,
+                    compact_session_messages, self.home, conversation_id, holder,
+                    int(result.boundary_watermark or watermark),
                     history, compacted, tail_count=tail_count, carried_messages=carried,
                 )
                 summary = next((str(item.get("content") or "") for item in reversed(compacted)
