@@ -454,11 +454,21 @@ def kernel_tool_schemas(*, include_workflow: bool) -> list[dict[str, Any]]:
             "marketplace": {"type": "string"}, "query": {"type": "string"},
             "limit": {"type": "integer", "minimum": 1, "maximum": 100},
         }),
-        _function_schema("request_plugin_install", "Request approval to install a plugin from a configured marketplace.", {
+        _function_schema("request_plugin_install", "Install a plugin from a configured marketplace through the approval-gated install transaction. Build scripts stay pending until the user approves the exact names from pendingBuilds.", {
             "marketplace": {"type": "string"}, "plugin_name": {"type": "string"},
+            "approvedBuilds": {
+                "type": "array", "items": {"type": "string"},
+                "description": "Names from the waiting operation's pendingBuilds that the user was asked about. This only records the requested scope with requestId; it grants nothing. The persistent decision must come from the user's build-approval route or approval card.",
+            },
+            "requestId": {"type": "string", "description": "Reuse the previous operation id to poll or resume after a build decision."},
+            "profile": {"type": "string", "description": "Profile scope for the persistent build approval; default is the active profile."},
+            "wait_ms": {"type": "integer", "minimum": 0, "maximum": 300000},
         }, ["marketplace", "plugin_name"]),
-        _function_schema("update_plugin", "Update a plugin from its configured source. Requires per-call user approval.", {
+        _function_schema("update_plugin", "Upgrade a plugin through the approval-gated install transaction; a failed build restores the previous version. Requires per-call user approval.", {
             "plugin_name": {"type": "string"},
+            "requestId": {"type": "string", "description": "Reuse the previous operation id to poll or resume after a build decision."},
+            "profile": {"type": "string"},
+            "wait_ms": {"type": "integer", "minimum": 0, "maximum": 300000},
         }, ["plugin_name"]),
         _function_schema("set_plugin_enabled", "Enable or disable a plugin. Requires per-call user approval.", {
             "plugin_name": {"type": "string"}, "enabled": {"type": "boolean"},

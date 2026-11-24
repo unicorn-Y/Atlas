@@ -33,6 +33,7 @@ from atlas.plugins import patch_layer
 from atlas.plugins.build_approval import (
     LIFECYCLE_SCRIPTS,
     InvalidInstallSpecError,
+    StaleBuildApprovalError,
     blocked_build_names,
     carries_credential,
     parse_install_spec,
@@ -415,21 +416,41 @@ class PluginRuntime:
             raise ValueError("expires_at must include a timezone")
         return parsed.astimezone(timezone.utc)
 
-    def grant_script_approval(self, package_name: str, *, expires_at: str, request_id: str) -> dict[str, str]:
+    def grant_script_approval(
+        self, package_name: str, *, expires_at: str, request_id: str,
+        profile: str | None = None,
+    ) -> dict[str, str]:
+        """Persist one expiring install-script grant for exactly one operation.
+
+        The grant is keyed by profile: the same package name approved in one
+        profile never authorizes another. The operation must still be waiting
+        for that exact name, and a name supplied from outside the operation's
+        pending list is refused before anything is written.
+        """
         if not re.fullmatch(r"(?:@[a-z0-9._-]+/)?[a-z0-9._-]+", package_name):
             raise ValueError("package_name is invalid")
         pending = self._install_operations.get(request_id)
+        if pending is None:
+            raise ValueError("script approval is stale or not requested by this install")
+        operation_profile = profile_slug(str(pending.get("profile") or "default"))
+        if profile is not None and profile_slug(profile) != operation_profile:
+            raise ValueError("script approval belongs to a different profile")
         if (
-            pending is None or pending.get("status") != "awaiting_approval"
+            pending.get("status") != "awaiting_approval"
             or package_name not in pending.get("approvalRequired", [])
         ):
             raise ValueError("script approval is stale or not requested by this install")
         expiry = self._approval_timestamp(expires_at)
         record = {"expires_at": expiry.isoformat().replace("+00:00", "Z")}
-        self._state.setdefault("script_approvals", {})[package_name] = record
+        key = f"{operation_profile}:{package_name}"
+        self._state.setdefault("script_approvals", {})[key] = record | {"profile": operation_profile}
         self._save_state()
         for request_id, operation in self._install_operations.items():
-            if operation.get("status") == "awaiting_approval" and package_name in operation.get("approvalRequired", []):
+            if (
+                operation.get("profile") == operation_profile
+                and operation.get("status") == "awaiting_approval"
+                and package_name in operation.get("approvalRequired", [])
+            ):
                 self._install_operations[request_id]["approvalRequired"] = [
                     item for item in operation["approvalRequired"] if item != package_name
                 ]
@@ -439,12 +460,16 @@ class PluginRuntime:
                 self._install_operations[request_id]["updatedAt"] = datetime.now(timezone.utc).isoformat()
         # The expiring grant is a pre-authorization; the running install waits
         # on its ApprovalService ask, so forward the decision there.
-        profile = str(pending.get("profile") or "default")
-        self._settle_native_build_approvals(profile, [package_name], decision="allow")
-        return {"packageName": package_name, "expiresAt": record["expires_at"]}
+        self._settle_native_build_approvals(operation_profile, [package_name], decision="allow")
+        return {"packageName": package_name, "expiresAt": record["expires_at"],
+                "profile": operation_profile}
 
-    def script_approval_status(self, package_name: str, *, now: str | None = None) -> str:
-        record = self._state.get("script_approvals", {}).get(package_name)
+    def script_approval_status(
+        self, package_name: str, *, profile: str | None = None, now: str | None = None,
+    ) -> str:
+        """Status of the expiring grant for one (profile, package) pair."""
+        key = f"{profile_slug(profile)}:{package_name}"
+        record = self._state.get("script_approvals", {}).get(key)
         if not isinstance(record, dict) or not isinstance(record.get("expires_at"), str):
             return "not_approved"
         try:
@@ -472,11 +497,81 @@ class PluginRuntime:
             "approvedBuilds": policy.approved,
         }
 
+    def waiting_build_operations(self, profile: str | None = None) -> list[dict[str, Any]]:
+        """Install/upgrade operations in one profile that wait for a build decision."""
+        slug = profile_slug(profile)
+        waiting: list[dict[str, Any]] = []
+        for request_id, operation in self._install_operations.items():
+            if str(operation.get("profile") or "default") != slug:
+                continue
+            if operation.get("status") != "awaiting_approval":
+                continue
+            pending = list(operation.get("pendingBuilds") or operation.get("approvalRequired") or [])
+            waiting.append({
+                "requestId": request_id,
+                "pluginName": str(operation.get("pluginName") or ""),
+                "phase": operation.get("phase"),
+                "pendingBuilds": pending,
+                "requestedBuilds": list(operation.get("requestedBuilds") or []),
+                "approvalRequestId": operation.get("approvalRequestId"),
+            })
+        return waiting
+
     def _build_approved(self, profile: str | None, package_name: str) -> bool:
-        """Approved through the per-profile policy or the legacy expiring grant."""
-        if self.script_approval_status(package_name) == "approved":
+        """Approved through the per-profile policy or the expiring profile grant."""
+        if self.script_approval_status(package_name, profile=profile) == "approved":
             return True
         return self.build_approval_policy(profile).is_approved(package_name)
+
+    def request_build_scope(
+        self, request_id: str, names: list[str], *, profile: str | None = None,
+    ) -> dict[str, Any]:
+        """Record which pending builds a caller claims the user asked about.
+
+        This is a display/scope annotation on one running operation, never a
+        decision: the policy is not written and ``_build_approved`` is not
+        changed. Only the exact names the operation currently reports as
+        ``pendingBuilds`` are accepted; anything else is stale.
+        """
+        slug = profile_slug(profile)
+        operation = self._install_operations.get(request_id)
+        if operation is None:
+            raise StaleBuildApprovalError(list(names))
+        if str(operation.get("profile") or "default") != slug:
+            raise StaleBuildApprovalError(list(names))
+        if operation.get("status") != "awaiting_approval":
+            raise StaleBuildApprovalError(list(names))
+        pending = list(operation.get("pendingBuilds") or operation.get("approvalRequired") or [])
+        stale = [name for name in names if name not in pending]
+        if stale:
+            raise StaleBuildApprovalError(stale)
+        operation["requestedBuilds"] = list(names)
+        operation["updatedAt"] = datetime.now(timezone.utc).isoformat()
+        return self._install_snapshot(request_id)
+
+    def approve_builds_for_operation(
+        self, request_id: str, names: list[str], *, profile: str | None = None,
+    ) -> dict[str, Any]:
+        """Apply a *user* build decision to exactly one waiting operation.
+
+        The HTTP build-approval route and an ApprovalService decision are the
+        only writers of the persistent policy; both identify the operation by
+        request id. The profile and every name must match the operation's
+        current pending list before any write happens.
+        """
+        slug = profile_slug(profile)
+        operation = self._install_operations.get(request_id)
+        if operation is None:
+            raise StaleBuildApprovalError(list(names))
+        if str(operation.get("profile") or "default") != slug:
+            raise StaleBuildApprovalError(list(names))
+        if operation.get("status") != "awaiting_approval":
+            raise StaleBuildApprovalError(list(names))
+        pending = list(operation.get("pendingBuilds") or operation.get("approvalRequired") or [])
+        stale = [name for name in names if name not in pending]
+        if stale:
+            raise StaleBuildApprovalError(stale)
+        return self.approve_builds(names, profile=slug)
 
     def approve_builds(self, names: list[str], *, profile: str | None = None) -> dict[str, Any]:
         """Approve exact pending build names for one profile and wake waiting installs."""
@@ -3017,6 +3112,52 @@ class PluginRuntime:
             source["update_available"] = False
             self._save_state()
             return {"name": name, "path": str(target)}
+        raise ValueError(f"plugin has no update source: {name}")
+
+    async def start_update_operation(
+        self, name: str, *, request_id: str | None = None, on_complete: Any = None,
+        approval_profile: str | None = None,
+    ) -> dict[str, Any]:
+        """Upgrade one installed plugin through the governed install transaction.
+
+        ``update`` copies files directly, which reinstalls neither dependencies
+        nor build-script approvals. An upgrade must run the same staged install
+        as a first install so a new postinstall script is gated by the profile
+        policy and a failed build rolls back to the previous version. This
+        method only chooses the source; every decision stays in the transaction.
+        """
+        source = self._state.get("sources", {}).get(name)
+        if not isinstance(source, dict):
+            raise ValueError(f"plugin has no update source: {name}")
+        kind = source.get("source")
+        if kind == "local":
+            path = str(source.get("path") or "")
+            if not path:
+                raise ValueError(f"plugin has no update source: {name}")
+            return await self.start_install_operation(
+                path, request_id=request_id, source_type="local",
+                on_complete=on_complete, approval_profile=approval_profile,
+            )
+        if kind == "marketplace":
+            marketplace = str(source.get("marketplace") or "")
+            record = self._state.get("marketplaces", {}).get(marketplace)
+            if not isinstance(record, dict):
+                raise ValueError(f"plugin marketplace is no longer configured: {name}")
+            if record.get("type") == "git":
+                await asyncio.to_thread(self.update_marketplace, marketplace)
+            return await self.start_install_operation(
+                f"marketplace:{marketplace}/{name}", request_id=request_id,
+                source_type="marketplace", marketplace=marketplace, plugin_name=name,
+                on_complete=on_complete, approval_profile=approval_profile,
+            )
+        if kind == "git":
+            url = str(source.get("url") or "")
+            if not url:
+                raise ValueError(f"plugin has no update source: {name}")
+            return await self.start_install_operation(
+                url, ref=source.get("ref"), request_id=request_id, source_type="git",
+                on_complete=on_complete, approval_profile=approval_profile,
+            )
         raise ValueError(f"plugin has no update source: {name}")
 
     async def load_all(

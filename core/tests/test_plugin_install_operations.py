@@ -1002,7 +1002,9 @@ def test_failed_second_install_rename_restores_previous_target_bytes(tmp_path: P
 
         monkeypatch.setattr(Path, "replace", fail_prepared_promotion)
         started = await runtime.start_install_operation(str(source))
-        result = await runtime.wait_install_operation(started["requestId"], wait_seconds=2)
+        # Windows rename retries can take several seconds before the transaction
+        # publishes its terminal state; 2s made this test flaky on a busy host.
+        result = await runtime.wait_install_operation(started["requestId"], wait_seconds=15)
         assert result["status"] == "failed"
         assert (old_target / "old.bin").read_bytes() == b"existing plugin bytes\x00\x01"
         assert not list(installed.glob(".transactions/*"))

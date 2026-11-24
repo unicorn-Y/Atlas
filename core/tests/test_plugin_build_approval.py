@@ -313,14 +313,15 @@ def test_with_next_step_names_pending_builds_and_keeps_applied_results() -> None
 
 
 def test_install_build_approval_routes_are_separate_from_hook_trust(tmp_path: Path) -> None:
-    from fastapi import FastAPI
-    from fastapi.testclient import TestClient
+    from fastapi import HTTPException
 
     from atlas.api import hook_trust_router
     from atlas.api.app_services import AppServices
-
-    runtime = PluginRuntime([tmp_path / "installed"], tmp_path / "state.json")
-    record_pending_builds(runtime._build_approval_dir("default"), names=["pkg-a"])
+    from atlas.api.hook_trust_router import (
+        InstallBuildApprovalRequest,
+        approve_install_builds,
+        list_install_build_approvals,
+    )
 
     registered = {
         (getattr(route, "path", ""), method)
@@ -332,29 +333,46 @@ def test_install_build_approval_routes_are_separate_from_hook_trust(tmp_path: Pa
     assert ("/api/plugins/build-approvals", "GET") in registered
     assert ("/api/plugins/build-approvals/approve", "POST") in registered
 
-    app = FastAPI()
-    app.state.services = AppServices(plugin_runtime=runtime)
-    app.include_router(hook_trust_router.router)
-    with TestClient(app) as client:
-        pending = client.get("/api/plugins/build-approvals")
-        assert pending.status_code == 200, pending.text
-        assert pending.json()["pendingBuilds"] == ["pkg-a"]
-        wildcard = client.post(
-            "/api/plugins/build-approvals/approve", json={"builds": ["*"]},
-        )
-        assert wildcard.status_code == 422, wildcard.text
-        approved = client.post(
-            "/api/plugins/build-approvals/approve", json={"builds": ["pkg-a"]},
-        )
-        assert approved.status_code == 200, approved.text
-        assert approved.json()["pendingBuilds"] == []
-        assert approved.json()["approvedBuilds"] == ["pkg-a"]
-        stale = client.post(
-            "/api/plugins/build-approvals/approve", json={"builds": ["pkg-a"]},
-        )
-        assert stale.status_code == 409, stale.text
-        assert stale.json()["detail"]["code"] == "stale-approval"
-        other_profile = client.get("/api/plugins/build-approvals?profile=other")
-        assert other_profile.json()["pendingBuilds"] == []
-        invalid_profile = client.get("/api/plugins/build-approvals?profile=../escape")
-        assert invalid_profile.status_code == 422, invalid_profile.text
+    async def scenario() -> None:
+        source = _scripted_package(tmp_path, scripts={"postinstall": "node write-marker.js"})
+
+        async def runner(_request_id: str, _cwd: Path, _registry: str | None, _args: list[str]):
+            return 0, "postinstall executed"
+
+        runtime = PluginRuntime([tmp_path / "installed"], tmp_path / "state.json")
+        runtime._run_package_manager = runner
+        services = AppServices(plugin_runtime=runtime)
+        started = await runtime.start_install_operation(source, approval_profile="default")
+        await _wait_status(runtime, started["requestId"], {"awaiting_approval"})
+
+        pending = await list_install_build_approvals(services)
+        assert pending["pendingBuilds"] == ["scripted-plugin"], pending
+        assert pending["waitingOperations"][0]["requestId"] == started["requestId"], pending
+
+        async def expect(status: int, **body):
+            with pytest.raises(HTTPException) as caught:
+                await approve_install_builds(services, InstallBuildApprovalRequest(**body))
+            assert caught.value.status_code == status, caught.value.detail
+
+        await expect(422, requestId=started["requestId"], builds=["*"])
+        await expect(409, requestId=started["requestId"], builds=["scripted-plugin"],
+                     profile="other")
+        await expect(409, requestId=started["requestId"], builds=["not-pending"])
+
+        approved = await approve_install_builds(services, InstallBuildApprovalRequest(
+            requestId=started["requestId"], builds=["scripted-plugin"],
+        ))
+        assert approved["pendingBuilds"] == [], approved
+        assert approved["approvedBuilds"] == ["scripted-plugin"], approved
+        done = await _wait_status(runtime, started["requestId"], {"completed", "failed"})
+        assert done["status"] == "completed", done
+
+        await expect(409, requestId=started["requestId"], builds=["scripted-plugin"])
+        other_profile = await list_install_build_approvals(services, profile="other")
+        assert other_profile["pendingBuilds"] == []
+        with pytest.raises(HTTPException) as invalid:
+            await list_install_build_approvals(services, profile="../escape")
+        assert invalid.value.status_code == 422
+        await runtime.close_install_operations()
+
+    asyncio.run(scenario())
