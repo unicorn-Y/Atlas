@@ -3951,12 +3951,22 @@ function AppContent() {
         queued={Object.fromEntries(Object.entries(store.queue).map(([id, items]) => [id, items.length]))}
         waiting={waitingConversations} onSetUnread={store.setConversationUnread}
         onSetWorkspace={(id, workspace) => store.setWorkspace(id, workspace)}
-        onRename={(id, title) => void store.renameConversation(id, title)} onDelete={(id) => void store.deleteConversation(id)}
+        onRename={async (id, title) => {
+          await store.renameConversation(id, title);
+          const current = useAtlasStore.getState().conversations.find((item) => item.id === id);
+          if (current?.title === title.trim()) notify('已重命名会话');
+          else notify('会话没有改名，请查看错误提示', 'error');
+        }} onDelete={(id) => void store.deleteConversation(id)}
         onDeleteMany={async (ids) => (await api<{ results: Array<{ conversation_id: string; status: 'deleted' | 'failed'; reason: string }> }>(
           store.apiBaseUrl, '/api/conversations/delete-archived', { method: 'POST', json: { conversation_ids: ids } },
         )).results}
         onDeletedMany={(ids) => store.removeDeletedConversations(ids)}
-        onTogglePinned={store.togglePinned} onToggleArchived={store.toggleArchived} onExport={(id, format) => void store.exportConversation(id, format)} onDuplicate={(id) => void store.duplicateConversation(id)} onOpenBeside={setBesideId} onOpenInWindow={(id) => window.atlasDesktop?.openConversationWindow?.(id)}
+        onTogglePinned={store.togglePinned} onToggleArchived={(id) => {
+          const wasArchived = useAtlasStore.getState().archived.includes(id);
+          void useAtlasStore.getState().toggleArchived(id).then((ok) => {
+            if (ok) notify(wasArchived ? '已取消归档' : '已归档会话');
+          });
+        }} onExport={(id, format) => void store.exportConversation(id, format)} onDuplicate={(id) => void store.duplicateConversation(id)} onOpenBeside={setBesideId} onOpenInWindow={(id) => window.atlasDesktop?.openConversationWindow?.(id)}
         panelWidth={layoutState.leftWidth} connected={store.connected}
         workspacePath={workspacePath || undefined} permissionLabel={activeConversation ? PERMISSION[permission].label : undefined} sandboxLabel={sandboxLabel || undefined}
         onChooseWorkspace={() => void chooseWorkspace()} onDraftWorkspace={(workspace) => store.setDraftWorkspace(workspace)} onOpenActiveTasks={openActiveTasks} /></div>}

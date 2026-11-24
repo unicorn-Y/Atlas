@@ -178,7 +178,7 @@ interface AtlasState extends PersistentSlice {
   deleteConversation: (id: string) => Promise<void>;
   removeDeletedConversations: (ids: string[]) => void;
   togglePinned: (id: string) => void;
-  toggleArchived: (id: string) => void;
+  toggleArchived: (id: string) => Promise<boolean>;
   setConversationUnread: (id: string, unread: boolean) => void;
   exportConversation: (id: string, format?: 'json' | 'jsonl' | 'html' | 'md', open?: boolean) => Promise<void>;
   setWorkspace: (conversationId: string, workspace: string | null) => void;
@@ -1093,7 +1093,12 @@ export const useAtlasStore = create<AtlasState>((set, get) => {
       const patch = current?.archived ? { archived: false } : { archived: true, pinned: false };
       const undo = { archived: Boolean(current?.archived), pinned: Boolean(current?.pinned) };
       patchConversation(id, patch);
-      void backend.updateConversation(id, patch).catch((error) => { patchConversation(id, undo); set(errorPatch(error, '归档没有保存')); });
+      // 返回真实落盘结果，菜单和批量动作才能显示准确的行级 toast。
+      return backend.updateConversation(id, patch).then(() => true).catch((error) => {
+        patchConversation(id, undo);
+        set(errorPatch(error, '归档没有保存'));
+        return false;
+      });
     },
     setConversationUnread: (id, unread) => set((state) => ({
       unread: unread

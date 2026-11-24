@@ -347,6 +347,26 @@ describe('custom command run overrides', () => {
   });
 });
 
+describe('conversation row actions', () => {
+  const conversation = { id: 'c-arch', title: 'Archive me', created_at: '2026-09-26', updated_at: '2026-09-26', archived: false };
+  const archivedNow = () => Boolean(useAtlasStore.getState().conversations.find((item) => item.id === 'c-arch')?.archived);
+
+  it('reports archive persistence and rolls the row back when the write fails', async () => {
+    const update = vi.spyOn(backend, 'updateConversation').mockResolvedValue({} as never);
+    useAtlasStore.setState({ conversations: [conversation], archived: [] });
+
+    await expect(useAtlasStore.getState().toggleArchived('c-arch')).resolves.toBe(true);
+    expect(archivedNow()).toBe(true);
+
+    update.mockRejectedValueOnce(new Error('offline'));
+    await expect(useAtlasStore.getState().toggleArchived('c-arch')).resolves.toBe(false);
+    // Optimistic un-archive is reverted, so the row stays where the backend still has it.
+    expect(archivedNow()).toBe(true);
+    expect(useAtlasStore.getState().error).toContain('归档没有保存');
+    vi.restoreAllMocks();
+  });
+});
+
 describe('message pagination and bounded cache', () => {
   const message = (id: string) => ({ id, conversation_id: 'c', role: 'user' as const, content: id, created_at: '' });
 

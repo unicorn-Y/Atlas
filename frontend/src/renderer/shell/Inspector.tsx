@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { Columns2, Download, FileText, FolderOpen, GitBranch, GitMerge, LayoutGrid, Minimize2, PanelRight, Trash2, X } from 'lucide-react';
 import type { ConversationMessage, WorktreeInfo } from '@atlas/backend-adapter';
 import type { AgentEvent, AgentRun } from '../../types/runtime';
@@ -31,6 +31,7 @@ import { inspectorCssVars, inspectorSlotAttributes } from '../theme/tokens';
 import { inspectorLayoutKey, moveInspectorFloat, readInspectorLayout, writeInspectorLayout } from './inspectorLayout';
 import { composeInspectorTabs, getInspectorTab, getInspectorTabOwner, getInspectorTabSlot, listInspectorTabs } from './inspectorTabs';
 import { SlotContent, SlotErrorBoundary } from './slots';
+import { usePaneFocusRecovery } from './usePaneFocusRecovery';
 import FeedbackAuditPanel from '../components/message-actions/FeedbackAuditPanel';
 import { StatsView, projectStats } from '../components/stats';
 import { ApprovalInspectorPanel } from '../components/approval';
@@ -206,6 +207,9 @@ export default function Inspector({ tab, onTab, onClose, fullScreenDiff = false,
   const primaryTabs = tabs.filter(([id], index) => index < 4 || id === 'goals');
   const selectedPrimary = primaryTabs.some(([id]) => id === tab);
   const panelId = useId();
+  // 面板内容被重渲染替换时，把焦点与选区还给同一控件，而不是掉到 body。
+  const paneRef = useRef<HTMLDivElement>(null);
+  usePaneFocusRecovery(paneRef, `${conversationId}:${tab}`);
   const extraTab = selectedPrimary ? undefined : tabs.find(([id]) => id === tab);
   const headerButton = 'pressable grid size-7 shrink-0 place-items-center rounded-md text-fg-2 hover:bg-hover hover:text-fg aria-pressed:bg-selected aria-pressed:text-heading';
   const extensionTab = getInspectorTab(tab);
@@ -256,7 +260,7 @@ export default function Inspector({ tab, onTab, onClose, fullScreenDiff = false,
     </div>
 
     <div className={cn('grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)]', splitTab && 'grid-cols-[minmax(0,1fr)_minmax(0,1fr)] divide-x divide-line')}>
-    <div id={panelId} role="tabpanel" aria-label={tabs.find(([id]) => id === tab)?.[1] ?? '任务面板内容'} className="inspector-scroll min-h-0 scroll-contain overflow-auto p-4">
+    <div id={panelId} ref={paneRef} tabIndex={-1} data-inspector-pane={tab} role="tabpanel" aria-label={tabs.find(([id]) => id === tab)?.[1] ?? '任务面板内容'} className="inspector-scroll min-h-0 scroll-contain overflow-auto p-4">
       {tab === 'tabs' && <section aria-label="任务面板标签概览" className="grid grid-cols-[repeat(auto-fit,minmax(min(122px,100%),1fr))] gap-2">
         {tabs.map(([id, label]) => <button key={id} type="button" onClick={() => onTab(id)} className="pressable flex min-h-12 flex-col items-start justify-center gap-0.5 rounded-lg bg-sunken/60 p-2.5 text-left hover:bg-hover">
           <span className="text-[13px] font-medium text-fg">{label}</span><span className="text-[11.5px] tabular-nums text-fg-3">{id === 'artifacts' ? `${artifacts.length} 个产物` : id === 'activity' ? `${steps.length} 个当前步骤` : id === 'changes' && run ? RUN_LABEL[run.status] ?? run.status : null}</span>
