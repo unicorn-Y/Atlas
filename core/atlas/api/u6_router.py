@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
 import subprocess
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -105,27 +107,104 @@ async def put_retention(request: dict[str, Any]) -> dict[str, Any]:
     return await get_retention()
 
 
+_KEYBINDINGS_LOCK = threading.Lock()
+
+
+def _keybindings_path() -> Path:
+    from atlas.config import DATA_ROOT
+
+    return DATA_ROOT / "data" / "keybindings.json"
+
+
+def _keybindings_revision(raw: bytes | None) -> str | None:
+    """Opaque content revision: survives mtime collisions and process restarts."""
+    return hashlib.sha256(raw).hexdigest() if raw is not None else None
+
+
+def _validate_keybindings(value: Any) -> dict[str, list[str]]:
+    if not isinstance(value, dict) or any(
+        not isinstance(key, str) or not isinstance(combo, list)
+        or not all(isinstance(item, str) for item in combo)
+        for key, combo in value.items()
+    ):
+        raise ValueError("期望 action id → 字符串数组")
+    return value
+
+
 @router.get("/api/u6/keybindings")
 async def get_keybindings() -> dict[str, Any]:
-    from atlas.config import DATA_ROOT
-    path = DATA_ROOT / "data" / "keybindings.json"
-    if not path.exists(): return {"bindings": {}, "updated_at": -1}
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(value, dict) or any(not isinstance(k, str) or not isinstance(v, list) or not all(isinstance(x, str) for x in v) for k, v in value.items()): raise ValueError("期望 action id → 字符串数组")
-        return {"bindings": value, "updated_at": path.stat().st_mtime_ns}
-    except (OSError, json.JSONDecodeError, ValueError) as exc:
-        raise HTTPException(status_code=422, detail=f"keybindings.json 格式错误：{exc}") from exc
+    path = _keybindings_path()
+    with _KEYBINDINGS_LOCK:
+        try:
+            raw = path.read_bytes()
+        except FileNotFoundError:
+            return {"bindings": {}, "updated_at": -1, "revision": None}
+        except OSError as exc:
+            raise HTTPException(status_code=422, detail=f"keybindings.json 无法读取：{exc}") from exc
+        try:
+            value = _validate_keybindings(json.loads(raw.decode("utf-8")))
+            return {
+                "bindings": value,
+                "updated_at": path.stat().st_mtime_ns,
+                "revision": _keybindings_revision(raw),
+            }
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=f"keybindings.json 格式错误：{exc}") from exc
 
 
 @router.put("/api/u6/keybindings")
 async def put_keybindings(request: dict[str, Any]) -> dict[str, Any]:
-    value = request.get("bindings")
-    if not isinstance(value, dict) or any(not isinstance(k, str) or not isinstance(v, list) or not all(isinstance(x, str) for x in v) for k, v in value.items()): raise HTTPException(status_code=422, detail="期望 action id → 字符串数组")
-    from atlas.config import DATA_ROOT
-    path = DATA_ROOT / "data" / "keybindings.json"; path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    return {"bindings": value, "updated_at": path.stat().st_mtime_ns}
+    try:
+        value = _validate_keybindings(request.get("bindings"))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    expected = request.get("expected_revision", ...)
+    if expected is not ... and expected is not None and not isinstance(expected, str):
+        raise HTTPException(status_code=422, detail="expected_revision 必须是字符串或 null")
+    path = _keybindings_path()
+    with _KEYBINDINGS_LOCK:
+        try:
+            current_raw = path.read_bytes()
+        except FileNotFoundError:
+            current_raw = None
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"keybindings.json 无法读取：{exc}") from exc
+        current_revision = _keybindings_revision(current_raw)
+        # Optimistic concurrency: a caller that read a revision must not overwrite a newer file.
+        if expected is not ... and expected != current_revision:
+            raise HTTPException(
+                status_code=409,
+                detail="keybindings.json 已被其他窗口修改，请重新加载后再保存",
+            )
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(path.parent, 0o700)
+        except OSError:
+            pass
+        payload = json.dumps(value, ensure_ascii=False, indent=2) + "\n"
+        temporary = path.with_name(f".{path.name}.{os.getpid()}.{time.time_ns()}.tmp")
+        try:
+            with open(temporary, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+            try:
+                os.chmod(temporary, 0o600)
+            except OSError:
+                pass
+            os.replace(temporary, path)
+        except OSError as exc:
+            try:
+                temporary.unlink()
+            except OSError:
+                pass
+            raise HTTPException(status_code=500, detail=f"keybindings.json 写入失败：{exc}") from exc
+        raw = path.read_bytes()
+        return {
+            "bindings": value,
+            "updated_at": path.stat().st_mtime_ns,
+            "revision": _keybindings_revision(raw),
+        }
 
 
 @router.get("/api/u6/whatsnew")
