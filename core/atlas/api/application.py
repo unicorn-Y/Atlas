@@ -67,6 +67,7 @@ from atlas.api.projects_router import router as projects_router
 from atlas.api.quick_write_router import router as quick_write_router
 from atlas.api.recipes_router import router as recipe_templates_router
 from atlas.api.records_router import router as records_router
+from atlas.api.remote_router import RemoteAccessSurfaceGuard
 from atlas.api.remote_router import router as remote_router
 from atlas.api.remote_tasks_router import router as remote_tasks_router
 from atlas.api.remote_tasks_router import start_remote_tasks, stop_remote_tasks
@@ -171,6 +172,9 @@ def create_app(
         allow_methods=["*"],
         allow_headers=["*"],
     )
+    # Remote tokens are a narrower surface than a local API token: the guard
+# rejects remote-origin traffic outside the per-resource ACL before routing.
+    app.add_middleware(RemoteAccessSurfaceGuard)
     app.add_middleware(OriginGuard, extra_origins=lambda: configured_origins)
     # Added last so it runs outside CORSMiddleware: it answers the file://
     # renderer's preflight itself, then decorates only token-bearing responses.
