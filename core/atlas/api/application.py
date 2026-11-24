@@ -25,6 +25,7 @@ from atlas.api.config_editor_router import router as config_editor_router
 from atlas.api.conversation_activity_router import router as conversation_activity_router
 from atlas.api.conversations_router import router as conversations_router
 from atlas.api.dashboard_router import router as dashboard_router
+from atlas.api.deliverables_router import router as deliverables_router
 from atlas.api.device_router import router as device_router
 from atlas.api.diagnostics_router import router as diagnostics_router
 from atlas.api.dns_router import router as dns_router
@@ -52,6 +53,7 @@ from atlas.api.model_catalog_preferences_router import router as model_catalog_p
 from atlas.api.model_routes_router import router as model_routes_router
 from atlas.api.models_settings_router import router as models_settings_router
 from atlas.api.network_settings_router import router as network_settings_router
+from atlas.api.notion_integration_router import router as notion_integration_router
 from atlas.api.feedback_router import router as feedback_router
 from atlas.api.office_router import router as office_router
 from atlas.api.output_style_settings_router import router as output_style_settings_router
@@ -74,6 +76,7 @@ from atlas.api.runtime_router import router as runtime_router
 from atlas.api.runtime_ws_router import router as runtime_ws_router
 from atlas.api.scenario_bundles_router import router as scenario_bundles_router
 from atlas.api.scheduling_router import router as scheduling_router
+from atlas.api.session_extras_router import router as session_extras_router
 from atlas.api.terminal_pty_router import router as terminal_pty_router
 from atlas.api.secrets_router import router as secrets_router
 from atlas.api.settings_export_router import router as settings_export_router
@@ -82,6 +85,7 @@ from atlas.api.skills_market_router import router as skills_market_router
 from atlas.api.skills_router import router as skills_router
 from atlas.api.standing_orders_router import router as standing_orders_router
 from atlas.api.startup_components import StartupComponents
+from atlas.api.team_router import router as team_router
 from atlas.api.tool_search_settings_router import router as tool_search_settings_router
 from atlas.api.tools_router import router as tools_router
 from atlas.api.triage_router import router as triage_router
@@ -131,6 +135,15 @@ def create_app(
                 except (OSError, RuntimeError, ValueError, TypeError, AttributeError,
                         ImportError):
                     pass
+            # W9-5: persistent stateful shells keep child processes alive between
+            # commands; they must never outlive the app that owns them.
+            try:
+                from atlas.engine.kernel.w9_tools import aclose_persistent_shell_manager
+
+                await aclose_persistent_shell_manager()
+            except (OSError, RuntimeError, ValueError, TypeError, AttributeError,
+                    ImportError):
+                pass
             await stop_remote_tasks()
 
     app = FastAPI(title="Atlas", version="0.1.0", lifespan=app_lifespan)
@@ -183,6 +196,8 @@ def create_app(
         local_models_router,
         agent_skills_router,
         conversations_router,
+        deliverables_router,
+        team_router,
         office_router,
         quick_write_router,
         shares_router,
@@ -212,6 +227,7 @@ def create_app(
         permissions_router,
         approval_router,
         linear_integration_router,
+        notion_integration_router,
         cloud_documents_router,
         mcp_manager_router,
         mcp_resources_router,
@@ -230,6 +246,7 @@ def create_app(
         runtime_router,
         run_replay_router,
         runtime_ws_router,
+        session_extras_router,
         scheduling_router,
         feedback_router,
         terminal_pty_router,

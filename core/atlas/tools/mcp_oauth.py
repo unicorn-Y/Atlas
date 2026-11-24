@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import re
 import socket
 import webbrowser
@@ -30,46 +29,66 @@ def _safe_server_name(server_name: str) -> str:
     return name
 
 
+def _secret_name(server_name: str, kind: str) -> str:
+    """A ``secrets_store`` name for one SDK credential slot."""
+    slug = re.sub(r"[^A-Za-z0-9]+", "_", _safe_server_name(server_name)).strip("_").upper()
+    return f"MCP_OAUTH_{slug}_{kind.upper()}"
+
+
 class FileTokenStorage:
-    """Store per-server OAuth credentials outside the checkout, atomically."""
+    """Per-server SDK credential storage backed by ``atlas.secrets_store``.
+
+    The class keeps its historical name and ``path`` attribute because the MCP
+    SDK transport constructs it positionally, but it no longer writes the
+    plaintext JSON file. Reads prefer the encrypted secrets store and fall back
+    to the legacy file for backward compatibility; writes go only to the
+    secrets store. An existing legacy file is left untouched so a downgrade can
+    still read it, and it is never created again.
+    """
 
     def __init__(self, path: Path) -> None:
         self.path = path
+        self.server_name = path.stem
         self._lock = asyncio.Lock()
 
-    def _read(self) -> dict[str, Any]:
+    def _legacy_read(self) -> dict[str, Any]:
         try:
             value = json.loads(self.path.read_text(encoding="utf-8"))
             return value if isinstance(value, dict) else {}
         except (OSError, ValueError):
             return {}
 
-    async def _write(self, key: str, value: Any) -> None:
+    def _read(self, slot: str) -> Any:
+        from atlas import secrets_store
+
+        stored = secrets_store.resolve_secret(_secret_name(self.server_name, slot))
+        if stored:
+            try:
+                return json.loads(stored)
+            except ValueError:
+                return None
+        return self._legacy_read().get(slot)
+
+    async def _write(self, slot: str, value: Any) -> None:
+        from atlas import secrets_store
+
+        payload = value.model_dump(mode="json", exclude_none=True) if value else None
         async with self._lock:
-            data = self._read()
-            data[key] = value.model_dump(mode="json", exclude_none=True) if value else None
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            temp = self.path.with_suffix(self.path.suffix + ".tmp")
-            temp.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
-            try:
-                os.chmod(temp, 0o600)
-            except OSError:
-                pass
-            temp.replace(self.path)
-            try:
-                os.chmod(self.path, 0o600)
-            except OSError:
-                pass
+            secrets_store.set_secret(
+                _secret_name(self.server_name, slot),
+                json.dumps(payload, separators=(",", ":")),
+                f"MCP OAuth {slot} for {self.server_name}",
+            )
 
     async def get_tokens(self) -> OAuthToken | None:
-        row = self._read().get("tokens")
+        row = self._read("tokens")
         return OAuthToken.model_validate(row) if isinstance(row, dict) else None
 
     async def set_tokens(self, tokens: OAuthToken) -> None:
         await self._write("tokens", tokens)
 
     async def get_client_info(self) -> OAuthClientInformationFull | None:
-        row = self._read().get("client")
+        row = self._read("client")
         return OAuthClientInformationFull.model_validate(row) if isinstance(row, dict) else None
 
     async def set_client_info(self, client_info: OAuthClientInformationFull) -> None:

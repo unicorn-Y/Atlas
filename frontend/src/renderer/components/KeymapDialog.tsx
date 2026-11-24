@@ -1,8 +1,22 @@
+import { useEffect } from 'react';
 import { X } from 'lucide-react';
 import { SHORTCUTS, loadBindings } from '../services/shortcuts';
 
 /** Compact shortcut reference; the editable bindings remain in the existing Settings panel. */
 export default function KeymapDialog({ onClose }: { onClose: () => void }) {
+  // Capture phase on document: the dialog is modal, so Esc must close it before
+  // App.tsx's global shortcut handler sees the same key and closes a pane behind
+  // the dialog. stopPropagation keeps that handler from also firing.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
+    };
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => document.removeEventListener('keydown', onKeyDown, true);
+  }, [onClose]);
   const bindings = loadBindings();
   const groups = new Map<string, typeof SHORTCUTS>();
   for (const item of SHORTCUTS) {

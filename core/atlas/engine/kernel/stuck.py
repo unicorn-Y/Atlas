@@ -121,28 +121,33 @@ def _result_signature(result: Any, is_error: bool) -> str:
 class RepeatToolReminder:
     """Advisory reminders for repeated and near-repeated tool calls.
 
-    ``observe`` advances two independent chains, matching DSH's escalation while
-    adding a fingerprint tier:
+    ``observe`` advances three independent chains, matching DSH's escalation
+    while adding a fingerprint tier:
 
     * exact: the same tool + byte-identical canonical arguments, at configured
       thresholds (gentle at the first threshold, detailed afterwards);
     * near-miss: the same tool, structurally identical arguments and an
       identical result, where the exact arguments differed at least twice. This
-      is the "tweaked one number and got the same answer" loop.
+      is the "tweaked one number and got the same answer" loop;
+    * failures: the same tool failing ``consecutive_failures`` times in a row,
+      even when the arguments vary. A success of that tool ends the chain.
 
-    Both are advisory: a call is never blocked here. ``reset`` is called when
+    All are advisory: a call is never blocked here. ``reset`` is called when
     the user interjects, because repetition across new instructions is not a
     loop.
     """
 
     THRESHOLDS = (3, 5, 8)
     NEAR_MISS_THRESHOLD = 4
+    CONSECUTIVE_FAILURES = 4
+    MARKER = "[repeat-tool-reminder]"
 
     def __init__(self, *, thresholds: tuple[int, ...] | list[int] | None = None,
                  include: tuple[str, ...] | list[str] = (),
                  exclude: tuple[str, ...] | list[str] = (),
                  arguments_preview_chars: int = 500,
-                 near_miss_threshold: int = NEAR_MISS_THRESHOLD) -> None:
+                 near_miss_threshold: int = NEAR_MISS_THRESHOLD,
+                 consecutive_failures: int = CONSECUTIVE_FAILURES) -> None:
         values = [int(value) for value in (thresholds if thresholds is not None else self.THRESHOLDS)]
         if not values or any(value < 2 for value in values) or len(set(values)) != len(values):
             raise ValueError("repeat-tool-reminder thresholds must be unique integers >= 2")
@@ -150,11 +155,14 @@ class RepeatToolReminder:
             raise ValueError("arguments_preview_chars must be an integer >= 1")
         if near_miss_threshold < 2:
             raise ValueError("near_miss_threshold must be an integer >= 2")
+        if consecutive_failures < 2:
+            raise ValueError("consecutive_failures must be an integer >= 2")
         self.thresholds = tuple(sorted(values))
         self.include = tuple(str(item) for item in include if str(item).strip())
         self.exclude = tuple(str(item) for item in exclude if str(item).strip())
         self.arguments_preview_chars = int(arguments_preview_chars)
         self.near_miss_threshold = int(near_miss_threshold)
+        self.consecutive_failures = int(consecutive_failures)
         self._last_key: str | None = None
         self._count = 0
         self._notified: set[int] = set()
@@ -163,6 +171,9 @@ class RepeatToolReminder:
         self._near_exact: list[str] = []
         self._near_previews: list[str] = []
         self._near_notified = False
+        self._failure_tool = ""
+        self._failure_count = 0
+        self._failure_notified = False
 
     def tracked(self, name: str) -> bool:
         if self.include and not any(fnmatch.fnmatchcase(name, pattern) for pattern in self.include):
@@ -174,6 +185,9 @@ class RepeatToolReminder:
         self._count = 0
         self._notified.clear()
         self._reset_near()
+        self._failure_tool = ""
+        self._failure_count = 0
+        self._failure_notified = False
 
     def _reset_near(self) -> None:
         self._near_key = None
@@ -186,9 +200,45 @@ class RepeatToolReminder:
                 is_error: bool = False) -> str | None:
         if not self.tracked(name):
             return None
+        failure = self._observe_failure(name, arguments, is_error)
         exact = self._observe_exact(name, arguments)
         near = self._observe_near_miss(name, arguments, result, is_error)
-        return exact or near
+        notice = failure or exact or near
+        if not notice:
+            return None
+        if self.MARKER in notice:
+            return notice
+        return f"{self.MARKER} {notice}"
+
+    def _observe_failure(
+        self, name: str, arguments: dict[str, Any], is_error: bool,
+    ) -> str | None:
+        if not is_error:
+            # Any success ends the failure chain: the tool works now, so an
+            # earlier transient outage is no longer evidence of a loop.
+            self._failure_tool = ""
+            self._failure_count = 0
+            self._failure_notified = False
+            return None
+        if name == self._failure_tool:
+            self._failure_count += 1
+        else:
+            self._failure_tool = name
+            self._failure_count = 1
+            self._failure_notified = False
+        if self._failure_count < self.consecutive_failures or self._failure_notified:
+            return None
+        self._failure_notified = True
+        return (
+            f"{name} has failed {self._failure_count} times in a row. Repeating the same "
+            f"call will not produce new information.\n"
+            f"- tool: {name}\n"
+            f"- arguments: {_preview_arguments(arguments, self.arguments_preview_chars)}\n"
+            "Inspect the last error's specific precondition instead: wrong path or "
+            "permission, invalid arguments, or the wrong tool. If the blocker is outside "
+            "your control, stop retrying and tell the user what is blocking. This is a "
+            "reminder; the call is not blocked."
+        )
 
     def _observe_exact(self, name: str, arguments: dict[str, Any]) -> str | None:
         key = _fingerprint([str(name), arguments])

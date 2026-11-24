@@ -529,8 +529,16 @@ async def _execute_run_phases(
             # The budget expired before the corpus-wide recall finished. Do not
             # answer with no memory at all: resident pages come from plain file
             # reads and are independent of library size, so serve those and give
-            # the turn a shorter, still-grounded context.
-            degraded = await _merge_library_recall_resident(state.context)
+            # the turn a shorter, still-grounded context. The resident path is
+            # itself bounded: an embed-model load can be slower than the first
+            # budget, and it must not delay the turn (or its cancel watcher) any
+            # further.
+            try:
+                degraded = await asyncio.wait_for(
+                    _merge_library_recall_resident(state.context), timeout=1.0,
+                )
+            except TimeoutError:
+                degraded = state.context
             state.context = {**degraded, "use_memories": True, "generate_memories": True,
                              "context_degraded": True}
             yield {"type": "run.recovery.notice", "data": {

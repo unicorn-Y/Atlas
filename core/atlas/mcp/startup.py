@@ -414,6 +414,35 @@ def install_resource_event_bridge(
     return bridge
 
 
+async def _emit_oauth_required_events(services: Any, report: McpStartupReport) -> None:
+    """Broadcast one ``mcp.oauth.required`` frame per server that needs reauth.
+
+    The manager reports a failed connection as ``Type: message`` text; OAuth
+    failures are the subset whose text names authorization/401/403. This is a
+    classification for the UI hint only — the connection is still reported
+    through the normal startup report, and this helper never raises.
+    """
+    if services is None or not report.failed:
+        return
+    from atlas.api.live_events import broadcast_event
+    from atlas.mcp.auth_hints import looks_like_auth_failure, oauth_paths, scrubbed_detail
+
+    for name, failure in report.failed.items():
+        if not looks_like_auth_failure(failure):
+            continue
+        authorize_path, status_path = oauth_paths(name)
+        try:
+            await broadcast_event(services, "mcp.oauth.required", {
+                "server": name,
+                "reason": "startup_authorization_failed",
+                "detail": scrubbed_detail(failure),
+                "authorize_path": authorize_path,
+                "status_path": status_path,
+            })
+        except (OSError, RuntimeError, ValueError, TypeError, AttributeError, KeyError):
+            log.debug("mcp.oauth_required_broadcast_failed", server=name, exc_info=True)
+
+
 async def autostart_mcp_manager(
     services: Any,
     *,
@@ -551,6 +580,7 @@ async def autostart_mcp_manager(
             )
 
     report.duration_ms = int((time.monotonic() - started_at) * 1000)
+    await _emit_oauth_required_events(services, report)
     log.info(
         "mcp.manager_autostart",
         created=created,

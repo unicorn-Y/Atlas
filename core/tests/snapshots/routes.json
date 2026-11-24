@@ -7709,6 +7709,159 @@
       ]
     },
     {
+      "path": "/api/conversations/{conversation_id}/deliverables",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "list_deliverables_api_conversations__conversation_id__deliverables_get",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "conversation_id",
+              "required": true,
+              "schema": {
+                "title": "Conversation Id",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response List Deliverables Api Conversations  Conversation Id  Deliverables Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/conversations/{conversation_id}/deliverables",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "register_deliverable_api_conversations__conversation_id__deliverables_post",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "conversation_id",
+              "required": true,
+              "schema": {
+                "title": "Conversation Id",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliverableRegisterBody"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Register Deliverable Api Conversations  Conversation Id  Deliverables Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/conversations/{conversation_id}/deliverables/{deliverable_id}",
+      "operations": [
+        {
+          "method": "DELETE",
+          "operation_id": "delete_deliverable_api_conversations__conversation_id__deliverables__deliverable_id__delete",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "conversation_id",
+              "required": true,
+              "schema": {
+                "title": "Conversation Id",
+                "type": "string"
+              }
+            },
+            {
+              "in": "path",
+              "name": "deliverable_id",
+              "required": true,
+              "schema": {
+                "title": "Deliverable Id",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Delete Deliverable Api Conversations  Conversation Id  Deliverables  Deliverable Id  Delete",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
       "path": "/api/conversations/{conversation_id}/duplicate",
       "operations": [
         {
@@ -7848,6 +8001,25 @@
                 "title": "Include Inactive",
                 "type": "boolean"
               }
+            },
+            {
+              "description": "W9: explicit redacted export in markdown or JSON. Omit for the legacy importable document.",
+              "in": "query",
+              "name": "format",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "pattern": "^(markdown|json)$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "W9: explicit redacted export in markdown or JSON. Omit for the legacy importable document.",
+                "title": "Format"
+              }
             }
           ],
           "request_body": null,
@@ -7856,9 +8028,7 @@
               "content": {
                 "application/json": {
                   "schema": {
-                    "additionalProperties": true,
-                    "title": "Response Export Conversation Api Conversations  Conversation Id  Export Get",
-                    "type": "object"
+                    "title": "Response Export Conversation Api Conversations  Conversation Id  Export Get"
                   }
                 }
               },
@@ -8241,6 +8411,62 @@
       ]
     },
     {
+      "path": "/api/conversations/{conversation_id}/message-quotes",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "resolve_message_quotes_api_conversations__conversation_id__message_quotes_get",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "conversation_id",
+              "required": true,
+              "schema": {
+                "title": "Conversation Id",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "ids",
+              "required": false,
+              "schema": {
+                "default": "",
+                "maxLength": 2000,
+                "title": "Ids",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Resolve Message Quotes Api Conversations  Conversation Id  Message Quotes Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
       "path": "/api/conversations/{conversation_id}/messages",
       "operations": [
         {
@@ -8297,6 +8523,51 @@
                     },
                     "title": "Response Get Conversation Messages Api Conversations  Conversation Id  Messages Get",
                     "type": "array"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/conversations/{conversation_id}/outline",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "conversation_outline_api_conversations__conversation_id__outline_get",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "conversation_id",
+              "required": true,
+              "schema": {
+                "title": "Conversation Id",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Conversation Outline Api Conversations  Conversation Id  Outline Get",
+                    "type": "object"
                   }
                 }
               },
@@ -10158,6 +10429,50 @@
                 }
               },
               "description": "Successful Response"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/deliverables/open",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "open_deliverable_api_deliverables_open_post",
+          "parameters": [],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeliverableOpenBody"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Open Deliverable Api Deliverables Open Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
             }
           }
         }
@@ -17772,6 +18087,293 @@
       ]
     },
     {
+      "path": "/api/integrations/notion/credential",
+      "operations": [
+        {
+          "method": "DELETE",
+          "operation_id": "delete_notion_credential_api_integrations_notion_credential_delete",
+          "parameters": [],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Delete Notion Credential Api Integrations Notion Credential Delete",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/integrations/notion/credential",
+      "operations": [
+        {
+          "method": "PUT",
+          "operation_id": "set_notion_credential_api_integrations_notion_credential_put",
+          "parameters": [],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Set Notion Credential Api Integrations Notion Credential Put",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/integrations/notion/health",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "notion_health_api_integrations_notion_health_get",
+          "parameters": [],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Notion Health Api Integrations Notion Health Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/integrations/notion/pages",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "notion_create_page_api_integrations_notion_pages_post",
+          "parameters": [],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotionCreatePayload"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Notion Create Page Api Integrations Notion Pages Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/integrations/notion/pages/{page_id}",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "notion_read_page_api_integrations_notion_pages__page_id__get",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "page_id",
+              "required": true,
+              "schema": {
+                "title": "Page Id",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Notion Read Page Api Integrations Notion Pages  Page Id  Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/integrations/notion/pages/{page_id}/append",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "notion_append_page_api_integrations_notion_pages__page_id__append_post",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "page_id",
+              "required": true,
+              "schema": {
+                "title": "Page Id",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotionAppendPayload"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Notion Append Page Api Integrations Notion Pages  Page Id  Append Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/integrations/notion/search",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "notion_search_api_integrations_notion_search_post",
+          "parameters": [],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotionSearchPayload"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Notion Search Api Integrations Notion Search Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/integrations/notion/status",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "notion_status_api_integrations_notion_status_get",
+          "parameters": [],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Notion Status Api Integrations Notion Status Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          }
+        }
+      ]
+    },
+    {
       "path": "/api/integrations/{capability_id}/enabled",
       "operations": [
         {
@@ -21368,6 +21970,157 @@
                 }
               },
               "description": "Successful Response"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/mcp/servers/{name}/oauth/authorize",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "authorize_mcp_server_route_api_mcp_servers__name__oauth_authorize_post",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "name",
+              "required": true,
+              "schema": {
+                "title": "Name",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/McpOAuthAuthorizeBody"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Body"
+                }
+              }
+            }
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Authorize Mcp Server Route Api Mcp Servers  Name  Oauth Authorize Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/mcp/servers/{name}/oauth/status",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "mcp_oauth_status_route_api_mcp_servers__name__oauth_status_get",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "name",
+              "required": true,
+              "schema": {
+                "title": "Name",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Mcp Oauth Status Route Api Mcp Servers  Name  Oauth Status Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/mcp/servers/{name}/oauth/token",
+      "operations": [
+        {
+          "method": "DELETE",
+          "operation_id": "revoke_mcp_oauth_token_route_api_mcp_servers__name__oauth_token_delete",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "name",
+              "required": true,
+              "schema": {
+                "title": "Name",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Revoke Mcp Oauth Token Route Api Mcp Servers  Name  Oauth Token Delete",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
             }
           }
         }
@@ -35121,6 +35874,580 @@
       ]
     },
     {
+      "path": "/api/teams",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "list_teams_api_teams_get",
+          "parameters": [],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response List Teams Api Teams Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/teams",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "create_team_api_teams_post",
+          "parameters": [],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamCreateBody"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Create Team Api Teams Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/teams/{team_id}",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "team_status_api_teams__team_id__get",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "team_id",
+              "required": true,
+              "schema": {
+                "title": "Team Id",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Team Status Api Teams  Team Id  Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/teams/{team_id}/messages",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "list_team_messages_api_teams__team_id__messages_get",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "team_id",
+              "required": true,
+              "schema": {
+                "title": "Team Id",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "limit",
+              "required": false,
+              "schema": {
+                "default": 100,
+                "title": "Limit",
+                "type": "integer"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response List Team Messages Api Teams  Team Id  Messages Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/teams/{team_id}/messages",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "send_team_message_api_teams__team_id__messages_post",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "team_id",
+              "required": true,
+              "schema": {
+                "title": "Team Id",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamMessageBody"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Send Team Message Api Teams  Team Id  Messages Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/teams/{team_id}/tasks",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "list_team_tasks_api_teams__team_id__tasks_get",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "team_id",
+              "required": true,
+              "schema": {
+                "title": "Team Id",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response List Team Tasks Api Teams  Team Id  Tasks Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/teams/{team_id}/tasks",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "upsert_team_task_api_teams__team_id__tasks_post",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "team_id",
+              "required": true,
+              "schema": {
+                "title": "Team Id",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamTaskBody"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Upsert Team Task Api Teams  Team Id  Tasks Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/teams/{team_id}/tasks/{task_id}/claim",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "claim_team_task_api_teams__team_id__tasks__task_id__claim_post",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "team_id",
+              "required": true,
+              "schema": {
+                "title": "Team Id",
+                "type": "string"
+              }
+            },
+            {
+              "in": "path",
+              "name": "task_id",
+              "required": true,
+              "schema": {
+                "title": "Task Id",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamTaskClaimBody"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Claim Team Task Api Teams  Team Id  Tasks  Task Id  Claim Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/teams/{team_id}/tasks/{task_id}/complete",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "complete_team_task_api_teams__team_id__tasks__task_id__complete_post",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "team_id",
+              "required": true,
+              "schema": {
+                "title": "Team Id",
+                "type": "string"
+              }
+            },
+            {
+              "in": "path",
+              "name": "task_id",
+              "required": true,
+              "schema": {
+                "title": "Task Id",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamTaskResultBody"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Complete Team Task Api Teams  Team Id  Tasks  Task Id  Complete Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/teams/{team_id}/tasks/{task_id}/fail",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "fail_team_task_api_teams__team_id__tasks__task_id__fail_post",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "team_id",
+              "required": true,
+              "schema": {
+                "title": "Team Id",
+                "type": "string"
+              }
+            },
+            {
+              "in": "path",
+              "name": "task_id",
+              "required": true,
+              "schema": {
+                "title": "Task Id",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamTaskResultBody"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Fail Team Task Api Teams  Team Id  Tasks  Task Id  Fail Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/teams/{team_id}/tasks/{task_id}/run",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "run_team_task_api_teams__team_id__tasks__task_id__run_post",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "team_id",
+              "required": true,
+              "schema": {
+                "title": "Team Id",
+                "type": "string"
+              }
+            },
+            {
+              "in": "path",
+              "name": "task_id",
+              "required": true,
+              "schema": {
+                "title": "Task Id",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamTaskClaimBody"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Run Team Task Api Teams  Team Id  Tasks  Task Id  Run Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
       "path": "/api/terminal-pty/capability",
       "operations": [
         {
@@ -39843,6 +41170,7 @@
             "computer.frame",
             "computer_frame",
             "context.window.switched",
+            "deliverable.presented",
             "done",
             "end",
             "error",
@@ -41492,6 +42820,97 @@
         "title": "CustomModelUpdateRequest",
         "type": "object"
       },
+      "DeliverableOpenBody": {
+        "additionalProperties": false,
+        "properties": {
+          "conversation_id": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Conversation Id",
+            "type": "string"
+          },
+          "deliverable_id": {
+            "default": "",
+            "maxLength": 64,
+            "title": "Deliverable Id",
+            "type": "string"
+          },
+          "mode": {
+            "default": "default",
+            "maxLength": 16,
+            "title": "Mode",
+            "type": "string"
+          },
+          "path": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "DeliverableOpenBody",
+        "type": "object"
+      },
+      "DeliverableRegisterBody": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
+          },
+          "path": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "presented": {
+            "default": false,
+            "title": "Presented",
+            "type": "boolean"
+          },
+          "run_id": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Run Id",
+            "type": "string"
+          },
+          "source_tool": {
+            "default": "",
+            "maxLength": 120,
+            "title": "Source Tool",
+            "type": "string"
+          },
+          "summary": {
+            "default": "",
+            "maxLength": 4000,
+            "title": "Summary",
+            "type": "string"
+          },
+          "title": {
+            "default": "",
+            "maxLength": 300,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "DeliverableRegisterBody",
+        "type": "object"
+      },
       "DeliverySpec": {
         "properties": {
           "channel": {
@@ -42673,6 +44092,38 @@
         "title": "ManifestBody",
         "type": "object"
       },
+      "McpOAuthAuthorizeBody": {
+        "additionalProperties": false,
+        "description": "Request body for one interactive PKCE authorization attempt.",
+        "properties": {
+          "open_browser": {
+            "default": true,
+            "title": "Open Browser",
+            "type": "boolean"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope"
+          },
+          "timeout_seconds": {
+            "default": 300.0,
+            "maximum": 900.0,
+            "minimum": 10.0,
+            "title": "Timeout Seconds",
+            "type": "number"
+          }
+        },
+        "title": "McpOAuthAuthorizeBody",
+        "type": "object"
+      },
       "ModeBody": {
         "properties": {
           "mode_id": {
@@ -42825,6 +44276,77 @@
           }
         },
         "title": "NodeCapabilityDeclaration",
+        "type": "object"
+      },
+      "NotionAppendPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "markdown": {
+            "maxLength": 100000,
+            "minLength": 1,
+            "title": "Markdown",
+            "type": "string"
+          }
+        },
+        "required": [
+          "markdown"
+        ],
+        "title": "NotionAppendPayload",
+        "type": "object"
+      },
+      "NotionCreatePayload": {
+        "additionalProperties": false,
+        "properties": {
+          "markdown": {
+            "default": "",
+            "maxLength": 100000,
+            "title": "Markdown",
+            "type": "string"
+          },
+          "parent_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Parent Id",
+            "type": "string"
+          },
+          "parent_kind": {
+            "default": "page_id",
+            "maxLength": 32,
+            "title": "Parent Kind",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "parent_id",
+          "title"
+        ],
+        "title": "NotionCreatePayload",
+        "type": "object"
+      },
+      "NotionSearchPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "page_size": {
+            "default": 20,
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Page Size",
+            "type": "integer"
+          },
+          "query": {
+            "default": "",
+            "maxLength": 2000,
+            "title": "Query",
+            "type": "string"
+          }
+        },
+        "title": "NotionSearchPayload",
         "type": "object"
       },
       "OllamaActivateBody": {
@@ -44741,6 +46263,199 @@
           "action"
         ],
         "title": "TakeoverRequest",
+        "type": "object"
+      },
+      "TeamCreateBody": {
+        "additionalProperties": false,
+        "properties": {
+          "conversation_id": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Conversation Id",
+            "type": "string"
+          },
+          "goal": {
+            "default": "",
+            "maxLength": 4000,
+            "title": "Goal",
+            "type": "string"
+          },
+          "members": {
+            "items": {},
+            "maxItems": 64,
+            "title": "Members",
+            "type": "array"
+          },
+          "name": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "team_id": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Team Id"
+          },
+          "workspace": {
+            "default": "",
+            "maxLength": 2000,
+            "title": "Workspace",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "TeamCreateBody",
+        "type": "object"
+      },
+      "TeamMessageBody": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "maxLength": 20000,
+            "minLength": 1,
+            "title": "Body",
+            "type": "string"
+          },
+          "from_member": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "From Member",
+            "type": "string"
+          },
+          "kind": {
+            "default": "update",
+            "maxLength": 20,
+            "title": "Kind",
+            "type": "string"
+          },
+          "to_member": {
+            "default": "all",
+            "maxLength": 120,
+            "title": "To Member",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from_member",
+          "body"
+        ],
+        "title": "TeamMessageBody",
+        "type": "object"
+      },
+      "TeamTaskBody": {
+        "additionalProperties": false,
+        "properties": {
+          "depends_on": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 64,
+            "title": "Depends On",
+            "type": "array"
+          },
+          "description": {
+            "default": "",
+            "maxLength": 20000,
+            "title": "Description",
+            "type": "string"
+          },
+          "owner": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner"
+          },
+          "status": {
+            "default": "pending",
+            "maxLength": 20,
+            "title": "Status",
+            "type": "string"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
+          "title": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "title": "TeamTaskBody",
+        "type": "object"
+      },
+      "TeamTaskClaimBody": {
+        "additionalProperties": false,
+        "properties": {
+          "owner": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Owner",
+            "type": "string"
+          }
+        },
+        "required": [
+          "owner"
+        ],
+        "title": "TeamTaskClaimBody",
+        "type": "object"
+      },
+      "TeamTaskResultBody": {
+        "additionalProperties": false,
+        "properties": {
+          "artifacts": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 128,
+            "title": "Artifacts",
+            "type": "array"
+          },
+          "owner": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner"
+          },
+          "result": {
+            "title": "Result"
+          }
+        },
+        "title": "TeamTaskResultBody",
         "type": "object"
       },
       "TemplateBody": {

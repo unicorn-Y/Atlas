@@ -41,6 +41,7 @@ from atlas.engine.kernel.state import (
     TurnConclusion, TurnEndReason, TurnLifecycle,
 )
 from atlas.engine.kernel.stuck import RepeatToolReminder, StuckDetector
+from atlas.engine.kernel.w9_tools import dispatch_w9_tool
 from atlas.engine.kernel.tool_finalize import (
     FinalizedOutput,
     ToolResultFinalizers,
@@ -1841,10 +1842,22 @@ class AtlasKernel:
                     tool_name=name, state="dispatching", replay_safe=replay_safe_tool(name),
                 )
                 record("tool_start", tool_call_id=call_id, name=name, arguments=tool_args)
-                result = await self._dispatch(
-                    agent, proxy_runtime, call_id, name, tool_args, event_queue,
-                    exec_manager=exec_manager, edit_manager=edit_manager,
+                w9_result = await dispatch_w9_tool(
+                    name, tool_args,
+                    runtime=proxy_runtime,
+                    event_queue=event_queue,
+                    call_id=call_id,
+                    dispatch_child=lambda child_name, child_args: dispatch_tool(
+                        f"{call_id}:ptc:{uuid.uuid4().hex}", child_name, child_args,
+                    ),
                 )
+                if w9_result is not None:
+                    result = w9_result
+                else:
+                    result = await self._dispatch(
+                        agent, proxy_runtime, call_id, name, tool_args, event_queue,
+                        exec_manager=exec_manager, edit_manager=edit_manager,
+                    )
                 if name == "working_directory" and isinstance(result, dict):
                     directory = result.get("data", {}).get("cwd") if isinstance(
                         result.get("data"), dict,

@@ -34,17 +34,32 @@ def _hub_port() -> int:
         return DEFAULT_PORT
 
 
-def create_hub_app(scheduler: Any = None) -> Any:
-    """Build the Hub control app around a scheduler instance."""
+def create_hub_app(scheduler: Any = None, schedule_engine: Any = None) -> Any:
+    """Build the Hub control app around a scheduler instance.
+
+    ``schedule_engine`` is optional: when the host runs the W6 automation
+    engine over the same task table, every control endpoint prefers it. The
+    legacy scheduler stays the controlled fallback for goal rows and for Hub
+    processes that only own ``schedules.toml``.
+    """
     from fastapi import FastAPI, HTTPException
 
+    from atlas.api import schedule_compat as compat
     from atlas.origin_guard import OriginGuard
 
     app = FastAPI(title="Atlas Hub", version="0.1.0")
     # Only the desktop backend (server-side, no Origin) and the CLI talk to the Hub; web pages
     # must not be able to run tasks or shut it down with a bare cross-site POST.
     app.add_middleware(OriginGuard)
-    state: dict[str, Any] = {"scheduler": scheduler, "started_at": ""}
+    state: dict[str, Any] = {
+        "scheduler": scheduler, "schedule_engine": schedule_engine, "started_at": "",
+    }
+
+    def services_view() -> dict[str, Any]:
+        return {
+            "scheduler": state["scheduler"],
+            "schedule_engine": state["schedule_engine"],
+        }
 
     @app.get("/health")
     async def health() -> dict[str, Any]:
@@ -52,58 +67,32 @@ def create_hub_app(scheduler: Any = None) -> Any:
 
     @app.get("/status")
     async def status() -> dict[str, Any]:
-        scheduler = state["scheduler"]
-        return {
-            "status": "ok",
-            "scheduler_running": bool(scheduler and scheduler._started),
-            "task_count": scheduler.task_count if scheduler else 0,
-            "observability": scheduler.observability_snapshot() if scheduler else {},
-        }
+        snapshot = compat.schedule_status(services_view())
+        return {"status": "ok", **snapshot}
 
     @app.get("/tasks")
     async def list_tasks() -> dict[str, Any]:
-        scheduler = state["scheduler"]
-        return {"tasks": [t.to_dict() for t in scheduler.list_tasks()] if scheduler else []}
+        return {"tasks": compat.list_tasks(services_view())}
 
     @app.post("/tasks")
     async def create_task(req: dict[str, Any]) -> dict[str, Any]:
-        from atlas.scheduler import ScheduledTask
-
-        scheduler = state["scheduler"]
-        if scheduler is None:
-            raise HTTPException(status_code=503, detail="Hub scheduler unavailable")
-        message = str(req.get("message", "")).strip()
-        task_id = str(req.get("id") or "").strip()
-        if not task_id:
-            raise HTTPException(status_code=400, detail="id is required")
-        if not message:
-            raise HTTPException(status_code=400, detail="message is required")
         try:
-            task = ScheduledTask.from_dict({
-                "id": task_id,
-                "name": str(req.get("name", task_id)),
-                "description": str(req.get("description", "")),
-                "trigger_type": str(req.get("trigger_type", "interval")),
-                "trigger_args": dict(req.get("trigger_args", {}) or {}),
-                "action": f"agent:{message}",
-                "goal": str(req.get("goal", "")),
-            })
-            created = await scheduler.add_task(task)
-        except Exception as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        return created.to_dict()
+            return await compat.create_task(services_view(), dict(req or {}))
+        except compat.ScheduleCompatError as exc:
+            raise HTTPException(
+                status_code=exc.status_code,
+                detail={"code": exc.code, "message": exc.detail},
+            ) from exc
 
     @app.delete("/tasks/{task_id}")
     async def delete_task(task_id: str) -> dict[str, str]:
-        scheduler = state["scheduler"]
-        if scheduler is None or not await scheduler.delete_task(task_id):
+        if not await compat.delete_task(services_view(), task_id):
             raise HTTPException(status_code=404, detail="Task not found")
         return {"status": "ok", "task_id": task_id}
 
     @app.post("/tasks/{task_id}/run")
     async def run_task(task_id: str) -> dict[str, Any]:
-        scheduler = state["scheduler"]
-        if scheduler is None or not await scheduler.run_now(task_id):
+        if not await compat.run_task_now(services_view(), task_id):
             raise HTTPException(status_code=404, detail="Task not found")
         return {"status": "triggered", "task_id": task_id}
 

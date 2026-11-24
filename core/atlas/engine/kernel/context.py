@@ -882,6 +882,18 @@ class ToolOutputClip:
     clipped_bytes: int
 
 
+def _offload_history_images(
+    messages: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Compaction pre-pass; an offload failure must not block summarization."""
+    from atlas.engine.agent.compaction_image_offload import offload_compaction_images
+
+    try:
+        return offload_compaction_images(messages)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
+        return messages, {"offloaded_images": 0, "estimated_bytes_saved": 0, "scanned_images": 0}
+
+
 class ContextManager:
     def __init__(self, config: Mapping[str, Any] | None = None, *, output_dir: str | Path | None = None,
                  provider: str = "", model: str = ""):
@@ -1325,6 +1337,13 @@ class ContextManager:
             file_references = self.materialize_file_references(expanded, workspace=workspace)
             if file_references.references or file_references.errors:
                 source_history = expanded
+        # W9-6: an old screenshot can outweigh the text of its whole turn. Offload
+        # large inline images outside the recent tail to content-addressed files
+        # before measuring, so both the summary trigger and the summarizer see
+        # the lighter history.
+        source_history, image_offload = await asyncio.to_thread(
+            _offload_history_images, source_history,
+        )
         before = estimate_tokens(source_history) + prefix_tokens
         messages = await asyncio.to_thread(self.microcompact, source_history, budget_tokens=budget,
                                            prefix_tokens=prefix_tokens)

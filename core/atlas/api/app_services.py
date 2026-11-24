@@ -87,6 +87,12 @@ class AppServices:
     # terminal routes resolve one manager per app composition.
     terminal_pty_manager: Any = None
     connector_service: Any = None
+    # W9-2/W9-3: conversation deliverables and the multi-agent team board. Both
+    # are app-owned so two apps in one process never share rows; kernel tools
+    # also reach them through the process-wide accessors installed at startup.
+    deliverables: Any = None
+    deliverable_tracker: Any = None
+    team_coordinator: Any = None
     # H8 S1/S2: per-component startup state (starting/ready/failed) reported by
     # /api/health and used by S3's bounded wait_ready gates on request paths.
     startup: Any = None
