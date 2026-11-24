@@ -1,18 +1,17 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { Plus, RotateCcw, Search, X } from 'lucide-react';
 import {
-  comboFromEvent,
-  findDuplicateBinding,
   findShortcutConflict,
   matchesShortcutSearch,
   sameBindings,
   SHORTCUTS,
-  shortcutRejection,
   type ShortcutAction,
 } from '../services/shortcuts';
 import { Kbd } from '../ui/Kbd';
 import { cn } from '../ui/cn';
 import { KeybindingsConflictNotice, actionLabel } from './KeybindingsConflictNotice';
+import { bindingIssues, collectBindingConflicts, describeBindingIssue } from './bindingConflicts';
+import { captureShortcut } from './shortcutRecording';
 import { useKeybindings } from './useKeybindings';
 import { referenceShortcutLabel } from './referenceKeys';
 
@@ -68,6 +67,7 @@ export function ShortcutReference({
     .map((group) => [group, visible.filter((item) => groupFor(item.action) === group)] as const)
     .filter(([, items]) => items.length > 0);
   const changed = SHORTCUTS.some(({ action }) => !sameBindings(bindings[action], defaults[action]));
+  const conflicts = useMemo(() => collectBindingConflicts(bindings), [bindings]);
 
   const restoreAction = (action: ShortcutAction) => {
     const combo = defaults[action][0];
@@ -86,58 +86,32 @@ export function ShortcutReference({
   const record = (target: RecordingTarget, event: ReactKeyboardEvent<HTMLButtonElement>) => {
     event.preventDefault();
     event.stopPropagation();
-    if (event.key === 'Escape') { setRecording(null); setNote('已取消录入'); return; }
-
-    const clear = (event.key === 'Backspace' || event.key === 'Delete')
-      && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
-    if (clear) {
-      if (target.bindingIndex === null) {
-        setNote('请在已有按键上按 Backspace 或 Delete 清除该绑定');
+    const outcome = captureShortcut(event.nativeEvent, target, bindings);
+    switch (outcome.kind) {
+      case 'ignored':
         return;
-      }
-      const next = [...bindings[target.action]];
-      next.splice(target.bindingIndex, 1);
-      update(
-        { ...bindings, [target.action]: next },
-        next.length
-          ? { kind: 'set', action: target.action, bindings: next }
-          : { kind: 'delete', action: target.action },
-      );
-      setRecording(null);
-      setNote(next.length ? '已清除这组按键' : '已清除最后一组按键，这个操作现在没有快捷键');
-      return;
+      case 'cancel':
+        setRecording(null);
+        setNote('已取消录入');
+        return;
+      case 'cleared':
+        update(outcome.bindings, outcome.edit);
+        setRecording(null);
+        setNote(outcome.message);
+        return;
+      case 'unchanged':
+        setRecording(null);
+        setNote('');
+        return;
+      case 'rejected':
+        setNote(outcome.message);
+        return;
+      case 'accepted':
+        update(outcome.bindings, outcome.edit);
+        setRecording(null);
+        setNote(`已设置 ${outcome.combo}`);
+        return;
     }
-
-    const combo = comboFromEvent(event.nativeEvent);
-    if (!combo) return;
-    const current = bindings[target.action];
-    const signature = combo.toUpperCase();
-    if (target.bindingIndex !== null && current[target.bindingIndex]?.toUpperCase() === signature) {
-      setRecording(null);
-      setNote('');
-      return;
-    }
-    if (findDuplicateBinding(target.action, combo, bindings)) {
-      setNote(`「${actionLabel(target.action)}」已经有 ${combo}`);
-      return;
-    }
-    const conflicting = findShortcutConflict(target.action, combo, bindings);
-    if (conflicting) {
-      setNote(`${combo} 已分配给「${actionLabel(conflicting)}」，请换一组按键`);
-      return;
-    }
-    const rejection = shortcutRejection(combo);
-    if (rejection) { setNote(rejection); return; }
-
-    const next = [...current];
-    if (target.bindingIndex === null) next.push(combo);
-    else next[target.bindingIndex] = combo;
-    update(
-      { ...bindings, [target.action]: next },
-      { kind: 'set', action: target.action, bindings: next },
-    );
-    setRecording(null);
-    setNote(`已设置 ${combo}`);
   };
 
   const onDialogKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
@@ -173,6 +147,7 @@ export function ShortcutReference({
       role="dialog"
       aria-modal="true"
       aria-labelledby="shortcut-reference-title"
+      data-shortcut-recording={recording ? 'true' : undefined}
       className="flex max-h-[min(78vh,720px)] w-full max-w-[720px] flex-col overflow-hidden rounded-2xl border border-line bg-panel shadow-2xl"
       onKeyDown={onDialogKeyDown}
     >
@@ -215,9 +190,15 @@ export function ShortcutReference({
             {items.map((item) => {
               const combos = bindings[item.action];
               const isDefault = sameBindings(combos, defaults[item.action]);
+              const issue = bindingIssues(item.action, bindings)[0] ?? null;
               return <div key={item.action} data-reference-row={item.action} className="flex flex-wrap items-center gap-2 rounded-lg px-1 py-1.5 hover:bg-hover">
                 <div className="min-w-[150px] flex-1 text-[12.5px] text-fg">
                   {item.label}{item.hint && <small className="ml-1.5 text-[11px] text-fg-3">{item.hint}</small>}
+                  {issue && <span
+                    data-reference-conflict={issue.kind}
+                    title={describeBindingIssue(issue)}
+                    className="ml-1.5 rounded-md bg-danger-soft px-1.5 py-0.5 align-middle text-[10.5px] text-danger"
+                  >冲突</span>}
                 </div>
                 <div className="flex min-w-[150px] flex-wrap items-center justify-end gap-0.5">
                   {combos.length === 0 && <span className="px-2 text-[11.5px] text-fg-3">未设置</span>}
@@ -282,6 +263,13 @@ export function ShortcutReference({
       </div>
       <footer className="flex flex-wrap items-center gap-2 border-t border-line px-4 py-2.5 text-[11.5px] text-fg-3">
         <span role="status" className="min-w-0 flex-1">{note || '点按键开始录入。Esc 取消，Backspace 或 Delete 清除当前绑定。'}</span>
+        {conflicts.length > 0 && <span data-reference-conflict-summary className="text-danger">{conflicts.length} 项快捷键冲突</span>}
+        {recording && <button
+          type="button"
+          data-cancel-recording
+          onClick={() => { setRecording(null); setNote('已取消录入'); }}
+          className="text-fg-2 hover:text-fg"
+        >取消录入</button>}
         {changed && <button
           type="button"
           onClick={() => { update(defaults, { kind: 'reset-all', defaults }); setRecording(null); setNote('已全部恢复默认'); }}

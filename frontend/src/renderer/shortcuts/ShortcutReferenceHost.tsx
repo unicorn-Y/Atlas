@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { loadBindings, matchShortcut } from '../services/shortcuts';
+import { loadBindings, matchShortcut, type ShortcutBindings } from '../services/shortcuts';
 import { useAtlasStore } from '../store/useAtlasStore';
 import { isReferenceShortcut } from './referenceKeys';
 import { ShortcutReference } from './ShortcutReference';
@@ -71,6 +71,10 @@ export function ShortcutReferenceHost({ apiBaseUrl }: { apiBaseUrl?: string } = 
   const anchorRef = useRef<Element | null>(null);
   anchorRef.current = anchor;
   const blockedTimer = useRef<number | null>(null);
+  // Bindings are read from localStorage once per change event instead of once
+  // per keystroke; the keyboard dispatcher below holds a stable listener, so a
+  // re-render (or a stream of re-renders) never re-binds window handlers.
+  const bindingsRef = useRef<ShortcutBindings | null>(null);
 
   const showBlocked = useCallback(() => {
     setBlocked(true);
@@ -105,37 +109,55 @@ export function ShortcutReferenceHost({ apiBaseUrl }: { apiBaseUrl?: string } = 
   }, [requestOpen]);
 
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
-      // A live recorder captures every key, including the reference toggle.
-      if (isShortcutRecorderTarget(event.target)) return;
-      if (isReferenceShortcut(event)) {
-        event.preventDefault();
-        event.stopPropagation();
-        event.stopImmediatePropagation();
-        if (openRef.current) close();
-        else requestOpen();
-        return;
-      }
-      if (!openRef.current) return;
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        event.stopImmediatePropagation();
-        close();
-        return;
-      }
-      // While the reference is the top modal, no other Atlas modal or global
-      // shortcut may stack underneath/over it.
-      if (matchShortcut(event, loadBindings()) || isAppGlobalKey(event)) {
-        event.preventDefault();
-        event.stopPropagation();
-        event.stopImmediatePropagation();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [close, requestOpen]);
+    // Seed the cache and keep it in sync with recorder saves from any surface.
+    const refresh = () => { bindingsRef.current = loadBindings(); };
+    window.addEventListener('atlas:shortcuts', refresh);
+    refresh();
+    return () => window.removeEventListener('atlas:shortcuts', refresh);
+  }, []);
+
+  /**
+   * Stable dispatcher: the native listener is registered exactly once
+   * (`[]` deps) and always calls the newest render's handler through a ref.
+   * This is the fix for the audit's "global keydown listener without a
+   * dependency array" churn: no render frequency can re-register it.
+   */
+  const handleKeyDownRef = useRef<(event: KeyboardEvent) => void>(() => undefined);
+  handleKeyDownRef.current = (event: KeyboardEvent) => {
+    if (event.defaultPrevented) return;
+    // A live recorder captures every key, including the reference toggle.
+    if (isShortcutRecorderTarget(event.target)) return;
+    if (isReferenceShortcut(event)) {
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      if (openRef.current) close();
+      else requestOpen();
+      return;
+    }
+    if (!openRef.current) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      close();
+      return;
+    }
+    // While the reference is the top modal, no other Atlas modal or global
+    // shortcut may stack underneath/over it.
+    const bindings = bindingsRef.current ?? loadBindings();
+    if (matchShortcut(event, bindings) || isAppGlobalKey(event)) {
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+    }
+  };
+
+  useEffect(() => {
+    const listener = (event: KeyboardEvent) => handleKeyDownRef.current(event);
+    window.addEventListener('keydown', listener, true);
+    return () => window.removeEventListener('keydown', listener, true);
+  }, []);
 
   // If Settings closes while the reference is stacked inside it, the portal
   // anchor disappears; close the reference instead of leaving dead state.
