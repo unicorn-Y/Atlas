@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import os
+import re
 import shutil
 import tempfile
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
@@ -43,8 +44,18 @@ __all__ = [
     "TransportUnauthorizedError",
     "build_transport",
     "make_transport_factory",
+    "stdio_child_env",
     "to_plain",
 ]
+
+#: Credential-shaped environment names never inherited by an MCP child. This is
+#: the same heuristic DSH's ``scrubbedParentEnv`` uses: the host's provider /
+#: gateway keys, bot tokens and client secrets must not leak into a third-party
+#: server implicitly. The configured ``[tools.servers.*].env`` layer is applied
+#: *after* the scrub, so an operator can still pass a key a server requires.
+_SENSITIVE_CHILD_ENV = re.compile(
+    r"(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH)", re.IGNORECASE,
+)
 
 #: A transport factory receives the effective HTTP headers (authorization
 #: header injected by the caller) and returns an unopened transport.
@@ -491,19 +502,43 @@ def _ssrf_safe_http_client_factory(
     return factory
 
 
-def _stdio_environment(explicit: Mapping[str, str] | None) -> dict[str, str]:
-    """Parent-inheriting environment for an MCP stdio child.
+def stdio_child_env(explicit: Mapping[str, object] | None = None) -> dict[str, str]:
+    """Environment for an MCP stdio child: inherited, scrubbed, then explicit.
 
-    Mirrors the legacy client (:func:`atlas.engine.tools.child_process_env.
-    mcp_child_process_env`): the host environment is inherited, explicit config
-    entries win, and a ``None`` value removes one inherited name. Handing the
-    SDK the raw config dict instead meant a server configured without ``env``
-    received an *empty* environment — no PATH, so ``npx``/``node`` launchers
-    that worked before the manager migration could not start.
+    The host environment is inherited (PATH/HOME/locale/proxy keep executable
+    launchers working), but every credential-shaped name is removed before the
+    spawn: ``*_API_KEY``, ``*_TOKEN``, ``*_SECRET``, ``*_PASSWORD``,
+    ``*_CREDENTIAL`` and ``*_AUTH*``. The host's gateway/provider keys must not
+    reach a third-party MCP server by accident.
+
+    The configured ``[tools.servers.*].env`` layer is applied *after* the
+    scrub: a server that genuinely needs ``BRAVE_API_KEY`` gets exactly the
+    configured (or ``${VAR}`` resolved) value, never an implicitly inherited
+    one. A ``None`` value removes the inherited name.
+
+    This is the single scrub definition shared by the manager transport and the
+    legacy multi-server facade (``atlas.mcp.legacy_client``).
     """
     from atlas.engine.tools.child_process_env import mcp_child_process_env
 
-    return mcp_child_process_env(explicit)
+    env = mcp_child_process_env()
+    for name in [key for key in env if _SENSITIVE_CHILD_ENV.search(key)]:
+        env.pop(name, None)
+    for raw_key, raw_value in (explicit or {}).items():
+        key = str(raw_key)
+        existing = next(
+            (item for item in env if item.casefold() == key.casefold()), key,
+        )
+        if raw_value is None:
+            env.pop(existing, None)
+        else:
+            env[existing] = str(raw_value)
+    return env
+
+
+def _stdio_environment(explicit: Mapping[str, str] | None) -> dict[str, str]:
+    """Backward-compatible private alias for :func:`stdio_child_env`."""
+    return stdio_child_env(explicit)
 
 
 def _with_bundled_node(command: str, env: dict[str, str]) -> dict[str, str]:
@@ -788,7 +823,7 @@ def build_transport(
     """Build an unopened transport for one server specification.
 
     ``spec`` may be an :class:`atlas.mcp.client.MCPServerSpec`, a mapping, or
-    the existing :class:`atlas.tools.mcp_client.MCPServerConfig` instance: the
+    the existing :class:`atlas.mcp.legacy_client.MCPServerConfig` instance: the
     fields are read duck-typed so the two modules stay import-independent.
     """
     transport = str(_value(spec, "transport", "stdio") or "stdio").strip().lower()

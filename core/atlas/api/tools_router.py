@@ -510,7 +510,7 @@ async def add_mcp_server(
 
         mcp_client = _atlas_server.mcp_client
     assert mcp_client is not None
-    from atlas.tools.mcp_client import MCPServerConfig
+    from atlas.mcp.legacy_client import MCPServerConfig
 
     if req.name in mcp_client.get_server_names():
         raise HTTPException(status_code=409, detail=f"Server already exists: {req.name}")
@@ -586,7 +586,7 @@ async def remove_mcp_server(
         _persist_mcp_server_config(server_name, None)
     except Exception as exc:
         if server_config:
-            from atlas.tools.mcp_client import MCPServerConfig
+            from atlas.mcp.legacy_client import MCPServerConfig
 
             await mcp_client._connect_server(MCPServerConfig(name=server_name, **server_config))
         elif runtime_config is not None:

@@ -92,7 +92,7 @@ if TYPE_CHECKING:  # O1 (H8): annotations are strings (PEP 563), so these are
     # no longer pulls the heavy mcp/tools chain.
     from atlas.tools.computer_use import ComputerUseRuntime
     from atlas.tools.local_execution import LocalExecutionRuntime
-    from atlas.tools.mcp_client import MCPClient
+    from atlas.mcp.legacy_client import MCPClient
     from atlas.tools.web_extract import extract_web as extract_web
 
 # Historical public alias: ``atlas.agent.cool_model`` predates the direct
@@ -104,7 +104,7 @@ cool_model = cool
 _LAZY_TOOL_EXPORTS = {
     "ComputerUseRuntime": "atlas.tools.computer_use",
     "LocalExecutionRuntime": "atlas.tools.local_execution",
-    "MCPClient": "atlas.tools.mcp_client",
+    "MCPClient": "atlas.mcp.legacy_client",
     "extract_web": "atlas.tools.web_extract",
 }
 

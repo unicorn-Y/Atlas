@@ -1,6 +1,6 @@
 """Read-only legacy surface over a live :class:`McpManager`.
 
-Wave 8 retired the automatic ``atlas.tools.mcp_client.MCPClient`` connection:
+Wave 8 retired the automatic legacy multi-server ``MCPClient`` connection:
 one process now spawns each configured MCP server once, through the manager.
 Several shipped HTTP routes and the agent composition still read the legacy
 shape (``services.mcp_client``): ``/api/tools``, ``/api/mcp/servers``,
@@ -19,7 +19,7 @@ Design rules:
   was bound before this view (the deferred proxy or a real ``MCPClient``), so
   an explicit ``start(connect_configured=True)`` path still has its owner.
 * **Result shapes match what the readers already parse.** Tool objects are the
-  real ``atlas.tools.mcp_client.ToolInfo`` instances; server configs are the
+  real :class:`atlas.mcp.legacy_client.ToolInfo` instances; server configs are the
   real ``MCPServerConfig`` instances (imported lazily so this module stays
   import-light); resource calls are exposed through a session proxy that
   returns SDK-shaped objects (attributes, not dicts) because
@@ -94,7 +94,7 @@ def _string_map(value: Any) -> dict[str, str]:
 
 @dataclass
 class LegacyServerConfig:
-    """Fallback equivalent of ``atlas.tools.mcp_client.MCPServerConfig``.
+    """Fallback equivalent of :class:`atlas.mcp.legacy_client.MCPServerConfig`.
 
     The view normally returns the real legacy class (lazy import); this
     dataclass is used only when that module cannot be imported, and it is what
@@ -129,7 +129,7 @@ class LegacyServerHandle:
 
 def _legacy_types() -> tuple[Any, Any] | None:
     try:
-        from atlas.tools.mcp_client import MCPServerConfig, ToolInfo
+        from atlas.mcp.legacy_client import MCPServerConfig, ToolInfo
 
         return MCPServerConfig, ToolInfo
     except (ImportError, OSError, ValueError, TypeError, AttributeError, RuntimeError):

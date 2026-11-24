@@ -202,7 +202,7 @@ class WorkbenchStore:
             command = str(local)
         basename = Path(command).name.lower().removesuffix(".cmd").removesuffix(".exe")
         if basename in {"node", "npm", "npx"}:
-            from atlas.tools.mcp_client import _resolve_stdio_command
+            from atlas.mcp.legacy_client import _resolve_stdio_command
 
             command, args = _resolve_stdio_command(command, args)
             return [command, *args]

@@ -3470,7 +3470,7 @@ class PluginRuntime:
             else:
                 log.warning("plugin.hooks_untrusted_skipped", plugin=plugin_name)
             if mcp_client is not None:
-                from atlas.tools.mcp_client import MCPServerConfig
+                from atlas.mcp.legacy_client import MCPServerConfig
 
                 for server_name, server in self._mcp_configs(root, manifest).items():
                     if server_name in mcp_client.get_server_names():

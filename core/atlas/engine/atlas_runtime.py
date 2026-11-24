@@ -560,7 +560,7 @@ class AtlasRuntime:
                 continue
             enabled = bool(value.get("enabled", True)) and (not selected or name in selected)
             if enabled:
-                from atlas.tools.mcp_client import missing_credentials
+                from atlas.mcp.legacy_client import missing_credentials
 
                 if missing_credentials(value.get("env")):
                     enabled = False  # see missing_credentials: would crash-loop
@@ -579,7 +579,7 @@ class AtlasRuntime:
                     if enabled and launcher in {
                         "node", "npm", "npx",
                     }:
-                        from atlas.tools.mcp_client import _resolve_stdio_command
+                        from atlas.mcp.legacy_client import _resolve_stdio_command
                         from atlas.tools.node_runtime import resolve_node_runtime
 
                         item["command"], item["args"] = _resolve_stdio_command(

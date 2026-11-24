@@ -3,7 +3,7 @@
 The manager owns server specs, but nothing in the Wave 6 lifespan read the
 operator's configuration. This module is the one seam that:
 
-* loads ``[tools.servers.*]`` (the legacy ``atlas.tools.mcp_client`` config
+* loads ``[tools.servers.*]`` (the legacy multi-server facade config
   shape, including ``tools.auto_start`` and empty-credential skipping) plus the
   ``[mcp.servers.*]`` alias into validated :class:`McpServerSpec` objects;
 * reuses an already-constructed ``services.mcp_manager`` or builds one with the
@@ -146,7 +146,7 @@ def load_server_specs(
 ) -> LoadedMcpServers:
     """Read configured servers into validated specs without connecting.
 
-    Compatible with the legacy ``atlas.tools.mcp_client`` table:
+    Compatible with the legacy ``[tools.servers.*]`` table:
     ``transport``/``command``/``args``/``env``/``cwd``/``url``/``headers``/
     ``enabled``/``tool_allow``/``tool_deny`` and ``[tools.auto_start]``. A
     server excluded by ``auto_start`` or missing a credential-looking env
@@ -479,7 +479,7 @@ async def autostart_mcp_manager(
         return report
 
     # W8-2: this manager now owns the configured ``tools.servers`` table. The
-    # legacy ``atlas.tools.mcp_client`` (started by deferred startup) checks
+    # legacy multi-server facade (started by deferred startup) checks
     # this claim and skips its own auto-connect, so each configured server is
     # spawned once by one owner. Explicit legacy connects remain available.
     claim = getattr(manager, "claim_default_path", None)
