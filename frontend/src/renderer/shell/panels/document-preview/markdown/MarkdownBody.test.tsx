@@ -48,6 +48,13 @@ describe('MarkdownBody smoke rendering', () => {
     expect(html).toContain('answer');
   });
 
+  it('renders inline and display math through KaTeX', () => {
+    const html = render('Einstein wrote $E = mc^2$.\n\n$$\n\\int_0^1 x^2 dx\n$$');
+    expect(html).toContain('class="katex"');
+    expect(html).toContain('katex-display');
+    expect(html).not.toContain('$E = mc^2$');
+  });
+
   it('does not render raw HTML from the document', () => {
     const html = render('<script>alert(1)</script>\n\n<b>bold?</b>');
     expect(html).not.toContain('<script>');

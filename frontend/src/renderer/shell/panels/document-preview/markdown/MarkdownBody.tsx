@@ -1,12 +1,15 @@
 /**
- * Markdown 预览：react-markdown + remark-gfm + rehype-highlight。
+ * Markdown 预览：react-markdown + remark-gfm + rehype-highlight + KaTeX。
  * 前导 frontmatter 会被拆出来用字段面板展示，而不是当成正文标题。
  */
 import { X } from 'lucide-react';
 import { useMemo, type ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
 import rehypeHighlight from 'rehype-highlight';
+import rehypeKatex from 'rehype-katex';
 import remarkGfm from 'remark-gfm';
+import remarkMath from 'remark-math';
+import 'katex/dist/katex.min.css';
 import type { DocumentBodyProps } from '../document/contract';
 import { UnviewableBody } from '../components/UnviewableBody';
 import { binaryNotice, clipText, resolveTextContent, truncationNotice } from '../text/guards';
@@ -42,7 +45,8 @@ export function MarkdownBody({ path, content, onClose }: DocumentBodyProps): Rea
         <FrontmatterFields source={split.source} />
       </div>}
       <div className="prose-atlas px-4 py-3 text-[13.5px]">
-        <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeHighlight]}>{clipped.text}</ReactMarkdown>
+        <ReactMarkdown remarkPlugins={[remarkGfm, [remarkMath, { singleDollarTextMath: true }]]}
+          rehypePlugins={[rehypeHighlight, [rehypeKatex, { throwOnError: false, strict: false }]]}>{clipped.text}</ReactMarkdown>
       </div>
       {notice !== undefined && <p className="m-0 border-t border-line bg-sunken px-4 py-1.5 text-[11px] text-fg-3">{notice}</p>}
     </div>
