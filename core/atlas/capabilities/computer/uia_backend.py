@@ -1,15 +1,12 @@
-"""Small pywinauto semantic UI adapter; no custom UIA framework."""
+"""Compatibility alias for the pywinauto UIA window listing.
+
+The read-only helper now lives in :mod:`atlas.cua.drivers.windows` beside the
+native Windows driver, so the old capabilities package no longer starts a
+second automation stack.
+"""
 
 from __future__ import annotations
 
-from typing import Any
+from atlas.cua.drivers.windows import pywinauto_list_windows as list_windows
 
-
-def list_windows() -> list[dict[str, Any]]:
-    from pywinauto import Desktop
-
-    return [
-        {"title": window.window_text(), "handle": window.handle, "class_name": window.class_name()}
-        for window in Desktop(backend="uia").windows()
-        if window.is_visible() and window.window_text()
-    ]
+__all__ = ["list_windows"]
