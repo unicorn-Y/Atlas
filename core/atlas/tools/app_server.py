@@ -22,6 +22,11 @@ async def _wait_with_cancel(future: asyncio.Future[Any], cancel: asyncio.Event) 
         done, _pending = await asyncio.wait(
             {future, cancel_wait}, return_when=asyncio.FIRST_COMPLETED,
         )
+        if future in done:
+            # A response that completed at the same time as cancellation wins:
+            # its handler recorded the durable `resolved` state before
+            # delivering the value, so applying it is deterministic.
+            return future.result()
         if cancel_wait in done and cancel.is_set():
             if not future.done():
                 future.cancel()
@@ -144,6 +149,12 @@ async def serve_stdio(*, workspace: str | None = None,
         session_inboxes: dict[str, Any] = {}
         pending_approvals: dict[str, asyncio.Future[str]] = {}
         pending_inputs: dict[str, asyncio.Future[str]] = {}
+        # SDK user-question closure flags: `pending_request_meta` is the single
+        # authority for the pending -> resolved | invalidated transition; these
+        # flags only remember whether `input/request` reached the wire
+        # (`announced`) and whether the exactly-once `user-question.cancelled`
+        # frame was already queued (`notified`).
+        input_request_flags: dict[str, dict[str, bool]] = {}
         app_server_instance_id = uuid.uuid4().hex
         pending_request_meta: dict[str, dict[str, Any]] = {}
         pending_request_by_wire_id: dict[tuple[str, str], str] = {}
@@ -208,6 +219,7 @@ async def serve_stdio(*, workspace: str | None = None,
                 "wire_id": wire_id, **details,
             }
             pending_request_by_wire_id[(kind, wire_id)] = request_id
+            return pending_request_meta[request_id]
 
         async def set_pending_request_state(request_id: str, state: str) -> bool:
             meta = pending_request_meta.get(request_id)
@@ -225,6 +237,155 @@ async def serve_stdio(*, workspace: str | None = None,
             )
             meta["state"] = state
             return True
+
+        async def append_appserver_request(request_id: str, session_id: str,
+                                           kind: str, state: str,
+                                           instance_id: str,
+                                           conversation_id: str) -> None:
+            """Persist one appserver.request lifecycle row (DSH SDK parity)."""
+            from atlas.engine.session_sync import append_session_event
+
+            await asyncio.to_thread(
+                append_session_event, DATA_ROOT / "engine", conversation_id,
+                "appserver.request", {
+                    "request_id": request_id, "session_id": session_id,
+                    "kind": kind, "state": state, "instance_id": instance_id,
+                },
+            )
+
+        async def resolve_input_request(meta: dict[str, Any], value: str) -> bool:
+            """Durably record an accepted answer, then deliver it exactly once."""
+            if meta.get("kind") != "input" or meta.get("state") != "pending":
+                return False
+            # Claim the transition before the first await so a concurrent
+            # cancellation can never also win the same pending question.
+            meta["state"] = "resolving"
+            try:
+                await append_appserver_request(
+                    meta["request_id"], meta["session_id"], "input", "resolved",
+                    meta["instance_id"], meta["conversation_id"],
+                )
+            except Exception:
+                meta["state"] = "pending"
+                raise
+            meta["state"] = "resolved"
+            pending_request_meta.pop(meta["request_id"], None)
+            pending_request_by_wire_id.pop(("input", meta["wire_id"]), None)
+            future = pending_inputs.get(meta["wire_id"])
+            if future is not None and not future.done():
+                future.set_result(value)
+            return True
+
+        async def invalidate_input_request(request_id: str) -> bool:
+            """Cancelled pending question: notify exactly once, then audit it.
+
+            The state claim/removal and the wire notification happen before any
+            await that can yield to the run task, so the client frame precedes
+            the run's terminal response and cannot be duplicated by the
+            ask_user finally block, session cancel, close, or shutdown drain.
+            """
+            meta = pending_request_meta.get(request_id)
+            if meta is None or meta.get("kind") != "input" or meta.get("state") != "pending":
+                return False
+            meta["state"] = "invalidating"
+            pending_request_meta.pop(request_id, None)
+            pending_request_by_wire_id.pop(("input", meta["wire_id"]), None)
+            future = pending_inputs.pop(meta["wire_id"], None)
+            if future is not None and not future.done():
+                future.cancel()
+            flags = input_request_flags.get(request_id)
+            if flags is not None and flags.get("announced") and not flags.get("notified"):
+                # DSH SDK contract: `user-question.cancelled` with the original
+                # requestId/sessionId, emitted exactly once. `input/request`
+                # carries the same request id in Atlas' snake_case fields.
+                flags["notified"] = True
+                await notify("user-question.cancelled", {
+                    "requestId": request_id, "sessionId": meta["session_id"],
+                })
+            try:
+                await append_appserver_request(
+                    request_id, meta["session_id"], "input", "invalidated",
+                    meta["instance_id"], meta["conversation_id"],
+                )
+            except Exception:  # noqa: BLE001, S110 - audit failure cannot suppress cancellation
+                # The wire notification is authoritative for the client; a
+                # failed durable audit must not suppress the cancellation.
+                pass
+            meta["state"] = "invalidated"
+            return True
+
+        async def invalidate_session_inputs(session_id: str) -> None:
+            for request_id in [
+                request_id for request_id, meta in pending_request_meta.items()
+                if meta.get("kind") == "input" and meta.get("session_id") == session_id
+            ]:
+                await invalidate_input_request(request_id)
+
+        async def invalidate_all_inputs() -> None:
+            for request_id in [
+                request_id for request_id, meta in pending_request_meta.items()
+                if meta.get("kind") == "input"
+            ]:
+                await invalidate_input_request(request_id)
+
+        async def invalidate_stale_input_requests(conversation_id: str) -> None:
+            """Close pending questions left behind by a previous app-server process.
+
+            App-server pending inputs are process-scoped: a restarted/reconnected
+            process can never answer an old request. Reconnecting to the same
+            conversation therefore ends those durable rows as `invalidated`
+            instead of leaving them permanently `pending`.
+            """
+            from atlas.engine.session_sync import append_session_event, read_session_events
+
+            rows: list[dict[str, Any]] = []
+            cursor = 0
+            complete = False
+            try:
+                for _ in range(50):  # bounded scan: 50k lifecycle rows
+                    page = await asyncio.to_thread(
+                        read_session_events, DATA_ROOT / "engine", conversation_id,
+                        after_seq=cursor, limit=1000,
+                    )
+                    rows.extend(page)
+                    if len(page) < 1000:
+                        complete = True
+                        break
+                    cursor = int(page[-1]["seq"])
+            except Exception:  # noqa: BLE001 - missing/locked audit DB must not block session start
+                return
+            if not complete:
+                # Never guess from a truncated history: leaving rows pending is
+                # safer than invalidating a request that may have resolved later.
+                return
+            latest: dict[str, dict[str, Any]] = {}
+            for row in rows:
+                if row.get("event_type") != "appserver.request":
+                    continue
+                payload = row.get("payload")
+                if not isinstance(payload, dict):
+                    continue
+                request_id = str(payload.get("request_id") or "")
+                if request_id:
+                    latest[request_id] = payload
+            for request_id, payload in latest.items():
+                if payload.get("state") != "pending":
+                    continue
+                if payload.get("instance_id") == app_server_instance_id:
+                    continue
+                try:
+                    await asyncio.to_thread(
+                        append_session_event, DATA_ROOT / "engine", conversation_id,
+                        "appserver.request", {
+                            "request_id": request_id,
+                            "session_id": str(payload.get("session_id") or ""),
+                            "kind": str(payload.get("kind") or "input"),
+                            "state": "invalidated",
+                            "instance_id": str(payload.get("instance_id") or "unknown"),
+                        },
+                    )
+                except Exception:  # noqa: BLE001, S110 - best-effort closure of stale rows
+                    pass
 
         async def list_pending_requests(session_id: str) -> list[dict[str, Any]]:
             session = sessions.get(session_id)
@@ -476,9 +637,15 @@ async def serve_stdio(*, workspace: str | None = None,
                                options: list[str] | None = None) -> str:
                 if acp:
                     return "This ACP v1 adapter does not support free-text elicitation; use Atlas app-server input/request."
+                if cancel.is_set():
+                    # The run was cancelled before this question reached the
+                    # client: never emit an input request that is already dead.
+                    raise asyncio.CancelledError()
                 future = asyncio.get_running_loop().create_future()
                 pending_inputs[call_id] = future
                 request_id = uuid.uuid4().hex
+                input_request_flags[request_id] = {"announced": False, "notified": False}
+                accepted = False
                 try:
                     await record_pending_request(
                         request_id, session_id, "input", call_id,
@@ -489,18 +656,28 @@ async def serve_stdio(*, workspace: str | None = None,
                         "request_id": request_id,
                         "prompt": prompt_text, "options": options or [],
                     })
-                    answer = await _wait_with_cancel(future, cancel)
-                    if cancel.is_set():
-                        return ""
-                    return answer
+                    input_request_flags[request_id]["announced"] = True
+                    await _wait_with_cancel(future, cancel)
+                    if future.done() and not future.cancelled():
+                        # The answer handler claimed the durable `resolved`
+                        # transition before delivering the value. An accepted
+                        # answer wins even if cancellation raced alongside it.
+                        accepted = True
+                        return future.result()
+                    # Cancellation is not an empty answer: the tool must stop
+                    # with cancellation semantics, never receive "".
+                    await invalidate_input_request(request_id)
+                    raise asyncio.CancelledError()
                 finally:
-                    await set_pending_request_state(
-                        request_id,
-                        "invalidated" if not future.done() or cancel.is_set() else "resolved",
-                    )
+                    if not accepted:
+                        # Defensive: an exception path that did not pass through
+                        # the explicit cancellation branch still invalidates the
+                        # durable request (idempotent; never double-notifies).
+                        await invalidate_input_request(request_id)
                     pending_inputs.pop(call_id, None)
                     pending_request_meta.pop(request_id, None)
                     pending_request_by_wire_id.pop(("input", call_id), None)
+                    input_request_flags.pop(request_id, None)
 
             async def set_working_directory_from_run(value: str | None) -> str:
                 if active.get(session_id) is not cancel or cancel.is_set():
@@ -699,6 +876,23 @@ async def serve_stdio(*, workspace: str | None = None,
                         await response(request_id, result={
                             "session_id": session_id, "text": "".join(text_parts),
                             "status": outcome,
+                        })
+            except asyncio.CancelledError:
+                if not cancel.is_set():
+                    raise
+                # A user question was cancelled: the run still ends with the
+                # explicit cancelled terminal state (Atlas keeps run/task
+                # terminal frames; cancellation never becomes a silent empty
+                # answer or a hard protocol error).
+                outcome = "cancelled"
+                if request_id is not None:
+                    if acp:
+                        await response(request_id, result={"stopReason": "cancelled"})
+                    else:
+                        await response(request_id, result={
+                            "session_id": session_id,
+                            "text": "".join(text_parts),
+                            "status": "cancelled",
                         })
             except Exception as exc:  # keep the JSON-RPC process alive across run failures
                 outcome = "failed"
@@ -985,6 +1179,10 @@ async def serve_stdio(*, workspace: str | None = None,
                         "permission_mode": PERMISSION_PRESETS[permission_preset]["mode"],
                     }
                     session_fs[session_id] = dict(session_fs.get("__initialize__", {})) if acp else {}
+                    if not acp:
+                        # Reconnecting to a conversation closes questions a
+                        # previous app-server process left pending.
+                        await invalidate_stale_input_requests(conversation_id)
                     if acp:
                         metadata = _conversation_metadata(conversation or {})
                         metadata["acp"] = {
@@ -1457,10 +1655,14 @@ async def serve_stdio(*, workspace: str | None = None,
                     session_id = str((params.get("sessionId") if acp else params.get("session_id")) or "")
                     event = active.get(session_id)
                     if event is None:
+                        await invalidate_session_inputs(session_id)
                         if request_id is not None:
                             await response(request_id, result={"cancelled": False})
                     else:
                         event.set()
+                        # Notify and durably close pending questions before the
+                        # cancel acknowledgement is queued.
+                        await invalidate_session_inputs(session_id)
                         if request_id is not None:
                             await response(request_id, result={"cancelled": True})
                 elif method == "approval/response":
@@ -1487,25 +1689,42 @@ async def serve_stdio(*, workspace: str | None = None,
                         await response(request_id, result={"accepted": True})
                 elif method == "input/response":
                     request_id_value = str(params.get("request_id") or "")
-                    meta = pending_request_meta.get(request_id_value)
-                    call_id = str(meta.get("wire_id") or "") if (
-                        meta and meta.get("kind") == "input"
-                    ) else str(params.get("call_id") or "")
-                    future = pending_inputs.get(call_id)
-                    if future is None or future.done():
+                    call_id = str(params.get("call_id") or "")
+                    if request_id_value:
+                        # A client that supplies a request id is answered strictly
+                        # by that identity: an unknown/cancelled id must never
+                        # fall back to a call id that another question might now
+                        # own.
+                        meta = pending_request_meta.get(request_id_value)
+                        if meta is not None and meta.get("kind") != "input":
+                            meta = None
+                    else:
+                        mapped = pending_request_by_wire_id.get(("input", call_id), "")
+                        meta = pending_request_meta.get(mapped) if mapped else None
+                    if (meta is not None
+                            and params.get("session_id") not in (None, "", meta["session_id"])):
+                        meta = None
+                    if meta is None or meta.get("state") != "pending":
+                        # Late answers after cancellation/resolution are
+                        # rejected by identity and never delivered.
                         await response(request_id, error={"code": -32602, "message": "input request is no longer pending"})
                     else:
-                        durable_id = request_id_value or pending_request_by_wire_id.get(("input", call_id), "")
                         try:
-                            if durable_id:
-                                await set_pending_request_state(durable_id, "resolved")
-                        except Exception:
+                            accepted = await resolve_input_request(
+                                meta, str(params.get("value") or ""),
+                            )
+                        except Exception:  # noqa: BLE001 - durable write failure rejects the answer
                             await response(request_id, error={
-                                "code": -32603, "message": "input request could not be durably recorded",
+                                "code": -32603,
+                                "message": "input request could not be durably recorded",
                             })
                             continue
-                        future.set_result(str(params.get("value") or ""))
-                        await response(request_id, result={"accepted": True})
+                        if not accepted:
+                            await response(request_id, error={
+                                "code": -32602, "message": "input request is no longer pending",
+                            })
+                        else:
+                            await response(request_id, result={"accepted": True})
                 elif method == "session/wait":
                     # DSH SDK `session/wait`: settle barrier for one session's
                     # active run. Returns {} once the root run is no longer
@@ -1562,6 +1781,7 @@ async def serve_stdio(*, workspace: str | None = None,
                     event = active.get(session_id)
                     if event is not None:
                         event.set()
+                    await invalidate_session_inputs(session_id)
                     sessions.pop(session_id, None)
                     session_fs.pop(session_id, None)
                     session_inboxes.pop(session_id, None)
@@ -1573,6 +1793,10 @@ async def serve_stdio(*, workspace: str | None = None,
 
         for event in active.values():
             event.set()
+        # Cancel semantics run before resolving any waiter so every pending
+        # question emits exactly one `user-question.cancelled` and its durable
+        # row ends `invalidated` during the graceful EOF/shutdown drain.
+        await invalidate_all_inputs()
         for pending_id, meta in list(pending_request_meta.items()):
             try:
                 await set_pending_request_state(pending_id, "invalidated")
@@ -1583,7 +1807,7 @@ async def serve_stdio(*, workspace: str | None = None,
                 future.set_result("deny")
         for future in pending_inputs.values():
             if not future.done():
-                future.set_result("")
+                future.cancel()
         for future in pending_client_requests.values():
             if not future.done():
                 future.set_result({"outcome": "cancelled"})

@@ -533,7 +533,20 @@ class AppServer:
     def prompt(self, session_id: str, prompt: str, *,
                on_event: Callable[[dict[str, Any]], None] | None = None,
                approve: Callable[[dict[str, Any]], bool] | None = None,
-               answer: Callable[[dict[str, Any]], str] | None = None) -> AppServerResult:
+               answer: Callable[[dict[str, Any]], str | None] | None = None,
+               on_input_cancelled: Callable[[dict[str, Any]], None] | None = None,
+               ) -> AppServerResult:
+        """Run one prompt and drive its host requests.
+
+        ``answer`` returns the text to submit. Returning ``None`` defers the
+        answer: the request stays pending (for ``respond_input`` or the
+        runtime's cancellation notification) instead of submitting an empty
+        string.
+
+        ``on_input_cancelled`` receives the exact ``user-question.cancelled``
+        params (``requestId`` / ``sessionId``) the runtime emits when it stops
+        waiting for a pending question.
+        """
         if not prompt.strip():
             raise ValueError("prompt must not be empty")
         notifications: queue.Queue[dict[str, Any]] = queue.Queue()
@@ -591,12 +604,29 @@ class AppServer:
                         except Exception as exc:
                             cancel_after_callback_failure(exc)
                             value = ""
+                        if callback_error is None and value is None:
+                            # Deferred answer: leave the request pending for
+                            # respond_input(...) or the runtime's cancellation
+                            # notification instead of submitting "".
+                            continue
                         if callback_error is None:
-                            self._send_request("input/response", {
-                                "request_id": params.get("request_id"),
-                                "call_id": params.get("call_id"),
-                                "value": value,
-                            })
+                            payload: dict[str, Any] = {
+                                "call_id": params.get("call_id"), "value": str(value),
+                            }
+                            request_key = str(params.get("request_id") or "")
+                            if request_key:
+                                # Correlate by the durable request identity; the
+                                # legacy call_id stays present for older
+                                # app-server builds.
+                                payload["request_id"] = request_key
+                            self._send_request("input/response", payload)
+                    elif method == "user-question.cancelled":
+                        # The runtime stopped waiting for the pending question.
+                        # A deferred answer is never delivered; a late
+                        # respond_input(requestId, ...) is rejected by the
+                        # server with -32602.
+                        if on_input_cancelled:
+                            on_input_cancelled(params)
                     elif method == "session/event":
                         item = params.get("event")
                         if isinstance(item, dict) and on_event:
@@ -632,6 +662,10 @@ class AppServer:
                 self._session_notifications.pop(session_id, None)
                 if request_id is not None:
                     self._pending.pop(request_id, None)
+
+    def cancel_session(self, session_id: str) -> None:
+        """Ask the runtime to cancel a session's active run (notification frame)."""
+        self._notify("session/cancel", {"session_id": str(session_id)})
 
     def close_session(self, session_id: str) -> None:
         self._request("session/close", {"session_id": session_id})
