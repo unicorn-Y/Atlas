@@ -16,6 +16,7 @@ import { readDeviceInfo } from './deviceInfo.js';
 import { grantDropRoot, grantedDropRoots, validateDroppedPaths } from './fileDrag.js';
 import { initialUpdateChannelState, packagedUpdateChannel, isUpdateChannel } from './updateChannel.js';
 import { applyTitlebarAppearance, bindTitlebarAppearance, isTitlebarColor, resolveTitlebarAppearance, TITLEBAR_HEIGHT } from './titlebar.js';
+import { assertReleaseIntegrity } from './releaseIntegrity.js';
 import {
   BACKEND_LIFECYCLE_CHANNEL,
   BACKEND_STARTUP_CHANNEL,
@@ -2468,6 +2469,18 @@ app.whenReady().then(async () => {
     process.env.ATLAS_NPM_PACKAGE_VERSIONS = JSON.stringify(
       Object.fromEntries(selectedPackages.map((name) => [name, packageJson.dependencies?.[name]])),
     );
+    // Fail closed before any window, token, or backend process exists: a packaged tree
+    // whose release manifest is missing or disagrees with the bytes on disk must not run.
+    // Development runs (`app.isPackaged === false`) never enter this branch.
+    assertReleaseIntegrity({
+      installRoot: path.dirname(process.execPath),
+      expected: {
+        appVersion: packageJson.version,
+        electronVersion: process.versions.electron,
+        platform: process.platform,
+        architecture: process.arch,
+      },
+    });
   }
   prepareSharedApiToken();
   attachBackendToken();
