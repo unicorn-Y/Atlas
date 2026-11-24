@@ -98,7 +98,8 @@ describe('Electron development navigation trust', () => {
     navigate?.(event, 'http://127.0.0.1:5173@attacker.example/');
 
     expect(event.preventDefault).toHaveBeenCalledOnce();
-    expect(electronMocks.shell.openExternal).toHaveBeenCalledWith('http://127.0.0.1:5173@attacker.example/');
+    // External browser handoff is HTTPS-only now: an ambiguous HTTP URL is blocked, not opened.
+    expect(electronMocks.shell.openExternal).not.toHaveBeenCalled();
   });
 
   it('allows pages served from the exact dev origin', () => {

@@ -33,7 +33,7 @@ const mocks = vi.hoisted(() => ({
   powerSaveBlocker: { isStarted: vi.fn(() => false), start: vi.fn(() => 1), stop: vi.fn() },
   screen: { getAllDisplays: vi.fn(() => []), getPrimaryDisplay: vi.fn(() => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } })), on: vi.fn() },
   backend: {
-    ensureBackendRunning: vi.fn(async () => ({ ready: true })), readRunningBackendPid: vi.fn(() => null),
+    ensureBackendRunning: vi.fn(async () => ({ ready: true })), readRunningBackendPid: vi.fn(() => null), readRunningBackendPidAsync: vi.fn(async () => null),
     stopManagedBackend: vi.fn(async () => undefined), terminateBackendPid: vi.fn(async () => undefined),
   },
   writeFileSync: vi.fn(),

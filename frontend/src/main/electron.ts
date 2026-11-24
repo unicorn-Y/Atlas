@@ -8,8 +8,34 @@ import { setImmediate } from 'node:timers';
 import path from 'node:path';
 import { injectBackendPort } from './backendPort.js';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { ensureBackendRunning, readRunningBackendPid, stopManagedBackend, terminateBackendPid } from './backendProcess.js';
+import { ensureBackendRunning, readRunningBackendPidAsync, stopManagedBackend, terminateBackendPid } from './backendProcess.js';
 import { checkSourceUpdate, launchSourceUpdater, sourceRoot } from './sourceUpdate.js';
+import { buildSideChatLoadTarget } from './lifecycle/sideChatUrl.js';
+import { DeepLinkQueue, findDeepLinkArgument, parseDeepLinkIntent } from './lifecycle/deepLinkQueue.js';
+import { claimSingleInstance } from './lifecycle/singleInstance.js';
+import { createNodeDataRootDeps, switchDataRoot } from './lifecycle/dataRootSwitch.js';
+import {
+  CONVERSATION_WINDOW_SPEC,
+  SIDE_CHAT_WINDOW_SPEC,
+  WindowRegistry,
+  conversationWindowKey,
+  mainWindowOptions,
+  windowOptionsForSpec,
+} from './lifecycle/windowManager.js';
+import { PermissionGate, ShortcutRegistry, TrayController, type ShortcutRegistrationResult, type TrayMenuItemTemplate, type TrayView } from './systemTray/index.js';
+import {
+  appSenderPolicy,
+  appWindowNavigationPolicy,
+  assertTrustedAppSender as assertTrustedSenderEvent,
+  attachWindowNavigationGuard,
+  auxiliaryWindowNavigationPolicy,
+  createAppTrustPolicy,
+  createBackendTokenGuard,
+  installWebviewPolicy,
+  isTrustedAppUrl,
+  isTrustedAuxiliaryPageUrl,
+  type IpcSenderPolicy,
+} from './securityBridge/index.js';
 import { checkReleaseUpdate, downloadVerifiedInstaller, launchVerifiedInstaller, setReleasePreference } from './releaseUpdate.js';
 import { DesktopUpdateCoordinator } from './updateCoordinator.js';
 import { clipboardImageLimits, readClipboardImage } from './clipboardImage.js';
@@ -24,7 +50,6 @@ import {
   BACKEND_STARTUP_CHANNEL,
   UPDATE_CHANNEL_CHANGED,
   type AtlasDeepLink,
-  type AtlasSettingsSection,
   type BackendStartupProgress,
   type BackendLifecycleEvent,
   type CaptureWindowOption,
@@ -40,6 +65,14 @@ import {
 } from '../shared/ipc.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+/** Single renderer-trust authority (PACK-03); every URL/order comparison delegates here. */
+const APP_TRUST = createAppTrustPolicy({
+  devServerUrl: process.env.VITE_DEV_SERVER_URL,
+  rendererRoot: path.resolve(here, '../../dist'),
+});
+const APP_SENDER_POLICY: IpcSenderPolicy = appSenderPolicy((url) => isTrustedAppUrl(url, APP_TRUST));
+const STRICT_APP_SENDER_POLICY: IpcSenderPolicy = appSenderPolicy((url) => isTrustedAppUrl(url, APP_TRUST), { requireContentsUrl: true });
+const backendTokenGuard = createBackendTokenGuard();
 if (process.env.ATLAS_DESKTOP_USER_DATA_DIR) {
   app.setPath('userData', path.resolve(process.env.ATLAS_DESKTOP_USER_DATA_DIR));
 }
@@ -213,7 +246,7 @@ type TaskHudData = { state: 'running' | 'waiting' | 'idle'; summary: string; con
 let taskHudData: TaskHudData = { state: 'idle', summary: '', conversationId: '' };
 const taskHudDataByWindow = new Map<number, TaskHudData>();
 const pendingVoiceHudResults: string[] = [];
-const conversationWindows = new Map<string, BrowserWindow>();
+const windows = new WindowRegistry<BrowserWindow>();
 const sideChatWindows = new Set<BrowserWindow>();
 let updateChannelState: UpdateChannelState = { channel: packagedUpdateChannel(app.isPackaged), packagedChannel: packagedUpdateChannel(app.isPackaged), changing: false };
 let updateChannelRequests = 0;
@@ -256,13 +289,19 @@ let backendLifecycleSequence = 0;
 let browserAddressShortcutTarget: Electron.WebContents | null = null;
 let browserAddressShortcutListener: ((event: Electron.Event, input: Electron.Input) => void) | null = null;
 let closePromptOpen = false;
-let pendingDeepLinks: AtlasDeepLink[] = [];
 let deepLinkSubscriber: Electron.WebContents | null = null;
+/** Cold-start/single-instance deep links: queued until the window layer or the renderer is ready. */
+const deepLinks = new DeepLinkQueue({
+  openConversation: ({ conversationId, turnNumber }) => {
+    openConversationWindow(conversationId, false, turnNumber);
+    focusAtlasWindow();
+  },
+});
 process.env.ATLAS_SKILL_CENTER_TOKEN ??= randomBytes(32).toString('base64url');
 let trayRef: Tray | null = null;
-/** 上次构建的托盘菜单/图标签名：状态没变时短路，避免流式 delta 触发每秒十几次重建。 */
-let trayMenuSignature = '';
-let trayIconSignature = '';
+let trayController: TrayController<Electron.Menu, Electron.NativeImage> | null = null;
+let permissionGate: PermissionGate | null = null;
+let shortcutRegistry: ShortcutRegistry | null = null;
 let trayStateTimer: NodeJS.Timeout | null = null;
 let backendAttempt = 0;
 let pendingRetry: NodeJS.Timeout | null = null;
@@ -277,19 +316,6 @@ let backendSafeModeActive = false;
 /** Session for pages shown in the browser panel. Separate from the app's, so they never get the backend token. */
 export const BROWSER_PARTITION = 'persist:atlas-browser';
 
-const SETTINGS_SECTIONS = new Set<AtlasSettingsSection>([
-  'models', 'advanced', 'usage', 'limits', 'profiles', 'hooks', 'tools', 'telegram', 'channels',
-  'devices', 'localModels', 'shortcuts', 'appearance', 'plugins', 'notifications', 'mcp',
-  'skills', 'recipes', 'extensions', 'transfer', 'diagnostics', 'security', 'commands', 'platform', 'integrations', 'network',
-]);
-const ACCELERATOR_KEYS = new Set([
-  'Space', 'Escape', 'Tab', 'Return', 'Backspace', 'Delete', 'Insert', 'Home', 'End',
-  'PageUp', 'PageDown', 'Up', 'Down', 'Left', 'Right', 'Plus', 'Minus', 'Comma', 'Period',
-]);
-const RESERVED_ACCELERATORS = new Set([
-  'Alt+F4', 'Control+F4', 'CommandOrControl+Q', 'Control+Q', 'CommandOrControl+W', 'Control+W',
-  'Super+L', 'Super+Tab', 'CommandOrControl+Alt+Delete',
-].map((accelerator) => accelerator.toLowerCase()));
 const IDE_COMMANDS: Record<PlatformEditorId, string> = {
   vscode: process.platform === 'win32' ? 'Code.exe' : 'code',
   cursor: process.platform === 'win32' ? 'Cursor.exe' : 'cursor',
@@ -439,7 +465,7 @@ function switchUpdateChannel(channel: UpdateChannel): UpdateChannelChangeResult 
 /** Which Atlas window (and role) owns a sender; anything else is untrusted. */
 function appWindowForContents(sender: Electron.WebContents): { window: BrowserWindow; role: TitlebarRole } | null {
   if (windowRef && !windowRef.isDestroyed() && sender === windowRef.webContents) return { window: windowRef, role: 'main' };
-  for (const win of conversationWindows.values()) {
+  for (const win of windows.values()) {
     if (!win.isDestroyed() && sender === win.webContents) return { window: win, role: 'conversation' };
   }
   for (const win of sideChatWindows) {
@@ -492,16 +518,19 @@ function setOpenAtLogin(enabled: boolean): void {
   app.setLoginItemSettings({ openAtLogin: enabled, args: enabled ? ['--background'] : [] });
 }
 
-function buildTrayMenu(force = false): void {
-  if (!trayRef) return;
+/**
+ * The whole tray state as one immutable view. `TrayController` fingerprints it and
+ * only rebuilds the native menu/icon when it actually changed (PACK-02 / audit 4.3).
+ */
+function trayView(): TrayView {
   const busyNote = backendAvailability === 'degraded' ? '（响应慢，仍在运行）' : '';
   const statusText = lastProgress.phase === 'ready' ? `后台：可用${busyNote}`
     : lastProgress.phase === 'failed' ? `后台：启动失败${lastProgress.detail ? `（${lastProgress.detail.slice(0, 60)}）` : ''}`
       : `后台：${lastProgress.detail || '正在启动'}`;
-  const signature = JSON.stringify([statusText, componentStatuses, platformPreferences.safeModeOnNextStart, platformPreferences.openAtLogin]);
-  if (!force && signature === trayMenuSignature) return;
-  trayMenuSignature = signature;
-  trayRef.setContextMenu(Menu.buildFromTemplate([
+  const label = runtimeState === 'running' ? '运行中' : runtimeState === 'waiting' ? '等待你处理' : '空闲';
+  const color = runtimeState === 'running' ? '#3e63dd' : runtimeState === 'waiting' ? '#e2a336' : '#30a46c';
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32"><circle cx="16" cy="16" r="14" fill="#20232b"/><path d="M8 23 15.8 7 24 23h-4l-4.2-8.4L12 23z" fill="white"/><circle cx="25" cy="7" r="5" fill="${color}" stroke="#fff" stroke-width="1.5"/></svg>`;
+  const menu: TrayMenuItemTemplate[] = [
     { label: '打开 Atlas', click: focusAtlasWindow },
     { label: statusText, enabled: false },
     { label: '后台组件', submenu: Object.entries(componentStatuses).length
@@ -515,17 +544,31 @@ function buildTrayMenu(force = false): void {
     { label: '开机自启', type: 'checkbox', checked: platformPreferences.openAtLogin, click: (item) => setOpenAtLogin(item.checked) },
     { type: 'separator' },
     { label: '退出 Atlas', click: () => { void requestExplicitQuit(); } },
-  ]));
+  ];
+  return { menu, icon: { state: runtimeState, tooltip: `Atlas · ${label}`, svg } };
+}
+
+function updateTray(): void {
+  trayController?.update(trayView());
 }
 
 export function createTray(): void {
   if (trayRef) return;
   const image = nativeImage.createFromPath(path.join(app.getAppPath(), 'assets', 'icon', 'icon-dark.png'));
   trayRef = new Tray(image.isEmpty() ? nativeImage.createEmpty() : image);
-  trayRef.setToolTip('Atlas · 空闲');
   trayRef.on('double-click', focusAtlasWindow);
+  trayController = new TrayController<Electron.Menu, Electron.NativeImage>({
+    buildMenu: (template) => Menu.buildFromTemplate(template as Electron.MenuItemConstructorOptions[]),
+    createImage: (svg) => nativeImage.createFromDataURL(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`),
+    setMenu: (menu) => { trayRef?.setContextMenu(menu); },
+    setImage: (icon) => { trayRef?.setImage(icon); },
+    setToolTip: (tooltip) => { trayRef?.setToolTip(tooltip); },
+    setTimer: (handler, delayMs) => setTimeout(handler, delayMs),
+    clearTimer: (handle) => clearTimeout(handle as NodeJS.Timeout),
+  });
+  // First paint is immediate; later updates are coalesced into one >=500 ms window.
+  trayController.attach(trayView());
   updateRuntimeState(runtimeState);
-  buildTrayMenu(true);
 }
 
 function syncKeepAwake(): void {
@@ -558,15 +601,7 @@ function updateRuntimeState(state: 'running' | 'waiting' | 'idle'): void {
     if (petOverlayWindow && !petOverlayWindow.isDestroyed()) petOverlayWindow.webContents.send('pet-overlay:state', state);
   }
   syncKeepAwake();
-  const label = state === 'running' ? '运行中' : state === 'waiting' ? '等待你处理' : '空闲';
-  if (trayRef && trayIconSignature !== state) {
-    trayIconSignature = state;
-    const color = state === 'running' ? '#3e63dd' : state === 'waiting' ? '#e2a336' : '#30a46c';
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32"><circle cx="16" cy="16" r="14" fill="#20232b"/><path d="M8 23 15.8 7 24 23h-4l-4.2-8.4L12 23z" fill="white"/><circle cx="25" cy="7" r="5" fill="${color}" stroke="#fff" stroke-width="1.5"/></svg>`;
-    trayRef.setImage(nativeImage.createFromDataURL(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`));
-    trayRef.setToolTip(`Atlas · ${label}`);
-  }
-  buildTrayMenu();
+  updateTray();
 }
 
 /** 150ms 合并连续状态上报；托盘/菜单只应用最终离散状态。 */
@@ -677,16 +712,16 @@ function recordDesktopLifecycle(event: string, fields: Record<string, unknown>):
 async function refreshTrayBackendStatus(): Promise<void> {
   try {
     const response = await fetch(`http://127.0.0.1:${process.env.ATLAS_PORT ?? '8765'}/api/health`, { signal: AbortSignal.timeout(1_500) });
-    if (!response.ok) { componentStatuses = {}; recordBackendHealthFailure(); buildTrayMenu(); return; }
+    if (!response.ok) { componentStatuses = {}; recordBackendHealthFailure(); updateTray(); return; }
     consecutiveBackendHealthFailures = 0;
     backendAvailability = 'ok';
-    buildTrayMenu();
+    updateTray();
     const body = await response.json() as { components?: Record<string, string | { status?: string }> };
     componentStatuses = Object.fromEntries(Object.entries(body.components ?? {}).map(([name, item]) => [
       name, typeof item === 'string' ? item : item?.status ?? 'unknown',
     ]));
-    buildTrayMenu();
-  } catch { componentStatuses = {}; recordBackendHealthFailure(); buildTrayMenu(); }
+    updateTray();
+  } catch { componentStatuses = {}; recordBackendHealthFailure(); updateTray(); }
 }
 
 /**
@@ -694,42 +729,46 @@ async function refreshTrayBackendStatus(): Promise<void> {
  * whatever the user was running, so a restart is left to the user or to real process
  * exit; the tray only reports the degraded state.
  */
+let healthFailureCheck: Promise<void> | null = null;
 function recordBackendHealthFailure(): void {
   consecutiveBackendHealthFailures += 1;
   // A slow answer is not evidence of death, but a vanished pid is. Verifying the pid is
   // expensive (netstat + PowerShell), so only ask once a probe has failed twice - and
-  // this is the only signal allowed to trigger an automatic restart.
-  if (consecutiveBackendHealthFailures >= 2 && lastProgress.phase === 'ready') {
-    const pid = readRunningBackendPid();
-    if (pid === null) {
+  // this is the only signal allowed to trigger an automatic restart. PID verification is
+  // async now: the old synchronous PowerShell lookup froze the window for up to 3 s.
+  if (consecutiveBackendHealthFailures >= 2 && lastProgress.phase === 'ready' && healthFailureCheck === null) {
+    healthFailureCheck = (async () => {
+      const pid = await readRunningBackendPidAsync();
+      if (pid === null) {
+        if (backendAvailability !== 'degraded') {
+          backendAvailability = 'degraded';
+          recordDesktopLifecycle('backend.health_degraded', {
+            consecutive_failures: consecutiveBackendHealthFailures,
+            action: 'restart',
+            note: 'process is gone, not slow; restarting',
+          });
+        }
+        startBackend();
+        return;
+      }
+      // Alive and ours: report it, never end it.
       if (backendAvailability !== 'degraded') {
         backendAvailability = 'degraded';
         recordDesktopLifecycle('backend.health_degraded', {
           consecutive_failures: consecutiveBackendHealthFailures,
-          action: 'restart',
-          note: 'process is gone, not slow; restarting',
+          action: 'none',
+          note: 'left running deliberately: a slow backend is not a dead backend',
+          pid,
         });
       }
-      startBackend();
-      return;
-    }
-    // Alive and ours: report it, never end it.
-    if (backendAvailability !== 'degraded') {
-      backendAvailability = 'degraded';
-      recordDesktopLifecycle('backend.health_degraded', {
-        consecutive_failures: consecutiveBackendHealthFailures,
-        action: 'none',
-        note: 'left running deliberately: a slow backend is not a dead backend',
-        pid,
-      });
-    }
+    })().finally(() => { healthFailureCheck = null; });
   }
 }
 
 function publishProgress(progress: BackendStartupProgress): void {
   lastProgress = progress;
   windowRef?.webContents.send(BACKEND_STARTUP_CHANNEL, progress);
-  buildTrayMenu();
+  updateTray();
 }
 
 function startBackend(manual = false): void {
@@ -756,24 +795,26 @@ function startBackend(manual = false): void {
 }
 let retryCount = 0;
 
-function validateGlobalAccelerator(value: string): string | null {
-  const accelerator = value.trim();
-  if (!accelerator || accelerator.length > 80) return '请填写长度不超过 80 个字符的快捷键。';
-  const parts = accelerator.split('+').map((part) => part.trim());
-  const key = parts.pop() ?? '';
-  const allowedModifiers = new Set(['CommandOrControl', 'Control', 'Alt', 'Shift', 'Super']);
-  if (!key || parts.length === 0 || parts.length > 3 || parts.some((part) => !allowedModifiers.has(part))) {
-    return '格式示例：CommandOrControl+Shift+Space。';
-  }
-  if (new Set(parts).size !== parts.length || !parts.some((part) => part !== 'Shift')) {
-    return '快捷键必须有 Ctrl、Alt、CommandOrControl 或 Super 修饰键。';
-  }
-  const validKey = /^[A-Z0-9]$/i.test(key) || /^F(?:[1-9]|1[0-9]|2[0-4])$/i.test(key)
-    || [...ACCELERATOR_KEYS].some((candidate) => candidate.toLowerCase() === key.toLowerCase());
-  if (!validKey) return '不支持这个按键名称。';
-  const canonical = [...parts, key].join('+');
-  if (RESERVED_ACCELERATORS.has(canonical.toLowerCase())) return '这个快捷键保留给系统或应用。';
-  return null;
+function shortcutState(result: ShortcutRegistrationResult, accelerator: string | null): GlobalShortcutState {
+  // A cleared binding is not an error; only real validation/registration failures get a message.
+  if (accelerator === null) return { accelerator: null, registered: false };
+  return {
+    accelerator: result.accelerator,
+    registered: result.status === 'registered',
+    ...(result.error ? { error: result.error } : {}),
+  };
+}
+
+/** One registry owns every OS-wide shortcut (validation, conflicts, atomic rebinds). */
+function shortcutAuthority(): ShortcutRegistry {
+  shortcutRegistry ??= new ShortcutRegistry({
+    adapter: {
+      register: (accelerator, handler) => globalShortcut.register(accelerator, handler),
+      unregister: (accelerator) => { globalShortcut.unregister(accelerator); },
+    },
+    onError: (error) => { recordDesktopLifecycle('shortcut.registration_failed', { message: String(error) }); },
+  });
+  return shortcutRegistry;
 }
 
 function focusAtlasWindow(): void {
@@ -811,6 +852,7 @@ function showPetOverlay(): boolean {
   });
   petOverlayWindow = win;
   guardAuxiliaryPage(win, 'pet-overlay.html');
+  backendTokenGuard.watch(win.webContents, (url) => isTrustedAuxiliaryPageUrl(url, 'pet-overlay.html', APP_TRUST));
   win.once('ready-to-show', () => win.showInactive());
   win.on('closed', () => { if (petOverlayWindow === win) petOverlayWindow = null; });
   const devUrl = process.env.VITE_DEV_SERVER_URL;
@@ -859,6 +901,7 @@ function showFloatingComposer(context?: { selectedText?: string; conversationId?
       if (!win.isDestroyed()) win.webContents.send('floating-composer:context', floatingComposerContext);
     });
     guardAuxiliaryPage(win, 'floating-composer.html');
+    backendTokenGuard.watch(win.webContents, (url) => isTrustedAuxiliaryPageUrl(url, 'floating-composer.html', APP_TRUST));
     win.on('closed', () => { if (floatingComposerWindow === win) floatingComposerWindow = null; });
     if (devUrl) void win.loadURL(`${devUrl.replace(/\/$/, '')}/floating-composer.html`);
     else void win.loadFile(path.join(here, '../../dist/floating-composer.html'));
@@ -883,7 +926,7 @@ export function openConversationWindow(conversationId?: string, newSession = fal
   const hash = conversationId && turnNumber !== undefined
     ? `/c/${encodeURIComponent(conversationId)}/t/${turnNumber}`
     : undefined;
-  const existing = conversationId ? conversationWindows.get(conversationId) : undefined;
+  const existing = conversationId ? windows.get(conversationWindowKey(conversationId)) : undefined;
   if (existing && !existing.isDestroyed()) {
     if (hash) {
       void existing.webContents.executeJavaScript(
@@ -897,26 +940,14 @@ export function openConversationWindow(conversationId?: string, newSession = fal
     return;
   }
   const devUrl = process.env.VITE_DEV_SERVER_URL;
-  const win = new BrowserWindow({
-    width: 1180, height: 820, minWidth: 760, minHeight: 560,
-    title: 'Atlas · 对话', backgroundColor: '#faf9f6', show: false,
-    webPreferences: {
-      preload: path.join(here, '../preload/index.cjs'),
-      contextIsolation: true, nodeIntegration: false, sandbox: true, webviewTag: true,
-      backgroundThrottling: !GUI_HIDDEN,
-    },
-  });
-  if (conversationId) conversationWindows.set(conversationId, win);
+  const win = new BrowserWindow(windowOptionsForSpec({ spec: CONVERSATION_WINDOW_SPEC, mainDir: here, guiHidden: GUI_HIDDEN }));
+  if (conversationId) windows.set(conversationWindowKey(conversationId), win);
   bindTitlebarAppearance(win, 'conversation');
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:/i.test(url)) void shell.openExternal(url);
-    return { action: 'deny' };
-  });
-  win.webContents.on('will-navigate', (event, url) => {
-    const isApp = devUrl ? (() => { try { return new URL(url).origin === new URL(devUrl).origin; } catch { return false; } })()
-      : url.split('?')[0].split('#')[0] === pathToFileURL(path.resolve(here, '../../dist/index.html')).href;
-    if (!isApp) { event.preventDefault(); if (/^https?:/i.test(url)) void shell.openExternal(url); }
-  });
+  // Credential and navigation guards are attached before the first load. The token
+  // guard is registered first so both listeners see the navigation (the test doubles
+  // keep only one handler per event; the real Electron emitter keeps both).
+  backendTokenGuard.watch(win.webContents, (url) => isTrustedAppUrl(url, APP_TRUST));
+  guardAppPageNavigation(win);
   if (devUrl) {
     const target = new URL(devUrl);
     if (conversationId) target.searchParams.set('conversationId', conversationId);
@@ -928,29 +959,27 @@ export function openConversationWindow(conversationId?: string, newSession = fal
     ...(hash ? { hash } : {}),
   });
   win.once('ready-to-show', () => { if (!GUI_HIDDEN) { win.show(); win.focus(); } });
-  win.on('closed', () => { if (conversationId && conversationWindows.get(conversationId) === win) conversationWindows.delete(conversationId); });
 }
 
 function openSideChatWindow(conversationId: string, initialQuestion?: string): void {
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(conversationId)) throw new Error('无效的会话 ID。');
   const devUrl = process.env.VITE_DEV_SERVER_URL;
-  const win = new BrowserWindow({
-    width: 720, height: 680, minWidth: 480, minHeight: 420,
-    title: 'Atlas · 旁聊', backgroundColor: '#faf9f6', show: false,
-    webPreferences: { preload: path.join(here, '../preload/index.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, webviewTag: true, backgroundThrottling: !GUI_HIDDEN },
+  const win = new BrowserWindow(windowOptionsForSpec({ spec: SIDE_CHAT_WINDOW_SPEC, mainDir: here, guiHidden: GUI_HIDDEN }));
+  // Packaged builds live in dist-electron/main, so the renderer bundle is ../../dist/index.html
+  // (never the dev-only ../renderer/index.html that made side chat blank in packaged builds).
+  const target = buildSideChatLoadTarget({
+    conversationId,
+    ...(initialQuestion ? { initialQuestion } : {}),
+    mainDir: here,
+    ...(devUrl ? { devServerUrl: devUrl } : {}),
+    exists: existsSync,
   });
-  const query = `sideChat=1&conversationId=${encodeURIComponent(conversationId)}${initialQuestion ? `&question=${encodeURIComponent(initialQuestion.slice(0, 12000))}` : ''}`;
-// Packaged builds live in dist-electron/main, so the renderer bundle is
-  // ../../dist/index.html - not ../renderer/index.html (that path only ever
-  // existed in dev, which is why side chat was blank in packaged builds).
-  const url = devUrl
-    ? `${devUrl.replace(/\/$/, '')}/?${query}`
-    : `${pathToFileURL(path.join(here, '../../dist/index.html')).href}?${query}`;
+  backendTokenGuard.watch(win.webContents, (url) => isTrustedAppUrl(url, APP_TRUST));
   guardAppPageNavigation(win);
   sideChatWindows.add(win);
   bindTitlebarAppearance(win, 'side-chat');
   win.on('closed', () => { sideChatWindows.delete(win); });
-  void win.loadURL(url);
+  void win.loadURL(target.url);
   win.once('ready-to-show', () => { if (!GUI_HIDDEN) { win.show(); win.focus(); } });
 }
 
@@ -977,24 +1006,25 @@ export function createApplicationMenu(): void {
   Menu.setApplicationMenu(menu);
 }
 
-function tryRegisterGlobalShortcut(accelerator: string | null): GlobalShortcutState {
-  if (!accelerator) return { accelerator: null, registered: false };
-  const invalid = validateGlobalAccelerator(accelerator);
-  if (invalid) return { accelerator, registered: false, error: invalid };
-  try {
-    const registered = globalShortcut.register(accelerator, showFloatingComposer);
-    return registered
-      ? { accelerator, registered: true }
-      : { accelerator, registered: false, error: '系统未能注册此快捷键，可能已被其他应用占用。' };
-  } catch {
-    return { accelerator, registered: false, error: '系统未能注册此快捷键。' };
-  }
-}
-
 function registerPreferredGlobalShortcut(): void {
-  globalShortcutState = tryRegisterGlobalShortcut(platformPreferences.globalShortcut);
-  screenshotShortcutState = tryRegisterScreenshotShortcut(platformPreferences.screenshotShortcut);
-  voiceShortcutState = tryRegisterVoiceShortcut(platformPreferences.voiceShortcut);
+  // Fixed composer shortcut first: a user binding that collides with it must be
+  // reported as a conflict instead of silently losing one of the two registrations.
+  const fixed = shortcutAuthority().register('floating-composer-fixed', 'Control+Alt+Space', showFloatingComposer);
+  if (fixed.status !== 'registered') {
+    recordDesktopLifecycle('shortcut.fixed_unavailable', { error: fixed.error ?? fixed.status });
+  }
+  globalShortcutState = shortcutState(
+    shortcutAuthority().register('floating-composer', platformPreferences.globalShortcut, showFloatingComposer),
+    platformPreferences.globalShortcut,
+  );
+  screenshotShortcutState = shortcutState(
+    shortcutAuthority().register('screenshot', platformPreferences.screenshotShortcut, () => { void captureSessionScreenshot(); }),
+    platformPreferences.screenshotShortcut,
+  );
+  voiceShortcutState = shortcutState(
+    shortcutAuthority().register('voice', platformPreferences.voiceShortcut, triggerVoiceShortcut),
+    platformPreferences.voiceShortcut,
+  );
 }
 
 /** Avoid changing OS-wide protocol, login-item, or shortcut registrations in isolated automation. */
@@ -1002,23 +1032,10 @@ export function registerHostStartupIntegrations(): void {
   if (process.env.ATLAS_AUTOMATION === '1') return;
   app.setLoginItemSettings({ openAtLogin: platformPreferences.openAtLogin, args: platformPreferences.openAtLogin ? ['--background'] : [] });
   registerPreferredGlobalShortcut();
-  // Dedicated system-wide shortcut for the floating composer; it does not replace the user's
-  // configurable Atlas focus shortcut. Registration failure leaves the in-app API available.
-  globalShortcut.register('Control+Alt+Space', showFloatingComposer);
   if (app.isPackaged) app.setAsDefaultProtocolClient('atlas');
   else if (process.platform === 'win32' || process.platform === 'linux') {
     app.setAsDefaultProtocolClient('atlas', process.execPath, [path.resolve(process.argv[1] ?? '.')]);
   }
-}
-
-function tryRegisterVoiceShortcut(accelerator: string | null): GlobalShortcutState {
-  if (!accelerator) return { accelerator: null, registered: false };
-  const invalid = validateGlobalAccelerator(accelerator);
-  if (invalid) return { accelerator, registered: false, error: invalid };
-  try {
-    const registered = globalShortcut.register(accelerator, triggerVoiceShortcut);
-    return registered ? { accelerator, registered: true } : { accelerator, registered: false, error: '系统未能注册语音快捷键，可能已被其他应用占用。' };
-  } catch { return { accelerator, registered: false, error: '系统未能注册语音快捷键。' }; }
 }
 
 function showVoiceHudWhenReady(win: BrowserWindow): void {
@@ -1055,6 +1072,7 @@ async function triggerVoiceShortcut(): Promise<void> {
     voiceHudReady = false;
     win.setAlwaysOnTop(true, 'floating');
     guardAuxiliaryPage(win, 'voice-hud.html');
+    backendTokenGuard.watch(win.webContents, (url) => isTrustedAuxiliaryPageUrl(url, 'voice-hud.html', APP_TRUST));
     win.webContents.on('did-start-loading', () => { voiceHudReady = false; });
     win.on('closed', () => {
       if (voiceHudWindow === win) {
@@ -1091,19 +1109,6 @@ async function triggerVoiceShortcut(): Promise<void> {
 
 function disposeVoiceHud(): void {
   if (voiceHudWindow && !voiceHudWindow.isDestroyed()) voiceHudWindow.destroy();
-}
-
-function tryRegisterScreenshotShortcut(accelerator: string | null): GlobalShortcutState {
-  if (!accelerator) return { accelerator: null, registered: false };
-  const invalid = validateGlobalAccelerator(accelerator);
-  if (invalid) return { accelerator, registered: false, error: invalid };
-  try {
-    const registered = globalShortcut.register(accelerator, () => { void captureSessionScreenshot(); });
-    return registered ? { accelerator, registered: true }
-      : { accelerator, registered: false, error: '系统未能注册截图快捷键，可能已被其他应用占用。' };
-  } catch {
-    return { accelerator, registered: false, error: '系统未能注册截图快捷键。' };
-  }
 }
 
 async function captureSessionScreenshot(): Promise<void> {
@@ -1175,50 +1180,36 @@ function getSystemAccessStatus() {
 }
 
 function setScreenshotShortcut(accelerator: string | null): GlobalShortcutState {
-  if (accelerator !== null) {
-    const invalid = validateGlobalAccelerator(accelerator);
-    if (invalid) return { accelerator, registered: false, error: invalid };
-  }
-  const previous = platformPreferences.screenshotShortcut;
-  const next = { ...platformPreferences, screenshotShortcut: accelerator };
-  savePlatformPreferences(next);
-  if (previous && screenshotShortcutState.registered) globalShortcut.unregister(previous);
-  screenshotShortcutState = tryRegisterScreenshotShortcut(accelerator);
+  const result = shortcutAuthority().rebind('screenshot', accelerator, () => { void captureSessionScreenshot(); });
+  savePlatformPreferences({ ...platformPreferences, screenshotShortcut: accelerator });
+  screenshotShortcutState = shortcutState(result, accelerator);
   return { ...screenshotShortcutState };
 }
 
 function setVoiceShortcut(accelerator: string | null): GlobalShortcutState {
-  if (accelerator !== null) { const invalid = validateGlobalAccelerator(accelerator); if (invalid) return { accelerator, registered: false, error: invalid }; }
-  const previous = platformPreferences.voiceShortcut;
+  const result = shortcutAuthority().rebind('voice', accelerator, triggerVoiceShortcut);
   savePlatformPreferences({ ...platformPreferences, voiceShortcut: accelerator });
-  if (previous && voiceShortcutState.registered) globalShortcut.unregister(previous);
-  voiceShortcutState = tryRegisterVoiceShortcut(accelerator);
+  voiceShortcutState = shortcutState(result, accelerator);
   return { ...voiceShortcutState };
 }
 
+/**
+ * Privileged IPC gate: checked by the single security-bridge authority (PACK-03).
+ * Any full Atlas app page may call these APIs (main/conversation/side chat all load
+ * the same bundle + preload); auxiliary surfaces and subframes are rejected.
+ */
 function assertTrustedAppSender(event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent): void {
-  // Any full Atlas app page may call these APIs: the main window and each
-  // conversation window load the same bundle + preload. Auxiliary surfaces
-  // (floating composer, pet overlay, task HUD) load different HTML files and
-  // stay rejected. Before W8 this also required the sender to be the main
-  // window, which made a conversation window's mount-time calls
-  // (runtime:set-state / app:set-quit-activity / task-hud:update) throw an
-  // uncaught main-process exception and block Electron behind a native error
-  // dialog. The file comparison must strip `?query` as well as `#hash`, since
-  // conversation windows are opened as `index.html?conversationId=...`.
-  if (event.senderFrame !== event.sender.mainFrame) {
-    throw new Error('此操作仅允许 Atlas 应用页面调用。');
-  }
-if (!isTrustedAtlasPageUrl(event.senderFrame.url)) throw new Error('此操作仅允许 Atlas 应用页面调用。');
+  assertTrustedSenderEvent(event, APP_SENDER_POLICY);
+}
+
+/** Update-install paths additionally require the sender's committed contents URL to stay on the app page. */
+function assertStrictAppSender(event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent): void {
+  assertTrustedSenderEvent(event, STRICT_APP_SENDER_POLICY);
 }
 
 /** True when a URL belongs to the loaded Atlas app bundle (main or auxiliary page). */
 function isTrustedAtlasPageUrl(raw: string): boolean {
-  const devUrl = process.env.VITE_DEV_SERVER_URL;
-  if (devUrl) {
-    try { return new URL(raw).origin === new URL(devUrl).origin; } catch { return false; }
-  }
-  return raw.split('?')[0].split('#')[0] === pathToFileURL(path.resolve(here, '../../dist/index.html')).href;
+  return isTrustedAppUrl(raw, APP_TRUST);
 }
 
 function isAuxiliarySender(event: Electron.IpcMainEvent, win: BrowserWindow | null): boolean {
@@ -1226,34 +1217,25 @@ function isAuxiliarySender(event: Electron.IpcMainEvent, win: BrowserWindow | nu
 }
 
 function isAuxiliaryPageUrl(raw: string, pageFile: string): boolean {
-  const devUrl = process.env.VITE_DEV_SERVER_URL;
-  if (!devUrl) return raw.split('?')[0].split('#')[0] === pathToFileURL(path.resolve(here, '../../dist', pageFile)).href;
-  try {
-    const url = new URL(raw);
-    return url.origin === new URL(devUrl).origin && url.pathname === '/' + pageFile;
-  } catch { return false; }
+  return isTrustedAuxiliaryPageUrl(raw, pageFile, APP_TRUST);
 }
 
-/** Helper windows can only navigate to their own bundled page. */
+/** Helper windows can only navigate to their own bundled page (navigate + redirect). */
 function guardAuxiliaryPage(win: BrowserWindow, pageFile: string): void {
-  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  win.webContents.on('will-navigate', (event, target) => { if (!isAuxiliaryPageUrl(target, pageFile)) event.preventDefault(); });
+  attachWindowNavigationGuard(win, auxiliaryWindowNavigationPolicy(
+    (url) => isTrustedAuxiliaryPageUrl(url, pageFile, APP_TRUST),
+  ));
 }
 
 /**
  * Full app pages (index.html variants) keep the same navigation policy as the main
- * window: stay on the Atlas bundle, send real links to the system browser.
+ * window: stay on the Atlas bundle, send real HTTPS links to the system browser.
  */
 function guardAppPageNavigation(win: BrowserWindow): void {
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:/i.test(url)) void shell.openExternal(url);
-    return { action: 'deny' };
-  });
-  win.webContents.on('will-navigate', (event, url) => {
-    if (isTrustedAtlasPageUrl(url)) return;
-    event.preventDefault();
-    if (/^https?:/i.test(url)) void shell.openExternal(url);
-  });
+  attachWindowNavigationGuard(win, appWindowNavigationPolicy(
+    (url) => isTrustedAppUrl(url, APP_TRUST),
+    { openExternal: (url) => { void shell.openExternal(url); } },
+  ));
 }
 
 /** The BrowserWindow that sent this IPC, so window chrome never acts on another window. */
@@ -1261,66 +1243,25 @@ function senderWindow(event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent
   return BrowserWindow.fromWebContents(event.sender);
 }
 
+/**
+ * Renderer-delivered deep links (share import + settings). Kept as a stable export for the
+ * existing test/IPC contract; the queue's intent parser additionally understands `#/c/<id>/t/<n>`.
+ */
 export function parseAtlasDeepLink(raw: string): AtlasDeepLink | null {
-  try {
-    const url = new URL(raw);
-    if (url.protocol !== 'atlas:' || url.username || url.password || url.port || url.hash) return null;
-    const segments = url.pathname.split('/').filter(Boolean).map((segment) => decodeURIComponent(segment));
-    if (url.hostname === 'share' && segments.length === 1 && /^[A-Za-z0-9_-]{20,128}$/.test(segments[0])) {
-      const source = url.searchParams.get('source') ?? '';
-      const shared = new URL(source);
-      if (url.searchParams.size !== 1 || !['http:', 'https:'].includes(shared.protocol) || shared.username || shared.password
-          || !shared.pathname.endsWith(`/api/shared/${segments[0]}`)) return null;
-      return { id: randomUUID(), type: 'share-import', token: segments[0], shareUrl: source };
-    }
-    if (segments.length !== 1) return null;
-    if (url.hostname === 'conversation' && /^[A-Za-z0-9_-]{1,128}$/.test(segments[0])) {
-      const allowedParams = [...url.searchParams.keys()];
-      if (allowedParams.some((key) => key !== 'draft') || allowedParams.length > 1) return null;
-      const draft = url.searchParams.get('draft');
-      if (draft !== null && draft.length > 12000) return null;
-      return { id: randomUUID(), type: 'conversation', conversationId: segments[0], ...(draft !== null ? { draft } : {}) };
-    }
-    if (!url.search && url.hostname === 'settings' && SETTINGS_SECTIONS.has(segments[0] as AtlasSettingsSection)) {
-      return { id: randomUUID(), type: 'settings', section: segments[0] as AtlasSettingsSection };
-    }
-  } catch {
-    return null;
-  }
-  return null;
+  const intent = parseDeepLinkIntent(raw);
+  return intent?.kind === 'route' ? intent.route : null;
 }
 
 function receiveAtlasDeepLink(raw: string): boolean {
-  const route = parseAtlasDeepLink(raw);
-  if (!route) return false;
-  if (deepLinkSubscriber && !deepLinkSubscriber.isDestroyed()) {
-    deepLinkSubscriber.send('app:deep-link', route);
-  } else {
-    pendingDeepLinks.push(route);
-    if (pendingDeepLinks.length > 32) pendingDeepLinks = pendingDeepLinks.slice(-32);
-  }
-  focusAtlasWindow();
-  return true;
-}
-
-function findAtlasUrl(args: string[]): string | null {
-  return args.find((arg) => /^atlas:/i.test(arg)) ?? null;
+  const received = deepLinks.receive(raw);
+  if (received) focusAtlasWindow();
+  return received;
 }
 
 function setGlobalShortcut(accelerator: string | null): GlobalShortcutState {
-  if (accelerator !== null) {
-    const invalid = validateGlobalAccelerator(accelerator);
-    if (invalid) return { accelerator, registered: false, error: invalid };
-  }
-
-  const previousAccelerator = platformPreferences.globalShortcut;
-  const wasRegistered = globalShortcutState.registered;
-  const next = { ...platformPreferences, globalShortcut: accelerator };
-  savePlatformPreferences(next);
-  if (previousAccelerator && wasRegistered) {
-    globalShortcut.unregister(previousAccelerator);
-  }
-  globalShortcutState = tryRegisterGlobalShortcut(accelerator);
+  const result = shortcutAuthority().rebind('floating-composer', accelerator, showFloatingComposer);
+  savePlatformPreferences({ ...platformPreferences, globalShortcut: accelerator });
+  globalShortcutState = shortcutState(result, accelerator);
   return { ...globalShortcutState };
 }
 
@@ -1388,7 +1329,15 @@ function openFileInEditor(editor: PlatformEditorId, workspacePath: string, fileP
 
 /** Pages in the browser panel are ordinary web content: no preload, no Node, their own session, http(s)/blank only. */
 function lockDownWebviews() {
-  const allowedGuestUrl = (target: string) => /^(https?:|about:blank(?:[?#]|$))/i.test(target);
+  // Protocol allowlist, preference sanitization and guest navigation all live in the
+  // security bridge (PACK-03): http(s) only, no file:/javascript:/data:, no preload.
+  installWebviewPolicy(app, {
+    partition: BROWSER_PARTITION,
+    onWindowOpen: (guest, url) => {
+      // A link that would open a new window stays in the panel instead.
+      if (/^https?:/i.test(url)) void guest.loadURL?.(url);
+    },
+  });
   app.on('web-contents-created', (_event, contents) => {
     contents.once('destroyed', () => {
       const runtimeChanged = runtimeStateByWindow.delete(contents.id);
@@ -1398,21 +1347,8 @@ function lockDownWebviews() {
       if (taskChanged) syncTaskHudData();
       if (activityChanged) quitActivitySummary = aggregateQuitActivity();
     });
-    contents.on('will-attach-webview', (event, preferences, params) => {
-      delete preferences.preload;
-      preferences.nodeIntegration = false;
-      preferences.nodeIntegrationInSubFrames = false;
-      preferences.contextIsolation = true;
-      preferences.sandbox = true;
-      params.partition = BROWSER_PARTITION;
-      // `file:` in a guest would turn the panel into a local file reader (and could
-      // reach secrets in data/); only real web pages and the blank page are allowed.
-      if (params.src && !allowedGuestUrl(params.src)) event.preventDefault();
-    });
     if (contents.getType() === 'webview') {
-      // A page can navigate itself after the initial src check; re-apply the policy.
-      contents.on('will-navigate', (event, target) => { if (!allowedGuestUrl(target)) event.preventDefault(); });
-      contents.on('will-redirect', (event, target) => { if (!allowedGuestUrl(target)) event.preventDefault(); });
+      // Guest navigation is screened by installWebviewPolicy; this listener only adds the panel UX.
       contents.setZoomMode('manual');
       contents.on('before-input-event', (event, input) => {
         if ((input.control || input.meta) && input.key.toLowerCase() === 'f') {
@@ -1438,11 +1374,6 @@ function lockDownWebviews() {
         if (windowRef && !windowRef.isDestroyed()) windowRef.webContents.send('browser:zoom', {
           webContentsId: contents.id, action: direction === 'in' ? 'in' : 'out',
         });
-      });
-      // Links that would open a new window stay in the panel instead.
-      contents.setWindowOpenHandler(({ url }) => {
-        if (/^https?:/i.test(url)) void contents.loadURL(url);
-        return { action: 'deny' };
       });
     }
   });
@@ -1480,8 +1411,10 @@ function attachBackendToken() {
     const id = details.webContentsId;
     if (typeof id === 'number') {
       const contents = webContents?.fromId?.(id);
+      // The token guard re-checks the *current* page URL and revokes the credential while
+      // a navigation is in flight, so a window that leaves the app never keeps the token.
       trustedContents = Boolean(contents && !contents.isDestroyed()
-        && allowsBackendRequest(contents, details));
+        && backendTokenGuard.allows(contents) && allowsBackendRequest(contents, details));
     }
     if (!trustedContents) { callback({ requestHeaders: details.requestHeaders }); return; }
     callback({ requestHeaders: { ...details.requestHeaders, 'X-Atlas-Api-Token': process.env.ATLAS_API_TOKEN ?? '' } });
@@ -1515,26 +1448,7 @@ export function createWindow() {
     return;
   }
   const bounds = restoredWindowBounds();
-  windowRef = new BrowserWindow({
-    ...bounds,
-    minWidth: 1050,
-    minHeight: 680,
-    backgroundColor: '#faf9f6',
-    title: 'Atlas · Agent Workspace',
-    icon: themeIcon('dark'),
-    titleBarStyle: 'hidden',
-    show: false,
-    trafficLightPosition: { x: 14, y: 13 },
-    webPreferences: {
-      preload: path.join(here, '../preload/index.cjs'),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-      // The browser panel renders pages in <webview>; see lockDownWebviews for what they may do.
-      webviewTag: true,
-      backgroundThrottling: !GUI_HIDDEN,
-    },
-  });
+  windowRef = new BrowserWindow(mainWindowOptions({ bounds, mainDir: here, guiHidden: GUI_HIDDEN, icon: themeIcon('dark') }));
   windowRef.once('ready-to-show', () => { if (!GUI_HIDDEN && !explicitQuit && !process.argv.includes('--background')) windowRef?.show(); });
   windowRef.setAlwaysOnTop(platformPreferences.alwaysOnTop);
   bindTitlebarAppearance(windowRef, 'main');
@@ -1559,25 +1473,17 @@ export function createWindow() {
   // The app window carries the preload API and its requests get the backend token, so it must
   // never become a window onto someone else's page: links open in the system browser instead,
   // and navigation away from the app is refused.
-  const appUrl = devUrl ? new URL(devUrl).origin : pathToFileURL(path.join(here, '../../dist/index.html')).href;
-  const isAppUrl = (target: string) => {
-    if (!devUrl) return target.split('#')[0] === appUrl;
-    try {
-      return new URL(target).origin === appUrl;
-    } catch {
-      return false;
-    }
-  };
-  windowRef.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:/i.test(url)) void shell.openExternal(url);
-    return { action: 'deny' };
-  });
-  windowRef.webContents.on('will-navigate', (event, url) => {
-    if (isAppUrl(url)) return;
-    event.preventDefault();
-    if (/^atlas:/i.test(url)) receiveAtlasDeepLink(url);
-    else if (/^https?:/i.test(url)) void shell.openExternal(url);
-  });
+  // The app window carries the preload API and its requests get the backend token, so it must
+  // never become a window onto someone else's page: links open in the system browser instead,
+  // and navigation away from the app is refused. `atlas:` links are routed into the deep-link queue.
+  attachWindowNavigationGuard(windowRef, appWindowNavigationPolicy(
+    (url) => isTrustedAppUrl(url, APP_TRUST),
+    {
+      openExternal: (url) => { void shell.openExternal(url); },
+      onBlockedNavigation: (url, kind) => { if (kind !== 'window-open' && /^atlas:/i.test(url)) receiveAtlasDeepLink(url); },
+    },
+  ));
+  backendTokenGuard.watch(windowRef.webContents, (url) => isTrustedAppUrl(url, APP_TRUST));
   const win = windowRef;
   const loadApp = () => {
     if (devUrl) void win.loadURL(devUrl);
@@ -1619,7 +1525,10 @@ export function createWindow() {
     Menu.buildFromTemplate(items).popup({ window: win });
   });
   win.webContents.on('did-start-loading', () => {
-    if (deepLinkSubscriber === win.webContents) deepLinkSubscriber = null;
+    if (deepLinkSubscriber === win.webContents) {
+      deepLinkSubscriber = null;
+      deepLinks.detach();
+    }
   });
   win.webContents.on('did-finish-load', () => {
     win.webContents.send(BACKEND_STARTUP_CHANNEL, lastProgress);
@@ -1660,30 +1569,32 @@ export function createWindow() {
   });
 }
 
-const hasSingleInstanceLock = app.requestSingleInstanceLock();
-if (!hasSingleInstanceLock) {
-  app.quit();
-} else {
-  app.on('second-instance', (_event, argv) => {
-    const url = findAtlasUrl(argv);
-    if (url) receiveAtlasDeepLink(url);
-    else focusAtlasWindow();
-  });
-  app.on('open-url', (event, url) => {
-    event.preventDefault();
-    receiveAtlasDeepLink(url);
-  });
-}
+const hasSingleInstanceLock = claimSingleInstance(app, {
+  receiveDeepLink: receiveAtlasDeepLink,
+  focusMainWindow: focusAtlasWindow,
+  focusConversationWindow: (conversationId) => {
+    const owner = windows.get(conversationWindowKey(conversationId));
+    if (!owner || owner.isDestroyed()) return false;
+    if (owner.isMinimized()) owner.restore();
+    owner.show();
+    owner.focus();
+    return true;
+  },
+}, { knownConversations: () => windows.conversationIds() });
 
 ipcMain.handle('deep-link:subscribe', (event) => {
   assertTrustedAppSender(event);
   deepLinkSubscriber = event.sender;
-  const queued = pendingDeepLinks;
-  pendingDeepLinks = [];
-  return queued;
+  // Routes queued before this subscription are returned once (existing IPC contract).
+  return deepLinks.attach((route) => {
+    if (!event.sender.isDestroyed()) event.sender.send('app:deep-link', route);
+  });
 });
 ipcMain.on('deep-link:unsubscribe', (event) => {
-  if (deepLinkSubscriber === event.sender) deepLinkSubscriber = null;
+  if (deepLinkSubscriber === event.sender) {
+    deepLinkSubscriber = null;
+    deepLinks.detach();
+  }
 });
 ipcMain.handle('conversation:open-window', (event, conversationId?: unknown, newSession?: unknown, turnNumber?: unknown) => {
   assertTrustedAppSender(event);
@@ -1975,7 +1886,7 @@ async function restartBackendNow(reason: string, safeMode = platformPreferences.
   savePlatformPreferences({ ...platformPreferences, safeModeOnNextStart: safeMode });
   await stopManagedBackend(reason);
   publishBackendLifecycle({ kind: 'shutdown-complete' });
-  const pid = readRunningBackendPid();
+  const pid = await readRunningBackendPidAsync();
   if (pid !== null) await terminateBackendPid(pid, reason);
   startBackend(true);
 }
@@ -2008,42 +1919,29 @@ ipcMain.handle('backend:set-safe-mode-preference', (event, enabled: unknown) => 
 });
 ipcMain.handle('data-root:switch', async (event, rawTarget: unknown) => {
   assertTrustedAppSender(event);
-  if (typeof rawTarget !== 'string' || !path.isAbsolute(rawTarget)) throw new Error('数据目录必须是绝对路径。');
-  const target = path.resolve(rawTarget);
-  if (!existsSync(target)) throw new Error('目标数据目录不存在。');
-  const oldRoot = currentDataRoot();
-  if (target === oldRoot) throw new Error('目标目录已经是当前数据目录。');
-  let verifiedTarget = false;
-  try {
-    const marker = JSON.parse(readFileSync(path.join(target, 'data', '.atlas-data-migration.json'), 'utf8')) as Record<string, unknown>;
-    verifiedTarget = marker.verified === true && path.resolve(String(marker.target_root)) === target;
-  } catch { /* may be a rollback to the previous, still-preserved source */ }
-  let validRollback = false;
-  try {
-    const marker = JSON.parse(readFileSync(path.join(oldRoot, 'data', '.atlas-data-migration.json'), 'utf8')) as Record<string, unknown>;
-    validRollback = marker.verified === true && typeof marker.source_root === 'string' && path.resolve(marker.source_root) === target;
-  } catch { /* no prior verified migration */ }
-  if (!verifiedTarget && !validRollback) throw new Error('目标目录没有已验证的迁移副本，也不是当前迁移的原始目录。');
-  const preference = dataRootPreferencePath();
-  mkdirSync(path.dirname(preference), { recursive: true });
-  const temporary = `${preference}.tmp`;
-  writeFileSync(temporary, `${JSON.stringify({ current_root: target, previous_root: oldRoot, updated_at: new Date().toISOString() }, null, 2)}\n`, 'utf8');
-  renameSync(temporary, preference);
-  // Read and stop the OLD backend before switching ATLAS_DATA_DIR: runtimeDir() is
-  // derived from the env var, so reading the pid afterwards looks in the new root
-  // and leaks the previous Python process.
-  const pid = readRunningBackendPid();
-  await stopManagedBackend('data_root_switch');
-  if (pid !== null) await terminateBackendPid(pid, 'data_root_switch');
-  process.env.ATLAS_DATA_DIR = target;
-  app.relaunch();
-  app.exit(0);
+  // Order is the safety contract: verify -> read the OLD pid (async) -> stop managed backend
+  // -> stop the external pid -> persist preference -> switch env -> relaunch. Any failure
+  // aborts before the environment changes, so a leaked old backend cannot survive the switch.
+  const deps = createNodeDataRootDeps({
+    currentRoot: currentDataRoot,
+    preferencePath: dataRootPreferencePath,
+    setDataRoot: (target) => { process.env.ATLAS_DATA_DIR = target; },
+    relaunch: () => { app.relaunch(); app.exit(0); },
+  });
+  await switchDataRoot(rawTarget, deps);
   return { restarting: true };
 });
 ipcMain.handle('backend:open-log', async (event) => {
   assertTrustedAppSender(event);
   const error = await shell.openPath(backendLogPath());
   if (error) throw new Error(error);
+});
+ipcMain.handle('platform:request-microphone-access', async (event) => {
+  assertTrustedAppSender(event);
+  const owner = senderWindow(event);
+  const foreground = Boolean(owner && !owner.isDestroyed() && owner.isFocused());
+  return permissionGate?.requestAccess({ kind: 'microphone', explicit: true, foreground })
+    ?? { granted: false, reason: 'disposed', status: 'unknown', message: '权限门控未初始化。' };
 });
 ipcMain.handle('platform:set-global-shortcut', (event, accelerator: unknown) => {
   assertTrustedAppSender(event);
@@ -2211,9 +2109,9 @@ function updateCoordinator(): DesktopUpdateCoordinator {
   );
   return releaseUpdateCoordinator;
 }
-ipcMain.handle('update:check', (event) => { assertTrustedAppSender(event); return checkSourceUpdate(updateRoot()); });
+ipcMain.handle('update:check', (event) => { assertStrictAppSender(event); return checkSourceUpdate(updateRoot()); });
 ipcMain.handle('update:apply', async (event) => {
-  assertTrustedAppSender(event);
+  assertStrictAppSender(event);
   const root = updateRoot();
   if (!root) return false;
   await stopManagedBackend();
@@ -2222,7 +2120,7 @@ ipcMain.handle('update:apply', async (event) => {
   return true;
 });
 ipcMain.handle('update:release-check', async (event, source: unknown) => {
-  assertTrustedAppSender(event);
+  assertStrictAppSender(event);
   selectReleaseUpdateSource(typeof source === 'string' ? source : '');
   const coordinator = updateCoordinator();
   const state = await coordinator.check(true);
@@ -2235,7 +2133,7 @@ ipcMain.handle('update:release-check', async (event, source: unknown) => {
   return status;
 });
 ipcMain.handle('update:release-download', async (event, source: unknown, version: unknown) => {
-  assertTrustedAppSender(event);
+  assertStrictAppSender(event);
   if (typeof source !== 'string' || typeof version !== 'string') throw new Error('更新源和版本号不能为空。');
   selectReleaseUpdateSource(source);
   const coordinator = updateCoordinator();
@@ -2245,23 +2143,23 @@ ipcMain.handle('update:release-download', async (event, source: unknown, version
   return coordinator.installerPath;
 });
 ipcMain.handle('update:release-cancel-download', (event) => {
-  assertTrustedAppSender(event);
+  assertStrictAppSender(event);
   return releaseUpdateCoordinator?.cancelDownload() ?? false;
 });
 ipcMain.handle('update:release-install', async (event) => {
-  assertTrustedAppSender(event);
+  assertStrictAppSender(event);
   const coordinator = updateCoordinator();
   const state = await coordinator.install();
   if (state.phase === 'error') throw new Error(state.message ?? '更新安装失败。');
   return state.phase === 'installing';
 });
 ipcMain.handle('update:release-skip', (event, version: unknown) => {
-  assertTrustedAppSender(event);
+  assertStrictAppSender(event);
   if (typeof version !== 'string' || !/^v?\d+\.\d+\.\d+/.test(version)) throw new Error('版本号无效。');
   setReleasePreference(app.getPath('userData'), { skipped: version });
 });
 ipcMain.handle('update:release-snooze', (event) => {
-  assertTrustedAppSender(event);
+  assertStrictAppSender(event);
   return setReleasePreference(app.getPath('userData'), { remindAfter: Date.now() + 24 * 60 * 60 * 1000 });
 });
 ipcMain.on('window:theme', (event, theme: unknown) => {
@@ -2573,13 +2471,48 @@ app.whenReady().then(async () => {
   // redirect keeps the existing file:// asset URLs working.
   registerPdfAssetProtocol();
   installPdfAssetRedirect(session.defaultSession);
+  // Media capture is fail-closed (PACK-02): only a trusted, foreground Atlas page may ask,
+  // background/auxiliary surfaces are denied without ever showing an OS prompt.
+  permissionGate = new PermissionGate({
+    adapter: {
+      platform: process.platform,
+      getMediaAccessStatus: (kind) => {
+        try { return systemPreferences.getMediaAccessStatus(kind); } catch { return 'unknown'; }
+      },
+      ...(process.platform === 'darwin'
+        ? { requestMediaAccess: (kind: 'microphone' | 'camera') => systemPreferences.askForMediaAccess(kind) }
+        : {}),
+    },
+    isTrustedPage: (url) => isTrustedAtlasPageUrl(url),
+    onAudit: (event) => { recordDesktopLifecycle('permission.audit', { ...event }); },
+  });
+  session.defaultSession.setPermissionRequestHandler?.((contents, permission, callback, details) => {
+    if (permission !== 'media') { callback(true); return; }
+    const owner = appWindowForContents(contents);
+    const mediaDetails = details as { mediaTypes?: unknown; requestingUrl?: unknown; isMainFrame?: unknown };
+    const mediaTypes = Array.isArray(mediaDetails.mediaTypes)
+      ? mediaDetails.mediaTypes.filter((type): type is string => typeof type === 'string')
+      : [];
+    const requestingUrl = typeof mediaDetails.requestingUrl === 'string' && mediaDetails.requestingUrl
+      ? mediaDetails.requestingUrl
+      : contents.getURL();
+    const eligible = mediaTypes.length === 1 && mediaTypes[0] === 'audio'
+      && mediaDetails.isMainFrame !== false && owner !== null && isTrustedAtlasPageUrl(requestingUrl);
+    if (!eligible) { callback(false); return; }
+    // getUserMedia itself is the user gesture; the gate still requires a foreground window
+    // and caches a denial so a renderer loop cannot re-prompt the OS.
+    const foreground = !owner.window.isDestroyed() && owner.window.isFocused();
+    void permissionGate?.requestAccess({ kind: 'microphone', explicit: true, foreground })
+      .then((result) => callback(result.granted), () => callback(false));
+  });
   createTray();
   createWindow();
+  deepLinks.markReady();
   if (platformPreferences.safeModeOnNextStart) void restartBackendNow('safe_mode_preference_start', true);
   else startBackend();
   void refreshTrayBackendStatus();
   trayRefreshTimer = setInterval(() => { void refreshTrayBackendStatus(); }, 5_000);
-  const initialDeepLink = findAtlasUrl(process.argv);
+  const initialDeepLink = findDeepLinkArgument(process.argv);
   if (initialDeepLink) receiveAtlasDeepLink(initialDeepLink);
   // The window may appear after boot already finished (fast external backend): give the
   // renderer the current state once so its startup surfaces resolve immediately.
@@ -2602,6 +2535,15 @@ app.on('before-quit', (event) => {
   releaseUpdateCoordinator?.cancelDownload();
   if (pendingRetry) { clearTimeout(pendingRetry); pendingRetry = null; }
   if (trayRefreshTimer) { clearInterval(trayRefreshTimer); trayRefreshTimer = null; }
+  trayController?.dispose();
+  trayController = null;
+  permissionGate?.dispose();
+  permissionGate = null;
+  shortcutRegistry?.dispose();
+  shortcutRegistry = null;
+  backendTokenGuard.dispose();
+  deepLinks.clear();
+  // Safety net: never leave a key registered if the registry missed an owner.
   globalShortcut.unregisterAll();
   void stopManagedBackend().finally(() => {
     publishBackendLifecycle({ kind: 'shutdown-complete' });
