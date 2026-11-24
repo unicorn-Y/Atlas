@@ -5,13 +5,13 @@ apps/desktop-host/package.json	1	1	有引用行	设计差异（Atlas 原生替�
 apps/desktop-publisher/package.json	0	1	有引用行	设计差异（Atlas 原生替代）		SH-C4-CI-PUBLISHER-ISOLATION;SH-C4-EDGEONE-PROD-CONFIG;SH-C4-PUBLISHER-PACKAGE-BOUNDARY;SH-C4-ROLLOUT-FEED-RECONCILE;SH-C4-ROLLOUT-METADATA-CARDINALITY	D	证据引用	已归属
 apps/plugin-market-generator/package.json	1	1	有专项行	明确待后续		PKG-APP-PLUGIN-MARKET-GENERATOR	B	证据引用	已归属
 apps/web/package.json	1	1	有引用行	未列	W8未定性	B-F03-MARKDOWN-03;B-F03-ROUTE-01;B-F03-ROUTE-02;B-F03-ROUTE-03;B-F03-ROUTE-05;B-F03-WEB-BOOT-01	C	证据引用	已归属
-benchmarks/package.json	1	1	未列	未列	旧台账漏列;W8未定性		非产品	路径规则待核查	待归属
+benchmarks/package.json	1	1	未列	未列	旧台账漏列;W8未定性	NP-BENCHMARKS	非产品	基准夹具，非产品面	非产品面
 native/system/package.json	1	1	未列	未列	旧台账漏列;W8未定性	SH-F01-DSH-NATIVE-DISTTAG-01;SH-F01-DSH-NATIVE-TAG-GATE-01;SH-F01-DSH-NPM-RETRY-BACKOFF-01;SH-F01-DSH-NATIVE-BUILD-FAIL-01;SH-F01-DSH-NATIVE-MATRIX-SOURCE-01;SH-F01-DSH-NPM-RETRY-01	D	证据引用	已归属
-native/system/packages/darwin-arm64/package.json	1	1	未列	未列	旧台账漏列;W8未定性		D	路径规则待核查	待归属
-native/system/packages/darwin-x64/package.json	1	1	未列	未列	旧台账漏列;W8未定性		D	路径规则待核查	待归属
-native/system/packages/entry/package.json	1	1	未列	未列	旧台账漏列;W8未定性		D	路径规则待核查	待归属
-native/system/packages/linux-arm64/package.json	1	1	未列	未列	旧台账漏列;W8未定性		D	路径规则待核查	待归属
-native/system/packages/linux-x64/package.json	1	1	未列	未列	旧台账漏列;W8未定性		D	路径规则待核查	待归属
+native/system/packages/darwin-arm64/package.json	1	1	未列	未列	旧台账漏列;W8未定性	SH-F01-DSH-NATIVE-MATRIX-SOURCE-01;SH-F01-DSH-NATIVE-DISTTAG-01	D	native/system 预编译载体（macOS arm64）	已登记(发布载体)
+native/system/packages/darwin-x64/package.json	1	1	未列	未列	旧台账漏列;W8未定性	SH-F01-DSH-NATIVE-MATRIX-SOURCE-01;SH-F01-DSH-NATIVE-DISTTAG-01	D	native/system 预编译载体（macOS x64）	已登记(发布载体)
+native/system/packages/entry/package.json	1	1	未列	未列	旧台账漏列;W8未定性	SH-F01-DSH-NATIVE-DISTTAG-01;SH-F01-DSH-NATIVE-MATRIX-SOURCE-01	D	native/system 聚合入口（发布载体）	已登记(发布载体)
+native/system/packages/linux-arm64/package.json	1	1	未列	未列	旧台账漏列;W8未定性	SH-F01-DSH-NATIVE-MATRIX-SOURCE-01;SH-F01-DSH-NATIVE-DISTTAG-01	D	native/system 预编译载体（Linux arm64）	已登记(发布载体)
+native/system/packages/linux-x64/package.json	1	1	未列	未列	旧台账漏列;W8未定性	SH-F01-DSH-NATIVE-MATRIX-SOURCE-01;SH-F01-DSH-NATIVE-DISTTAG-01	D	native/system 预编译载体（Linux x64）	已登记(发布载体)
 packages/account/deepseek-account/package.json	0	1	有专项行	明确待后续		PKG-ACCOUNT-DEEPSEEK-ACCOUNT	B	证据引用	已归属
 packages/account/deepseek-auth/package.json	0	1	有专项行	明确待后续		PKG-ACCOUNT-DEEPSEEK-AUTH	B	证据引用	已归属
 packages/acp/acp/package.json	1	1	有引用行	明确待后续		SH-F01-ATLAS-VSCODE-BRIDGE-01;SH-F01-ATLAS-VSCODE-VSIX-01;EX-F08-ACP-01;SH-F09-LSP-IDE-01;CT-MASTER-ACP-01;SH-F01-ACP-VS-IDE-01	D	证据引用	已归属
@@ -194,7 +194,7 @@ packages/experimental/liveshare-protocol/package.json	1	1	有引用行	设计差
 packages/experimental/personalized-recommendations/package.json	1	1	有专项行	未列	W8未定性	PKG-EXPERIMENTAL-PERSONALIZED-RECOMMENDATIONS	C	证据引用	已归属
 packages/experimental/plugin-market-bundle/package.json	1	1	有专项行	未列	W8未定性	PKG-EXPERIMENTAL-PLUGIN-MARKET-BUNDLE	B	证据引用	已归属
 packages/experimental/plugin-recommendations/package.json	1	1	有专项行	有意裁剪		PKG-EXPERIMENTAL-PLUGIN-RECOMMENDATIONS	B	证据引用	已归属
-packages/experimental/ptc-runtime-python/package.json	1	0	未列	未列	旧台账漏列;W8未定性		B	路径规则待核查	待归属
+packages/experimental/ptc-runtime-python/package.json	1	0	未列	未列	旧台账漏列;W8未定性	CT-MASTER-PTC-02;EX-F08-EXECUTOR-PTC-01	B	PTC CPython 子进程执行实现	已归属
 packages/experimental/ralph-bundle/package.json	1	1	有专项行	未列	W8未定性	PKG-EXPERIMENTAL-RALPH-BUNDLE	A	证据引用	已归属
 packages/experimental/session-inspector/package.json	1	1	有引用行	有意裁剪		DFU-INS-SESSION-VIEWS;F2-009;F2-015;F3-SI-01;F3-SI-02;F3-SI-03	A	证据引用	已归属
 packages/experimental/session-search/package.json	1	1	有引用行	未列	W8未定性	SH-F09-SESSION-SEARCH-OPTIN-01;SH-F10-SEARCH-01	B	证据引用	已归属
@@ -388,7 +388,7 @@ packages/util/http-proxy/package.json	1	1	有专项行	设计差异（Atlas 原�
 packages/util/launch-environment/package.json	1	1	有专项行	设计差异（Atlas 原生替代）		PKG-UTIL-LAUNCH-ENVIRONMENT	C	证据引用	已归属
 packages/util/lazy-require/package.json	1	1	有专项行	设计差异（Atlas 原生替代）		PKG-UTIL-LAZY-REQUIRE	C	证据引用	已归属
 packages/util/native-command/package.json	1	1	有专项行	设计差异（Atlas 原生替代）		PKG-UTIL-NATIVE-COMMAND	B	证据引用	已归属
-packages/util/official-bundles/package.json	1	1	有引用行	未列	W8未定性		B	路径规则待核查	待归属
+packages/util/official-bundles/package.json	1	1	有引用行	未列	W8未定性	PKG-BUNDLE-BASE;B-F04-CLI-PLUGIN-05	B	官方 bundle 安装清单，服务插件/发行生命周期	已归属
 packages/util/output-retention/package.json	1	1	有专项行	设计差异（Atlas 原生替代）		PKG-UTIL-OUTPUT-RETENTION	B	证据引用	已归属
 packages/util/package-manifest/package.json	1	1	有专项行	未列	W8未定性	PKG-UTIL-PACKAGE-MANIFEST	B	证据引用	已归属
 packages/util/plugin-detail/package.json	1	1	有专项行	设计差异（Atlas 原生替代）		PKG-UTIL-PLUGIN-DETAIL	B	证据引用	已归属
@@ -408,14 +408,14 @@ packages/workflow/tool-workflow/package.json	1	1	有专项行	明确待后续		P
 packages/workflow/workflow/package.json	1	1	有引用行	明确待后续		EX-ATLAS-AGENT-NODES-01;F2-024;C2-016;F2-012;F2-013;F2-014	B	证据引用	已归属
 packages/workflow/workflow-ptc/package.json	1	1	有引用行	明确待后续		EX-ATLAS-AGENT-NODES-01;F2-013	B	证据引用	已归属
 packages/workspace/workspace/package.json	1	1	有引用行	明确待后续		EX-F08-WS-01	B	证据引用	已归属
-python/sdk-runtime/package.json	1	1	未列	未列	旧台账漏列;W8未定性		D	路径规则待核查	待归属
-vendor/cordis/package.json	1	1	未列	未列	旧台账漏列;W8未定性		D	路径规则待核查	待归属
-vendor/cosmokit/package.json	1	1	未列	未列	旧台账漏列;W8未定性		D	路径规则待核查	待归属
-vendor/group/package.json	1	1	未列	未列	旧台账漏列;W8未定性		D	路径规则待核查	待归属
-vendor/hmr/package.json	1	1	未列	未列	旧台账漏列;W8未定性		D	路径规则待核查	待归属
-vendor/include/package.json	1	1	未列	未列	旧台账漏列;W8未定性		D	路径规则待核查	待归属
-vendor/loader/package.json	1	1	未列	未列	旧台账漏列;W8未定性		D	路径规则待核查	待归属
-vendor/logger-console/package.json	1	1	未列	未列	旧台账漏列;W8未定性		D	路径规则待核查	待归属
-vendor/schemastery/package.json	1	1	未列	未列	旧台账漏列;W8未定性		D	路径规则待核查	待归属
-vendor/timer/package.json	1	1	未列	未列	旧台账漏列;W8未定性		D	路径规则待核查	待归属
-website/package.json	1	1	未列	未列	旧台账漏列;W8未定性		D	路径规则待核查	待归属
+python/sdk-runtime/package.json	1	1	未列	未列	旧台账漏列;W8未定性	CT-SDK-LAUNCH-01;B-F04-SDK-PY-CLIENT-01	D	Python runtime wheel 的依赖部署根（发布载体）	已登记(发布载体)
+vendor/cordis/package.json	1	1	未列	未列	旧台账漏列;W8未定性	C3-EXT-CORDIS-01;CT-CORDIS-01	D	vendor/cordis：Cordis 插件框架内部依赖	已登记(内部依赖)
+vendor/cosmokit/package.json	1	1	未列	未列	旧台账漏列;W8未定性	C3-EXT-CORDIS-01;CT-CORDIS-01	D	vendor/cosmokit：Cordis 插件框架内部依赖	已登记(内部依赖)
+vendor/group/package.json	1	1	未列	未列	旧台账漏列;W8未定性	C3-EXT-CORDIS-01;CT-CORDIS-01	D	vendor/group：Cordis 插件框架内部依赖	已登记(内部依赖)
+vendor/hmr/package.json	1	1	未列	未列	旧台账漏列;W8未定性	C3-EXT-CORDIS-01;CT-CORDIS-01	D	vendor/hmr：Cordis 插件框架内部依赖	已登记(内部依赖)
+vendor/include/package.json	1	1	未列	未列	旧台账漏列;W8未定性	C3-EXT-CORDIS-01;CT-CORDIS-01	D	vendor/include：Cordis 插件框架内部依赖	已登记(内部依赖)
+vendor/loader/package.json	1	1	未列	未列	旧台账漏列;W8未定性	C3-EXT-CORDIS-01;CT-CORDIS-01	D	vendor/loader：Cordis 插件框架内部依赖	已登记(内部依赖)
+vendor/logger-console/package.json	1	1	未列	未列	旧台账漏列;W8未定性	C3-EXT-CORDIS-01;CT-CORDIS-01	D	vendor/logger-console：Cordis 插件框架内部依赖	已登记(内部依赖)
+vendor/schemastery/package.json	1	1	未列	未列	旧台账漏列;W8未定性	C3-EXT-CORDIS-01;CT-CORDIS-01	D	vendor/schemastery：Cordis 插件框架内部依赖	已登记(内部依赖)
+vendor/timer/package.json	1	1	未列	未列	旧台账漏列;W8未定性	C3-EXT-CORDIS-01;CT-CORDIS-01	D	vendor/timer：Cordis 插件框架内部依赖	已登记(内部依赖)
+website/package.json	1	1	未列	未列	旧台账漏列;W8未定性	SH-C4-ROLLOUT-WEBSITE-ONLY-GATE	D	站点发行/缓存连接载体	已登记(发布载体)
