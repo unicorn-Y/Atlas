@@ -67,6 +67,7 @@ from atlas.api.plugins_router import router as plugins_router
 from atlas.api.portal_router import router as portal_router
 from atlas.api.projects_router import router as projects_router
 from atlas.api.quick_write_router import router as quick_write_router
+from atlas.api.ralph_router import router as ralph_router
 from atlas.api.recipes_router import router as recipe_templates_router
 from atlas.api.records_router import router as records_router
 from atlas.api.remote_router import RemoteAccessSurfaceGuard
@@ -278,6 +279,9 @@ def create_app(
     # Cross-restart goal resumption: read-only about stranded goals until the
     # caller explicitly resumes one.
     app.include_router(goal_loop_router)
+    # Durable Ralph long tasks: every round is persisted atomically, so a task
+    # survives an app restart and resumes from disk instead of from memory.
+    app.include_router(ralph_router)
     # Self-introspection. Appended last so its providers observe the fully
     # assembled route table, and so nothing above this line changes.
     app.include_router(introspect_router)
