@@ -1558,22 +1558,19 @@ async def serve_stdio(*, workspace: str | None = None,
                             "message": "session/events after_seq or limit is invalid",
                         })
                         continue
-                    from atlas.engine.session_sync import read_session_events
+                    from atlas.engine.session_sync import read_session_event_page
 
                     conversation_id = str(session["conversation_id"])
-                    rows = await asyncio.to_thread(
-                        read_session_events, DATA_ROOT / "engine", conversation_id,
-                        after_seq=after_seq, limit=limit + 1,
+                    page = await asyncio.to_thread(
+                        read_session_event_page, DATA_ROOT / "engine", conversation_id,
+                        after_seq=after_seq, limit=limit,
                     )
-                    has_more = len(rows) > limit
-                    page = rows[:limit]
-                    next_cursor = int(page[-1]["seq"]) if has_more and page else None
                     await response(request_id, result={
                         "session_id": session_id,
                         "conversation_id": conversation_id,
                         "after_seq": after_seq,
-                        "events": page,
-                        "next_cursor": next_cursor,
+                        "events": page["events"],
+                        "next_cursor": page["next_cursor"],
                     })
                 elif method == "session/pending_requests":
                     session_id = str(params.get("session_id") or "")

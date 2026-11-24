@@ -9,6 +9,7 @@ import { backend, useAtlasStore } from '../store/useAtlasStore';
 import { cn } from '../ui/cn';
 import { Empty } from './panels/Empty';
 import ChangesPanel from './panels/ChangesPanel';
+import DeliverablesPanel from './panels/DeliverablesPanel';
 import FilesPanel from './panels/FilesPanel';
 import AgentCanvasPanel from './panels/AgentCanvasPanel';
 import ArtifactSitesPanel from './panels/ArtifactSitesPanel';
@@ -187,6 +188,9 @@ export default function Inspector({ tab, onTab, onClose, fullScreenDiff = false,
     .flatMap((item) => buildTimeline(item.events).flatMap((entry) => entry.kind === 'steps' ? entry.steps : [])), [conversationRuns, conversationId]);
   const current = artifacts.find((item) => item.id === selected);
   const refreshKey = `${run?.id}:${run?.status}`;
+  // A presented file is already in the backend registry; use the newest event
+  // sequence as a cache key so the list re-reads without a second event type.
+  const presentedSequence = events.reduce((latest, event) => event.type === 'deliverable.presented' ? Math.max(latest, event.sequence) : latest, 0);
   const scopedTerminalCommand = commandForConversation(terminalCommand, conversationId);
   const dragFloat = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (!floating || (event.target as HTMLElement).closest('button,[role="tab"]')) return;
@@ -202,7 +206,7 @@ export default function Inspector({ tab, onTab, onClose, fullScreenDiff = false,
 
   const resize = useResizableWidth(conversationId);
   const tabs: Array<[InspectorTab, string]> = composeInspectorTabs([
-    ['overview', '任务概览'], ['artifacts', `产物${artifacts.length ? ` ${artifacts.length}` : ''}`], ['activity', '步骤'], ['trajectory', '轨迹'], ['stats', '统计'], ['goals', '计划目标'], ['approvals', '审批审计'], ['changes', '改动'], ['rollout', '运行记录'], ['android', 'Android'], ['files', '文件'], ['treemap', '树图'], ['preview', '预览'], ['canvas', '画布'], ['specs', '规格'], ['terminal', '终端'], ['browser', '浏览器'], ['context', '上下文'], ['processes', '进程'], ['dashboard', '看板'],
+    ['overview', '任务概览'], ['artifacts', `产物${artifacts.length ? ` ${artifacts.length}` : ''}`], ['deliverables', '交付物'], ['activity', '步骤'], ['trajectory', '轨迹'], ['stats', '统计'], ['goals', '计划目标'], ['approvals', '审批审计'], ['changes', '改动'], ['rollout', '运行记录'], ['android', 'Android'], ['files', '文件'], ['treemap', '树图'], ['preview', '预览'], ['canvas', '画布'], ['specs', '规格'], ['terminal', '终端'], ['browser', '浏览器'], ['context', '上下文'], ['processes', '进程'], ['dashboard', '看板'],
   ], listInspectorTabs());
   const primaryTabs = tabs.filter(([id], index) => index < 4 || id === 'goals');
   const selectedPrimary = primaryTabs.some(([id]) => id === tab);
@@ -279,6 +283,8 @@ export default function Inspector({ tab, onTab, onClose, fullScreenDiff = false,
         </> : <Empty title="还没有产物" body="Atlas 写出或改动的文件、生成的报告会出现在这里。" />}
         <ArtifactSitesPanel apiBaseUrl={apiBaseUrl} workspace={worktree?.path ?? workspace ?? ''} artifact={current} onPreview={onPreview} onToast={onToast} />
       </div>}
+      {tab === 'deliverables' && <DeliverablesPanel conversationId={conversationId} apiBaseUrl={apiBaseUrl} connected={connected}
+        workspace={worktree?.path ?? workspace ?? null} onToast={onToast} refreshKey={refreshKey} presentedSequence={presentedSequence} />}
 
       {tab === 'activity' && (run ? <>
         {steps.length ? <ol className="m-0 grid list-none gap-2.5 p-0">

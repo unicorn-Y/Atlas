@@ -6,18 +6,22 @@
  * packages/app/src/settings/servers/ (MIT).
  */
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Cable, LoaderCircle, Plus, RefreshCw, RotateCw, Trash2, X } from 'lucide-react';
+import { Cable, KeyRound, LoaderCircle, Plus, RefreshCw, RotateCw, ShieldCheck, Trash2, X } from 'lucide-react';
 import styles from '../../App.module.css';
 import { Button } from '../../ui/Button';
 import { EditorDialog } from '../../ui/EditorDialog';
 import { cn } from '../../ui/cn';
 import {
   addMcpServer,
+  loadMcpOAuthStatus,
   loadMcpServers,
   loadMcpStartupProgress,
   removeMcpServer,
   restartMcpServer,
   reconnectFailedMcpServers,
+  revokeMcpOAuthToken,
+  startMcpOAuth,
+  type McpOAuthStatus,
   type McpReconnectReport,
   type McpServerRequest,
   type McpServerRow,
@@ -55,6 +59,43 @@ function statusTone(server: McpServerRow): { dot: string; text: string } {
   if (server.connected || server.state === 'connected') return { dot: 'bg-ok', text: 'text-ok' };
   if (server.state === 'failed' || server.state === 'error') return { dot: 'bg-danger', text: 'text-danger' };
   return { dot: 'bg-warn', text: 'text-warn' };
+}
+
+export interface McpOAuthSummary {
+  label: string;
+  tone: 'ok' | 'warn' | 'muted';
+  detail: string;
+  canAuthorize: boolean;
+  canRevoke: boolean;
+  pending: boolean;
+}
+
+/** One status line for the OAuth row: pending / authorized / reauth / signed out. */
+export function mcpOAuthSummary(status?: McpOAuthStatus | null): McpOAuthSummary {
+  if (!status) return { label: '授权状态未知', tone: 'muted', detail: '', canAuthorize: true, canRevoke: false, pending: false };
+  if (status.pending) return {
+    label: '等待浏览器授权回调', tone: 'warn', detail: '授权页已打开；完成后这里会自动更新。',
+    canAuthorize: false, canRevoke: false, pending: true,
+  };
+  if (status.authorized && !status.needs_reauth) {
+    const seconds = status.expires_in_seconds;
+    const expiry = seconds == null ? '' : seconds <= 0 ? '已过期' : seconds < 3600 ? `剩余 ${Math.max(1, Math.round(seconds / 60))} 分钟` : `剩余 ${Math.round(seconds / 3600)} 小时`;
+    return {
+      label: 'OAuth 已授权', tone: 'ok',
+      detail: [expiry, status.has_refresh_token ? '可自动续期' : '无刷新令牌'].filter(Boolean).join(' · '),
+      canAuthorize: false, canRevoke: true, pending: false,
+    };
+  }
+  if (status.needs_reauth) return {
+    label: '需要重新授权', tone: 'warn',
+    detail: status.invalid_reason || '令牌已过期且没有可用的刷新令牌。',
+    canAuthorize: true, canRevoke: true, pending: false,
+  };
+  return {
+    label: '尚未授权', tone: 'muted',
+    detail: status.invalid_reason || '远程服务要求 OAuth 时，在这里发起授权。',
+    canAuthorize: true, canRevoke: Boolean(status.has_access_token), pending: false,
+  };
 }
 
 function parseEnv(raw: string): Record<string, string> {
@@ -108,6 +149,20 @@ export default function McpServersPanel({ apiBaseUrl }: { apiBaseUrl: string }) 
   const [notice, setNotice] = useState('');
   const [confirmRemove, setConfirmRemove] = useState('');
   const [reconnectReport, setReconnectReport] = useState<McpReconnectReport | null>(null);
+  const [oauth, setOauth] = useState<Record<string, McpOAuthStatus | null>>({});
+  const [oauthBusy, setOauthBusy] = useState('');
+  const [oauthNotice, setOauthNotice] = useState('');
+  const [oauthError, setOauthError] = useState('');
+  const [revokeConfirm, setRevokeConfirm] = useState('');
+  const [authorizationUrls, setAuthorizationUrls] = useState<Record<string, string>>({});
+
+  const loadOauth = useCallback(async (rows: McpServerRow[]) => {
+    const entries = await Promise.all(rows.map(async (server) => {
+      try { return [server.name, await loadMcpOAuthStatus(apiBaseUrl, server.name)] as const; }
+      catch { return [server.name, null] as const; }
+    }));
+    setOauth(Object.fromEntries(entries));
+  }, [apiBaseUrl]);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -116,10 +171,13 @@ export default function McpServersPanel({ apiBaseUrl }: { apiBaseUrl: string }) 
       const [loaded, progress] = await Promise.all([loadMcpServers(apiBaseUrl), loadMcpStartupProgress(apiBaseUrl)]);
       setServers(loaded);
       setStartupProgress(progress.slice(-24).reverse());
+      await loadOauth(loaded);
     }
     catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setLoading(false); }
-  }, [apiBaseUrl]);
+  }, [apiBaseUrl, loadOauth]);
+
+  const refreshOauth = useCallback(async () => { await loadOauth(servers); }, [loadOauth, servers]);
 
   useEffect(() => { void refresh(); }, [refresh]);
   useEffect(() => {
@@ -130,6 +188,55 @@ export default function McpServersPanel({ apiBaseUrl }: { apiBaseUrl: string }) 
     }, busy.startsWith('restart:') || busy.startsWith('reconnect') || busy === 'add' ? 450 : 1200);
     return () => window.clearInterval(timer);
   }, [apiBaseUrl, busy]);
+  // While a PKCE flow is waiting for its browser callback, poll the
+  // secret-free status route until it settles; the panel then shows the
+  // authorized record and revoke action in place.
+  const oauthPolling = Object.values(oauth).some((status) => Boolean(status?.pending));
+  useEffect(() => {
+    if (!oauthPolling) return;
+    const timer = window.setInterval(() => { void refreshOauth(); }, 1800);
+    return () => window.clearInterval(timer);
+  }, [oauthPolling, refreshOauth]);
+
+  const authorize = async (server: McpServerRow) => {
+    if (oauthBusy) return;
+    setOauthBusy(`authorize:${server.name}`);
+    setOauthError(''); setOauthNotice(''); setRevokeConfirm('');
+    try {
+      const result = await startMcpOAuth(apiBaseUrl, server.name);
+      const url = result.authorization_url || '';
+      if (url) {
+        setAuthorizationUrls((current) => ({ ...current, [server.name]: url }));
+        let opened = false;
+        if (window.atlasDesktop?.openExternal) {
+          try { opened = await window.atlasDesktop.openExternal(url); } catch { opened = false; }
+        }
+        if (!opened) {
+          try { window.open(url, '_blank', 'noopener'); } catch { /* popup blocked; the link stays below */ }
+        }
+      }
+      setOauthNotice(result.status === 'authorized'
+        ? `${server.name} 已完成授权。`
+        : result.message || (url ? `已打开 ${server.name} 的授权页面；完成浏览器授权后这里会自动更新。` : '授权流程已启动，正在等待浏览器回调。'));
+      await loadOauth(servers);
+    } catch (cause) { setOauthError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { setOauthBusy(''); }
+  };
+
+  const revoke = async (name: string) => {
+    if (oauthBusy) return;
+    if (revokeConfirm !== name) { setRevokeConfirm(name); return; }
+    setRevokeConfirm('');
+    setOauthBusy(`revoke:${name}`);
+    setOauthError(''); setOauthNotice('');
+    try {
+      const result = await revokeMcpOAuthToken(apiBaseUrl, name);
+      setOauthNotice(result.revoked ? `已撤销 ${name} 的本地授权记录；下次连接需要重新授权。` : `${name} 没有可撤销的授权记录。`);
+      setAuthorizationUrls((current) => { const next = { ...current }; delete next[name]; return next; });
+      await loadOauth(servers);
+    } catch (cause) { setOauthError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { setOauthBusy(''); }
+  };
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -213,6 +320,8 @@ export default function McpServersPanel({ apiBaseUrl }: { apiBaseUrl: string }) 
 
       {error && <p className={styles.settingsError} role="alert">{error}</p>}
       {notice && <p className={styles.settingsStatus} role="status">{notice}</p>}
+      {oauthError && <p className={styles.settingsError} role="alert">MCP 授权未完成：{oauthError}</p>}
+      {oauthNotice && <p className={styles.settingsStatus} role="status" data-mcp-oauth-notice>{oauthNotice}</p>}
       {busy === 'reconnect-all' && <p role="status" aria-live="polite" className={styles.settingsStatus}>正在按最多 3 个并发连接重试问题服务；启动进度会在下方更新。</p>}
       {reconnectReport && <section aria-label="批量重连结果" className="grid gap-1 rounded-xl bg-sunken p-3 text-[12px]">
         <strong className="tabular-nums">逐服务器结果：成功 {reconnectReport.succeeded} · 失败 {reconnectReport.failed} · 共 {reconnectReport.selected}</strong>
@@ -232,6 +341,10 @@ export default function McpServersPanel({ apiBaseUrl }: { apiBaseUrl: string }) 
       <div className="set-list" aria-label="MCP 服务列表" aria-busy={loading}>
         {servers.map((server) => {
           const tone = statusTone(server);
+          const status = oauth[server.name];
+          const summary = mcpOAuthSummary(status);
+          const showOauth = server.transport === 'sse' || Boolean(status?.authorized || status?.pending || status?.needs_reauth);
+          const authUrl = status?.authorization_url || authorizationUrls[server.name] || '';
           return <article key={server.name} className="set-row settings-adaptive-row">
             <div className="grid min-w-0 gap-1.5">
               <div className="flex min-w-0 items-center gap-2">
@@ -252,6 +365,27 @@ export default function McpServersPanel({ apiBaseUrl }: { apiBaseUrl: string }) 
                 <i className={cn('size-1.5 rounded-full', tone.dot)} aria-hidden />
                 {statusLabel(server)}
               </span>
+              {showOauth && <div data-mcp-oauth={server.name} className="mt-1 grid w-full gap-1.5 rounded-lg bg-sunken/70 px-2.5 py-2 text-left">
+                <span className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
+                  <KeyRound size={12} aria-hidden className="shrink-0 text-fg-3" />
+                  <span className={cn('inline-flex items-center gap-1', summary.tone === 'ok' ? 'text-ok' : summary.tone === 'warn' ? 'text-warn' : 'text-fg-2')}>
+                    {summary.pending ? <LoaderCircle size={11} className="spin" aria-hidden /> : summary.tone === 'ok' ? <ShieldCheck size={11} aria-hidden /> : <KeyRound size={11} aria-hidden />}
+                    {summary.label}
+                  </span>
+                  {summary.detail && <span className="text-fg-3">{summary.detail}</span>}
+                </span>
+                <span className="flex flex-wrap items-center gap-1.5">
+                  {summary.canAuthorize && <Button variant="secondary" size="sm" disabled={Boolean(oauthBusy)} onClick={() => void authorize(server)}>
+                    {oauthBusy === `authorize:${server.name}` ? <LoaderCircle className="spin" aria-hidden /> : <ShieldCheck aria-hidden />}开始授权
+                  </Button>}
+                  {summary.canRevoke && <Button variant={revokeConfirm === server.name ? 'danger' : 'ghost'} size="sm" disabled={Boolean(oauthBusy)}
+                    onClick={() => void revoke(server.name)} onBlur={() => setRevokeConfirm((current) => current === server.name ? '' : current)}>
+                    {oauthBusy === `revoke:${server.name}` ? <LoaderCircle className="spin" aria-hidden /> : revokeConfirm === server.name ? <X aria-hidden /> : <KeyRound aria-hidden />}
+                    {revokeConfirm === server.name ? '再点一次撤销授权' : '撤销授权'}
+                  </Button>}
+                  {summary.pending && authUrl && <a href={authUrl} target="_blank" rel="noreferrer" className="text-[11.5px] text-brand underline underline-offset-2">重新打开授权页面</a>}
+                </span>
+              </div>}
               <div className="flex flex-wrap justify-end gap-1.5">
                 <Button variant="ghost" disabled={!server.connected || Boolean(busy)} onClick={() => void restart(server.name)}>
                   {busy === `restart:${server.name}` ? <LoaderCircle className="spin" aria-hidden /> : <RotateCw aria-hidden />}重启

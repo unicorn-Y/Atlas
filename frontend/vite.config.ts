@@ -130,6 +130,13 @@ export default defineConfig({
   plugins: [react(), tailwindcss(), pdfjsStaticAssets(), atlasBootManifestPlugin()],
   root: '.',
   base: './',
+  resolve: {
+    // npm links the `file:../backend-adapter` workspace dependency here. Resolve
+    // the sibling source explicitly so a stale installed copy (or a checkout
+    // whose node_modules still points at another working tree) can never shadow
+    // the adapter that ships with this commit.
+    alias: { '@atlas/backend-adapter': resolve(import.meta.dirname, '../backend-adapter/src/index.ts') },
+  },
   build: {
     outDir: 'dist',
     emptyOutDir: true,
