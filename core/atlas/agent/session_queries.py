@@ -5,10 +5,20 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
+
+from atlas.session_projection.cursors import (
+    MAX_CURSOR_CHARS,
+    SessionCursorError,
+    decode_compound_cursor,
+    encode_compound_cursor,
+    request_fingerprint,
+)
 
 QUERY_NAMES = frozenset({"session_search", "session_list", "session_event_search",
                          "session_trace", "session_event_trace", "session_event_read",
                          "session_context_search", "session_context_read"})
+_CONTEXT_QUERY_INSTANCE = uuid4().hex
 _CONTEXT_AUDIT_TEXT_BUDGET = 10_000
 _CONTEXT_AUDIT_SNIPPET_CHARS = 1_000
 #: ``session_list`` page contract (DSH tool-session-list): 20 per page by
@@ -71,11 +81,11 @@ def query_tools() -> list[dict[str, Any]]:
         if name == "session_context_search":
             properties["query"] = {"type": "string", "maxLength": 500}
             properties["limit"] = {"type": "integer", "minimum": 1, "maximum": 20}
-            properties["cursor"] = {"type": "string", "maxLength": 40}
+            properties["cursor"] = {"type": "string", "maxLength": MAX_CURSOR_CHARS}
             required.append("query")
         if name == "session_context_read":
             properties["source_message_id"] = {"type": "string", "minLength": 1, "maxLength": 200}
-            properties["cursor"] = {"type": "string", "maxLength": 40}
+            properties["cursor"] = {"type": "string", "maxLength": MAX_CURSOR_CHARS}
             required.append("source_message_id")
         if name in {"session_event_read", "session_event_trace"}:
             properties["seq"] = {"type": "integer", "minimum": 1}
@@ -169,25 +179,44 @@ def execute_query(db, name: str, args: dict[str, Any], *, workspace: str | None,
         )
         if private_worker and target != current_session:
             raise PermissionError("Private worker session context is not visible from another session")
-        messages = db.get_messages(target, include_inactive=True, include_compacted=True)
         requested_id = str(args.get("source_message_id") or "")
         query = str(args.get("query") or "").strip().casefold()
         try:
             limit = max(1, min(20, int(args.get("limit", 10))))
         except (TypeError, ValueError):
             limit = 10
+        revision = db.projection_revision(target)
+        database_generation = db.get_meta("db_file_generation")
+        cursor_context = {
+            "instance": _CONTEXT_QUERY_INSTANCE,
+            "scope": request_fingerprint({
+                "tool": name, "workspace": _workspace(workspace), "requesting_session": current_session,
+            }),
+            "term": query if name == "session_context_search" else requested_id,
+            "session": target,
+            "limit": limit,
+            "generation": f"{database_generation}:{revision}",
+        }
         cursor = str(args.get("cursor") or "")
-        source_offset = section_offset = text_offset = 0
-        if cursor:
+        offsets: dict[str, int] = {}
+        allowed_offsets = {"source_offset"} if name == "session_context_search" else {"section_offset", "text_offset"}
+        if cursor.startswith("{") and len(cursor) <= 40:
             try:
-                decoded = json.loads(cursor)
-                if name == "session_context_search":
-                    source_offset = max(0, int(decoded.get("source_offset", 0)))
-                else:
-                    section_offset = max(0, int(decoded.get("section_offset", 0)))
-                    text_offset = max(0, int(decoded.get("text_offset", 0)))
-            except (TypeError, ValueError, AttributeError, json.JSONDecodeError):
-                raise ValueError("Invalid session context cursor") from None
+                legacy = json.loads(cursor)
+            except ValueError:
+                raise SessionCursorError("Invalid session context cursor") from None
+            if (not isinstance(legacy, dict) or not legacy.keys() <= allowed_offsets
+                    or any(type(offset) is not int or offset < 0 for offset in legacy.values())):
+                raise SessionCursorError("Invalid session context cursor")
+            offsets = legacy
+        elif cursor:
+            offsets = decode_compound_cursor(cursor, **cursor_context)
+            if not offsets.keys() <= allowed_offsets:
+                raise SessionCursorError("Invalid session context cursor")
+        source_offset = offsets.get("source_offset", 0)
+        section_offset = offsets.get("section_offset", 0)
+        text_offset = offsets.get("text_offset", 0)
+        messages = db.get_messages(target, include_inactive=True, include_compacted=True)
         results = []
         total_text = 0
         match_count = 0
@@ -224,7 +253,7 @@ def execute_query(db, name: str, args: dict[str, Any], *, workspace: str | None,
                     end = min(len(text), start + _CONTEXT_AUDIT_SNIPPET_CHARS)
                     snippet = text[start:end]
                     if total_text + len(snippet) > _CONTEXT_AUDIT_TEXT_BUDGET or len(results) >= limit:
-                        next_cursor = json.dumps({"source_offset": current_match}, separators=(",", ":"))
+                        next_cursor = encode_compound_cursor(offsets={"source_offset": current_match}, **cursor_context)
                         break
                     results.append({
                         "source_message_id": message_id,
@@ -243,7 +272,9 @@ def execute_query(db, name: str, args: dict[str, Any], *, workspace: str | None,
                         continue
                     end = min(len(text), start + _CONTEXT_AUDIT_TEXT_BUDGET - total_text)
                     if end <= start:
-                        next_cursor = json.dumps({"section_offset": section_index, "text_offset": start}, separators=(",", ":"))
+                        next_cursor = encode_compound_cursor(
+                            offsets={"section_offset": section_index, "text_offset": start}, **cursor_context,
+                        )
                         break
                     chunk = text[start:end]
                     results.append({
@@ -258,15 +289,21 @@ def execute_query(db, name: str, args: dict[str, Any], *, workspace: str | None,
                     })
                     total_text += len(chunk)
                     if end < len(text):
-                        next_cursor = json.dumps({"section_offset": section_index, "text_offset": end}, separators=(",", ":"))
+                        next_cursor = encode_compound_cursor(
+                            offsets={"section_offset": section_index, "text_offset": end}, **cursor_context,
+                        )
                         break
                     next_index = section_index + 1
-                    next_cursor = (json.dumps({"section_offset": next_index, "text_offset": 0}, separators=(",", ":"))
-                                   if next_index < len(sections) else None)
-                    if total_text >= _CONTEXT_AUDIT_TEXT_BUDGET:
+                    if total_text >= _CONTEXT_AUDIT_TEXT_BUDGET and next_index < len(sections):
+                        next_cursor = encode_compound_cursor(
+                            offsets={"section_offset": next_index, "text_offset": 0}, **cursor_context,
+                        )
                         break
             if next_cursor is not None:
                 break
+        if (db.projection_revision(target) != revision
+                or db.get_meta("db_file_generation") != database_generation):
+            raise SessionCursorError("Session context changed during the read", "SESSION_QUERY_STALE_CURSOR")
         if name == "session_context_read":
             if not results:
                 raise ValueError("Session context source message not found")

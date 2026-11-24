@@ -22,6 +22,7 @@ from atlas.config import load_user_settings, save_user_settings
 from atlas.project_settings import get_project_gateway_key, load_project_config, save_project_config, set_project_gateway_key
 from atlas.diagnostic_alerts import record_alert
 from atlas.diagnostic_alerts import _read as read_alerts
+from atlas.session_projection.cursors import MAX_CURSOR_CHARS, SessionCursorError
 
 router = APIRouter()
 
@@ -632,7 +633,8 @@ async def search_messages(
     services: Annotated[AppServices, Depends(get_app_services)],
     q: str = Query(..., min_length=1, description="Search query"),
     limit: int = Query(20, ge=1, le=100),
-) -> list[dict[str, Any]]:
+    cursor: str | None = Query(None, max_length=MAX_CURSOR_CHARS),
+) -> list[dict[str, Any]] | dict[str, Any]:
     """Full-text search across all messages."""
     memory = services.memory
     if memory is None:
@@ -641,16 +643,25 @@ async def search_messages(
         memory = _atlas_server.memory
     assert memory is not None
     from atlas.config import DATA_ROOT
-    from atlas.engine.session_sync import search_session_messages
+    from atlas.engine.session_sync import search_session_message_page, search_session_messages
 
-    matches = await asyncio.to_thread(
-        search_session_messages, DATA_ROOT / "engine", q, limit=limit,
-    )
+    home = DATA_ROOT / "engine"
+    page = None
+    if cursor is None:
+        matches = await asyncio.to_thread(search_session_messages, home, q, limit=limit)
+    else:
+        try:
+            page = await asyncio.to_thread(search_session_message_page, home, q, limit=limit, cursor=cursor)
+        except SessionCursorError as error:
+            status = 409 if error.code == "SESSION_QUERY_STALE_CURSOR" else 400
+            raise HTTPException(status_code=status, detail={"code": error.code, "message": str(error)}) from error
+        matches = page["items"]
     conversations = {
         str(item["id"]): item for item in await memory.list_conversations(limit=None)
     }
-    return [{
+    items = [{
         **item,
         "title": conversations.get(item["conversation_id"], {}).get("title", ""),
         "snippet": item.get("snippet") or item.get("context", ""),
     } for item in matches]
+    return {**page, "items": items} if page is not None else items

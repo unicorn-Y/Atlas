@@ -36,6 +36,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from atlas.engine.kernel.repair import ToolHistoryError
 
@@ -1007,29 +1008,64 @@ def list_session_previews(home: str | Path, *, limit: int = 1000) -> dict[str, s
     return {item["id"]: item["preview"] for item in sessions}
 
 
+_FTS_QUERY_INSTANCE = uuid4().hex
+
+
 def search_session_messages(
     home: str | Path, query: str, *, limit: int = 20,
 ) -> list[dict[str, Any]]:
     with _open_db(home) as db:
-        matches = db.search_messages(query, limit=limit)
-        output = []
-        for item in matches:
-            row = db._read_one(
-                "SELECT message_uid FROM messages WHERE id=? AND session_id=?",
-                (item.get("id"), item.get("session_id")),
-            )
-            mapped = _message_for_atlas({
-                "id": (row[0] if row else None) or item.get("id"),
-                "role": item.get("role"), "timestamp": item.get("timestamp"),
-            })
-            output.append({
-                "id": mapped["id"],
-                "conversation_id": str(item.get("session_id") or ""),
-                "role": str(item.get("role") or "unknown"),
-                "created_at": mapped["created_at"],
-                "content": str(item.get("snippet") or ""),
-                "snippet": str(item.get("snippet") or ""),
-            })
+        return _search_session_messages(db, query, limit=limit)
+
+
+def search_session_message_page(
+    home: str | Path, query: str, *, limit: int, cursor: str,
+) -> dict[str, Any]:
+    from atlas.session_projection import (
+        SessionCursorError, decode_cursor, next_cursor, snapshot_corpus_generation,
+    )
+
+    request = {"query": query, "limit": limit}
+    with _open_db(home) as db:
+        snapshot = snapshot_corpus_generation(db)
+        if not snapshot.stable or not snapshot.generation:
+            raise SessionCursorError("Search index is rebuilding", "SESSION_QUERY_STALE_CURSOR")
+        context = {
+            "instance": _FTS_QUERY_INSTANCE, "scope": "session-message-fts",
+            "request": request, "generation": snapshot.generation,
+        }
+        offset = decode_cursor(cursor, **context) if cursor else 0
+        if offset > snapshot.message_count:
+            raise SessionCursorError("Search cursor position exceeds the indexed corpus")
+        items = _search_session_messages(db, query, limit=limit + 1, offset=offset)
+        if snapshot_corpus_generation(db).generation != snapshot.generation:
+            raise SessionCursorError("Search index changed during paging", "SESSION_QUERY_STALE_CURSOR")
+        return {
+            "items": items[:limit],
+            "next_cursor": next_cursor(offset=offset + limit, has_more=len(items) > limit, **context),
+        }
+
+
+def _search_session_messages(db: Any, query: str, *, limit: int, offset: int = 0) -> list[dict[str, Any]]:
+    matches = db.search_messages(query, limit=limit, offset=offset)
+    output = []
+    for item in matches:
+        row = db._read_one(
+            "SELECT message_uid FROM messages WHERE id=? AND session_id=?",
+            (item.get("id"), item.get("session_id")),
+        )
+        mapped = _message_for_atlas({
+            "id": (row[0] if row else None) or item.get("id"),
+            "role": item.get("role"), "timestamp": item.get("timestamp"),
+        })
+        output.append({
+            "id": mapped["id"],
+            "conversation_id": str(item.get("session_id") or ""),
+            "role": str(item.get("role") or "unknown"),
+            "created_at": mapped["created_at"],
+            "content": str(item.get("snippet") or ""),
+            "snippet": str(item.get("snippet") or ""),
+        })
     return output
 
 
