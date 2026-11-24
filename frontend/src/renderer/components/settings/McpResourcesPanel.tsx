@@ -8,6 +8,7 @@ import { AlertCircle, Download, FileText, LoaderCircle, RefreshCw, RotateCw } fr
 import styles from '../../App.module.css';
 import { Button } from '../../ui/Button';
 import { api } from '../../services/api';
+import { usePanelAlive } from './panelLifecycle';
 
 type McpResource = {
   uri: string;
@@ -116,6 +117,7 @@ function saveBlob(item: ResourceContent) {
 }
 
 export default function McpResourcesPanel({ apiBaseUrl }: { apiBaseUrl: string }) {
+  const alive = usePanelAlive();
   const [servers, setServers] = useState<McpResourceServer[]>([]);
   const [templateServers, setTemplateServers] = useState<ResourceTemplateServer[]>([]);
   const [loading, setLoading] = useState(true);
@@ -140,16 +142,17 @@ export default function McpResourcesPanel({ apiBaseUrl }: { apiBaseUrl: string }
         api<ResourceListResponse>(apiBaseUrl, '/api/mcp/resources'),
         api<TemplateListResponse>(apiBaseUrl, '/api/mcp/resource-templates'),
       ]);
+      if (!alive.current) return;
       if (!response.available) throw new Error(response.error || 'MCP runtime 不可用。');
       setServers(response.servers);
       if (!templateResponse.available) setTemplateError(templateResponse.error || 'MCP resource templates 不可用。');
       else { setTemplateServers(templateResponse.servers); setTemplateError(''); }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      if (alive.current) setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
-      setLoading(false);
+      if (alive.current) setLoading(false);
     }
-  }, [apiBaseUrl]);
+  }, [alive, apiBaseUrl]);
 
   useEffect(() => { void refresh(); }, [refresh]);
 

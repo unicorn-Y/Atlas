@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '../../services/api';
 import DateTimePicker from '../DateTimePicker';
+import { usePanelAlive } from './panelLifecycle';
 
 type Environment = { alias: string; hostname?: string; user?: string; workspace: string; tags: string[]; setup_command: string; github_repository: string; web_setup_url: string };
 type Attempt = { id: string; status: string; started_at: string; finished_at: string; exit_code: number | null; log: string; diff: string };
@@ -8,6 +9,7 @@ type RemoteTask = { id: string; environment: string; workspace: string; command:
 const field = 'min-w-0 rounded-lg border border-line bg-sunken px-3 py-2 text-[12px] text-fg';
 
 export default function RemoteTasksPanel({ apiBaseUrl, onToast }: { apiBaseUrl: string; onToast: (text: string) => void }) {
+  const alive = usePanelAlive();
   const [hosts, setHosts] = useState<Environment[]>([]);
   const [tasks, setTasks] = useState<RemoteTask[]>([]);
   const [snapshots, setSnapshots] = useState<Array<{ id: string; environment: string; conversation_id: string; created_at: string; message_count: number; diff_bytes: number; permissions: string }>>([]);
@@ -28,11 +30,12 @@ export default function RemoteTasksPanel({ apiBaseUrl, onToast }: { apiBaseUrl: 
       api<{ tasks: RemoteTask[] }>(apiBaseUrl, `/api/remote-tasks?environment=${encodeURIComponent(selected)}`),
       api<{ snapshots: typeof snapshots }>(apiBaseUrl, '/api/remote-tasks/snapshots'),
     ]);
+    if (!alive.current) return;
     setHosts(envResult.environments); setTasks(taskResult.tasks); setSnapshots(snapshotResult.snapshots);
     if (!selected && envResult.environments[0]) setSelected(envResult.environments[0].alias);
   };
-  useEffect(() => { void refresh().catch((error) => onToast(error instanceof Error ? error.message : String(error))); }, [apiBaseUrl, filter, selected]);
-  useEffect(() => { const timer = window.setInterval(() => { void api<{ tasks: RemoteTask[] }>(apiBaseUrl, `/api/remote-tasks?environment=${encodeURIComponent(selected)}`).then((result) => setTasks(result.tasks)).catch(() => undefined); }, 3000); return () => window.clearInterval(timer); }, [apiBaseUrl, selected]);
+  useEffect(() => { void refresh().catch((error) => { if (alive.current) onToast(error instanceof Error ? error.message : String(error)); }); }, [alive, apiBaseUrl, filter, selected]);
+  useEffect(() => { const timer = window.setInterval(() => { void api<{ tasks: RemoteTask[] }>(apiBaseUrl, `/api/remote-tasks?environment=${encodeURIComponent(selected)}`).then((result) => { if (alive.current) setTasks(result.tasks); }).catch(() => undefined); }, 3000); return () => window.clearInterval(timer); }, [alive, apiBaseUrl, selected]);
   const activeEnv = useMemo(() => hosts.find((item) => item.alias === selected), [hosts, selected]);
   const saveEnv = async () => {
     setBusy(true);

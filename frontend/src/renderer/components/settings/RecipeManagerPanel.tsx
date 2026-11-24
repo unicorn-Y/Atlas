@@ -9,6 +9,7 @@ import type { ModelInfo, ProviderState } from '@atlas/backend-adapter';
 import { api } from '../../services/api';
 import { Button } from '../../ui/Button';
 import { cn } from '../../ui/cn';
+import { usePanelAlive } from './panelLifecycle';
 
 export type RecipeParameter = {
   name: string;
@@ -69,6 +70,7 @@ export default function RecipeManagerPanel({ apiBaseUrl, models, providers, exte
   extensionIds?: string[];
   onLaunch: (request: RecipeLaunchRequest) => void | Promise<void>;
 }) {
+  const alive = usePanelAlive();
   const [recipes, setRecipes] = useState<RecipeRecord[]>([]);
   const [selectedId, setSelectedId] = useState('');
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -82,10 +84,11 @@ export default function RecipeManagerPanel({ apiBaseUrl, models, providers, exte
 
   const load = async () => {
     const result = await api<{ recipes: RecipeRecord[] }>(apiBaseUrl, '/api/recipe-templates');
+    if (!alive.current) return;
     setRecipes(result.recipes ?? []);
     if (!selectedId && result.recipes?.length) setSelectedId(result.recipes[0].id);
   };
-  useEffect(() => { void load().catch((error) => setMessage({ ok: false, text: error instanceof Error ? error.message : String(error) })); }, [apiBaseUrl]);
+  useEffect(() => { void load().catch((error) => { if (alive.current) setMessage({ ok: false, text: error instanceof Error ? error.message : String(error) }); }); }, [alive, apiBaseUrl]);
   useEffect(() => {
     if (isNew) return;
     const recipe = recipes.find((item) => item.id === selectedId);

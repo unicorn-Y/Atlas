@@ -8,12 +8,14 @@ import RunReplayPanel from './RunReplayPanel';
 import ToolTracePanel from './ToolTracePanel';
 import ModelRoutesPanel from './ModelRoutesPanel';
 import PlanSimulatePanel from './PlanSimulatePanel';
+import { usePanelAlive } from './panelLifecycle';
 
 type SourceRow = { key: string; value: unknown; sources: Array<{ source: string; value: unknown; active: boolean }> };
 type AlertRow = { id: string; category: string; title: string; detail: string; target: string; read: boolean; created_at: string };
 type TaskRow = { id: string; kind: string; name: string; status: string; stoppable?: boolean; cpu_percent?: number | null; memory_bytes?: number | null; model?: string; duration_ms?: number; input_tokens?: number; output_tokens?: number; cached_tokens?: number; recent_tools?: Array<{ name: string; duration_ms: number; running?: boolean }> };
 
 export default function DiagnosticsHub({ apiBaseUrl, workspacePath = '' }: { apiBaseUrl: string; workspacePath?: string }) {
+  const alive = usePanelAlive();
   const [tab, setTab] = useState<'sources' | 'alerts' | 'debug' | 'tasks' | 'maintenance' | 'capabilities' | 'replay' | 'tools' | 'routes' | 'simulate'>('sources');
   const [sources, setSources] = useState<SourceRow[]>([]);
   const [alerts, setAlerts] = useState<AlertRow[]>([]);
@@ -33,10 +35,11 @@ export default function DiagnosticsHub({ apiBaseUrl, workspacePath = '' }: { api
         api<{ alerts: AlertRow[]; unread: number }>(apiBaseUrl, '/api/diagnostics/alerts'),
         api<{ tasks: TaskRow[]; event_queue_length: number }>(apiBaseUrl, '/api/diagnostics/tasks'),
       ]);
+      if (!alive.current) return;
       setSources(sourceData.sources); setAlerts(alertData.alerts); setUnread(alertData.unread); setTasks(taskData.tasks); setQueueLength(taskData.event_queue_length); setError('');
-    } catch (exc) { setError(exc instanceof Error ? exc.message : String(exc)); }
-    finally { setLoading(false); }
-  }, [apiBaseUrl, workspacePath]);
+    } catch (exc) { if (alive.current) setError(exc instanceof Error ? exc.message : String(exc)); }
+    finally { if (alive.current) setLoading(false); }
+  }, [alive, apiBaseUrl, workspacePath]);
   useEffect(() => { void refresh(); const timer = window.setInterval(() => { if (tab === 'debug' || tab === 'tasks') void refresh(); }, 1500); return () => window.clearInterval(timer); }, [refresh, tab]);
   useEffect(() => { const select = (event: Event) => { const next = (event as CustomEvent<string>).detail; if (next === 'sources' || next === 'alerts' || next === 'debug' || next === 'tasks' || next === 'maintenance' || next === 'capabilities' || next === 'replay' || next === 'tools' || next === 'routes' || next === 'simulate') setTab(next); }; window.addEventListener('atlas:diagnostics-tab', select); return () => window.removeEventListener('atlas:diagnostics-tab', select); }, []);
   const markRead = async (id: string) => { await api(apiBaseUrl, `/api/diagnostics/alerts/${encodeURIComponent(id)}/read`, { method: 'POST' }); await refresh(); };

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronUp, Eye, EyeOff, Pin, PinOff, RefreshCw, Search } from 'lucide-react';
 import { api } from '../../services/api';
 import { cn } from '../../ui/cn';
+import { usePanelAlive } from './panelLifecycle';
 
 type ModelCatalogEntry = {
   id: string;
@@ -31,6 +32,7 @@ type ModelCatalogPayload = {
 const fieldClass = 'h-9 rounded-lg border border-line bg-surface px-2.5 text-[12px] text-fg';
 
 export default function ModelCatalogPreferencesPanel({ apiBaseUrl, onPreferencesChange }: { apiBaseUrl: string; onPreferencesChange: (preferences: ModelCatalogPreferences) => void }) {
+  const alive = usePanelAlive();
   const [catalog, setCatalog] = useState<ModelCatalogPayload | null>(null);
   const [query, setQuery] = useState('');
   const [provider, setProvider] = useState('');
@@ -46,12 +48,13 @@ export default function ModelCatalogPreferencesPanel({ apiBaseUrl, onPreferences
     setError('');
     try {
       const result = await api<ModelCatalogPayload>(apiBaseUrl, '/api/model-catalog/preferences');
+      if (!alive.current) return;
       setCatalog(result);
       onPreferencesChange(result.preferences);
     }
-    catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
-    finally { setLoading(false); }
-  }, [apiBaseUrl, onPreferencesChange]);
+    catch (cause) { if (alive.current) setError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { if (alive.current) setLoading(false); }
+  }, [alive, apiBaseUrl, onPreferencesChange]);
   useEffect(() => { void load(); }, [load]);
 
   const visibleModels = useMemo(() => {

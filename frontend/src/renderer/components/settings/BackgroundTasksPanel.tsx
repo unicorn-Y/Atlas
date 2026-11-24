@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { ArrowDown, ArrowUp, Play, Plus, Trash2 } from 'lucide-react';
 import { api } from '../../services/api';
+import { usePanelAlive } from './panelLifecycle';
 
 type IdleTask = { id: string; prompt: string; workspace: string; position: number; status: string };
 type MailRule = { sender: string; subject: string; keyword: string; template: string };
@@ -17,35 +18,49 @@ function normalizeMail(value: Partial<MailConfig>): MailConfig {
 }
 
 export default function BackgroundTasksPanel({ apiBaseUrl }: { apiBaseUrl: string }) {
+  const alive = usePanelAlive();
   const [tasks, setTasks] = useState<IdleTask[]>([]);
   const [mail, setMail] = useState<MailConfig>({ enabled: false, server: '', username: '', interval_seconds: 300, rules: [] });
   const [password, setPassword] = useState('');
   const [prompt, setPrompt] = useState('');
   const [workspace, setWorkspace] = useState('');
   const [error, setError] = useState('');
-  const reload = async () => setTasks((await api<{ tasks: IdleTask[] }>(apiBaseUrl, '/api/idle-tasks')).tasks);
+  const reload = async () => {
+    const result = await api<{ tasks: IdleTask[] }>(apiBaseUrl, '/api/idle-tasks');
+    if (!alive.current) return;
+    setTasks(result.tasks);
+  };
   useEffect(() => { void Promise.all([
     api<{ tasks: IdleTask[] }>(apiBaseUrl, '/api/idle-tasks'), api<MailConfig>(apiBaseUrl, '/api/mail-trigger'),
-  ]).then(([queue, config]) => { setTasks(Array.isArray(queue.tasks) ? queue.tasks : []); setMail(normalizeMail(config)); }).catch((cause) => setError(String(cause))); }, [apiBaseUrl]);
+  ]).then(([queue, config]) => {
+    if (!alive.current) return;
+    setTasks(Array.isArray(queue.tasks) ? queue.tasks : []);
+    setMail(normalizeMail(config));
+  }).catch((cause) => { if (alive.current) setError(String(cause)); }); }, [apiBaseUrl, alive]);
   const addTask = async (event: FormEvent) => {
     event.preventDefault();
-    try { await api(apiBaseUrl, '/api/idle-tasks', { method: 'POST', json: { prompt, workspace } }); setPrompt(''); await reload(); }
-    catch (cause) { setError(String(cause)); }
+    try { await api(apiBaseUrl, '/api/idle-tasks', { method: 'POST', json: { prompt, workspace } }); if (!alive.current) return; setPrompt(''); await reload(); }
+    catch (cause) { if (alive.current) setError(String(cause)); }
   };
   const reorder = async (index: number, delta: number) => {
     const next = [...tasks]; const target = index + delta;
     if (target < 0 || target >= next.length) return;
     [next[index], next[target]] = [next[target], next[index]];
-    try { setTasks((await api<{ tasks: IdleTask[] }>(apiBaseUrl, '/api/idle-tasks/order', { method: 'PUT', json: { ids: next.map((task) => task.id) } })).tasks); }
-    catch (cause) { setError(String(cause)); }
+    try {
+      const result = await api<{ tasks: IdleTask[] }>(apiBaseUrl, '/api/idle-tasks/order', { method: 'PUT', json: { ids: next.map((task) => task.id) } });
+      if (alive.current) setTasks(result.tasks);
+    }
+    catch (cause) { if (alive.current) setError(String(cause)); }
   };
   const addRule = () => setMail((current) => ({ ...current, rules: [...current.rules, { sender: '', subject: '', keyword: '', template: '请处理这封邮件：{subject}\n发件人：{sender}\n摘要：{body_summary}' }] }));
   const saveMail = async (event: FormEvent) => {
     event.preventDefault();
     try {
-      setMail(normalizeMail(await api<MailConfig>(apiBaseUrl, '/api/mail-trigger', { method: 'PUT', json: { ...mail, password: password || undefined } })));
+      const saved = await api<MailConfig>(apiBaseUrl, '/api/mail-trigger', { method: 'PUT', json: { ...mail, password: password || undefined } });
+      if (!alive.current) return;
+      setMail(normalizeMail(saved));
       setPassword(''); setError('');
-    } catch (cause) { setError(String(cause)); }
+    } catch (cause) { if (alive.current) setError(String(cause)); }
   };
   return <section className="grid max-w-[900px] gap-6" aria-label="后台任务设置">
     {error && <p role="alert" className="m-0 text-[12px] text-danger">{error}</p>}

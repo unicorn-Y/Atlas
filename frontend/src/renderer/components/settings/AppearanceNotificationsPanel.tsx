@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { Check, Moon, RotateCcw, Volume2 } from 'lucide-react';
 import styles from '../../App.module.css';
 import { THEMES, activateCustomTheme, applyCustomTheme, applyStoredTheme, clearCustomTheme, createCustomTheme, parseCustomTheme, parseThemeDirectoryFiles, readCustomTheme, type CustomTheme, type Theme } from '../../shell/themes';
@@ -6,6 +6,7 @@ import { readNotificationPreferences, saveNotificationPreferences, type Notifica
 import { cn } from '../../ui/cn';
 import { loadLocaleMessages, readLocale, registerDeferredLocaleNamespace, registerLocaleNamespace, saveLocale, t, tn } from '../../services/i18n';
 import { useLocaleText } from '../../services/i18nLocaleResources';
+import { usePanelAlive } from './panelLifecycle';
 
 export interface AppearanceNotificationsPanelProps {
   theme: Theme;
@@ -56,6 +57,7 @@ const APPEARANCE_SETTINGS_COPY = [...new Set([
   '确认系统是否允许 Atlas 显示通知', '发送测试通知', '当前环境不支持系统通知', '系统通知权限未开启',
   'Atlas 测试通知', '系统通知可以正常显示。', '已发送测试通知', '已允许', '已拒绝', '此环境不支持',
   '尚未允许', '已允许桌面通知', '系统已关闭桌面通知权限', '尚未允许桌面通知',
+  '无法保存通知设置；已恢复原来的值', '未保存的修改', '界面偏好保存失败；已恢复原来的值',
   ...CATEGORY_LABELS.flatMap(([, label, hint]) => [label, hint]),
   ...COLOR_LABELS.map(([, label]) => label),
   ...THEMES.flatMap((theme) => [theme.label, theme.hint]),
@@ -70,6 +72,7 @@ registerDeferredLocaleNamespace(SETTINGS_NAMESPACE, 'en-US', async () => {
 });
 
 export default function AppearanceNotificationsPanel({ theme, onThemeChange, onToast, section = 'appearance', speechVoice = '', speechVoices = [], speechRate = 1, onSpeechVoiceChange, onSpeechRateChange, onSpeechPreview }: AppearanceNotificationsPanelProps) {
+  const alive = usePanelAlive();
   const [custom, setCustom] = useState<CustomTheme>(() => readCustomTheme() ?? createCustomTheme(theme));
   const [customActive, setCustomActive] = useState(() => {
     try { return localStorage.getItem('atlas.preference.appearance') === 'custom' && readCustomTheme() !== null; } catch { return false; }
@@ -88,6 +91,10 @@ export default function AppearanceNotificationsPanel({ theme, onThemeChange, onT
   });
   const localeLabel = useLocaleText(SETTINGS_NAMESPACE, SETTINGS_LOCALE_TRIGGER, locale);
   const tx = (source: string) => tn(SETTINGS_NAMESPACE, source, locale);
+  const customDirty = useMemo(
+    () => !sameCustomTheme(custom, readCustomTheme() ?? createCustomTheme(theme)),
+    [custom, theme],
+  );
   const [permission, setPermission] = useState(() => typeof Notification === 'undefined' ? 'unsupported' : Notification.permission);
   const [codeTheme, setCodeTheme] = useState(() => { try { return localStorage.getItem('atlas.code-theme') || 'auto'; } catch { return 'auto'; } });
   const previewState = useRef({ previewActive, customActive, theme });
@@ -108,30 +115,46 @@ export default function AppearanceNotificationsPanel({ theme, onThemeChange, onT
   }, [codeTheme, theme]);
   useEffect(() => {
     const root = document.documentElement;
-    root.style.setProperty('--atlas-font-size', `${typography.fontSize ?? 16}px`);
-    root.style.setProperty('--atlas-mono-font', typography.monoFont?.trim() ? `${typography.monoFont}, Consolas, monospace` : 'Consolas, monospace');
-    root.style.setProperty('--atlas-font', typography.fontFamily?.trim() || 'inherit');
+    applyTypographyVars(typography, root);
   }, []);
   useEffect(() => () => {
     const current = previewState.current;
     if (current.previewActive && !current.customActive) applyStoredTheme(current.theme);
   }, []);
 
+  const notificationsRef = useRef(notifications);
+  notificationsRef.current = notifications;
   const updateNotifications = (update: Partial<Omit<NotificationPreferences, 'categories' | 'quietHours'>> & { categories?: Partial<NotificationPreferences['categories']>; quietHours?: Partial<NotificationPreferences['quietHours']> }) => {
-    setNotifications((current) => {
-      const next = { ...current, ...update, categories: update.categories ? { ...current.categories, ...update.categories } : current.categories,
-        quietHours: update.quietHours ? { ...current.quietHours, ...update.quietHours } : current.quietHours };
-      saveNotificationPreferences(next);
-      return next;
-    });
+    const previous = notificationsRef.current;
+    const next = { ...previous, ...update, categories: update.categories ? { ...previous.categories, ...update.categories } : previous.categories,
+      quietHours: update.quietHours ? { ...previous.quietHours, ...update.quietHours } : previous.quietHours };
+    // Optimistic write: the switch responds immediately. Storage failures are
+    // only observable by reading the preference back (the service swallows the
+    // quota error), so a mismatch restores the previous value instead of
+    // leaving the UI ahead of what this machine will remember.
+    setNotifications(next);
+    notificationsRef.current = next;
+    saveNotificationPreferences(next);
+    const persisted = readNotificationPreferences();
+    if (!sameNotificationPreferences(persisted, next)) {
+      setNotifications(previous);
+      notificationsRef.current = previous;
+      onToast?.(tx('无法保存通知设置；已恢复原来的值'));
+    }
   };
   const updateTypography = (patch: Partial<typeof typography>) => {
-    const next = { ...typography, ...patch }; setTypography(next);
-    try { localStorage.setItem('atlas.preference.u4-appearance', JSON.stringify({ ...JSON.parse(localStorage.getItem('atlas.preference.u4-appearance') ?? '{}'), ...next })); } catch { /* local-only preference */ }
-    const root = document.documentElement;
-    root.style.setProperty('--atlas-font-size', `${next.fontSize ?? 16}px`);
-    root.style.setProperty('--atlas-mono-font', next.monoFont?.trim() ? `${next.monoFont}, Consolas, monospace` : 'Consolas, monospace');
-    root.style.setProperty('--atlas-font', next.fontFamily?.trim() || 'inherit');
+    const previous = typography;
+    const next = { ...previous, ...patch };
+    setTypography(next);
+    applyTypographyVars(next);
+    try {
+      localStorage.setItem('atlas.preference.u4-appearance', JSON.stringify({ ...JSON.parse(localStorage.getItem('atlas.preference.u4-appearance') ?? '{}'), ...next }));
+    } catch {
+      // Roll the draft and the document variables back together.
+      setTypography(previous);
+      applyTypographyVars(previous);
+      onToast?.(tx('界面偏好保存失败；已恢复原来的值'));
+    }
   };
   const changeLocale = (value: 'zh-CN' | 'en-US') => {
     setLocale(value); saveLocale(value);
@@ -147,6 +170,7 @@ export default function AppearanceNotificationsPanel({ theme, onThemeChange, onT
     if (typeof Notification === 'undefined') { onToast?.(tx('当前环境不支持系统通知')); return; }
     let currentPermission = Notification.permission;
     if (currentPermission === 'default') currentPermission = await Notification.requestPermission();
+    if (!alive.current) return;
     setPermission(currentPermission);
     if (currentPermission !== 'granted') { onToast?.(tx('系统通知权限未开启')); return; }
     new Notification(tx('Atlas 测试通知'), { body: tx('系统通知可以正常显示。') });
@@ -163,11 +187,14 @@ export default function AppearanceNotificationsPanel({ theme, onThemeChange, onT
     event.target.value = '';
     if (!file) return;
     try {
-      const parsed = parseCustomTheme(JSON.parse(await file.text()) as unknown);
+      const text = await file.text();
+      if (!alive.current) return;
+      const parsed = parseCustomTheme(JSON.parse(text) as unknown);
       setCustom(parsed);
       setThemeError(null);
       setThemeMessage(tx(`已验证：${parsed.name}`));
     } catch (error) {
+      if (!alive.current) return;
       setThemeError(tx(error instanceof Error ? error.message : '无法读取这个主题文件'));
       setThemeMessage(null);
     }
@@ -176,7 +203,16 @@ export default function AppearanceNotificationsPanel({ theme, onThemeChange, onT
   const scanThemeDirectory = async (event: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.target.files ?? []).filter((file) => file.name.toLowerCase().endsWith('.json'));
     event.target.value = '';
-    const parsed = parseThemeDirectoryFiles(await Promise.all(files.map(async (file) => ({ name: file.webkitRelativePath || file.name, text: await file.text() }))));
+    let parsed: ReturnType<typeof parseThemeDirectoryFiles>;
+    try {
+      parsed = parseThemeDirectoryFiles(await Promise.all(files.map(async (file) => ({ name: file.webkitRelativePath || file.name, text: await file.text() }))));
+    } catch (error) {
+      if (!alive.current) return;
+      setThemeError(tx(error instanceof Error ? error.message : '无法读取主题目录'));
+      setThemeMessage(null);
+      return;
+    }
+    if (!alive.current) return;
     const scanned = parsed.themes;
     setDirectoryThemes(scanned);
     setDirectorySelection(0);
@@ -222,6 +258,9 @@ export default function AppearanceNotificationsPanel({ theme, onThemeChange, onT
     clearCustomTheme();
     setCustomActive(false);
     setPreviewActive(false);
+    setCustom(createCustomTheme(theme));
+    setDirectoryThemes([]);
+    setDirectorySelection(0);
     setThemeError(null);
     setThemeMessage(tx('已重置为内置主题'));
     onThemeChange(theme);
@@ -238,6 +277,7 @@ export default function AppearanceNotificationsPanel({ theme, onThemeChange, onT
   const requestPermission = async () => {
     if (typeof Notification === 'undefined') { setPermission('unsupported'); return; }
     const next = await Notification.requestPermission().catch(() => Notification.permission);
+    if (!alive.current) return;
     setPermission(next);
     onToast?.(tx(next === 'granted' ? '已允许桌面通知' : next === 'denied' ? '系统已关闭桌面通知权限' : '尚未允许桌面通知'));
   };
@@ -366,7 +406,7 @@ export default function AppearanceNotificationsPanel({ theme, onThemeChange, onT
           </label>}
           <div className="mt-3 divide-y divide-line border-t border-line">
             <label className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-4 px-3.5 py-2.5 text-[12px] text-fg-2">{tx('主题名称')}
-              <input value={custom.name} maxLength={48} onChange={(event) => setCustom((current) => ({ ...current, name: event.target.value }))} className="h-9 w-[230px] rounded-lg border border-line bg-[var(--sunken)] px-2.5 text-[13px] text-fg outline-none focus:border-brand" />
+              <input aria-label={tx('主题名称')} value={custom.name} maxLength={48} onChange={(event) => setCustom((current) => ({ ...current, name: event.target.value }))} className="h-9 w-[230px] rounded-lg border border-line bg-[var(--sunken)] px-2.5 text-[13px] text-fg outline-none focus:border-brand" />
             </label>
             <label className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-4 px-3.5 py-2.5 text-[12px] text-fg-2">{tx('基础配色')}
               <select value={custom.base} onChange={(event) => changeBase(event.target.value as Theme)} className={cn(selectClass, 'w-[230px] max-w-none')}>{THEMES.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}</select>
@@ -386,6 +426,7 @@ export default function AppearanceNotificationsPanel({ theme, onThemeChange, onT
             <button type="button" onClick={preview} className={quietButtonClass}>{tx('预览')}</button>
             <button type="button" onClick={activate} className="pressable inline-flex h-8 items-center gap-1.5 rounded-lg bg-brand px-3 text-[12px] font-medium text-on-primary"><Check size={14} />{tx('应用并保存')}</button>
             <button type="button" onClick={resetTheme} className={quietButtonClass}><RotateCcw size={13} />{tx('重置')}</button>
+            {customDirty && <span role="status" data-theme-dirty="" className="text-[11px] text-fg-3">{tx('未保存的修改')}</span>}
             {customActive && <span className="text-[11px] text-brand">{tx('当前使用：')}{custom.name}</span>}
           </div>
           {themeError && <p role="alert" className="mx-3.5 mb-3 mt-0 text-[12px] text-danger">{tx(themeError)}</p>}
@@ -458,6 +499,29 @@ export default function AppearanceNotificationsPanel({ theme, onThemeChange, onT
 
 function currentActiveBase(custom: CustomTheme, theme: Theme): CustomTheme {
   return custom.base === theme ? custom : { ...custom, ...(!readCustomTheme() ? createCustomTheme(theme) : {}) };
+}
+
+interface TypographyPreference { fontSize?: number; monoFont?: string; fontFamily?: string }
+
+function applyTypographyVars(value: TypographyPreference, root: HTMLElement = document.documentElement): void {
+  root.style.setProperty('--atlas-font-size', `${value.fontSize ?? 16}px`);
+  root.style.setProperty('--atlas-mono-font', value.monoFont?.trim() ? `${value.monoFont}, Consolas, monospace` : 'Consolas, monospace');
+  root.style.setProperty('--atlas-font', value.fontFamily?.trim() || 'inherit');
+}
+
+function sameCustomTheme(left: CustomTheme, right: CustomTheme): boolean {
+  if (left.version !== right.version || left.name !== right.name || left.base !== right.base) return false;
+  return COLOR_LABELS.every(([key]) => left.colors[key] === right.colors[key]);
+}
+
+function sameNotificationPreferences(left: NotificationPreferences, right: NotificationPreferences): boolean {
+  return left.enabled === right.enabled && left.level === right.level
+    && left.completionMode === right.completionMode && left.sound === right.sound
+    && left.focusMode === right.focusMode
+    && CATEGORY_LABELS.every(([kind]) => left.categories[kind] === right.categories[kind])
+    && left.quietHours.enabled === right.quietHours.enabled
+    && left.quietHours.start === right.quietHours.start
+    && left.quietHours.end === right.quietHours.end;
 }
 
 function permissionLabel(value: string): string {

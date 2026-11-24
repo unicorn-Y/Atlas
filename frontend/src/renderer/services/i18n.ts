@@ -8,11 +8,14 @@ const SLOT_PATTERN = /__U26_SLOT_(\d+)__/g;
 const namespaceCatalogs = new Map<LocaleNamespace, Partial<Record<Locale, Record<string, string>>>>();
 const namespaceEnglishPatterns = new Map<LocaleNamespace, ReturnType<typeof compilePatterns>>();
 export type LocaleNamespaceLoader = () => Promise<{ messages: Record<string, string> } | Record<string, string>>;
-interface DeferredNamespace { loader: LocaleNamespaceLoader; generation: number; promise?: Promise<boolean>; loaded: boolean }
+interface DeferredNamespace { loader: LocaleNamespaceLoader; generation: number; promise?: Promise<boolean>; loaded: boolean; failed: boolean }
 const deferredNamespaces = new Map<string, DeferredNamespace>();
 const namespaceListeners = new Map<string, Set<() => void>>();
+const catalogListeners = new Set<() => void>();
+let catalogRevision = 0;
 
 function namespaceKey(namespace: LocaleNamespace, locale: Locale): string { return `${namespace}\u0000${locale}`; }
+function notifyCatalog(): void { catalogRevision += 1; for (const listener of [...catalogListeners]) listener(); }
 function isStringCatalog(value: unknown): value is Record<string, string> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     && Object.values(value).every(item => typeof item === 'string');
@@ -41,14 +44,31 @@ export function loadLocaleMessages(locale: Locale): Promise<void> {
       englishPatterns = compilePatterns(englishCatalog);
       englishLoaded = true;
       englishLoading = null;
+      // Components that render `t()` copy need a rerender once the catalog lands;
+      // without this they would keep the Chinese source until an unrelated update.
+      notifyCatalog();
     })
     .catch((error: unknown) => {
       englishLoading = null;
       // A missing catalog must never break the UI: fall back to the Chinese source.
+      // Failure state is intentionally not cached, so the next caller retries.
       if (typeof console !== 'undefined') console.warn('en-US locale load failed', error);
     });
   return englishLoading;
 }
+
+/**
+ * Subscribe to lazy catalog availability (and manual namespace registration that
+ * replaces global fallback copy). Components rendering `t()`/`tn()` should use
+ * this so the first English paint after `loadLocaleMessages` is not stale.
+ */
+export function subscribeLocaleCatalog(listener: () => void): () => void {
+  catalogListeners.add(listener);
+  return () => { catalogListeners.delete(listener); };
+}
+
+/** Monotonic revision for `useSyncExternalStore` consumers of `subscribeLocaleCatalog`. */
+export function getLocaleCatalogRevision(): number { return catalogRevision; }
 
 registerLocaleNamespace('updates', 'en-US', {
   '查看说明': 'View details',
@@ -83,13 +103,31 @@ export function registerLocaleNamespace(namespace: LocaleNamespace, locale: Loca
   const key = namespaceKey(namespace, locale);
   deferredNamespaces.delete(key);
   notifyNamespace(key);
+  notifyCatalog();
 }
 
 /** Register a locale catalog behind an explicit deferred load seam. Rendering may keep using its fallback meanwhile. */
 export function registerDeferredLocaleNamespace(namespace: LocaleNamespace, locale: Locale, loader: LocaleNamespaceLoader): void {
   const key = namespaceKey(namespace, locale);
   const previous = deferredNamespaces.get(key);
-  deferredNamespaces.set(key, { loader, generation: (previous?.generation ?? 0) + 1, loaded: false });
+  deferredNamespaces.set(key, { loader, generation: (previous?.generation ?? 0) + 1, loaded: false, failed: false });
+  notifyNamespace(key);
+}
+
+export type LocaleNamespaceState = 'static' | 'deferred' | 'loading' | 'loaded' | 'failed';
+
+/**
+ * Observable state of one namespace/locale pair, for loading and error affordances.
+ * A failed deferred loader stays retryable: this returns `failed` until the next
+ * `loadLocaleNamespace` call, which starts from scratch.
+ */
+export function localeNamespaceState(namespace: LocaleNamespace, locale: Locale): LocaleNamespaceState {
+  const entry = deferredNamespaces.get(namespaceKey(namespace, locale));
+  if (!entry) return namespaceCatalogs.get(namespace)?.[locale] === undefined ? 'static' : 'loaded';
+  if (entry.loaded) return 'loaded';
+  if (entry.promise !== undefined) return 'loading';
+  if (entry.failed) return 'failed';
+  return 'deferred';
 }
 
 /** Load a deferred namespace once; failures retain source/global fallback and can be retried. */
@@ -100,6 +138,7 @@ export function loadLocaleNamespace(namespace: LocaleNamespace, locale: Locale):
   if (entry.loaded) return Promise.resolve(true);
   if (entry.promise) return entry.promise;
   const generation = entry.generation;
+  entry.failed = false;
   entry.promise = entry.loader().then(module => {
     if (deferredNamespaces.get(key) !== entry || entry.generation !== generation) return false;
     const wrapped = module as { messages?: unknown };
@@ -110,8 +149,13 @@ export function loadLocaleNamespace(namespace: LocaleNamespace, locale: Locale):
     namespaceEnglishPatterns.delete(namespace);
     entry.loaded = true;
     notifyNamespace(key);
+    notifyCatalog();
     return true;
   }).catch((error: unknown) => {
+    // Failure is not cached: `failed` only describes the last attempt, and
+    // `loadLocaleNamespace` may be called again to retry.
+    entry.failed = true;
+    notifyNamespace(key);
     if (typeof console !== 'undefined') console.warn(`locale namespace load failed: ${namespace}/${locale}`, error);
     return false;
   }).finally(() => { entry.promise = undefined; });
@@ -140,9 +184,11 @@ export function subscribeLocalePreference(listener: () => void): () => void {
 
 function notifyNamespace(key: string): void { for (const listener of namespaceListeners.get(key) ?? []) listener(); }
 
-/** Resolve current copy and start a deferred namespace load if this key is awaiting it. */
+/** Resolve current copy and start a deferred namespace load only for a fresh, retryable entry. */
 export function tnDeferred(namespace: LocaleNamespace, source: string, locale: Locale = readLocale()): string {
-  if (deferredNamespaces.has(namespaceKey(namespace, locale))) void loadLocaleNamespace(namespace, locale);
+  // Failed catalogs are not auto-retried on every render; callers with a retry
+  // affordance invoke `loadLocaleNamespace` explicitly.
+  if (localeNamespaceState(namespace, locale) === 'deferred') void loadLocaleNamespace(namespace, locale);
   return tn(namespace, source, locale);
 }
 
@@ -229,15 +275,24 @@ function localizeAttributes(element: Element, locale: Locale): void {
   }
 }
 
-/** Direct one-shot DOM migration seam; new React callers should prefer `t`/`tn` during render. */
+/** Direct one-shot DOM migration seam; deprecated — new React callers must use `t`/`tn` during render. */
 export function localizeCopy(root: HTMLElement, locale: Locale): void {
   localizeNode(root, locale);
 }
 
-/** Explicitly relocalize one React-owned text node after its owner updates it. */
+/** @deprecated Direct DOM mutation seam kept for legacy tests; product code must not call it. */
 export function localizeTextNode(node: Text, locale: Locale): void { localizeNode(node, locale); }
 
-/** @deprecated Migration adapter for legacy copy; use `t`/`tn` or explicit `localizeCopy` for new UI. */
+/**
+ * @deprecated Retired global DOM rewriting path (PACK-11 / audit 4.3).
+ *
+ * The product entry point no longer installs a page-wide `MutationObserver`:
+ * React-owned text must be translated at render time with `t`/`tn`/
+ * `useLocaleText`. This function survives only because the historical
+ * compatibility tests in `i18n.test.ts` still pin its characterData behavior.
+ * No renderer component, hook, or store may call it; `useLegacyLocaleSurface`
+ * is deliberately a no-op for that reason.
+ */
 export function observeLocalizedCopy(root: HTMLElement, locale: Locale): () => void {
   let stop = false;
   let currentLocale = locale;

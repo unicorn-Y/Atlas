@@ -4,6 +4,7 @@ import { Save } from 'lucide-react';
 import { api } from '../../services/api';
 import { Button } from '../../ui/Button';
 import { cn } from '../../ui/cn';
+import { usePanelAlive } from './panelLifecycle';
 
 type RunLimits = {
   engine_max_turns: number;
@@ -16,6 +17,7 @@ type RunLimits = {
 };
 
 export default function RunLimitsPanel({ apiBaseUrl }: { apiBaseUrl: string }) {
+  const alive = usePanelAlive();
   const [limits, setLimits] = useState<RunLimits | null>(null);
   const [value, setValue] = useState('');
   const [costValue, setCostValue] = useState('');
@@ -25,13 +27,14 @@ export default function RunLimitsPanel({ apiBaseUrl }: { apiBaseUrl: string }) {
 
   const load = async () => {
     const result = await api<RunLimits>(apiBaseUrl, '/api/run-limits');
+    if (!alive.current) return;
     setLimits(result);
     setValue(result.user_max_turns === null ? '' : String(result.user_max_turns));
     setCostValue(result.user_max_cost_usd ?? '');
   };
   useEffect(() => {
-    void load().catch((error) => setMessage({ ok: false, text: error instanceof Error ? error.message : String(error) }));
-  }, [apiBaseUrl]);
+    void load().catch((error) => { if (alive.current) setMessage({ ok: false, text: error instanceof Error ? error.message : String(error) }); });
+  }, [alive, apiBaseUrl]);
 
   const save = async (event: FormEvent) => {
     event.preventDefault();
@@ -51,14 +54,15 @@ export default function RunLimitsPanel({ apiBaseUrl }: { apiBaseUrl: string }) {
     setBusy(true);
     try {
       const updated = await api<RunLimits>(apiBaseUrl, '/api/run-limits', { method: 'PUT', json: { max_turns: maxTurns, max_cost_usd: maxCost } });
+      if (!alive.current) return;
       setLimits(updated);
       setValue(updated.user_max_turns === null ? '' : String(updated.user_max_turns));
       setCostValue(updated.user_max_cost_usd ?? '');
       setMessage({ ok: true, text: `已保存。新运行的有效上限为 ${updated.effective_max_turns} 轮${updated.user_max_cost_usd ? `，估算费用上限为 $${updated.user_max_cost_usd}` : ''}。` });
     } catch (error) {
-      setMessage({ ok: false, text: error instanceof Error ? error.message : String(error) });
+      if (alive.current) setMessage({ ok: false, text: error instanceof Error ? error.message : String(error) });
     } finally {
-      setBusy(false);
+      if (alive.current) setBusy(false);
     }
   };
 

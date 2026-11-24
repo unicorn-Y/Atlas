@@ -3,6 +3,7 @@ import { api } from '../../services/api';
 import styles from '../../App.module.css';
 import { cn } from '../../ui/cn';
 import DiagnosticsHub from './DiagnosticsHub';
+import { usePanelAlive } from './panelLifecycle';
 
 type DiagnosticCheck = {
   id: string;
@@ -54,6 +55,7 @@ function checkTone(status: string): { dot: string; text: string; label: string }
 // Behavior reference: Claude Code's /doctor and /status diagnostics are local,
 // user-inspectable status surfaces: https://code.claude.com/docs/en/commands
 export default function DiagnosticsPanel({ apiBaseUrl, workspacePath = '' }: { apiBaseUrl: string; workspacePath?: string }) {
+  const alive = usePanelAlive();
   const [report, setReport] = useState<DiagnosticReport | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -69,19 +71,26 @@ export default function DiagnosticsPanel({ apiBaseUrl, workspacePath = '' }: { a
 
   useEffect(() => {
     void Promise.all([window.atlasDesktop?.getSafeMode?.(), window.atlasDesktop?.getSafeModePreference?.()])
-      .then(([active, preferred]) => { setSafeMode(active === true); setRememberSafeMode(preferred === true); }).catch(() => undefined);
-  }, []);
+      .then(([active, preferred]) => {
+        if (!alive.current) return;
+        setSafeMode(active === true); setRememberSafeMode(preferred === true);
+      }).catch(() => undefined);
+  }, [alive]);
 
   const setRemember = async (enabled: boolean) => {
     setRememberSafeMode(enabled);
     try { await window.atlasDesktop?.setSafeModePreference?.(enabled); }
-    catch (reason) { setRememberSafeMode(!enabled); setError(reason instanceof Error ? reason.message : String(reason)); }
+    catch (reason) { if (alive.current) { setRememberSafeMode(!enabled); setError(reason instanceof Error ? reason.message : String(reason)); } }
   };
   const restart = async (safe: boolean) => {
     setRestartingSafeMode(true); setError(null);
-    try { await window.atlasDesktop?.restartBackend?.(safe); setSafeMode(safe); setRememberSafeMode(safe); setMessage(safe ? '正在以安全模式重启后端…' : '正在正常重启后端…'); }
-    catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
-    finally { setRestartingSafeMode(false); }
+    try {
+      await window.atlasDesktop?.restartBackend?.(safe);
+      if (!alive.current) return;
+      setSafeMode(safe); setRememberSafeMode(safe); setMessage(safe ? '正在以安全模式重启后端…' : '正在正常重启后端…');
+    }
+    catch (reason) { if (alive.current) setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { if (alive.current) setRestartingSafeMode(false); }
   };
 
   const refresh = async () => {
@@ -89,16 +98,19 @@ export default function DiagnosticsPanel({ apiBaseUrl, workspacePath = '' }: { a
     setError(null);
     setMessage(null);
     try {
-      setReport(await api<DiagnosticReport>(apiBaseUrl, '/api/diagnostics'));
+      const next = await api<DiagnosticReport>(apiBaseUrl, '/api/diagnostics');
+      if (!alive.current) return;
+      setReport(next);
     } catch (reason) {
+      if (!alive.current) return;
       setError(reason instanceof Error ? reason.message : String(reason));
       setReport(null);
     } finally {
-      setLoading(false);
+      if (alive.current) setLoading(false);
     }
   };
 
-  useEffect(() => { void refresh(); }, [apiBaseUrl]);
+  useEffect(() => { void refresh(); }, [alive, apiBaseUrl]);
 
   const copyReport = async () => {
     if (!report) return;

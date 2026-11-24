@@ -4,6 +4,7 @@ import { api } from '../../services/api';
 import { Button } from '../../ui/Button';
 import { EditorDialog } from '../../ui/EditorDialog';
 import styles from '../../App.module.css';
+import { usePanelAlive } from './panelLifecycle';
 
 type Secret = { name: string; description: string; scope: string; backend: string; handle: string };
 type Draft = { name: string; value: string; description: string; scope: 'global' | 'project'; projectId: string };
@@ -11,6 +12,7 @@ const emptyDraft: Draft = { name: '', value: '', description: '', scope: 'global
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 export default function SecretsPanel({ apiBaseUrl }: { apiBaseUrl: string }) {
+  const alive = usePanelAlive();
   const [items, setItems] = useState<Secret[]>([]);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [show, setShow] = useState(false);
@@ -26,10 +28,14 @@ export default function SecretsPanel({ apiBaseUrl }: { apiBaseUrl: string }) {
   const load = useCallback(async () => {
     setLoading(true);
     setLoadError('');
-    try { setItems((await api<{ secrets: Secret[] }>(apiBaseUrl, '/api/secrets')).secrets); }
-    catch (error) { setLoadError(message(error)); }
-    finally { setLoading(false); }
-  }, [apiBaseUrl]);
+    try {
+      const result = await api<{ secrets: Secret[] }>(apiBaseUrl, '/api/secrets');
+      if (!alive.current) return;
+      setItems(result.secrets);
+    }
+    catch (error) { if (alive.current) setLoadError(message(error)); }
+    finally { if (alive.current) setLoading(false); }
+  }, [alive, apiBaseUrl]);
 
   useEffect(() => { void load(); }, [load]);
   useEffect(() => {
@@ -59,12 +65,13 @@ export default function SecretsPanel({ apiBaseUrl }: { apiBaseUrl: string }) {
     try {
       const scope = draft.scope === 'project' ? 'project:' + draft.projectId.trim() : 'global';
       await api(apiBaseUrl, '/api/secrets', { method: 'PUT', json: { name: draft.name.trim(), value: draft.value, description: draft.description.trim(), scope } });
+      if (!alive.current) return;
       setDraft(null);
       setShow(false);
       setNotice('密钥已保存');
       await load();
-    } catch (error) { setFormError(message(error)); }
-    finally { setAction(''); }
+    } catch (error) { if (alive.current) setFormError(message(error)); }
+    finally { if (alive.current) setAction(''); }
   };
 
   const remove = async (name: string) => {
@@ -75,11 +82,12 @@ export default function SecretsPanel({ apiBaseUrl }: { apiBaseUrl: string }) {
     setRevealed(null);
     try {
       await api(apiBaseUrl, '/api/secrets/' + encodeURIComponent(name), { method: 'DELETE' });
+      if (!alive.current) return;
       setConfirmRemove('');
       setNotice('密钥已删除');
       await load();
-    } catch (error) { setLoadError(message(error)); }
-    finally { setAction(''); }
+    } catch (error) { if (alive.current) setLoadError(message(error)); }
+    finally { if (alive.current) setAction(''); }
   };
 
   const reveal = async (name: string) => {
@@ -90,17 +98,17 @@ export default function SecretsPanel({ apiBaseUrl }: { apiBaseUrl: string }) {
     setRevealed(null);
     try {
       const result = await api<{ value: string }>(apiBaseUrl, '/api/secrets/' + encodeURIComponent(name) + '/reveal', { method: 'POST' });
-      setRevealed({ name, value: result.value });
-    } catch (error) { setLoadError(message(error)); }
-    finally { setAction(''); }
+      if (alive.current) setRevealed({ name, value: result.value });
+    } catch (error) { if (alive.current) setLoadError(message(error)); }
+    finally { if (alive.current) setAction(''); }
   };
 
   const copyHandle = async (handle: string) => {
     setLoadError('');
     try {
       await navigator.clipboard.writeText(handle);
-      setNotice('已复制引用句柄');
-    } catch { setLoadError('复制失败。可选中列表中的句柄手动复制。'); }
+      if (alive.current) setNotice('已复制引用句柄');
+    } catch { if (alive.current) setLoadError('复制失败。可选中列表中的句柄手动复制。'); }
   };
 
   return <section className={styles.settingsCard} aria-label="已保存的密钥">

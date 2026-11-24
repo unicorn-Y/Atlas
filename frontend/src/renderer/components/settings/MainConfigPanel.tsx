@@ -3,6 +3,7 @@ import { FileCog, History, RotateCcw, Save, SlidersHorizontal, Undo2, Zap } from
 import { Button } from '../../ui/Button';
 import { cn } from '../../ui/cn';
 import styles from '../../App.module.css';
+import { usePanelAlive } from './panelLifecycle';
 
 interface ConfigState {
   config_path: string; config_text: string; settings_path: string; settings_text: string;
@@ -46,6 +47,7 @@ function CodeEditor({ value, onChange, readOnly, onSave }: { value: string; onCh
 
 /** 设置 → 主体配置：atlas.toml、界面设置、当前生效的配置和自动备份。 */
 export default function MainConfigPanel({ apiBaseUrl, onToast }: { apiBaseUrl: string; onToast: (text: string) => void }) {
+  const alive = usePanelAlive();
   const [state, setState] = useState<ConfigState | null>(null);
   const [tab, setTab] = useState<Tab>('config');
   const [configText, setConfigText] = useState('');
@@ -54,13 +56,21 @@ export default function MainConfigPanel({ apiBaseUrl, onToast }: { apiBaseUrl: s
   const [error, setError] = useState('');
 
   const apply = (next: ConfigState) => { setState(next); setConfigText(next.config_text); setSettingsText(next.settings_text); setError(''); };
-  useEffect(() => { void call<ConfigState>(apiBaseUrl, '/api/config/main').then(apply).catch((cause: Error) => setError(cause.message)); }, [apiBaseUrl]);
+  useEffect(() => {
+    void call<ConfigState>(apiBaseUrl, '/api/config/main').then((next) => {
+      if (alive.current) apply(next);
+    }).catch((cause: Error) => { if (alive.current) setError(cause.message); });
+  }, [alive, apiBaseUrl]);
 
   const run = async (work: () => Promise<ConfigState>, done: string) => {
     setBusy(true);
-    try { apply(await work()); onToast(done); }
-    catch (cause) { setError((cause as Error).message); }
-    finally { setBusy(false); }
+    try {
+      const next = await work();
+      if (!alive.current) return;
+      apply(next); onToast(done);
+    }
+    catch (cause) { if (alive.current) setError((cause as Error).message); }
+    finally { if (alive.current) setBusy(false); }
   };
   const saveConfig = () => run(() => call(apiBaseUrl, '/api/config/main', { method: 'PUT', body: JSON.stringify({ text: configText }) }), '主体配置已保存');
   const saveSettings = () => run(() => call(apiBaseUrl, '/api/config/settings', { method: 'PUT', body: JSON.stringify({ text: settingsText }) }), '界面设置已保存');

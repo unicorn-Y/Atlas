@@ -8,6 +8,7 @@
 import { useEffect, useState } from 'react';
 import { Bug, Code2, Gauge, Layers, Play, Square, TerminalSquare } from 'lucide-react';
 import { Switch } from '../primitives/Switch';
+import { usePanelAlive } from './panelLifecycle';
 
 export const DEVELOPER_TOOLS_PREF = 'atlas.preference.developer-tools';
 
@@ -26,6 +27,7 @@ const row = 'flex flex-wrap items-center justify-between gap-3 border-b border-l
 const action = 'pressable h-8 rounded-lg bg-sunken px-2.5 text-[11.5px] text-fg-2 shadow-[inset_0_0_0_1px_var(--line)] hover:bg-hover hover:text-fg disabled:pointer-events-none disabled:opacity-45';
 
 export default function DeveloperToolsPanel() {
+  const alive = usePanelAlive();
   const [enabled, setEnabled] = useState(readDeveloperTools);
   const [message, setMessage] = useState('');
   const [traceActive, setTraceActive] = useState(false);
@@ -46,16 +48,19 @@ export default function DeveloperToolsPanel() {
 
   const openDevTools = async () => {
     if (!bridge?.openDevTools) { setMessage('当前环境不能打开 DevTools'); return; }
-    try { setMessage(await bridge.openDevTools() ? '已打开开发者工具' : '没有可打开 DevTools 的窗口'); }
-    catch (error) { setMessage(`打开 DevTools 失败：${error instanceof Error ? error.message : String(error)}`); }
+    try {
+      const opened = await bridge.openDevTools();
+      if (alive.current) setMessage(opened ? '已打开开发者工具' : '没有可打开 DevTools 的窗口');
+    }
+    catch (error) { if (alive.current) setMessage(`打开 DevTools 失败：${error instanceof Error ? error.message : String(error)}`); }
   };
 
   const snapshot = async () => {
     if (!bridge?.captureHeapSnapshot) { setMessage('当前环境不能采集堆快照'); return; }
     try {
       const saved = await bridge.captureHeapSnapshot();
-      setMessage(saved ? `Heap Snapshot 已保存：${saved}` : '已取消导出');
-    } catch (error) { setMessage(`采集堆快照失败：${error instanceof Error ? error.message : String(error)}`); }
+      if (alive.current) setMessage(saved ? `Heap Snapshot 已保存：${saved}` : '已取消导出');
+    } catch (error) { if (alive.current) setMessage(`采集堆快照失败：${error instanceof Error ? error.message : String(error)}`); }
   };
 
   const toggleTrace = async () => {
@@ -63,14 +68,16 @@ export default function DeveloperToolsPanel() {
       if (!traceActive) {
         if (!bridge?.startPerformanceTrace) { setMessage('当前环境不能开始性能追踪'); return; }
         await bridge.startPerformanceTrace();
+        if (!alive.current) return;
         setTraceActive(true);
         setMessage('性能追踪已开始；复现问题后停止并导出');
       } else {
         const saved = await bridge?.stopPerformanceTrace?.();
+        if (!alive.current) return;
         setTraceActive(false);
         setMessage(saved ? `性能追踪已保存：${saved}` : '性能追踪已停止，未保存文件');
       }
-    } catch (error) { setMessage(`性能追踪操作失败：${error instanceof Error ? error.message : String(error)}`); }
+    } catch (error) { if (alive.current) setMessage(`性能追踪操作失败：${error instanceof Error ? error.message : String(error)}`); }
   };
 
   const toggleDebugOverlay = () => {

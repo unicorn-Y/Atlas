@@ -1,11 +1,13 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { api } from '../../services/api';
+import { usePanelAlive } from './panelLifecycle';
 
 type Payload = { config: { models?: { default?: string; gateway?: { base_url?: string } } }; api_key_configured: boolean };
 
 export default function ConversationModelSettings({ apiBaseUrl, conversationId, onToast }: {
   apiBaseUrl: string; conversationId: string; onToast: (text: string) => void;
 }) {
+  const alive = usePanelAlive();
   const [state, setState] = useState<Payload | null>(null);
   const [models, setModels] = useState<Array<{ id: string; name: string }>>([]);
   const [defaultModel, setDefaultModel] = useState('');
@@ -20,27 +22,34 @@ export default function ConversationModelSettings({ apiBaseUrl, conversationId, 
       api<Payload>(apiBaseUrl, path),
       api<{ models: Array<{ id: string; name: string }> }>(apiBaseUrl, '/api/models'),
     ]);
+    if (!alive.current) return;
     setState(saved); setModels(catalog.models);
     setDefaultModel(saved.config.models?.default ?? '');
     setBaseUrl(saved.config.models?.gateway?.base_url ?? '');
   };
-  useEffect(() => { void load().catch((exc) => setError(exc instanceof Error ? exc.message : String(exc))); }, [apiBaseUrl, conversationId]);
+  useEffect(() => { void load().catch((exc) => { if (alive.current) setError(exc instanceof Error ? exc.message : String(exc)); }); }, [alive, apiBaseUrl, conversationId]);
 
   const save = async (event: FormEvent) => {
     event.preventDefault(); setBusy(true); setError('');
     try {
       const body: Record<string, string> = { default_model: defaultModel, gateway_base_url: baseUrl };
       if (apiKey.trim()) body.api_key = apiKey.trim();
-      setState(await api<Payload>(apiBaseUrl, path, { method: 'PUT', json: body }));
+      const saved = await api<Payload>(apiBaseUrl, path, { method: 'PUT', json: body });
+      if (!alive.current) return;
+      setState(saved);
       setApiKey(''); onToast('会话模型设置已保存');
-    } catch (exc) { setError(exc instanceof Error ? exc.message : String(exc)); }
-    finally { setBusy(false); }
+    } catch (exc) { if (alive.current) setError(exc instanceof Error ? exc.message : String(exc)); }
+    finally { if (alive.current) setBusy(false); }
   };
   const clear = async () => {
     setBusy(true); setError('');
-    try { setState(await api<Payload>(apiBaseUrl, path, { method: 'PUT', json: { clear_api_key: true } })); onToast('已清除会话专用密钥'); }
-    catch (exc) { setError(exc instanceof Error ? exc.message : String(exc)); }
-    finally { setBusy(false); }
+    try {
+      const cleared = await api<Payload>(apiBaseUrl, path, { method: 'PUT', json: { clear_api_key: true } });
+      if (!alive.current) return;
+      setState(cleared); onToast('已清除会话专用密钥');
+    }
+    catch (exc) { if (alive.current) setError(exc instanceof Error ? exc.message : String(exc)); }
+    finally { if (alive.current) setBusy(false); }
   };
 
   return <form onSubmit={(event) => void save(event)} className="mt-4 grid gap-2 rounded-xl border border-line bg-sunken/40 p-3" aria-label="会话模型与凭据">

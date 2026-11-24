@@ -10,6 +10,7 @@ import { Button } from '../../ui/Button';
 import { cn } from '../../ui/cn';
 import PluginVersionPanel from './PluginVersionPanel';
 import type { ExtensionPackageSource, PackageResourceKind } from './ExtensionPackagesPanel';
+import { usePanelAlive } from './panelLifecycle';
 
 type CatalogKind = PackageResourceKind | 'all';
 type Resource = {
@@ -40,6 +41,7 @@ const projectScopeReason = '项目级扩展加载不可用：PluginRuntime 与 S
 
 /** Catalog rows show real lifecycle state. Safe skill catalogs use the existing Skill Market; plugin toggles call PluginRuntime. */
 export default function ExtensionCatalogPanel({ apiBaseUrl, onToast }: { apiBaseUrl: string; onToast?: (text: string) => void }) {
+  const alive = usePanelAlive();
   const [resources, setResources] = useState<Resource[]>([]);
   const [errors, setErrors] = useState<string[]>([]);
   const [kind, setKind] = useState<CatalogKind>('all');
@@ -127,10 +129,11 @@ export default function ExtensionCatalogPanel({ apiBaseUrl, onToast }: { apiBase
         }
       }
     } else nextErrors.push(`包来源目录：${sourcesResult.reason instanceof Error ? sourcesResult.reason.message : String(sourcesResult.reason)}`);
+    if (!alive.current) return;
     setResources(rows); setErrors(nextErrors); setLastLoaded(new Date().toLocaleTimeString()); setBusy(false);
     if (announce) onToast?.(nextErrors.length ? `扩展目录已刷新，${nextErrors.length} 项读取失败` : `扩展目录已刷新（${rows.length} 项）`);
   };
-  useEffect(() => { void load(); }, [apiBaseUrl]);
+  useEffect(() => { void load(); }, [alive, apiBaseUrl]);
 
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();

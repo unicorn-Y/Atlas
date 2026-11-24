@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../../services/api';
+import { usePanelAlive } from './panelLifecycle';
 
 type DataRoot = { current_root: string; previous_root: string | null; migrated_at: string | null; rollback_available: boolean };
 type Preview = { source_root: string; target_root: string; file_count: number; total_bytes: number; truncated: boolean };
@@ -9,6 +10,7 @@ type ResetCategory = { id: string; label: string; bytes: number; file_count: num
 const formatBytes = (bytes: number) => bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 
 export default function LocalMaintenancePanel({ apiBaseUrl }: { apiBaseUrl: string }) {
+  const alive = usePanelAlive();
   const [root, setRoot] = useState<DataRoot | null>(null);
   const [target, setTarget] = useState('');
   const [migrationPreview, setMigrationPreview] = useState<Preview | null>(null);
@@ -29,9 +31,14 @@ export default function LocalMaintenancePanel({ apiBaseUrl }: { apiBaseUrl: stri
   const [error, setError] = useState('');
 
   const refreshRoot = useCallback(async () => {
-    const info = await api<DataRoot>(apiBaseUrl, '/api/maintenance/data-directory'); setRoot(info); setTarget((current) => current || '');
-  }, [apiBaseUrl]);
-  const refreshReports = useCallback(async () => setCrashReports((await api<{ reports: typeof crashReports }>(apiBaseUrl, '/api/maintenance/crash-reports')).reports), [apiBaseUrl]);
+    const info = await api<DataRoot>(apiBaseUrl, '/api/maintenance/data-directory');
+    if (!alive.current) return;
+    setRoot(info); setTarget((current) => current || '');
+  }, [alive, apiBaseUrl]);
+  const refreshReports = useCallback(async () => {
+    const result = await api<{ reports: typeof crashReports }>(apiBaseUrl, '/api/maintenance/crash-reports');
+    if (alive.current) setCrashReports(result.reports);
+  }, [alive, apiBaseUrl]);
   const refresh = useCallback(async () => {
     setError('');
     try {
@@ -41,9 +48,10 @@ export default function LocalMaintenancePanel({ apiBaseUrl }: { apiBaseUrl: stri
         api<{ events: Audit[] }>(apiBaseUrl, `/api/maintenance/audit?q=${encodeURIComponent(auditFilter)}`),
         api<{ categories: ResetCategory[] }>(apiBaseUrl, '/api/maintenance/reset/preview'),
       ]);
+      if (!alive.current) return;
       setTraces(traceData.traces); setAudits(auditData.events); setResetCategories(resetData.categories);
-    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
-  }, [apiBaseUrl, auditFilter, refreshReports, refreshRoot, traceFilter]);
+    } catch (cause) { if (alive.current) setError(cause instanceof Error ? cause.message : String(cause)); }
+  }, [alive, apiBaseUrl, auditFilter, refreshReports, refreshRoot, traceFilter]);
   useEffect(() => { void refresh(); }, [refresh]);
   const totalSelected = useMemo(() => resetCategories.filter((item) => selected.includes(item.id)).reduce((sum, item) => sum + item.bytes, 0), [resetCategories, selected]);
 

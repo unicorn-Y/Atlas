@@ -11,6 +11,7 @@ import styles from '../../App.module.css';
 import { Button } from '../../ui/Button';
 import { EditorDialog } from '../../ui/EditorDialog';
 import { cn } from '../../ui/cn';
+import { usePanelAlive } from './panelLifecycle';
 import {
   addMcpServer,
   cancelMcpOAuth,
@@ -145,6 +146,7 @@ function makeRequest(draft: Draft): McpServerRequest {
 }
 
 export default function McpServersPanel({ apiBaseUrl }: { apiBaseUrl: string }) {
+  const alive = usePanelAlive();
   const [servers, setServers] = useState<McpServerRow[]>([]);
   const [startupProgress, setStartupProgress] = useState<McpStartupProgress[]>([]);
   const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
@@ -178,13 +180,14 @@ export default function McpServersPanel({ apiBaseUrl }: { apiBaseUrl: string }) 
     setError('');
     try {
       const [loaded, progress] = await Promise.all([loadMcpServers(apiBaseUrl), loadMcpStartupProgress(apiBaseUrl)]);
+      if (!alive.current) return;
       setServers(loaded);
       setStartupProgress(progress.slice(-24).reverse());
       await loadOauth(loaded.map(({ name }) => name));
     }
-    catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
-    finally { setLoading(false); }
-  }, [apiBaseUrl, loadOauth]);
+    catch (cause) { if (alive.current) setError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { if (alive.current) setLoading(false); }
+  }, [alive, apiBaseUrl, loadOauth]);
 
   useEffect(() => { void refresh(); }, [refresh]);
   useEffect(() => {

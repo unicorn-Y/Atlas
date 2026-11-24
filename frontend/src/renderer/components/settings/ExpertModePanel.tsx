@@ -3,6 +3,7 @@ import { FolderOpen, Plus, RefreshCw, Zap } from 'lucide-react';
 import { Button } from '../../ui/Button';
 import { cn } from '../../ui/cn';
 import styles from '../../App.module.css';
+import { usePanelAlive } from './panelLifecycle';
 
 type Kind = 'prompts' | 'skills' | 'plugins' | 'tools' | 'mcp';
 interface ExpertItem { name: string; installed: boolean; description: string; editable: boolean }
@@ -38,6 +39,7 @@ const TABS: { id: Kind | 'config'; label: string; hint: string }[] = [
 
 /** 设置 → 专家模式：开关、仓库同步，以及仓库里各项的编辑和装卸。 */
 export default function ExpertModePanel({ apiBaseUrl, onToast }: { apiBaseUrl: string; onToast: (text: string) => void }) {
+  const alive = usePanelAlive();
   const [status, setStatus] = useState<ExpertStatus | null>(null);
   const [tab, setTab] = useState<Kind | 'config'>('prompts');
   const [filter, setFilter] = useState<'all' | 'on' | 'off'>('all');
@@ -51,13 +53,23 @@ export default function ExpertModePanel({ apiBaseUrl, onToast }: { apiBaseUrl: s
     setStatus(next); setConfigText(next.config_text);
     window.dispatchEvent(new CustomEvent(EVENT, { detail: next.enabled }));
   };
-  useEffect(() => { void call<ExpertStatus>(apiBaseUrl, '/api/expert-mode').then(apply).catch((cause: Error) => onToast(cause.message)); }, [apiBaseUrl]);
+  useEffect(() => {
+    void call<ExpertStatus>(apiBaseUrl, '/api/expert-mode').then((next) => {
+      if (alive.current) apply(next);
+    }).catch((cause: Error) => { if (alive.current) onToast(cause.message); });
+  }, [alive, apiBaseUrl]);
 
   const run = async (work: () => Promise<ExpertStatus | void>, done?: string) => {
     setBusy(true);
-    try { const next = await work(); if (next) apply(next); if (done) onToast(done); return true; }
-    catch (cause) { onToast((cause as Error).message); return false; }
-    finally { setBusy(false); }
+    try {
+      const next = await work();
+      if (!alive.current) return true;
+      if (next) apply(next);
+      if (done) onToast(done);
+      return true;
+    }
+    catch (cause) { if (alive.current) onToast((cause as Error).message); return false; }
+    finally { if (alive.current) setBusy(false); }
   };
   const json = (method: string, body?: unknown): RequestInit => ({ method, body: body === undefined ? undefined : JSON.stringify(body) });
   const item = (kind: Kind, name: string) => `/api/expert-mode/items/${kind}/${encodeURIComponent(name)}`;

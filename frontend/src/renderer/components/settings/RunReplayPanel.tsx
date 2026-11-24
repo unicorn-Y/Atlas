@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../../services/api';
+import { usePanelAlive } from './panelLifecycle';
 
 /**
  * Run replay — "what actually happened in that run?"
@@ -94,6 +95,7 @@ const summarise = (detail: unknown): string => {
 };
 
 export default function RunReplayPanel({ apiBaseUrl }: { apiBaseUrl: string }) {
+  const alive = usePanelAlive();
   const [runs, setRuns] = useState<RunRow[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const [detail, setDetail] = useState<RunDetail | null>(null);
@@ -107,13 +109,14 @@ export default function RunReplayPanel({ apiBaseUrl }: { apiBaseUrl: string }) {
     setError('');
     try {
       const data = await api<{ items: RunRow[] }>(apiBaseUrl, '/api/run-replay?limit=50');
+      if (!alive.current) return;
       setRuns(data.items ?? []);
     } catch (problem) {
-      setError(problem instanceof Error ? problem.message : String(problem));
+      if (alive.current) setError(problem instanceof Error ? problem.message : String(problem));
     } finally {
-      setBusy(false);
+      if (alive.current) setBusy(false);
     }
-  }, [apiBaseUrl]);
+  }, [alive, apiBaseUrl]);
 
   useEffect(() => { void loadRuns(); }, [loadRuns]);
 

@@ -9,6 +9,7 @@ import { Check, CircleAlert, Plus, RefreshCw, Save, Trash2 } from 'lucide-react'
 import { api } from '../../services/api';
 import { Button } from '../../ui/Button';
 import { cn } from '../../ui/cn';
+import { usePanelAlive } from './panelLifecycle';
 
 export type PackageResourceKind = 'extension' | 'skill' | 'prompt' | 'theme';
 export type ExtensionPackageSource = {
@@ -32,6 +33,7 @@ const toDraft = (source: ExtensionPackageSource): Draft => ({ ...source, metadat
 
 /** Adds and validates source metadata. It never reads local files or downloads package code. */
 export default function ExtensionPackagesPanel({ apiBaseUrl }: { apiBaseUrl: string }) {
+  const alive = usePanelAlive();
   const [sources, setSources] = useState<ExtensionPackageSource[]>([]);
   const [scopeCapabilities, setScopeCapabilities] = useState<{ user: ScopeCapability; project: ScopeCapability }>({
     user: { available: true, reason: '用户级技能来源通过 Atlas Skill Market 加载。' },
@@ -53,6 +55,7 @@ export default function ExtensionPackagesPanel({ apiBaseUrl }: { apiBaseUrl: str
       execution_supported: boolean;
       scope_capabilities?: { user?: ScopeCapability; project?: ScopeCapability };
     }>(apiBaseUrl, '/api/extension-packages');
+    if (!alive.current) return;
     setSources(result.sources ?? []);
     setScopeCapabilities({
       user: result.scope_capabilities?.user ?? { available: false, reason: '后端没有声明用户级来源能力。' },
@@ -62,13 +65,14 @@ export default function ExtensionPackagesPanel({ apiBaseUrl }: { apiBaseUrl: str
   };
   useEffect(() => {
     void load().catch((error) => {
+      if (!alive.current) return;
       setScopeCapabilities({
         user: { available: false, reason: '无法读取后端作用范围能力。' },
         project: { available: false, reason: '无法读取后端作用范围能力；项目来源已禁用。' },
       });
       fail(error);
     });
-  }, [apiBaseUrl]);
+  }, [alive, apiBaseUrl]);
   useEffect(() => {
     if (isNew) return;
     const source = sources.find((item) => item.id === selectedId);

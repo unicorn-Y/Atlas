@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { isLocaleMessagesLoaded, loadLocaleMessages, loadLocaleNamespace, localizeCopy, observeLocalizedCopy, readLocale, registerDeferredLocaleNamespace, registerLocaleNamespace, saveLocale, subscribeLocaleNamespace, t, tn, tnDeferred, tnf } from './i18n';
+import { isLocaleMessagesLoaded, loadLocaleMessages, loadLocaleNamespace, localizeCopy, localeNamespaceState, observeLocalizedCopy, readLocale, registerDeferredLocaleNamespace, registerLocaleNamespace, saveLocale, subscribeLocaleCatalog, subscribeLocaleNamespace, getLocaleCatalogRevision, t, tn, tnDeferred, tnf } from './i18n';
 import { messages as enUS } from './locales/en-US';
 
 describe('renderer locale resources', () => {
@@ -142,5 +142,57 @@ describe('renderer locale resources', () => {
     const disconnect = observeLocalizedCopy(root as unknown as HTMLElement, 'en-US');
     expect(text.nodeValue).toBe('Notification level');
     disconnect();
+  });
+
+  it('publishes lazy namespace state and notifies catalog subscribers as catalogs become available', async () => {
+    const namespace = `catalog-state-${Math.random()}`;
+    expect(localeNamespaceState(namespace, 'en-US')).toBe('static');
+    const revision = getLocaleCatalogRevision();
+    const notifications = vi.fn();
+    const unsubscribe = subscribeLocaleCatalog(notifications);
+    let release!: (value: { messages: Record<string, string> }) => void;
+    registerDeferredLocaleNamespace(namespace, 'en-US', () => new Promise((resolve) => { release = resolve; }));
+    expect(localeNamespaceState(namespace, 'en-US')).toBe('deferred');
+    // Registration itself changes no catalog copy; only resolution notifies.
+    expect(notifications).toHaveBeenCalledTimes(0);
+    const loading = loadLocaleNamespace(namespace, 'en-US');
+    expect(localeNamespaceState(namespace, 'en-US')).toBe('loading');
+    release({ messages: { '目录状态': 'Catalog state' } });
+    await expect(loading).resolves.toBe(true);
+    expect(localeNamespaceState(namespace, 'en-US')).toBe('loaded');
+    expect(tn(namespace, '目录状态', 'en-US')).toBe('Catalog state');
+    expect(getLocaleCatalogRevision()).toBeGreaterThan(revision);
+    notifications.mockClear();
+    registerLocaleNamespace(namespace, 'en-US', { '补充文案': 'Supplemental copy' });
+    expect(notifications).toHaveBeenCalledTimes(1);
+    unsubscribe();
+  });
+
+  it('does not cache a failed namespace attempt and reports it as retryable', async () => {
+    const namespace = `catalog-failure-${Math.random()}`;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    registerDeferredLocaleNamespace(namespace, 'en-US', async () => { throw new Error('offline'); });
+    await expect(loadLocaleNamespace(namespace, 'en-US')).resolves.toBe(false);
+    expect(localeNamespaceState(namespace, 'en-US')).toBe('failed');
+    registerDeferredLocaleNamespace(namespace, 'en-US', async () => ({ messages: { '恢复文案': 'Recovered copy' } }));
+    expect(localeNamespaceState(namespace, 'en-US')).toBe('deferred');
+    await expect(loadLocaleNamespace(namespace, 'en-US')).resolves.toBe(true);
+    expect(localeNamespaceState(namespace, 'en-US')).toBe('loaded');
+    expect(tn(namespace, '恢复文案', 'en-US')).toBe('Recovered copy');
+    warn.mockRestore();
+  });
+
+  it('does not auto-retry a failed catalog from render-time tnDeferred', async () => {
+    const namespace = `catalog-no-storm-${Math.random()}`;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const loader = vi.fn(async () => { throw new Error('offline'); });
+    registerDeferredLocaleNamespace(namespace, 'en-US', loader);
+    await expect(loadLocaleNamespace(namespace, 'en-US')).resolves.toBe(false);
+    expect(loader).toHaveBeenCalledTimes(1);
+    expect(tnDeferred(namespace, '失败文案', 'en-US')).toBe('失败文案');
+    // Rendering fallback copy must not launch another failed import.
+    expect(loader).toHaveBeenCalledTimes(1);
+    expect(localeNamespaceState(namespace, 'en-US')).toBe('failed');
+    warn.mockRestore();
   });
 });

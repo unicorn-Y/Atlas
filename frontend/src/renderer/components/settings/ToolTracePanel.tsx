@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../../services/api';
+import { usePanelAlive } from './panelLifecycle';
 
 type ToolTrace = {
   call_id: string;
@@ -17,6 +18,7 @@ type ToolTrace = {
 };
 
 export default function ToolTracePanel({ apiBaseUrl }: { apiBaseUrl: string }) {
+  const alive = usePanelAlive();
   const [traces, setTraces] = useState<ToolTrace[]>([]);
   const [query, setQuery] = useState('');
   const [runId, setRunId] = useState('');
@@ -31,14 +33,15 @@ export default function ToolTracePanel({ apiBaseUrl }: { apiBaseUrl: string }) {
       if (query.trim()) params.set('q', query.trim());
       if (runId.trim()) params.set('run_id', runId.trim());
       const data = await api<{ traces: ToolTrace[] }>(apiBaseUrl, `/api/maintenance/tool-traces?${params.toString()}`);
+      if (!alive.current) return;
       setTraces(data.traces ?? []);
       setError('');
     } catch (exc) {
-      setError(exc instanceof Error ? exc.message : String(exc));
+      if (alive.current) setError(exc instanceof Error ? exc.message : String(exc));
     } finally {
-      setLoading(false);
+      if (alive.current) setLoading(false);
     }
-  }, [apiBaseUrl, query, runId]);
+  }, [alive, apiBaseUrl, query, runId]);
 
   useEffect(() => { void load(); }, [load]);
 
