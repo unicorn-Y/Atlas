@@ -1,4 +1,4 @@
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -83,6 +83,20 @@ function loadSharedApiToken(): void {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Async process query (never blocks the main process). The synchronous PowerShell
+ * lookups below froze the UI for their 3 s timeout whenever the backend was slow:
+ * Electron's main process is the renderer's IPC thread, so a blocked main process
+ * is a frozen window. Failure and timeout both resolve to '' (unknown), never throw.
+ */
+function execFileText(command: string, args: string[], timeoutMs: number): Promise<string> {
+  return new Promise((resolve) => {
+    execFile(command, args, { encoding: 'utf8', windowsHide: true, timeout: timeoutMs, maxBuffer: 1 << 20 }, (error, stdout) => {
+      resolve(error ? '' : String(stdout ?? '').trim());
+    });
+  });
 }
 
 /** Last N lines of the backend log, for failure reporting (H8 §10.3). */
@@ -259,6 +273,13 @@ async function startCandidate(
   return { child, stderr: () => stderrTail, outcome };
 }
 
+/** One poll: either a health answer, "nothing listening", or the process settling first. */
+type PollResult =
+  | { kind: 'health'; contact: HealthContact }
+  | { kind: 'silent' }
+  | Extract<ProcessOutcome, { kind: 'exit' }>
+  | Extract<ProcessOutcome, { kind: 'error' }>;
+
 async function waitUntilReady(
   child: ChildProcess,
   stderr: () => string,
@@ -272,46 +293,52 @@ async function waitUntilReady(
   const emit = (phase: BackendStartupProgress['phase'], detail?: string) => {
     onProgress?.({ phase, managed: true, elapsedMs: Date.now() - startedAt, detail });
   };
+  // The wait loop reports a dead process the moment it settles, from either phase.
+  const fail = (settled: Extract<PollResult, { kind: 'exit' | 'error' }>): never => {
+    if (settled.kind === 'error') {
+      emit('failed', `${settled.error.message}${stderr() ? `\n${logTail(stderr())}` : ''}\n日志文件：${getBackendLogPath()}`);
+      if (settled.error.code === 'ENOENT') throw settled.error;
+      throw new Error(`Atlas backend process failed: ${settled.error.message}${stderr() ? `\n${logTail(stderr())}` : ''}\n日志文件：${getBackendLogPath()}`);
+    }
+    emit('failed', `exit ${settled.code ?? 'unknown'}${stderr() ? `\n${logTail(stderr())}` : ''}\n日志文件：${getBackendLogPath()}`);
+    throw new Error(
+      `Atlas backend exited before becoming healthy (code ${settled.code ?? 'unknown'}, signal ${settled.signal ?? 'none'}).` +
+      `${stderr() ? `\n${logTail(stderr())}` : ''}\n日志文件：${getBackendLogPath()}`,
+    );
+  };
 
   while (Date.now() < deadline) {
-    const probe = probeHealth().then((contact) => (contact ? { kind: 'health' as const, contact } : null));
-    const result = await Promise.race([probe, outcome, sleep(PROBE_INTERVAL_MS).then(() => null)]);
-    if (result?.kind === 'health') {
-      if (result.contact.ready) {
+    // 1) A poll only ends when the probe itself has settled (or the process died first).
+    //    Racing the probe against the interval instead let an instantly-refused connection
+    //    win the race and spin the loop at 0 ms, starving the 250 ms throttle (B7).
+    const settled = await Promise.race<PollResult>([
+      probeHealth().then((contact): PollResult => (contact ? { kind: 'health', contact } : { kind: 'silent' })),
+      outcome,
+    ]);
+    if (settled.kind === 'exit' || settled.kind === 'error') fail(settled);
+    if (settled.kind === 'health') {
+      if (settled.contact.ready) {
         emit('ready');
         return;
       }
       // Any health response means the server is up and progressing; report changes
       // (component flips) plus a periodic heartbeat so the UI can show movement.
-      const fingerprint = JSON.stringify(result.contact.payload);
+      const fingerprint = JSON.stringify(settled.contact.payload);
       const now = Date.now();
       if (fingerprint !== lastFingerprint || now - lastHeartbeat >= PROGRESS_HEARTBEAT_MS) {
         lastFingerprint = fingerprint;
         lastHeartbeat = now;
-        emit('starting', progressDetail(result.contact.payload));
+        emit('starting', progressDetail(settled.contact.payload));
       }
-      // Pace the next poll: the race above resolves as soon as the probe does, so
-      // without a delay a fast-responding "starting" health endpoint would be polled
-      // in a hot loop. Process death still cuts the wait short immediately.
-      await Promise.race([sleep(PROBE_INTERVAL_MS), outcome]);
-      continue;
     }
-    if (result?.kind === 'error') {
-      emit('failed', `${result.error.message}${stderr() ? `\n${logTail(stderr())}` : ''}\n日志文件：${getBackendLogPath()}`);
-      if (result.error.code === 'ENOENT') throw result.error;
-      throw new Error(`Atlas backend process failed: ${result.error.message}${stderr() ? `\n${logTail(stderr())}` : ''}\n日志文件：${getBackendLogPath()}`);
-    }
-    if (result?.kind === 'exit') {
-      emit('failed', `exit ${result.code ?? 'unknown'}${stderr() ? `\n${logTail(stderr())}` : ''}\n日志文件：${getBackendLogPath()}`);
-      throw new Error(
-        `Atlas backend exited before becoming healthy (code ${result.code ?? 'unknown'}, signal ${result.signal ?? 'none'}).` +
-        `${stderr() ? `\n${logTail(stderr())}` : ''}\n日志文件：${getBackendLogPath()}`,
-      );
-    }
-    // No contact and no process outcome: the probe failed fast (connection refused while
-    // the backend is still binding its port). Without this pace the loop spins at 0 ms,
-    // burning a core and flooding the health endpoint. Process death still cuts it short.
-    if (result === null) await Promise.race([sleep(PROBE_INTERVAL_MS), outcome]);
+    // 2) Every round waits the full throttle interval, whatever the poll returned: a
+    //    connection refused while the port is still unbound must not re-probe immediately.
+    //    Process death still cuts the wait short instead of sleeping it out.
+    const interrupted = await Promise.race<ProcessOutcome | null>([
+      sleep(PROBE_INTERVAL_MS).then(() => null),
+      outcome,
+    ]);
+    if (interrupted) fail(interrupted);
   }
   emit('failed', `no healthy backend within ${STARTUP_MAX_WAIT_MS / 1000}s${stderr() ? `\n${logTail(stderr())}` : ''}\n日志文件：${getBackendLogPath()}`);
   throw new Error(
@@ -362,9 +389,10 @@ function waitForExit(child: ChildProcess, timeoutMs: number): Promise<boolean> {
   ]);
 }
 
-function readBackendPid(): number | null {
+/** Pid recorded under an explicit runtime dir (data-root switches read the OLD root). */
+function readBackendPidAt(dir: string): number | null {
   try {
-    const value = fs.readFileSync(path.join(runtimeDir(), 'backend.pid'), 'utf8').trim();
+    const value = fs.readFileSync(path.join(dir, 'backend.pid'), 'utf8').trim();
     const parsed = Number(value.startsWith('{') ? (JSON.parse(value) as { pid?: unknown }).pid : value);
     return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
   } catch {
@@ -372,13 +400,24 @@ function readBackendPid(): number | null {
   }
 }
 
+function readBackendPid(): number | null {
+  return readBackendPidAt(runtimeDir());
+}
+
+/** Windows command line of a pid, through the same CIM query the sync path uses. */
+function windowsCommandLineQuery(pid: number): string[] {
+  return [
+    '-NoProfile', '-NonInteractive', '-Command',
+    `(Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}').CommandLine`,
+  ];
+}
+
 function processCommandLine(pid: number): string {
   try {
     if (process.platform === 'win32') {
-      return execFileSync('powershell.exe', [
-        '-NoProfile', '-NonInteractive', '-Command',
-        `(Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}').CommandLine`,
-      ], { encoding: 'utf8', windowsHide: true, timeout: 3_000 }).trim();
+      return execFileSync('powershell.exe', windowsCommandLineQuery(pid), {
+        encoding: 'utf8', windowsHide: true, timeout: 3_000,
+      }).trim();
     }
     return fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').replace(/\0/g, ' ').trim();
   } catch {
@@ -386,12 +425,31 @@ function processCommandLine(pid: number): string {
   }
 }
 
-function isAtlasBackendProcess(pid: number): boolean {
-  const commandLine = processCommandLine(pid).toLowerCase();
+/** Non-blocking twin of {@link processCommandLine}, for the async PID paths. */
+async function processCommandLineAsync(pid: number): Promise<string> {
+  if (process.platform === 'win32') return execFileText('powershell.exe', windowsCommandLineQuery(pid), 3_000);
+  try {
+    return fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').replace(/\0/g, ' ').trim();
+  } catch {
+    return '';
+  }
+}
+
+function matchesAtlasBackendCommandLine(commandLine: string): boolean {
+  const lower = commandLine.toLowerCase();
   const packagedExecutable = process.env.ATLAS_BACKEND_EXECUTABLE?.toLowerCase();
-  return commandLine.includes('atlas.desktop_entry')
-    || commandLine.includes('atlasbackend')
-    || Boolean(packagedExecutable && commandLine.includes(packagedExecutable.toLowerCase()));
+  return lower.includes('atlas.desktop_entry')
+    || lower.includes('atlasbackend')
+    || Boolean(packagedExecutable && lower.includes(packagedExecutable));
+}
+
+function isAtlasBackendProcess(pid: number): boolean {
+  return matchesAtlasBackendCommandLine(processCommandLine(pid).toLowerCase());
+}
+
+/** Non-blocking twin of {@link isAtlasBackendProcess}. */
+async function isAtlasBackendProcessAsync(pid: number): Promise<boolean> {
+  return matchesAtlasBackendCommandLine((await processCommandLineAsync(pid)).toLowerCase());
 }
 
 function findListeningPid(): number | null {
@@ -492,10 +550,25 @@ export function readRunningBackendPid(): number | null {
   return isAtlasBackendProcess(pid) ? pid : null;
 }
 
+/**
+ * Non-blocking twin of {@link readRunningBackendPid}, for render paths (tray health
+ * polling) and data-root switches: the synchronous version shells out to PowerShell and
+ * froze the window for up to 3 s whenever the backend was slow to answer.
+ * @param runtimeDirOverride - runtime dir to read instead of the env-derived one; a
+ *   data-root switch must verify the OLD root before `ATLAS_DATA_DIR` changes.
+ */
+export async function readRunningBackendPidAsync(runtimeDirOverride?: string): Promise<number | null> {
+  const pid = runtimeDirOverride ? readBackendPidAt(runtimeDirOverride) : readBackendPid();
+  if (pid === null || !pidIsRunning(pid)) return null;
+  return await isAtlasBackendProcessAsync(pid) ? pid : null;
+}
+
 /** Last resort, only ever reached on an explicit user restart request. */
 export async function terminateBackendPid(pid: number, reason: string): Promise<boolean> {
   if (!pidIsRunning(pid)) return true;
-  if (!isAtlasBackendProcess(pid)) return false;
+  // Verify asynchronously: this runs on the data-root switch and explicit-restart paths,
+  // where a synchronous PowerShell query would freeze the window mid-relaunch.
+  if (!await isAtlasBackendProcessAsync(pid)) return false;
   recordBackendLifecycle('backend.force_stop', { pid, method: 'taskkill', reason });
   if (process.platform === 'win32') {
     await new Promise<void>((resolve) => {
@@ -694,15 +767,20 @@ export function ensureBackendRunning(options?: EnsureBackendOptions): Promise<Ba
   if (ensureBackendInFlight) return ensureBackendInFlight;
   const startedAt = Date.now();
   let lastPhase: BackendStartupProgress['phase'] | undefined;
-  const run = (async () => {
-    return await ensureBackendRunningImpl({
-      ...options,
-      onProgress: (progress) => {
-        lastPhase = progress.phase;
-        options?.onProgress?.(progress);
-      },
-    });
-  })().catch((error: unknown) => {
+  // The slot is published before the attempt body runs even one line: the body emits
+  // 'probing' synchronously, so a re-entrant call from an onProgress handler (or any
+  // module hook invoked during that emit) must join this attempt. Starting the body
+  // immediately left a window in which a second call spawned a second Python process.
+  let releaseGate!: () => void;
+  const gate = new Promise<void>((resolve) => { releaseGate = resolve; });
+  let tracked!: Promise<BackendLaunchResult>;
+  tracked = gate.then(() => ensureBackendRunningImpl({
+    ...options,
+    onProgress: (progress) => {
+      lastPhase = progress.phase;
+      options?.onProgress?.(progress);
+    },
+  })).catch((error: unknown) => {
     if (lastPhase !== 'failed') {
       const message = error instanceof Error ? error.message : String(error);
       options?.onProgress?.({
@@ -713,14 +791,12 @@ export function ensureBackendRunning(options?: EnsureBackendOptions): Promise<Ba
       });
     }
     throw error;
-  });
-  // Keep the same promise for every in-flight caller, and clear the slot only when
-  // this attempt settles (a later call must be able to retry).
-  let tracked!: Promise<BackendLaunchResult>;
-  tracked = run.finally(() => {
+  }).finally(() => {
+    // Clear the slot only when this attempt settles, so a later call can retry.
     if (ensureBackendInFlight === tracked) ensureBackendInFlight = null;
   });
   ensureBackendInFlight = tracked;
+  releaseGate();
   return tracked;
 }
 
