@@ -751,7 +751,7 @@ def import_deepseek_export(
     limits = limits or ImportLimits()
     home_path = Path(home).expanduser().resolve()
     workspace_path = Path(workspace).expanduser().resolve() if workspace is not None else None
-    imported: list[tuple[str, int]] = []
+    imported: list[tuple[str, int, str | None]] = []
     skipped: list[dict[str, Any]] = []
 
     with open_archive(source, limits) as archive:
@@ -800,7 +800,7 @@ def import_deepseek_export(
                 _mark_ended(home_path, session_id, rows[-1].get("timestamp") if rows else created)
                 if callable(project_attach):
                     project_attach(session_id)
-                imported.append((session_id, rank))
+                imported.append((session_id, rank, title))
                 return True
             except (ExportEntryError, ExportConversationError, ExportSourceError) as exc:
                 skipped.append({
@@ -829,7 +829,14 @@ def import_deepseek_export(
     imported.sort(key=lambda item: item[1])
     return {
         "workspace": str(workspace_path) if workspace_path is not None else None,
-        "sessionIds": [session_id for session_id, _rank in imported],
+        "sessionIds": [session_id for session_id, _rank, _title in imported],
+        # Atlas adaptation: the sidebar lists ``memory.conversations`` rows, so the
+        # caller needs each imported title to create the matching metadata row.
+        "sessions": [
+            {"id": session_id, "title": title,
+             "workspace": str(workspace_path) if workspace_path is not None else None}
+            for session_id, _rank, title in imported
+        ],
         "conversationCount": len(ranked),
         "omittedByLimit": len(ranked) - next_index,
         "skipped": skipped,
