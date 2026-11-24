@@ -29,10 +29,10 @@ import TrajectoryPanel from './panels/TrajectoryPanel';
 import GoalPlanPanel from './panels/GoalPlanPanel';
 import '../theme/theme.css';
 import { inspectorCssVars, inspectorSlotAttributes } from '../theme/tokens';
-import { inspectorLayoutKey, moveInspectorFloat, readInspectorLayout, writeInspectorLayout } from './inspectorLayout';
+import { InspectorLayoutPersistence, moveInspectorFloat, type InspectorLayoutSnapshot } from './inspectorLayout';
 import { composeInspectorTabs, getInspectorTab, getInspectorTabOwner, getInspectorTabSlot, listInspectorTabs } from './inspectorTabs';
 import { SlotContent, SlotErrorBoundary } from './slots';
-import { usePaneFocusRecovery } from './usePaneFocusRecovery';
+import { observeDockFocus } from './dock';
 import FeedbackAuditPanel from '../components/message-actions/FeedbackAuditPanel';
 import { StatsView, projectStats } from '../components/stats';
 import { ApprovalInspectorPanel } from '../components/approval';
@@ -158,24 +158,10 @@ export default function Inspector({ tab, onTab, onClose, fullScreenDiff = false,
   const [splitTab, setSplitTab] = useState<InspectorTab | null>(null);
   const [floating, setFloating] = useState(false);
   const [floatPosition, setFloatPosition] = useState<{ left: number; top: number } | null>(null);
-  const layoutKey = inspectorLayoutKey(conversationId);
-  const [loadedLayoutKey, setLoadedLayoutKey] = useState('');
-  useEffect(() => {
-    try {
-      const saved = readInspectorLayout(conversationId);
-      onTab(saved.tab);
-      setSplitTab(saved.splitTab);
-      setFloating(saved.floating);
-      setFloatPosition(saved.floatPosition);
-    } catch { setSplitTab(null); setFloating(false); setFloatPosition(null); }
-    setLoadedLayoutKey(layoutKey);
-  // Conversation identity selects a separate, local layout; never apply one session's dock to another.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [conversationId]);
-  useEffect(() => {
-    if (loadedLayoutKey !== layoutKey) return;
-    writeInspectorLayout(conversationId, { version: 1, tab, splitTab, floating, floatPosition });
-  }, [conversationId, layoutKey, loadedLayoutKey, tab, splitTab, floating, floatPosition]);
+  const [layoutPersistence] = useState(() => new InspectorLayoutPersistence());
+  const [loadedLayout, setLoadedLayout] = useState<InspectorLayoutSnapshot | null>(null);
+  const onTabRef = useRef(onTab);
+  onTabRef.current = onTab;
   useEffect(() => { if (tab === 'terminal') setTerminalOpened(true); if (tab === 'browser') setBrowserOpened(true); }, [tab]);
   const messages: ConversationMessage[] = useAtlasStore((state) => state.conversationMessages[conversationId]) ?? EMPTY_MESSAGES;
   const conversationRuns = useAtlasStore((state) => state.runs);
@@ -208,12 +194,31 @@ export default function Inspector({ tab, onTab, onClose, fullScreenDiff = false,
   const tabs: Array<[InspectorTab, string]> = composeInspectorTabs([
     ['overview', '任务概览'], ['artifacts', `产物${artifacts.length ? ` ${artifacts.length}` : ''}`], ['deliverables', '交付物'], ['activity', '步骤'], ['trajectory', '轨迹'], ['stats', '统计'], ['goals', '计划目标'], ['approvals', '审批审计'], ['changes', '改动'], ['rollout', '运行记录'], ['android', 'Android'], ['files', '文件'], ['treemap', '树图'], ['preview', '预览'], ['canvas', '画布'], ['specs', '规格'], ['terminal', '终端'], ['browser', '浏览器'], ['context', '上下文'], ['processes', '进程'], ['dashboard', '看板'],
   ], listInspectorTabs());
+  const tabIds = ['tabs', ...tabs.map(([id]) => id)].join('|');
+  const validLayoutTabs = useMemo(() => new Set(tabIds.split('|')), [tabIds]);
+  useEffect(() => {
+    const viewport = { width: window.innerWidth, height: window.innerHeight };
+    const snapshot = layoutPersistence.activate(conversationId, validLayoutTabs, viewport);
+    const { layout } = snapshot;
+    onTabRef.current(layout.tab);
+    setSplitTab(layout.splitTab);
+    setFloating(layout.floating);
+    setFloatPosition(layout.floatPosition);
+    setLoadedLayout(snapshot);
+  }, [conversationId, layoutPersistence, validLayoutTabs]);
+  useEffect(() => {
+    if (!loadedLayout || loadedLayout.conversationId !== conversationId) return;
+    layoutPersistence.persist(loadedLayout, { version: 1, tab, splitTab, floating, floatPosition },
+      validLayoutTabs, { width: window.innerWidth, height: window.innerHeight });
+  }, [conversationId, layoutPersistence, loadedLayout, tab, splitTab, floating, floatPosition, validLayoutTabs]);
   const primaryTabs = tabs.filter(([id], index) => index < 4 || id === 'goals');
   const selectedPrimary = primaryTabs.some(([id]) => id === tab);
   const panelId = useId();
-  // 面板内容被重渲染替换时，把焦点与选区还给同一控件，而不是掉到 body。
-  const paneRef = useRef<HTMLDivElement>(null);
-  usePaneFocusRecovery(paneRef, `${conversationId}:${tab}`);
+  const dockRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const owner = dockRef.current;
+    if (owner) return observeDockFocus(owner);
+  }, [conversationId]);
   const extraTab = selectedPrimary ? undefined : tabs.find(([id]) => id === tab);
   const headerButton = 'pressable grid size-7 shrink-0 place-items-center rounded-md text-fg-2 hover:bg-hover hover:text-fg aria-pressed:bg-selected aria-pressed:text-heading';
   const extensionTab = getInspectorTab(tab);
@@ -224,7 +229,7 @@ export default function Inspector({ tab, onTab, onClose, fullScreenDiff = false,
     ...(!fullScreenDiff && resize.width ? { width: resize.width } : {}),
     ...(floating && floatPosition ? { left: floatPosition.left, top: floatPosition.top, right: 'auto', bottom: 'auto' } : {}),
   } as CSSProperties;
-  return <aside {...inspectorSlotAttributes(tab)} data-atlas-inspector="" aria-label={fullScreenDiff ? '全屏差异查看器' : '任务面板'} style={frameStyle}
+  return <aside ref={dockRef} tabIndex={-1} {...inspectorSlotAttributes(tab)} data-atlas-inspector="" aria-label={fullScreenDiff ? '全屏差异查看器' : '任务面板'} style={frameStyle}
     className={cn('glass-panel relative flex shrink-0 flex-col overflow-hidden rounded-2xl', fullScreenDiff ? 'fixed inset-3 z-40 min-w-0' : floating ? 'fixed bottom-4 right-4 top-14 z-40 min-w-0 w-[min(620px,82vw)]' : 'min-w-0', !fullScreenDiff && !floating && !resize.width && (wide ? 'w-[min(480px,62vw)]' : 'w-[min(340px,62vw)]'))}>
     {!fullScreenDiff && <div role="separator" aria-orientation="vertical" aria-label="拖动或使用方向键调整任务面板宽度，双击恢复自动" aria-valuemin={widthLimits().min} aria-valuemax={widthLimits().max} aria-valuenow={Math.min(widthLimits().max, Math.max(widthLimits().min, resize.width ?? (wide ? 480 : 340)))} tabIndex={0} title="拖动或用方向键调整宽度，双击恢复自动"
       onPointerDown={resize.start} onDoubleClick={resize.reset} onKeyDown={resize.resizeByKeyboard}
@@ -264,7 +269,7 @@ export default function Inspector({ tab, onTab, onClose, fullScreenDiff = false,
     </div>
 
     <div className={cn('grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)]', splitTab && 'grid-cols-[minmax(0,1fr)_minmax(0,1fr)] divide-x divide-line')}>
-    <div id={panelId} ref={paneRef} tabIndex={-1} data-inspector-pane={tab} role="tabpanel" aria-label={tabs.find(([id]) => id === tab)?.[1] ?? '任务面板内容'} className="inspector-scroll min-h-0 scroll-contain overflow-auto p-4">
+    <div id={panelId} tabIndex={-1} data-inspector-pane={tab} data-dock-pane="primary" data-dock-occurrence={tab} role="tabpanel" aria-label={tabs.find(([id]) => id === tab)?.[1] ?? '任务面板内容'} className="inspector-scroll min-h-0 scroll-contain overflow-auto p-4">
       {tab === 'tabs' && <section aria-label="任务面板标签概览" className="grid grid-cols-[repeat(auto-fit,minmax(min(122px,100%),1fr))] gap-2">
         {tabs.map(([id, label]) => <button key={id} type="button" onClick={() => onTab(id)} className="pressable flex min-h-12 flex-col items-start justify-center gap-0.5 rounded-lg bg-sunken/60 p-2.5 text-left hover:bg-hover">
           <span className="text-[13px] font-medium text-fg">{label}</span><span className="text-[11.5px] tabular-nums text-fg-3">{id === 'artifacts' ? `${artifacts.length} 个产物` : id === 'activity' ? `${steps.length} 个当前步骤` : id === 'changes' && run ? RUN_LABEL[run.status] ?? run.status : null}</span>
@@ -356,7 +361,7 @@ export default function Inspector({ tab, onTab, onClose, fullScreenDiff = false,
         <SlotContent render={extensionTab.render} context={{ conversationId, apiBaseUrl, connected, workspace, onToast }} />
       </SlotErrorBoundary>}
     </div>
-    {splitTab && <section aria-label="分屏面板" className="flex min-h-0 flex-col">
+    {splitTab && <section aria-label="分屏面板" tabIndex={-1} data-dock-pane="split" data-dock-occurrence={splitTab} className="flex min-h-0 flex-col">
       <div className="flex items-center gap-2 border-b border-line px-3 py-2">
         <label htmlFor="inspector-split-tab" className="shrink-0 text-[11.5px] text-fg-3">分屏标签</label>
         <select id="inspector-split-tab" value={splitTab} onChange={(event) => setSplitTab(event.target.value)} className="min-w-0 flex-1 rounded-md bg-sunken px-2 py-1 text-[12px] text-fg">
