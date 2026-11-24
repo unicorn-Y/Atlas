@@ -98,11 +98,25 @@ keyless = true              # anonymous free tiers of Exa / Parallel / Keenable 
 cache_ttl_minutes = 20
 extract_char_limit = 15000  # longer pages return head + tail; the full text is saved for read_file
 parallel_mode = "fast"      # turbo | fast | basic | advanced (only with a Parallel key)
+# Search provider routing (DSH rc.5 parity). Empty = automatic: the provider wanted by
+# the route of the model request that called web_search leads the chain — DeepSeek
+# server-side search on official/account routes, the DeepSeek Search API elsewhere.
+# An explicit id pins that provider and fails clearly when it is unavailable; Atlas
+# never silently searches through a provider the user did not choose.
+# search_provider = "deepseek-search-api"  # or "deepseek-official"; empty = automatic
+# deepseek_base_url = ""                   # server-side Messages base; default https://api.deepseek.com/anthropic/v1
+# deepseek_search_base_url = ""            # Search API base; default https://api.deepseek.com/v1/tools
+# deepseek_model = "deepseek-v4-flash"
+# deepseek_max_uses = 5
+# deepseek_search_count = 10
 
 [web.keys]
 # Each key may instead come from its env var (BOCHA_API_KEY, EXA_API_KEY, PARALLEL_API_KEY,
 # TAVILY_API_KEY, BRAVE_SEARCH_API_KEY, KEENABLE_API_KEY, PERPLEXITY_API_KEY, SEARXNG_URL).
+# The DeepSeek search providers share DEEPSEEK_API_KEY and also reuse a DeepSeek model key
+# saved in the model settings keyring.
 bocha = ""       # https://open.bochaai.com — Chinese index; used first for Chinese queries
+deepseek = ""    # DEEPSEEK_API_KEY — shared by the two DeepSeek search providers
 exa = ""         # https://exa.ai
 parallel = ""    # https://parallel.ai
 tavily = ""      # https://app.tavily.com

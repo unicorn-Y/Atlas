@@ -12,6 +12,7 @@ layer decides when (and in which toolset) the web tools exist.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -30,6 +31,28 @@ FETCH_ERROR_CATEGORIES = frozenset({
 
 class WebPolicyError(RuntimeError):
     """A web request was denied by URL or redirect policy."""
+
+
+def session_event_sink(home: Any, conversation_id: str) -> Any:
+    """Build the durable session-event sink for web search requests.
+
+    DSH rc.5 records ``web/deepseek-search-llm-request`` before dispatching a
+    server-side DeepSeek search. Atlas keeps that log-only event in its
+    append-only ``session_events`` table. Returns None when there is no session
+    to attach the event to, so an ad-hoc search still runs.
+    """
+    session_id = str(conversation_id or "").strip()
+    if not session_id:
+        return None
+
+    async def record(event_type: str, payload: dict[str, Any]) -> None:
+        from atlas.engine.session_sync import append_session_event
+
+        await asyncio.to_thread(
+            append_session_event, home, session_id, event_type, payload,
+        )
+
+    return record
 
 
 def _str_list(value: Any) -> list[str]:
@@ -54,9 +77,11 @@ class WebRuntime:
     def service(self) -> WebSearchService:
         return self._service or get_service()
 
-    async def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
+    async def call_tool(self, name: str, arguments: dict[str, Any] | None = None, *,
+                        llm_route: dict[str, Any] | None = None,
+                        cancel_event: Any = None,
+                        event_sink: Any = None) -> dict[str, Any]:
         from atlas.tools.web_extract import WebFetchError
-
         args = arguments or {}
         try:
             if name == "web_search":
@@ -65,6 +90,9 @@ class WebRuntime:
                     allowed_domains=args.get("allowed_domains"),
                     blocked_domains=args.get("blocked_domains"),
                     mode=str(args.get("mode") or "balanced"),
+                    llm_route=llm_route,
+                    cancel_event=cancel_event,
+                    event_sink=event_sink,
                 )
             elif name == "web_fetch":
                 data = await self.web_fetch(
@@ -88,7 +116,10 @@ class WebRuntime:
     async def web_search(self, query: str, max_results: int = 5, *,
                          allowed_domains: Any = None,
                          blocked_domains: Any = None,
-                         mode: str = "balanced") -> dict[str, Any]:
+                         mode: str = "balanced",
+                         llm_route: dict[str, Any] | None = None,
+                         cancel_event: Any = None,
+                         event_sink: Any = None) -> dict[str, Any]:
         if not query.strip():
             raise ValueError("query is required")
         allowed, blocked = _str_list(allowed_domains), _str_list(blocked_domains)
@@ -102,6 +133,7 @@ class WebRuntime:
         }.get(search_mode, max_results)
         result = await self.service.search(
             query, count, allowed_domains=allowed, blocked_domains=blocked,
+            llm_route=llm_route, cancel_event=cancel_event, event_sink=event_sink,
         )
         if not result.get("success"):
             raise RuntimeError(str(result.get("error") or "web search failed"))
@@ -123,6 +155,10 @@ class WebRuntime:
             payload["fallbacks"] = data["fallbacks"]
         if data.get("cached"):
             payload["cached"] = True
+        if data.get("billing"):
+            # Server-side search is billed as model tokens even though the search
+            # itself has no per-search charge; keep that visible to the model.
+            payload["billing"] = data["billing"]
         return payload
 
     async def web_fetch(self, url: str, max_chars: int = 15000) -> dict[str, Any]:

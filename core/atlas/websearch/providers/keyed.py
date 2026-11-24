@@ -28,7 +28,8 @@ class BochaProvider(WebProvider):
     name, display_name, signup_url = "bocha", "Bocha", "https://open.bochaai.com"
     ENDPOINT = "https://api.bochaai.com/v1/web-search"
 
-    async def search(self, query: str, limit: int, settings: WebSettings) -> dict[str, Any]:
+    async def search(self, query: str, limit: int, settings: WebSettings, *,
+                     cancel_event: Any | None = None) -> dict[str, Any]:
         key = settings.key(self.name)
         if not key:
             return search_fail(self.missing_key())
@@ -55,7 +56,8 @@ class ExaProvider(WebProvider):
     can_extract = True
     BASE = "https://api.exa.ai"
 
-    async def search(self, query: str, limit: int, settings: WebSettings) -> dict[str, Any]:
+    async def search(self, query: str, limit: int, settings: WebSettings, *,
+                     cancel_event: Any | None = None) -> dict[str, Any]:
         key = settings.key(self.name)
         if not key:
             return search_fail(self.missing_key())
@@ -95,7 +97,8 @@ class ParallelProvider(WebProvider):
     can_extract = True
     BASE = "https://api.parallel.ai/v1"
 
-    async def search(self, query: str, limit: int, settings: WebSettings) -> dict[str, Any]:
+    async def search(self, query: str, limit: int, settings: WebSettings, *,
+                     cancel_event: Any | None = None) -> dict[str, Any]:
         key = settings.key(self.name)
         if not key:
             return search_fail(self.missing_key())
@@ -142,7 +145,8 @@ class TavilyProvider(WebProvider):
     can_extract = True
     BASE = "https://api.tavily.com"
 
-    async def search(self, query: str, limit: int, settings: WebSettings) -> dict[str, Any]:
+    async def search(self, query: str, limit: int, settings: WebSettings, *,
+                     cancel_event: Any | None = None) -> dict[str, Any]:
         key = settings.key(self.name)
         if not key:
             return search_fail(self.missing_key())
@@ -182,7 +186,8 @@ class BraveProvider(WebProvider):
     name, display_name, signup_url = "brave", "Brave Search", "https://brave.com/search/api/"
     ENDPOINT = "https://api.search.brave.com/res/v1/web/search"
 
-    async def search(self, query: str, limit: int, settings: WebSettings) -> dict[str, Any]:
+    async def search(self, query: str, limit: int, settings: WebSettings, *,
+                     cancel_event: Any | None = None) -> dict[str, Any]:
         key = settings.key(self.name)
         if not key:
             return search_fail(self.missing_key())
@@ -208,7 +213,8 @@ class KeenableProvider(WebProvider):
     def _headers(self, key: str) -> dict[str, str]:
         return {"X-Keenable-Title": "atlas", "Authorization": f"Bearer {key}"}
 
-    async def search(self, query: str, limit: int, settings: WebSettings) -> dict[str, Any]:
+    async def search(self, query: str, limit: int, settings: WebSettings, *,
+                     cancel_event: Any | None = None) -> dict[str, Any]:
         key = settings.key(self.name)
         if not key:
             return search_fail(self.missing_key())
@@ -242,7 +248,8 @@ class PerplexityProvider(WebProvider):
     name, display_name, signup_url = "perplexity", "Perplexity", "https://www.perplexity.ai/settings/api"
     ENDPOINT = "https://api.perplexity.ai/search"
 
-    async def search(self, query: str, limit: int, settings: WebSettings) -> dict[str, Any]:
+    async def search(self, query: str, limit: int, settings: WebSettings, *,
+                     cancel_event: Any | None = None) -> dict[str, Any]:
         key = settings.key(self.name)
         if not key:
             return search_fail(self.missing_key())
@@ -266,7 +273,8 @@ class SearXNGProvider(WebProvider):
 
     name, display_name, signup_url = "searxng", "SearXNG", "https://docs.searxng.org"
 
-    async def search(self, query: str, limit: int, settings: WebSettings) -> dict[str, Any]:
+    async def search(self, query: str, limit: int, settings: WebSettings, *,
+                     cancel_event: Any | None = None) -> dict[str, Any]:
         base = settings.key(self.name).rstrip("/")
         if not base:
             return search_fail(self.missing_key())

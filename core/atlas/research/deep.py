@@ -36,7 +36,9 @@ CLAIM_STATUSES = ("supported", "contradicted", "unclear", "missing-evidence")
 
 
 class WebTools(Protocol):
-    async def web_search(self, query: str, max_results: int = 5) -> dict[str, Any]: ...
+    async def web_search(self, query: str, max_results: int = 5, *,
+                         llm_route: Any = None, cancel_event: Any = None,
+                         event_sink: Any = None) -> dict[str, Any]: ...
     async def web_fetch(self, url: str, max_chars: int = 15000) -> dict[str, Any]: ...
 
 
@@ -173,9 +175,13 @@ class DeepResearcher:
     def __init__(self, complete: Complete, web: WebTools, *, breadth: int = 3, depth: int = 2,
                  pages_per_query: int = 3, page_chars: int = 8000, results_per_query: int = 8,
                  concurrency: int = 3, max_rechecks: int = 2, on_progress: Progress | None = None,
-                 today: str | None = None) -> None:
+                 today: str | None = None, llm_route: Any = None,
+                 cancel_event: Any = None, event_sink: Any = None) -> None:
         self._complete = complete
         self._web = web
+        self._llm_route = llm_route
+        self._cancel_event = cancel_event
+        self._event_sink = event_sink
         self.breadth = max(1, min(int(breadth), 6))
         self.depth = max(1, min(int(depth), 3))
         self.pages_per_query = max(1, int(pages_per_query))
@@ -316,8 +322,15 @@ class DeepResearcher:
 
     async def _search_and_read(self, query: str) -> list[int]:
         await self._progress(f"搜索：{query}")
+        options: dict[str, Any] = {}
+        if self._llm_route is not None:
+            options["llm_route"] = self._llm_route
+        if self._cancel_event is not None:
+            options["cancel_event"] = self._cancel_event
+        if self._event_sink is not None:
+            options["event_sink"] = self._event_sink
         try:
-            result = await self._web.web_search(query, self.results_per_query)
+            result = await self._web.web_search(query, self.results_per_query, **options)
         except Exception as exc:  # noqa: BLE001
             self.errors.append(f"搜索失败 {query}: {exc}")
             return []

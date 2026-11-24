@@ -34,7 +34,8 @@ class DDGSProvider(WebProvider):
     def available(self, settings: WebSettings) -> bool:
         return importlib.util.find_spec("ddgs") is not None
 
-    async def search(self, query: str, limit: int, settings: WebSettings) -> dict[str, Any]:
+    async def search(self, query: str, limit: int, settings: WebSettings, *,
+                     cancel_event: Any | None = None) -> dict[str, Any]:
         if not self.available(settings):
             return search_fail("ddgs package is not installed (pip install ddgs)")
         request = json.dumps({"query": query, "limit": max(1, int(limit))})

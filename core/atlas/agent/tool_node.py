@@ -2297,11 +2297,23 @@ async def execute_tools_node(
             elif fn_name in {"web_search", "web_fetch"} and agent._web is not None:
                 if getattr(ctx, "sandbox_enabled", False):
                     raise PermissionError("Docker 沙箱模式下禁用 Web、浏览器、MCP 和电脑操作工具。")
-                result = await agent._web.call_tool(fn_name, fn_args)
+                from atlas.config import DATA_ROOT
+                from atlas.tools.web import session_event_sink
+
+                result = await agent._web.call_tool(
+                    fn_name, fn_args,
+                    llm_route=getattr(agent, "_last_model_route", None),
+                    cancel_event=ctx.cancel_event,
+                    event_sink=session_event_sink(
+                        DATA_ROOT / "engine", str(ctx.conversation_id or ""),
+                    ),
+                )
             elif fn_name == "deep_research" and agent._web is not None:
                 if getattr(ctx, "sandbox_enabled", False):
                     raise PermissionError("Docker 沙箱模式下禁用 Web、浏览器、MCP 和电脑操作工具。")
+                from atlas.config import DATA_ROOT
                 from atlas.research import run_deep_research_tool
+                from atlas.tools.web import session_event_sink
 
                 async def research_progress(text: str, _tc_id: str = tc_id) -> None:
                     if ctx.event_queue is not None:
@@ -2311,7 +2323,14 @@ async def execute_tools_node(
                             "text": text + "\n",
                         })
 
-                result = await run_deep_research_tool(agent, fn_args, on_progress=research_progress)
+                result = await run_deep_research_tool(
+                    agent, fn_args, on_progress=research_progress,
+                    llm_route=getattr(agent, "_last_model_route", None),
+                    cancel_event=ctx.cancel_event,
+                    event_sink=session_event_sink(
+                        DATA_ROOT / "engine", str(ctx.conversation_id or ""),
+                    ),
+                )
             elif fn_name in {"agent_memory_read", "agent_memory_write"}:
                 project_id = getattr(ctx, "project_id", None)
                 project_store = getattr(agent, "_projects", None)

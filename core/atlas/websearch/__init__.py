@@ -1,6 +1,7 @@
 """Atlas web search: multi-provider search + page reading with failover.
 
-Providers: Bocha (Chinese index), Exa, Parallel, Tavily, Brave, Keenable, Perplexity, SearXNG
+Providers: DeepSeek server-side search and the DeepSeek Search API (model-route aware),
+Bocha (Chinese index), Exa, Parallel, Tavily, Brave, Keenable, Perplexity, SearXNG
 (keyed), the anonymous Exa/Parallel/Keenable/Tavily free tiers, ddgs, and a local page reader.
 Configured under ``[web]`` in ``config/atlas.toml`` (see :mod:`atlas.websearch.settings`).
 
