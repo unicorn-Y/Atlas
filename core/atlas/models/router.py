@@ -886,7 +886,128 @@ def _openai_payload(route: RouteSpec, messages: list[dict[str, Any]], kwargs: di
     return payload
 
 
+_FILES_API_MEDIA_TYPES = frozenset({"image/png", "image/jpeg", "image/webp", "image/gif"})
+
+
+def _is_deepseek_family(route: RouteSpec) -> bool:
+    """Whether a route names a DeepSeek model (Files API owner)."""
+    provider = str(route.provider or "").lower()
+    model = str(route.wire_model or route.model or "").lower()
+    return provider.startswith("deepseek") or "deepseek" in model
+
+
+def _files_api_route_eligible(route: RouteSpec) -> bool:
+    """Only direct Anthropic-Messages routes can carry ``file_id`` image sources.
+
+    The Files API and its ``{"type": "file", "file_id": ...}`` image source are
+    DeepSeek Messages constructs; OpenAI-compatible chat completions has no
+    equivalent, so those routes keep the existing inline base64 semantics.
+    Plain-HTTP endpoints are limited to loopback so an API key is never sent
+    unencrypted to a remote host.
+    """
+    if route.api_mode != "anthropic_messages" or not route.base_url or not route.key:
+        return False
+    if not _is_deepseek_family(route):
+        return False
+    parsed = urlsplit(str(route.base_url))
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        return False
+    if parsed.scheme == "http":
+        host = parsed.hostname.lower()
+        return host in {"127.0.0.1", "localhost", "::1"} or host.startswith("127.")
+    return True
+
+
+def _apply_files_api(route: RouteSpec, payload: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Replace inline base64 images with provider file ids when enabled.
+
+    The transform is all-or-nothing: any upload/configuration failure returns
+    the original payload so the request keeps the established inline
+    semantics. Only ``source.type == "base64"`` blocks are candidates; remote
+    URL images are never fetched or uploaded.
+    """
+    if not _files_api_route_eligible(route):
+        return payload, False
+    try:
+        from atlas.models.file_store import (
+            attachment_digest,
+            default_file_store,
+            files_api_settings_from_config,
+            variant_digest,
+        )
+        from atlas.models.file_store import FileConnection
+        from atlas.models.files_api import FilesApiError
+
+        settings = files_api_settings_from_config()
+        if not settings.enabled:
+            return payload, False
+        candidates: list[tuple[dict[str, Any], dict[str, Any], bytes, str]] = []
+        for message in payload.get("messages") or []:
+            content = message.get("content") if isinstance(message, dict) else None
+            if not isinstance(content, list):
+                continue
+            for block in content:
+                if not isinstance(block, dict) or block.get("type") != "image":
+                    continue
+                source = block.get("source")
+                if not isinstance(source, dict) or source.get("type") != "base64":
+                    continue
+                media_type = str(source.get("media_type") or "")
+                encoded = source.get("data")
+                if media_type not in _FILES_API_MEDIA_TYPES or not isinstance(encoded, str):
+                    continue
+                import base64
+                import binascii
+
+                try:
+                    data = base64.b64decode(encoded, validate=True)
+                except (binascii.Error, ValueError):
+                    # Preserve the existing wire behavior for malformed caller input.
+                    return payload, False
+                candidates.append((block, source, data, media_type))
+        if not candidates:
+            return payload, False
+        connection = FileConnection(
+            base_url=str(route.base_url),
+            headers={"x-api-key": str(route.key)},
+        )
+        route_identity = "\0".join((
+            str(route.provider), str(route.wire_model or route.model), route.api_mode,
+        ))
+        store = default_file_store(
+            settings.index_path or None, timeout_seconds=settings.timeout_seconds,
+        )
+        replacements: list[tuple[dict[str, Any], str]] = []
+        for block, _source, data, media_type in candidates:
+            attachment_id = attachment_digest(data)
+            variant_id = variant_digest(attachment_id, media_type, route_identity)
+            reference = store.ensure_uploaded(
+                data, media_type, attachment_id, variant_id,
+                connection, settings.policy,
+            )
+            replacements.append((block, reference.record.file_id))
+    except FilesApiError as exc:
+        import logging
+
+        logging.getLogger(__name__).warning(
+            "model.files_api_fallback provider=%s code=%s status=%s",
+            route.provider, exc.code, exc.status,
+        )
+        return payload, False
+    except Exception:  # noqa: BLE001 - Files API failures must never break the request
+        import logging
+
+        logging.getLogger(__name__).warning(
+            "model.files_api_fallback provider=%s code=UNEXPECTED", route.provider,
+        )
+        return payload, False
+    for block, file_id in replacements:
+        block["source"] = {"type": "file", "file_id": file_id}
+    return payload, True
+
+
 def _request_details(route: RouteSpec, messages: list[dict[str, Any]], kwargs: dict[str, Any]) -> tuple[str, dict[str, str], dict[str, Any]]:
+    used_files = False
     if route.api_mode == "anthropic_messages":
         url = _messages_endpoint(str(route.base_url or ""))
         headers = {
@@ -907,6 +1028,14 @@ def _request_details(route: RouteSpec, messages: list[dict[str, Any]], kwargs: d
             if _CONTEXT_1M_BETA in requested_betas:
                 headers["anthropic-beta"] = _CONTEXT_1M_BETA
         payload = _anthropic_payload(route, messages, kwargs)
+        payload, used_files = _apply_files_api(route, payload)
+        if used_files:
+            from atlas.models.files_api import FILES_API_BETA
+
+            existing_beta = headers.get("anthropic-beta")
+            headers["anthropic-beta"] = (
+                f"{existing_beta},{FILES_API_BETA}" if existing_beta else FILES_API_BETA
+            )
     elif route.api_mode in {"openai", "chat_completions"}:
         url = _endpoint(route.base_url, "chat/completions")
         headers = {"content-type": "application/json"}
