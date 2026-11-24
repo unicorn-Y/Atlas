@@ -175,9 +175,14 @@ class SkillSource:
     layout: str = "flat"
 
 
-_LAYOUT_PARTS = {"single": 1, "flat": 2, "category": 3}
+# PACK-41: the layout vocabulary and the scan itself live in the single
+# filesystem discovery engine; this alias keeps the historical import surface
+# (``atlas.capabilities.probes`` reads ``_LAYOUT_PARTS``) pointing at it.
+from atlas.skills import filesystem_provider as _discovery_engine  # noqa: E402
+
+_LAYOUT_PARTS = _discovery_engine.LAYOUT_PARTS
+
 _LAYOUT_KEYS = frozenset(_LAYOUT_PARTS) | {"auto"}
-_LAYOUT_AUTO_PARTS = frozenset({2, 3})
 
 
 # ---------------------------------------------------------------------------
@@ -591,6 +596,14 @@ class SkillManager:
         self._sources: dict[str, SkillSource] = {
             "atlas": SkillSource("atlas", self._skills_dir, 10, layout="category"),
         }
+        # PACK-41: content digests of the served skills and the newest digest
+        # diff, produced by the single discovery engine.  ``digest-retired``
+        # names are skills that disappeared from disk since the last complete
+        # scan; a durable catalog retires them instead of resurrecting them.
+        self._digests: dict[str, str] = {}
+        self._last_digest_diff: dict[str, list[str]] = {
+            "added": [], "updated": [], "retired": [], "unchanged": [],
+        }
         # X18: request-scoped views from ``with_sources``, keyed by the scope
         # chain and self-invalidating on disk changes via each view's
         # ``_ensure_fresh``. Bounded so long sessions cannot accumulate views.
@@ -699,150 +712,61 @@ class SkillManager:
             self._scan_fingerprint = None
             log.warning("skills.incomplete_observation", error=str(exc))
 
-    def _observe_skill_file(
-        self,
-        source: SkillSource,
-        skill_md: Path,
-        invalid: list[dict[str, Any]],
-    ) -> tuple[SkillInfo | None, bool]:
-        """Parse one candidate file; return ``(info, complete)``.
-
-        ``complete`` is false only for a document-level parse failure, matching
-        the historical retry contract.  Unexpected conversion exceptions are
-        contained by :meth:`_scan_skills_observation`.
-        """
-        part_count = len(skill_md.relative_to(source.root).parts)
-        parsed = _parse_skill_md(skill_md)
-        if parsed is None:
-            document = parse_skill_document(skill_md)
-            raw_name = (
-                document.frontmatter.get("name")
-                if isinstance(document.frontmatter, dict) else None
-            )
-            invalid.append(document.to_warning(
-                source=source.name,
-                name=raw_name if isinstance(raw_name, str) else None,
-            ))
-            return None, False
-
-        fm, _body = parsed
-        # Only the category layout owns the "first directory is the category"
-        # inference; flat/single sources keep the declared (or empty) category
-        # instead of the skill's own folder name.  An ``auto`` source infers
-        # only from the three-level form.
-        category_root = (
-            source.root
-            if source.layout == "category"
-            or (source.layout == "auto" and part_count == 3)
-            else None
-        )
-        errors: list[str] = []
-        info = _frontmatter_to_skill_info(
-            fm, skill_md, skills_dir=category_root, errors=errors,
-        )
-        if info is None:
-            invalid.append({
-                "path": str(skill_md), "source": source.name,
-                "name": fm.get("name") if isinstance(fm.get("name"), str) else None,
-                "code": "invalid_metadata",
-                "error": errors[0] if errors else "skill metadata is invalid",
-            })
-            return None, True
-        info.source = source.name
-        info.source_priority = source.priority
-        return info, True
-
     def _scan_skills_observation(self, fingerprint: tuple[tuple[str, int, int], ...]) -> None:
-        index: dict[str, SkillInfo] = {}
-        invalid: list[dict[str, Any]] = []
-        complete = True
+        """Rebuild the index through the one filesystem discovery engine.
 
-        count = 0
-        sources = sorted(
-            self._sources.values(), key=lambda item: (item.priority, item.name, str(item.root)),
-        )
-        for source in sources:
-            if not source.root.is_dir():
-                continue
-            if source.layout == "auto":
-                allowed_parts = _LAYOUT_AUTO_PARTS
-            else:
-                allowed_parts = frozenset({_LAYOUT_PARTS[source.layout]})
-            try:
-                skill_files = sorted(
-                    (path for path in source.root.rglob("SKILL.md")
-                     if len(path.relative_to(source.root).parts) in allowed_parts),
-                    key=lambda path: path.relative_to(source.root).as_posix().casefold(),
-                )
-            except OSError as exc:
-                complete = False
-                invalid.append({
-                    "path": str(source.root), "source": source.name, "name": None,
-                    "code": "source_error", "error": str(exc),
-                })
-                log.warning("skills.source_error", source=source.name, error=str(exc))
-                continue
-            for skill_md in skill_files:
-                try:
-                    info, file_complete = self._observe_skill_file(
-                        source, skill_md, invalid,
-                    )
-                except Exception as exc:  # noqa: BLE001 - one damaged file must not abort the scan
-                    complete = False
-                    invalid.append({
-                        "path": str(skill_md), "source": source.name, "name": None,
-                        "code": "unexpected_error",
-                        "error": f"{type(exc).__name__}: {exc}",
-                    })
-                    log.warning(
-                        "skills.unexpected_skill_error", path=str(skill_md),
-                        error=str(exc),
-                    )
-                    continue
-                if not file_complete:
-                    complete = False
-                if info is None:
-                    continue
-
-                existing = index.get(info.name)
-                if existing is not None:
-                    log.warning("skills.duplicate_name", name=info.name,
-                                existing=existing.path, new=str(skill_md))
-                    if existing.source_priority >= info.source_priority:
-                        continue
-                index[info.name] = info
-                if existing is None:
-                    count += 1
-
-        invalid.sort(key=lambda item: (str(item.get("path", "")), str(item.get("code", ""))))
-        log.info("skills.scanned", count=count, sources=len(sources),
-                 invalid=len(invalid))
-        observed = self._current_fingerprint()
+        PACK-41 replaced this manager's private ``rglob``/parse precedence loop
+        with :func:`atlas.skills.filesystem_provider.scan_skill_roots`: the
+        provider owns root walking, per-file isolation, path-escape denial and
+        the digest ledger, so there is exactly one catalog implementation.
+        The manager keeps the served index, revision counter and retry
+        contract (``_scan_fingerprint`` is cleared for an incomplete
+        observation).
+        """
+        roots = _discovery_engine.skill_roots_from_sources(self._sources.values())
+        observation = _discovery_engine.scan_skill_roots(roots)
+        observed = observation.fingerprint
         if observed != fingerprint:
+            # The tree moved while scanning; keep the last-good index.
             self._scan_fingerprint = None
             return
-        previous = {name: (str(info.path), info.description) for name, info in self._index.items()}
-        self._index = index
-        self._invalid_skills = invalid
-        self._scan_fingerprint = observed if complete else None
-        if complete:
-            served = {name: (str(info.path), info.description) for name, info in index.items()}
+        previous = {
+            name: (str(info.path), info.description)
+            for name, info in self._index.items()
+        }
+        previous_digests = dict(self._digests)
+        self._index = {info.name: info for info in observation.skills}
+        self._invalid_skills = list(observation.invalid_skills)
+        self._digests = observation.digest_map
+        self._scan_fingerprint = observed if observation.complete else None
+        self._last_digest_diff = _discovery_engine.digest_diff(previous_digests, self._digests)
+        if self._last_digest_diff["retired"]:
+            log.info("skills.digest_retired", names=self._last_digest_diff["retired"])
+        log.info(
+            "skills.scanned", count=len(self._index), sources=len(self._sources),
+            invalid=len(self._invalid_skills),
+        )
+        if observation.complete:
+            served = {
+                name: (str(info.path), info.description)
+                for name, info in self._index.items()
+            }
             if served != previous:
                 self._revision += 1
-                log.info("skills.changed", revision=self._revision, skills=len(index))
+                log.info("skills.changed", revision=self._revision,
+                         skills=len(self._index))
 
     # -- freshness -------------------------------------------------------------
 
     def _current_fingerprint(self) -> tuple[tuple[str, int, int], ...]:
         """Cheap (path, mtime_ns, size) snapshot of every SKILL.md on disk."""
-        entries: list[tuple[str, int, int]] = []
-        for source in self._sources.values():
-            if not source.root.is_dir():
-                continue
-            for path in source.root.rglob("SKILL.md"):
-                stat = path.stat()
-                entries.append((str(path), stat.st_mtime_ns, stat.st_size))
-        return tuple(sorted(entries))
+        roots = _discovery_engine.skill_roots_from_sources(self._sources.values())
+        states, errors = _discovery_engine.stat_skill_roots(roots)
+        if errors:
+            raise OSError(errors[0]["error"])
+        return tuple(sorted(
+            (path, mtime_ns, size) for path, (mtime_ns, size) in states.items()
+        ))
 
     def _ensure_fresh(self) -> None:
         """Rescan when a SKILL.md changed on disk.
@@ -891,6 +815,28 @@ class SkillManager:
         isolated here; the rest of the catalog stays available.
         """
         return [dict(item) for item in self._invalid_skills]
+
+    @property
+    def skill_digests(self) -> dict[str, str]:
+        """SHA-256 of each served skill's ``SKILL.md`` (from the last scan).
+
+        A durable discovery catalog can reconcile against this map without
+        re-reading every file; ``"unavailable"`` marks an unreadable file.
+        Reading does not touch the disk: call ``list_skills()``/``get_skill()``
+        first (or use ``last_digest_diff``) so the values describe the current
+        catalog rather than an earlier observation.
+        """
+        return dict(self._digests)
+
+    @property
+    def last_digest_diff(self) -> dict[str, list[str]]:
+        """The newest digest diff: ``added``/``updated``/``retired``/``unchanged``."""
+        return {key: list(value) for key, value in self._last_digest_diff.items()}
+
+    @property
+    def digest_retirements(self) -> tuple[str, ...]:
+        """Skill names retired by the newest complete scan's digest diff."""
+        return tuple(self._last_digest_diff["retired"])
 
     def list_model_skills(
         self,

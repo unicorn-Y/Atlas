@@ -1,19 +1,27 @@
-"""Multi-directory filesystem discovery for Agent Skills.
+"""The single filesystem discovery engine for Agent Skills.
 
 This is Atlas' counterpart to DSH's ``@deepseek-ai/dsh-skill-filesystem``
-provider, adapted to the existing :class:`~atlas.skills.SkillManager` rather
-than introducing a second catalog.  It adds the pieces the manager did not own:
+provider.  It is the **only** place that walks a skill root, parses a
+``SKILL.md`` and decides which same-name skill wins; ``SkillManager`` delegates
+to it instead of keeping a second scan implementation (PACK-41 removed that
+duplicate track).
+
+It owns:
 
 * one deterministic root ladder with explicit tiers —
   ``builtin -> global -> project`` — where a project skill wins a same-name
   collision, then global, then builtin;
-* per-file isolation: a corrupt/invalid ``SKILL.md`` becomes a structured
-  entry in ``invalid_skills`` while every other skill keeps loading;
+* per-file isolation: a corrupt/invalid ``SKILL.md`` becomes a structured entry
+  in ``invalid_skills`` while every other skill keeps loading;
 * snapshot-based hot reload detection: added, removed and edited files are
-  identified from an ``(path, mtime_ns, size)`` fingerprint on every refresh;
+  identified from a ``(path, mtime_ns, size)`` fingerprint on every refresh;
+* digest-diff retirement: every winning skill records a SHA-256 digest of its
+  instruction file, and :func:`digest_diff` reports ``added``/``updated``/
+  ``retired``/``unchanged`` names so a durable catalog retires removed skills
+  instead of resurrecting them;
 * a :meth:`FileSystemSkillProvider.attach` bridge that registers the provider's
   roots as ordinary :class:`~atlas.skills.SkillSource` objects, so the single
-  SkillManager index and all existing API surfaces stay authoritative.
+  ``SkillManager`` index and all existing API surfaces stay authoritative.
 
 Nothing is read outside a root: discovery canonicalizes each candidate and
 skips a skill whose instruction file physically resolves elsewhere (junction or
@@ -22,8 +30,9 @@ symlink escape), recording the denial instead of following it.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+import hashlib
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -34,21 +43,22 @@ from atlas.safety.fs_sandbox import (
     SandboxedFileSystem,
     is_path_under,
 )
-from atlas.skills import (
-    SkillInfo,
-    SkillSource,
-    _frontmatter_to_skill_info,
-    parse_skill_document,
-)
 
 log = structlog.get_logger()
 
 __all__ = [
     "FileSystemSkillProvider",
+    "LAYOUT_AUTO_PARTS",
+    "LAYOUT_PARTS",
+    "SkillDiscoveryObservation",
     "SkillProviderRefresh",
     "SkillProviderSnapshot",
     "SkillRoot",
     "TIER_PRIORITIES",
+    "digest_diff",
+    "scan_skill_roots",
+    "skill_roots_from_sources",
+    "stat_skill_roots",
 ]
 
 TIER_PRIORITIES: dict[str, int] = {
@@ -59,9 +69,27 @@ TIER_PRIORITIES: dict[str, int] = {
 }
 
 _LAYOUTS = frozenset({"auto", "category", "flat", "single"})
-_LAYOUT_EXACT = {"category": 3, "flat": 2, "single": 1}
-_LAYOUT_AUTO = frozenset({2, 3})
+LAYOUT_PARTS: dict[str, int] = {"single": 1, "flat": 2, "category": 3}
+LAYOUT_AUTO_PARTS = frozenset({2, 3})
 _CANONICAL_FS = SandboxedFileSystem()
+PathParser = Callable[[Path], "tuple[dict[str, Any], str] | None"]
+
+
+def _skills_api() -> Any:
+    """Late-bound ``atlas.skills`` so this module can be imported by it."""
+    from atlas import skills as skill_api
+
+    return skill_api
+
+
+def _default_parse(path: Path) -> tuple[dict[str, Any], str] | None:
+    """Resolve ``atlas.skills._parse_skill_md`` per call.
+
+    Resolving through the module on every call keeps the historical
+    monkeypatch seam (``atlas.skills._parse_skill_md``) effective even though
+    the scan itself now lives here.
+    """
+    return _skills_api()._parse_skill_md(path)
 
 
 @dataclass(frozen=True)
@@ -95,23 +123,38 @@ class SkillRoot:
     def effective_priority(self) -> int:
         return self.priority if self.priority is not None else TIER_PRIORITIES[self.tier]
 
-    def to_source(self) -> SkillSource:
+    def to_source(self) -> Any:
+        from atlas.skills import SkillSource
+
         return SkillSource(
             self.name, self.path, self.effective_priority, layout=self.layout,
         )
 
+    @classmethod
+    def from_source(cls, source: Any) -> SkillRoot:
+        """Build a root from one :class:`~atlas.skills.SkillSource`."""
+        return cls(
+            str(source.name), Path(source.root),
+            "custom", priority=int(source.priority), layout=str(source.layout),
+        )
+
+
+def skill_roots_from_sources(sources: Iterable[Any]) -> tuple[SkillRoot, ...]:
+    """The provider's roots for a set of ``SkillSource`` records."""
+    return tuple(SkillRoot.from_source(source) for source in sources)
+
 
 @dataclass(frozen=True)
-class SkillProviderSnapshot:
-    """One complete observation of the provider catalog."""
+class SkillDiscoveryObservation:
+    """One complete scan of a root ladder (the shared engine's output)."""
 
-    skills: tuple[SkillInfo, ...]
+    skills: tuple[Any, ...]
     invalid_skills: tuple[dict[str, Any], ...]
     fingerprint: tuple[tuple[str, int, int], ...]
+    digests: tuple[tuple[str, str], ...]
     complete: bool
-    revision: int
 
-    def get(self, name: str) -> SkillInfo | None:
+    def get(self, name: str) -> Any | None:
         for skill in self.skills:
             if skill.name == name:
                 return skill
@@ -120,6 +163,36 @@ class SkillProviderSnapshot:
     @property
     def names(self) -> tuple[str, ...]:
         return tuple(skill.name for skill in self.skills)
+
+    @property
+    def digest_map(self) -> dict[str, str]:
+        return dict(self.digests)
+
+
+@dataclass(frozen=True)
+class SkillProviderSnapshot:
+    """One complete observation of the provider catalog."""
+
+    skills: tuple[Any, ...]
+    invalid_skills: tuple[dict[str, Any], ...]
+    fingerprint: tuple[tuple[str, int, int], ...]
+    complete: bool
+    revision: int
+    digests: tuple[tuple[str, str], ...] = ()
+
+    def get(self, name: str) -> Any | None:
+        for skill in self.skills:
+            if skill.name == name:
+                return skill
+        return None
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        return tuple(skill.name for skill in self.skills)
+
+    @property
+    def digest_map(self) -> dict[str, str]:
+        return dict(self.digests)
 
 
 @dataclass(frozen=True)
@@ -131,6 +204,11 @@ class SkillProviderRefresh:
     removed: tuple[str, ...]
     modified: tuple[str, ...]
     snapshot: SkillProviderSnapshot
+    digest_diff: dict[str, list[str]] = field(
+        default_factory=lambda: {
+            "added": [], "updated": [], "retired": [], "unchanged": [],
+        },
+    )
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -141,6 +219,7 @@ class SkillProviderRefresh:
             "revision": self.snapshot.revision,
             "complete": self.snapshot.complete,
             "invalid_skills": [dict(item) for item in self.snapshot.invalid_skills],
+            "digest_diff": {key: list(value) for key, value in self.digest_diff.items()},
         }
 
 
@@ -150,8 +229,240 @@ def _canonical(path: Path) -> str:
 
 def _allowed_parts(layout: str) -> frozenset[int] | None:
     if layout == "auto":
-        return _LAYOUT_AUTO
-    return frozenset({_LAYOUT_EXACT[layout]})
+        return LAYOUT_AUTO_PARTS
+    return frozenset({LAYOUT_PARTS[layout]})
+
+
+def digest_diff(
+    previous: Mapping[str, str], current: Mapping[str, str],
+) -> dict[str, list[str]]:
+    """Diff two name→digest maps, retiring what disappeared.
+
+    ``retired`` is the essential half: a skill that is gone from the current
+    scan must be retired by any durable catalog, never left active because its
+    old row still exists.  ``unchanged`` covers exact digest matches only, so a
+    same-version content edit is ``updated`` (DSH's digest-diff contract).
+    """
+    result: dict[str, list[str]] = {
+        "added": [], "updated": [], "retired": [], "unchanged": [],
+    }
+    for name, digest in current.items():
+        prior = previous.get(name)
+        if prior is None:
+            result["added"].append(name)
+        elif prior == digest:
+            result["unchanged"].append(name)
+        else:
+            result["updated"].append(name)
+    for name in previous:
+        if name not in current:
+            result["retired"].append(name)
+    for names in result.values():
+        names.sort()
+    return result
+
+
+def _resolve_parse(parse: PathParser | None) -> PathParser:
+    return parse or _default_parse
+
+
+def stat_skill_roots(
+    roots: Sequence[SkillRoot],
+) -> tuple[dict[str, tuple[int, int]], list[dict[str, Any]]]:
+    """Cheap stat snapshot of every ``SKILL.md`` under every root.
+
+    Per-root failures become structured ``source_error`` warnings instead of
+    aborting the observation; they also mark the observation incomplete so the
+    caller keeps its last-good catalog and retries on the next lookup.
+    """
+    states: dict[str, tuple[int, int]] = {}
+    errors: list[dict[str, Any]] = []
+    for root in sorted(
+        roots, key=lambda item: (item.effective_priority, item.name, str(item.path)),
+    ):
+        if not root.path.is_dir():
+            continue
+        try:
+            for path in root.path.rglob("SKILL.md"):
+                stat = path.stat()
+                states[str(path)] = (stat.st_mtime_ns, stat.st_size)
+        except OSError as exc:
+            errors.append({
+                "path": str(root.path), "source": root.name, "name": None,
+                "code": "source_error", "error": str(exc),
+            })
+    return states, errors
+
+
+def scan_skill_roots(
+    roots: Sequence[SkillRoot],
+    *,
+    states: Mapping[str, tuple[int, int]] | None = None,
+    root_errors: Iterable[dict[str, Any]] = (),
+    follow_symlinked_skills: bool = False,
+    parse: PathParser | None = None,
+) -> SkillDiscoveryObservation:
+    """The one scan implementation: walk roots, parse files, pick winners.
+
+    ``states`` may be a previously captured stat snapshot; otherwise the roots
+    are stat-ed here.  ``complete`` is false for a failed root walk, an
+    unreadable path, a damaged document or an unexpected conversion error — the
+    historical retry contract.  A path-escape denial is a stable governance
+    decision: it is recorded in ``invalid_skills`` but does not make the
+    observation incomplete (otherwise an intentionally symlinked skill would
+    force a full rescan on every catalog read).
+    """
+    api = _skills_api()
+    parse_file = _resolve_parse(parse)
+    if states is None:
+        states, observed_errors = stat_skill_roots(roots)
+        root_errors = (*root_errors, *observed_errors)
+
+    index: dict[str, Any] = {}
+    invalid: list[dict[str, Any]] = [dict(item) for item in root_errors]
+    digests: dict[str, str] = {}
+    complete = not invalid
+    ordered = sorted(
+        roots, key=lambda item: (item.effective_priority, item.name, str(item.path)),
+    )
+    for root in ordered:
+        if not root.path.is_dir():
+            continue
+        allowed = _allowed_parts(root.layout)
+        try:
+            root_key = _canonical(root.path)
+        except (FsSandboxError, OSError, ValueError) as exc:
+            complete = False
+            invalid.append({
+                "path": str(root.path), "source": root.name, "name": None,
+                "code": "source_error", "error": str(exc),
+            })
+            continue
+        try:
+            skill_files = sorted(
+                (
+                    path for path in root.path.rglob("SKILL.md")
+                    if allowed is None
+                    or len(path.relative_to(root.path).parts) in allowed
+                ),
+                key=lambda path: path.relative_to(root.path).as_posix().casefold(),
+            )
+        except OSError as exc:
+            complete = False
+            invalid.append({
+                "path": str(root.path), "source": root.name, "name": None,
+                "code": "source_error", "error": str(exc),
+            })
+            continue
+        for skill_md in skill_files:
+            part_count = len(skill_md.relative_to(root.path).parts)
+            try:
+                file_key = _canonical(skill_md)
+            except (FsSandboxError, OSError, ValueError) as exc:
+                complete = False
+                invalid.append({
+                    "path": str(skill_md), "source": root.name, "name": None,
+                    "code": "unreadable_path", "error": str(exc),
+                })
+                continue
+            if not follow_symlinked_skills and not is_path_under(
+                file_key, root_key, case_sensitive=None, physical=True,
+            ):
+                invalid.append({
+                    "path": str(skill_md), "source": root.name, "name": None,
+                    "code": "escaped_skill_path",
+                    "error": "SKILL.md resolves outside its skill root",
+                })
+                log.warning(
+                    "skills.provider_escape_denied", source=root.name,
+                    path=str(skill_md), blocked_path=file_key,
+                )
+                continue
+            parsed = parse_file(skill_md)
+            if parsed is None:
+                complete = False
+                document = api.parse_skill_document(skill_md)
+                raw_name = (
+                    document.frontmatter.get("name")
+                    if isinstance(document.frontmatter, dict) else None
+                )
+                invalid.append(document.to_warning(
+                    source=root.name,
+                    name=raw_name if isinstance(raw_name, str) else None,
+                ))
+                continue
+            frontmatter, _body = parsed
+            category_root = (
+                root.path
+                if root.layout == "category"
+                or (root.layout == "auto" and part_count == 3)
+                else None
+            )
+            errors: list[str] = []
+            try:
+                info = api._frontmatter_to_skill_info(
+                    frontmatter, skill_md,
+                    skills_dir=category_root, errors=errors,
+                )
+            except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError,
+                    RuntimeError, AssertionError) as exc:
+                # isolate one damaged file
+                complete = False
+                invalid.append({
+                    "path": str(skill_md), "source": root.name, "name": None,
+                    "code": "unexpected_error",
+                    "error": f"{type(exc).__name__}: {exc}",
+                })
+                log.warning(
+                    "skills.provider_unexpected_skill_error",
+                    path=str(skill_md), error=str(exc),
+                )
+                continue
+            if info is None:
+                invalid.append({
+                    "path": str(skill_md), "source": root.name,
+                    "name": (
+                        frontmatter.get("name")
+                        if isinstance(frontmatter.get("name"), str)
+                        else None
+                    ),
+                    "code": "invalid_metadata",
+                    "error": errors[0] if errors else "skill metadata is invalid",
+                })
+                continue
+            info.source = root.name
+            info.source_priority = root.effective_priority
+            existing = index.get(info.name)
+            if existing is not None:
+                if existing.source_priority >= info.source_priority:
+                    continue
+                log.warning(
+                    "skills.provider_override", name=info.name,
+                    winner=str(skill_md), overridden=existing.path,
+                )
+            index[info.name] = info
+            digests[info.name] = _digest_of(skill_md)
+
+    invalid.sort(key=lambda item: (str(item.get("path", "")), str(item.get("code", ""))))
+    skills = tuple(sorted(index.values(), key=lambda item: (item.category, item.name)))
+    fingerprint = tuple(sorted(
+        (path, mtime_ns, size) for path, (mtime_ns, size) in states.items()
+    ))
+    return SkillDiscoveryObservation(
+        skills=skills,
+        invalid_skills=tuple(invalid),
+        fingerprint=fingerprint,
+        digests=tuple(sorted(digests.items())),
+        complete=complete,
+    )
+
+
+def _digest_of(path: Path) -> str:
+    """SHA-256 of the instruction file; ``unavailable`` when it cannot be read."""
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except (OSError, ValueError):
+        return "unavailable"
 
 
 class FileSystemSkillProvider:
@@ -197,7 +508,12 @@ class FileSystemSkillProvider:
         snapshot = self._snapshot
         return bool(snapshot and snapshot.complete)
 
-    def sources(self) -> list[SkillSource]:
+    @property
+    def digests(self) -> dict[str, str]:
+        snapshot = self._snapshot
+        return snapshot.digest_map if snapshot is not None else {}
+
+    def sources(self) -> list[Any]:
         """The provider's roots as ordinary SkillManager sources."""
         return [root.to_source() for root in self._roots]
 
@@ -235,176 +551,42 @@ class FileSystemSkillProvider:
 
     def _current_states(self) -> tuple[dict[str, tuple[int, int]], list[dict[str, Any]]]:
         """Cheap stat snapshot; per-root failures become structured warnings."""
-        states: dict[str, tuple[int, int]] = {}
-        errors: list[dict[str, Any]] = []
-        for root in sorted(
-            self._roots,
-            key=lambda item: (item.effective_priority, item.name, str(item.path)),
-        ):
-            if not root.path.is_dir():
-                continue
-            try:
-                for path in root.path.rglob("SKILL.md"):
-                    stat = path.stat()
-                    states[str(path)] = (stat.st_mtime_ns, stat.st_size)
-            except OSError as exc:
-                errors.append({
-                    "path": str(root.path), "source": root.name, "name": None,
-                    "code": "source_error", "error": str(exc),
-                })
-        return states, errors
+        return stat_skill_roots(self._roots)
 
     def _scan(
         self,
         states: Mapping[str, tuple[int, int]],
         root_errors: Iterable[dict[str, Any]] = (),
     ) -> SkillProviderSnapshot:
-        index: dict[str, SkillInfo] = {}
-        invalid: list[dict[str, Any]] = [dict(item) for item in root_errors]
-        complete = not invalid
-        roots = sorted(
-            self._roots,
-            key=lambda item: (item.effective_priority, item.name, str(item.path)),
+        observation = scan_skill_roots(
+            self._roots, states=states, root_errors=root_errors,
+            follow_symlinked_skills=self._follow_symlinked_skills,
         )
-        for root in roots:
-            if not root.path.is_dir():
-                continue
-            allowed = _allowed_parts(root.layout)
-            try:
-                root_key = _canonical(root.path)
-            except (FsSandboxError, OSError, ValueError) as exc:
-                complete = False
-                invalid.append({
-                    "path": str(root.path), "source": root.name, "name": None,
-                    "code": "source_error", "error": str(exc),
-                })
-                continue
-            try:
-                skill_files = sorted(
-                    (
-                        path for path in root.path.rglob("SKILL.md")
-                        if allowed is None
-                        or len(path.relative_to(root.path).parts) in allowed
-                    ),
-                    key=lambda path: path.relative_to(root.path).as_posix().casefold(),
-                )
-            except OSError as exc:
-                complete = False
-                invalid.append({
-                    "path": str(root.path), "source": root.name, "name": None,
-                    "code": "source_error", "error": str(exc),
-                })
-                continue
-            for skill_md in skill_files:
-                part_count = len(skill_md.relative_to(root.path).parts)
-                try:
-                    file_key = _canonical(skill_md)
-                except (FsSandboxError, OSError, ValueError) as exc:
-                    complete = False
-                    invalid.append({
-                        "path": str(skill_md), "source": root.name, "name": None,
-                        "code": "unreadable_path", "error": str(exc),
-                    })
-                    continue
-                if not self._follow_symlinked_skills and not is_path_under(
-                    file_key, root_key, case_sensitive=None, physical=True,
-                ):
-                    complete = False
-                    invalid.append({
-                        "path": str(skill_md), "source": root.name, "name": None,
-                        "code": "escaped_skill_path",
-                        "error": "SKILL.md resolves outside its skill root",
-                    })
-                    log.warning(
-                        "skills.provider_escape_denied", source=root.name,
-                        path=str(skill_md), blocked_path=file_key,
-                    )
-                    continue
-                document = parse_skill_document(skill_md)
-                if not document.valid or document.frontmatter is None:
-                    complete = False
-                    raw_name = (
-                        document.frontmatter.get("name")
-                        if isinstance(document.frontmatter, dict) else None
-                    )
-                    invalid.append(document.to_warning(
-                        source=root.name,
-                        name=raw_name if isinstance(raw_name, str) else None,
-                    ))
-                    continue
-                category_root = (
-                    root.path
-                    if root.layout == "category"
-                    or (root.layout == "auto" and part_count == 3)
-                    else None
-                )
-                errors: list[str] = []
-                try:
-                    info = _frontmatter_to_skill_info(
-                        document.frontmatter, skill_md,
-                        skills_dir=category_root, errors=errors,
-                    )
-                except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError,
-                        RuntimeError, AssertionError) as exc:
-                    # isolate one damaged file
-                    complete = False
-                    invalid.append({
-                        "path": str(skill_md), "source": root.name, "name": None,
-                        "code": "unexpected_error",
-                        "error": f"{type(exc).__name__}: {exc}",
-                    })
-                    log.warning(
-                        "skills.provider_unexpected_skill_error",
-                        path=str(skill_md), error=str(exc),
-                    )
-                    continue
-                if info is None:
-                    invalid.append({
-                        "path": str(skill_md), "source": root.name,
-                        "name": (
-                            document.frontmatter.get("name")
-                            if isinstance(document.frontmatter.get("name"), str)
-                            else None
-                        ),
-                        "code": "invalid_metadata",
-                        "error": errors[0] if errors else "skill metadata is invalid",
-                    })
-                    continue
-                info.source = root.name
-                info.source_priority = root.effective_priority
-                existing = index.get(info.name)
-                if existing is not None:
-                    if existing.source_priority >= info.source_priority:
-                        continue
-                    log.warning(
-                        "skills.provider_override", name=info.name,
-                        winner=str(skill_md), overridden=existing.path,
-                    )
-                index[info.name] = info
-        invalid.sort(key=lambda item: (str(item.get("path", "")), str(item.get("code", ""))))
-        skills = tuple(sorted(index.values(), key=lambda item: (item.category, item.name)))
-        fingerprint = tuple(sorted(
-            (path, mtime_ns, size) for path, (mtime_ns, size) in states.items()
-        ))
         previous = self._snapshot
-        signature = tuple((skill.name, str(skill.path), skill.description) for skill in skills)
+        signature = tuple(
+            (skill.name, str(skill.path), skill.description) for skill in observation.skills
+        )
         previous_signature = (
-            tuple((skill.name, str(skill.path), skill.description) for skill in previous.skills)
-            if previous is not None else None
+            tuple(
+                (skill.name, str(skill.path), skill.description)
+                for skill in previous.skills
+            ) if previous is not None else None
         )
         if previous_signature != signature:
             self._revision += 1
         self._snapshot = SkillProviderSnapshot(
-            skills=skills,
-            invalid_skills=tuple(invalid),
-            fingerprint=fingerprint,
-            complete=complete,
+            skills=observation.skills,
+            invalid_skills=observation.invalid_skills,
+            fingerprint=observation.fingerprint,
+            complete=observation.complete,
             revision=self._revision,
+            digests=observation.digests,
         )
         self._file_states = dict(states)
         log.info(
-            "skills.provider_scanned", roots=len(roots), skills=len(skills),
-            invalid=len(invalid), complete=complete,
+            "skills.provider_scanned", roots=len(self._roots),
+            skills=len(observation.skills), invalid=len(observation.invalid_skills),
+            complete=observation.complete,
         )
         return self._snapshot
 
@@ -425,15 +607,23 @@ class FileSystemSkillProvider:
                 return SkillProviderRefresh(
                     changed=False, added=(), removed=(), modified=(),
                     snapshot=self._snapshot,
+                    digest_diff=digest_diff(
+                        self._snapshot.digest_map, self._snapshot.digest_map,
+                    ),
                 )
         else:
             added = tuple(sorted(states))
             removed = ()
             modified = ()
+        previous_digests = self._snapshot.digest_map if self._snapshot is not None else {}
         snapshot = self._scan(states, errors)
+        diff = digest_diff(previous_digests, snapshot.digest_map)
+        if diff["retired"]:
+            log.info("skills.digest_retired", names=diff["retired"])
         return SkillProviderRefresh(
             changed=bool(added or removed or modified or errors or force),
             added=added, removed=removed, modified=modified, snapshot=snapshot,
+            digest_diff=diff,
         )
 
     def invalidate(self) -> None:
@@ -444,13 +634,13 @@ class FileSystemSkillProvider:
     def snapshot(self) -> SkillProviderSnapshot:
         return self.refresh().snapshot
 
-    def list_skills(self, category: str | None = None) -> list[SkillInfo]:
+    def list_skills(self, category: str | None = None) -> list[Any]:
         skills = list(self.refresh().snapshot.skills)
         if category:
             skills = [skill for skill in skills if skill.category == category]
         return skills
 
-    def get_skill(self, name: str) -> SkillInfo | None:
+    def get_skill(self, name: str) -> Any | None:
         return self.refresh().snapshot.get(name)
 
     @property
@@ -458,10 +648,10 @@ class FileSystemSkillProvider:
         return [dict(item) for item in self.refresh().snapshot.invalid_skills]
 
     # Provider-protocol aliases: mirrors SkillManager.list/get.
-    def list(self) -> list[SkillInfo]:
+    def list(self) -> list[Any]:
         return self.list_skills()
 
-    def get(self, name: str) -> SkillInfo | None:
+    def get(self, name: str) -> Any | None:
         return self.get_skill(name)
 
     def handle_change(self, event_type: str) -> bool:
