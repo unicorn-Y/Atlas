@@ -274,6 +274,36 @@ def _gate(mgr, arg, authorize_gate):
         return GoalCommandResult(f"/goal gate {operation}: {exc}", error=True)
 
 
+_GOAL_USAGE = "Usage: /goal [<objective>|clear|edit <objective>|pause|resume]"
+
+
+def _edit(mgr, arg, *, last_user_message, render, progress):
+    """Replace the current goal's objective without resetting its progress.
+
+    DSH's ``/goal edit`` is a distinct command from creating a goal: the same
+    goal id/revision lineage, phase, activation and spent budget stay in place.
+    A terminal (done) goal is not edited; like upstream, it becomes a new goal.
+    """
+    if not arg.strip():
+        return GoalCommandResult(
+            f"Goal editing requires a replacement objective.\n{_GOAL_USAGE}", error=True)
+    headline, contract = goals.parse_contract(arg)
+    contract = contract if not contract.is_empty() else None
+    if not mgr.has_goal():
+        return GoalCommandResult(
+            f"No goal is currently set; /goal edit requires one. {_GOAL_USAGE}", error=True)
+    if mgr.state.status not in goals.RESUMABLE_STATUSES:
+        # Complete/terminal goals start a fresh goal, keeping upstream's
+        # `/goal edit`-on-complete => create behavior.
+        return _set(mgr, arg, drafting=False, last_user_message=last_user_message,
+                    render=render, progress=progress)
+    state = mgr.edit(headline or mgr.state.goal, contract=contract)
+    output = render("gateway.goal.edited", "✎ Goal updated: {goal}", goal=state.goal)
+    if state.has_contract():
+        output += f"\nCompletion contract:\n{state.contract.render_block()}"
+    return GoalCommandResult(output)
+
+
 def _set(mgr, arg, *, drafting, last_user_message, render, progress):
     if drafting:
         if not arg:
@@ -340,6 +370,10 @@ def dispatch_goal_command(
             # Verbatim goal text for goals that start with a control word (`/goal -- pause the cron`).
             return _set(mgr, rest, drafting=False, last_user_message=last_user_message,
                         render=render, progress=progress)
+        if verb == "edit":
+            prefix = "/goal edit"
+            return _edit(mgr, rest, last_user_message=last_user_message,
+                         render=render, progress=progress)
         if handler := _EXACT_HANDLERS.get(arg.lower()):
             return handler(mgr, "", render)
         if verb in _BARE_CONTROL_VERBS:
