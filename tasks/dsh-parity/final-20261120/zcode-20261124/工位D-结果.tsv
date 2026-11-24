@@ -5,7 +5,7 @@ B-F04-PYSDK-harness-start-01	完成	754530ec	test_harness_run_collects_events_no
 B-F04-PYSDK-harness-close-01	完成	754530ec	test_harness_run（close 后 stdin closed）；close 幂等	sdk/python/atlas_sdk/harness.py	无	复用 AppServer.close 有界 shutdown
 B-F04-PYSDK-harness-resume-session-01	完成	754530ec+cd979399	test_harness_resume_and_working_directory	sdk/python/atlas_sdk/harness.py	core/atlas/tools/app_server.py	按 durable conversation id 重新附着，未知会话抛错
 B-F04-PYSDK-resume-session-01	完成	cd979399	core/tests/test_app_server_sdk_lifecycle.py::test_sdk_session_resume_reattaches_durable_conversation（12 passed）	core/atlas/tools/app_server.py	sdk/python/atlas_sdk/app_server.py	新增 SDK 协议 session/resume 分支，ACP camelCase 分支不变
-B-F04-PYSDK-session-run-01	完成	754530ec	test_harness_run_collects_events_notifications_and_reason：events/notifications/finish_reason	sdk/python/atlas_sdk/harness.py	无	Atlas 等价为 session/prompt + 通知收集；非 DSH session/query 生命周期
+B-F04-PYSDK-session-run-01	已验收	754530ec	test_harness_run_collects_events_notifications_and_reason：events/notifications/finish_reason；真实 SDK 子进程取消->落盘->重启同会话实测：cancel=cancelled、exit 0、model/attempt discarded/cancelled、turn/end reason=user_interrupted；见 evidence/D/RT-SDK-CANCEL-E2E-01.log	sdk/python/atlas_sdk/harness.py	无	Atlas 等价为 session/prompt + 通知收集；非 DSH session/query 生命周期；取消/重启生命周期已验收
 B-F04-PYSDK-session-get-working-directory-01	完成	754530ec	test_harness_resume_and_working_directory	sdk/python/atlas_sdk/harness.py	无	get/set 复用既有客户端方法
 B-F04-PYSDK-session-set-working-directory-01	完成	754530ec	test_harness_resume_and_working_directory	sdk/python/atlas_sdk/harness.py	无	路径按 Windows resolve 归一
 B-F04-PYSDK-get-working-directory-01	完成	754530ec	SDK 16 passed（session get/set 用例覆盖）	sdk/python/atlas_sdk/app_server.py	无	既有实现补契约测试
@@ -63,3 +63,4 @@ B-F02-PERM-01	剩余	—	未实现 setPermissionCheckHandler/RequestHandler 麦�
 B-F02-UPDATE-01	部分	4ad5d4e	updateChannel/version facts 已在他工位落地；更新协调器状态机未做	—	—	b19f6876 携带
 B-F02-UPDATE-02	剩余	—	checkForUpdates/渠道切换/强制更新/JSONL 取证未做	—	—	整族 UPDATE-02..16
 B-F02-UPDATE-15	剩余	—	桌面设置文件频道/弹窗偏好未做	—	—	
+RT-SDK-CANCEL-E2E-01	已验收	cbc8108f	真实 SDK/ACP 子进程：cancel 回 cancelled、进程自然退出 0、assistant 无半截 OLD、model/attempt=discarded/cancelled、重启同 conversation 事件页 turn/end reason=user_interrupted；9 passed（含 A 的 6 条契约与重启回放）；命令与输出见 evidence/D/RT-SDK-CANCEL-E2E-01.log	core/tests/test_app_server_sdk_subprocess_attempts.py; core/tests/test_app_server_acp.py	依赖 A 42cd4405	修测试侧 hermes_state 导入 + 离线 embeddings env；合并集成 de6150d6 后复跑
