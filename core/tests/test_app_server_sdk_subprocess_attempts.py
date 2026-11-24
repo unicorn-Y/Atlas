@@ -74,6 +74,11 @@ def _isolated_app_server_env(
     env.update(
         ATLAS_DATA_DIR=str(data), HERMES_HOME=str(data / "engine"),
         ATLAS_SCHEDULER_ENABLED="false", HERMES_TEST_MODE="1",
+        # Offline embeddings: without these the memory layer tries to fetch the
+        # fastembed model through the intentionally dead proxy, and its retry
+        # sleep outlasts the SDK's bounded shutdown, so the child is killed with
+        # a non-zero exit instead of settling. Keyword recall remains.
+        HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1",
         OPENAI_API_BASE=fake.base_url, OPENAI_BASE_URL=fake.base_url, OPENAI_API_KEY="sk-fake-e2e",
         HOME=str(root / "home"), USERPROFILE=str(root / "userprofile"),
         APPDATA=str(root / "appdata"), LOCALAPPDATA=str(root / "localappdata"),
@@ -162,7 +167,7 @@ def test_real_sdk_app_server_subprocess_commits_only_new_attempt_and_reopens_aud
         assert "NEW answer" in replayed_messages
         assert "OLD answer" not in replayed_messages
 
-        from hermes_state import SessionDB
+        from atlas.engine.state.atlas_state import SessionDB
 
         with SessionDB(db_path=tmp_path / "atlas" / "engine" / "state.db") as db:
             transcript = db.get_messages_as_conversation(session.conversation_id)
@@ -221,7 +226,7 @@ def test_sdk_app_server_rollback_stays_private_while_retry_waits_for_approval(tm
             assert server.task_status(session.session_id, receipt.request_id).status == "completed"
             assert len(fake.main_requests()) == 3
 
-            from hermes_state import SessionDB
+            from atlas.engine.state.atlas_state import SessionDB
 
             with SessionDB(db_path=tmp_path / "atlas" / "engine" / "state.db") as db:
                 transcript = db.get_messages_as_conversation(session.conversation_id)
@@ -347,7 +352,7 @@ def test_real_sdk_app_server_cancel_rolls_back_partial_attempt_and_persists_only
             index for index, event in enumerate(observed)
             if event.get("type") == "message.rollback"
         ]
-        from hermes_state import SessionDB
+        from atlas.engine.state.atlas_state import SessionDB
 
         with SessionDB(db_path=tmp_path / "atlas" / "engine" / "state.db") as db:
             transcript = db.get_messages_as_conversation(session.conversation_id)
@@ -446,7 +451,7 @@ def test_sdk_app_server_fallback_attempt_isolated_across_process_restart(tmp_pat
         assert "NEW fallback answer" in replayed
         assert "OLD filtered answer" not in replayed
 
-        from hermes_state import SessionDB
+        from atlas.engine.state.atlas_state import SessionDB
 
         with SessionDB(db_path=tmp_path / "atlas" / "engine" / "state.db") as db:
             transcript = db.get_messages_as_conversation(session.conversation_id)
@@ -542,7 +547,7 @@ def test_sdk_app_server_retry_keeps_max_output_continuation_across_restart(tmp_p
         assert "continuation completed" in replayed
         assert "OLD answer" not in replayed
 
-        from hermes_state import SessionDB
+        from atlas.engine.state.atlas_state import SessionDB
 
         with SessionDB(db_path=tmp_path / "atlas" / "engine" / "state.db") as db:
             transcript = db.get_messages_as_conversation(session.conversation_id)
@@ -645,7 +650,7 @@ def test_sdk_app_server_discards_partial_tool_arguments_before_retry_and_replay(
         assert "OLD answer" not in replayed
         assert "failed-write" not in replayed
 
-        from hermes_state import SessionDB
+        from atlas.engine.state.atlas_state import SessionDB
 
         with SessionDB(db_path=tmp_path / "atlas" / "engine" / "state.db") as db:
             transcript = db.get_messages_as_conversation(session.conversation_id)
@@ -756,7 +761,7 @@ def test_sdk_enqueue_starts_worker_without_sync_prompt_and_waits_for_commit(tmp_
                 and (row.get("payload") or {}).get("status") == "committed"
             ]
             assert committed
-            from hermes_state import SessionDB
+            from atlas.engine.state.atlas_state import SessionDB
 
             with SessionDB(db_path=tmp_path / "atlas" / "engine" / "state.db") as db:
                 transcript = db.get_messages_as_conversation(session.conversation_id)
@@ -959,7 +964,7 @@ def test_app_server_keeps_session_fifo_while_other_session_runs_independently(tm
                 "A_FIRST_FIFO_MARKER", "B_INDEPENDENT_MARKER", "A_SECOND_FIFO_MARKER",
             ]
 
-            from hermes_state import SessionDB
+            from atlas.engine.state.atlas_state import SessionDB
 
             with SessionDB(db_path=tmp_path / "atlas" / "engine" / "state.db") as db:
                 transcript_a = db.get_messages_as_conversation(session_a.conversation_id)
@@ -1051,7 +1056,7 @@ def test_app_server_event_append_failure_returns_no_receipt_then_retries_once(
             assert server.task_status(session.session_id, "fault-once").status == "completed"
             assert len(fake.main_requests()) == 1
 
-            from hermes_state import SessionDB
+            from atlas.engine.state.atlas_state import SessionDB
 
             with SessionDB(db_path=tmp_path / "atlas" / "engine" / "state.db") as db:
                 rows = db.list_session_events(session.conversation_id, after_seq=0, limit=1000)
@@ -1247,7 +1252,7 @@ def test_app_server_failed_retry_keeps_old_partial_only_in_attempt_audit(tmp_pat
             requests = fake.main_requests()
             assert len(requests) >= 2, "retry provider failure did not occur after the OLD partial stream"
 
-            from hermes_state import SessionDB
+            from atlas.engine.state.atlas_state import SessionDB
 
             with SessionDB(db_path=tmp_path / "atlas" / "engine" / "state.db") as db:
                 transcript = db.get_messages_as_conversation(session.conversation_id)
@@ -1302,7 +1307,7 @@ def test_app_server_provider_timeout_keeps_old_partial_only_in_attempt_audit(tmp
             assert server.task_status(session.session_id, "oldnew-timeout-1").status == "failed"
             assert len(fake.main_requests()) >= 2
 
-            from hermes_state import SessionDB
+            from atlas.engine.state.atlas_state import SessionDB
 
             with SessionDB(db_path=tmp_path / "atlas" / "engine" / "state.db") as db:
                 transcript = db.get_messages_as_conversation(session.conversation_id)
@@ -1360,7 +1365,7 @@ def test_sdk_prompt_callback_failure_cancels_rolled_back_run_before_reusing_sess
             assert recovered.status == "completed"
             assert "RECOVERED_AFTER_CALLBACK_FAILURE" in recovered.text
 
-            from hermes_state import SessionDB
+            from atlas.engine.state.atlas_state import SessionDB
 
             with SessionDB(db_path=tmp_path / "atlas" / "engine" / "state.db") as db:
                 transcript = db.get_messages_as_conversation(session.conversation_id)

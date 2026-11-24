@@ -155,7 +155,7 @@ def test_real_acp_subprocess_cancel_discards_partial_attempt_and_persists_audit(
         assert old_updates == []
         assert len(fake.main_requests()) == 1
 
-        from hermes_state import SessionDB
+        from atlas.engine.state.atlas_state import SessionDB
 
         with SessionDB(db_path=tmp_path / "atlas" / "engine" / "state.db") as db:
             transcript = db.get_messages_as_conversation(session_id)
@@ -617,7 +617,7 @@ async def test_acp_kernel_attempt_stream_returns_only_committed_attempt(tmp_path
         assert prompt_result["stopReason"] == "end_turn"
 
         from atlas.engine.session_sync import read_session_model_messages
-        from hermes_state import SessionDB
+        from atlas.engine.state.atlas_state import SessionDB
 
         conversation_id = next(item["result"]["sessionId"] for item in messages if item.get("id") == 2)
         rows = read_session_model_messages(tmp_path / "data" / "engine", conversation_id)
