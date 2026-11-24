@@ -269,12 +269,21 @@ class TeamStore:
         return [_decode_task(row) for row in rows]
 
     def claim_task(self, team_id: str, task_id: str, owner: str) -> dict[str, Any] | None:
+        """Atomically claim one pending task; ``None`` when it is not claimable.
+
+        The single conditional UPDATE is the authority: two concurrent claims
+        cannot both report success because SQLite serializes the writers. A
+        pending row that is already assigned to ``owner`` is claimable — the
+        coordinator validates ownership, and refusing here would strand every
+        board row created with a pre-assigned owner.
+        """
         with closing(self._connect()) as db, db:
             cursor = db.execute(
                 """UPDATE tasks
                    SET status = 'in_progress', owner = ?, updated_at = ?
-                   WHERE task_id = ? AND team_id = ? AND status = 'pending' AND owner IS NULL""",
-                (owner, _now(), task_id, team_id),
+                   WHERE task_id = ? AND team_id = ? AND status = 'pending'
+                     AND (owner IS NULL OR owner = ?)""",
+                (owner, _now(), task_id, team_id, owner),
             )
             if cursor.rowcount != 1:
                 return None

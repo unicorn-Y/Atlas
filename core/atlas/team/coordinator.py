@@ -117,16 +117,12 @@ class TeamCoordinator:
         return self._runner is not None
 
     def set_runner(self, runner: Runner | None) -> None:
-        """Install or replace the task execution seam."""
+        """Install or replace the async task execution seam used by ``run_task``."""
         self._runner = runner
 
     def set_emitter(self, emitter: Emitter | None) -> None:
         """Install or replace the event sink used by every state change."""
         self._emitter = emitter
-
-    def set_runner(self, runner: Runner | None) -> None:
-        """Install or replace the async task executor used by ``run_task``."""
-        self._runner = runner
 
     def set_mailbox(self, mailbox: Any | None) -> None:
         """Install or replace the live agent-mailbox delivery seam."""
@@ -224,12 +220,31 @@ class TeamCoordinator:
         return task
 
     def claim_task(self, team_id: str, task_id: str, owner: str) -> dict[str, Any]:
+        """Claim one pending, unblocked task for ``owner``.
+
+        Claiming is idempotent for the same owner: replaying it returns the
+        already-claimed row instead of a conflict, so a retried tool call — or a
+        dispatch after an explicit claim — cannot strand a task. A *different*
+        owner is still a conflict, and the underlying store UPDATE remains the
+        atomic authority, so two concurrent claims can never both win.
+
+        ``depends_on`` gates execution, not only the status view: a task whose
+        dependencies are not all completed raises ``task_blocked``.
+        """
         team = self._require_team(team_id)
         if not isinstance(owner, str) or owner == "":
             raise TeamValidationError("owner is required", code="invalid_owner")
         if owner not in self._member_names(team):
             raise TeamValidationError(f"owner is not a team member: {owner}", code="invalid_owner")
-        self._require_task(team_id, task_id)
+        current = self._require_task(team_id, task_id)
+        if current["status"] == "in_progress" and current["owner"] == owner:
+            self._emit("task_claim_replayed", team, current)
+            return current
+        if current["status"] != "pending":
+            raise TeamConflictError(
+                f"task is not claimable: {task_id}", code="task_not_claimable"
+            )
+        self._assert_ready(team_id, current)
         task = self._store.claim_task(team_id, task_id, owner)
         if task is None:
             raise TeamConflictError(
@@ -237,6 +252,39 @@ class TeamCoordinator:
             )
         self._emit("task_claimed", team, task)
         return task
+
+    def release_task(self, team_id: str, task_id: str) -> dict[str, Any]:
+        """Return an in-progress claim to the board as unowned ``pending``.
+
+        Used by cancel paths and by a member that cannot finish its task; the
+        row keeps its dependencies, result and artifacts untouched.
+        """
+        team = self._require_team(team_id)
+        task = self._require_task(team_id, task_id)
+        if task["status"] != "in_progress":
+            return task
+        released = self._store.update_task(task_id, status="pending", owner=None)
+        self._emit("task_released", team, released)
+        return released
+
+    def is_task_ready(self, team_id: str, task_id: str) -> bool:
+        """Whether every dependency of ``task_id`` is completed in this team."""
+        self._require_team(team_id)  # 404 before trusting a task row
+        task = self._require_task(team_id, task_id)
+        return not self._unmet_dependencies(team_id, task)
+
+    def task_view(self, team_id: str, task_id: str) -> dict[str, Any]:
+        """One task plus the runtime-derived readiness a panel needs."""
+        task = self._require_task(team_id, task_id)
+        unmet = self._unmet_dependencies(team_id, task)
+        return {
+            "team_id": team_id,
+            "task": task,
+            "ready": not unmet,
+            "blocked_by": unmet,
+            "claimable": task["status"] == "pending" and not unmet,
+            "dispatched": (team_id, task_id) in self._background,
+        }
 
     def complete_task(
         self,
@@ -344,7 +392,7 @@ class TeamCoordinator:
         return message
 
     def _deliver_live(
-        self, team_id: str, names: list[str], from_member: str,
+        self, team_id: str, names: tuple[str, ...], from_member: str,
         recipient: str, text: str,
     ) -> None:
         """Hand the durable row to a running member's AgentMailbox, if wired.
@@ -352,10 +400,16 @@ class TeamCoordinator:
         ``AgentMailbox`` is the in-process wakeup path used by live subagents;
         the team store remains the durable board of record. A full queue or an
         absent receiver is not an error: the message is still on the board.
+
+        Broadcast delivery order is *contractual*: ``names`` is the ascending
+        member-name tuple from :meth:`_member_names`, so two identical boards
+        deliver in the identical order on every run and every
+        ``PYTHONHASHSEED``. It was a ``set`` before, which made the order (and
+        therefore any test or client observing it) hash-dependent.
         """
         if self._mailbox is None:
             return
-        targets = names if recipient == "all" else [recipient]
+        targets = names if recipient == "all" else (recipient,)
         sender_address = f"{from_member}@{team_id}"
         for target in targets:
             try:
@@ -376,12 +430,12 @@ class TeamCoordinator:
         completed_ids = {
             task["task_id"] for task in tasks if task.get("status") == "completed"
         }
+        pending = [task for task in tasks if task.get("status") == "pending"]
         blocked_tasks = [
-            task
-            for task in tasks
-            if task.get("status") == "pending"
-            and not set(task.get("depends_on") or ()) <= completed_ids
+            task for task in pending
+            if not set(task.get("depends_on") or ()) <= completed_ids
         ]
+        blocked_ids = {task["task_id"] for task in blocked_tasks}
         return {
             "team": team,
             "tasks": tasks,
@@ -389,6 +443,10 @@ class TeamCoordinator:
             "counts": counts,
             "blocked": [task["task_id"] for task in blocked_tasks],
             "blocked_tasks": blocked_tasks,
+            # Ready = pending and every dependency completed, in the store's
+            # deterministic (created_at, task_id) order.
+            "ready": [task["task_id"] for task in pending
+                      if task["task_id"] not in blocked_ids],
             "dispatched": sorted(key[1] for key in self._background),
             "runner_wired": self._runner is not None,
         }
@@ -402,10 +460,12 @@ class TeamCoordinator:
         completion and failure are announced as ``team.updated`` frames, and
         ``status()`` reports the task ids still dispatched. Dispatch is refused
         when no runner is installed so a board row never sits claimed forever
-        waiting for an executor that does not exist.
+        waiting for an executor that does not exist, and when the task's
+        dependencies are incomplete so a blocked task cannot be run out of
+        order.
         """
         self._require_team(team_id)
-        self._require_task(team_id, task_id)
+        task = self._require_task(team_id, task_id)
         if self._runner is None:
             raise TeamConflictError("team runner is not configured", code="runner_not_configured")
         if not isinstance(owner, str) or not owner.strip():
@@ -413,20 +473,85 @@ class TeamCoordinator:
         key = (team_id, task_id)
         existing = self._background.get(key)
         if existing is not None and not existing.done():
-            raise TeamConflictError(f"task is already dispatched: {task_id}", code="task_already_dispatched")
-        task = asyncio.create_task(
+            raise TeamConflictError(
+                f"task is already dispatched: {task_id}", code="task_already_dispatched",
+            )
+        if task["status"] == "pending":
+            self._assert_ready(team_id, task)
+        elif not (task["status"] == "in_progress" and task["owner"] == owner.strip()):
+            raise TeamConflictError(
+                f"task is not dispatchable: {task_id}", code="task_not_claimable"
+            )
+        background = asyncio.create_task(
             self.run_task(team_id, task_id, owner),
             name=f"team-task:{team_id}:{task_id}",
         )
-        self._background[key] = task
+        self._background[key] = background
 
         def settled(done: asyncio.Task[Any]) -> None:
             self._background.pop(key, None)
             if not done.cancelled():
                 done.exception()
 
-        task.add_done_callback(settled)
+        background.add_done_callback(settled)
         return {"status": "dispatched", "team_id": team_id, "task_id": task_id, "owner": owner}
+
+    def dispatch_next_ready(self, team_id: str, owner: str) -> dict[str, Any]:
+        """Dispatch the oldest ready pending task to ``owner``.
+
+        Ready tasks are taken in the store's ``(created_at, task_id)`` order, so
+        two identical boards always dispatch the same task first — no dict,
+        file-system or hash order can influence which one runs.
+        """
+        team = self._require_team(team_id)
+        if not isinstance(owner, str) or not owner.strip():
+            raise TeamValidationError("owner is required", code="invalid_owner")
+        if owner.strip() not in self._member_names(team):
+            raise TeamValidationError(f"owner is not a team member: {owner}", code="invalid_owner")
+        for task in self._store.list_tasks(team_id):
+            if task.get("status") != "pending":
+                continue
+            if self._unmet_dependencies(team_id, task):
+                continue
+            if (team_id, task["task_id"]) in self._background:
+                continue
+            return self.dispatch_task(team_id, task["task_id"], owner.strip())
+        raise TeamConflictError("no ready task to dispatch", code="no_ready_task")
+
+    async def cancel_task(self, team_id: str, task_id: str) -> dict[str, Any]:
+        """Cancel a dispatched run and return its claim to the board.
+
+        The task becomes unowned ``pending`` again so another member (or a
+        later dispatch) can take it instead of the row sitting claimed forever.
+        A task with no live dispatch is left alone, so the call is idempotent.
+        """
+        self._require_team(team_id)  # 404 before any dispatch bookkeeping
+        running = self._background.pop((team_id, task_id), None)
+        cancelled = False
+        if running is not None and not running.done():
+            running.cancel()
+            await asyncio.gather(running, return_exceptions=True)
+            cancelled = True
+        # Re-read after the cancel settled: ``run_task`` may have completed or
+        # failed the row between the dispatch lookup and the cancellation.
+        task = self._require_task(team_id, task_id)
+        if task["status"] == "in_progress":
+            task = self.release_task(team_id, task_id)
+        return {
+            "status": "cancelled" if cancelled else "idle",
+            "team_id": team_id,
+            "task_id": task_id,
+            "task": task,
+        }
+
+    async def wait_background(self, timeout: float | None = None) -> int:
+        """Await outstanding dispatched runs; returns how many were awaited."""
+        tasks = [task for task in self._background.values() if not task.done()]
+        if tasks:
+            # ``asyncio.wait`` never cancels the children on timeout, unlike
+            # ``wait_for(gather(...))``; a slow run stays dispatch-tracked.
+            await asyncio.wait(tasks, timeout=timeout)
+        return len(tasks)
 
     async def cancel_background(self) -> int:
         """Cancel and await every dispatched task; called on app shutdown."""
@@ -509,12 +634,20 @@ class TeamCoordinator:
         worker.join()
 
     @staticmethod
-    def _member_names(team: dict[str, Any]) -> set[str]:
-        return {
+    def _member_names(team: dict[str, Any]) -> tuple[str, ...]:
+        """Member names in ascending order — the contractual delivery order.
+
+        Returns a tuple, never a set: every consumer must iterate the same
+        sequence on every run so broadcast delivery does not vary with
+        ``PYTHONHASHSEED`` or with the member order stored on disk.
+        """
+        names = {
             str(member.get("name") or "")
             for member in team.get("members") or ()
             if isinstance(member, dict)
         }
+        names.discard("")
+        return tuple(sorted(names))
 
     @staticmethod
     def _normalize_members(members: Iterable[Any]) -> list[dict[str, Any]]:
@@ -580,6 +713,28 @@ class TeamCoordinator:
                 raise TeamValidationError(
                     f"dependency not found in team: {dependency}", code="unknown_dependency"
                 )
+
+    def _unmet_dependencies(self, team_id: str, task: dict[str, Any]) -> list[str]:
+        """Dependencies of ``task`` that are not completed in ``team_id``.
+
+        Deterministic: the task row stores its dependency ids in declaration
+        order, so the reported list is stable and matches what a panel shows.
+        """
+        unmet: list[str] = []
+        for dependency in task.get("depends_on") or ():
+            row = self._store.get_task(str(dependency))
+            if row is None or row["team_id"] != team_id or row.get("status") != "completed":
+                unmet.append(str(dependency))
+        return unmet
+
+    def _assert_ready(self, team_id: str, task: dict[str, Any]) -> None:
+        """Refuse to start work whose prerequisites are not done."""
+        unmet = self._unmet_dependencies(team_id, task)
+        if unmet:
+            raise TeamConflictError(
+                "task dependencies are not complete: " + ", ".join(unmet),
+                code="task_blocked",
+            )
 
     def _assert_acyclic(
         self, team_id: str, task_id: str, depends_on: Iterable[str]

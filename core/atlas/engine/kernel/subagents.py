@@ -248,6 +248,60 @@ class SubagentManager:
             "log_path": str(log_paths[-1]) if log_paths else None,
         }
 
+    # -- provider seam (PACK-43) --
+
+    def provider_spec(
+        self, *, provider_id: str = "in-process-spawn", forked: bool = False,
+    ) -> Any:
+        """Expose this manager's child-run path to the subagent provider registry.
+
+        The adapter is a thin handle over ``self.run``: it adds no second child
+        loop, no second session store and no second permission authority. The
+        fork transport declares that a caller-supplied
+        ``atlas_options["parent_context_prefix"]`` seeds the child; the spawn
+        transport starts it fresh.
+        """
+        from atlas.subagents.providers import InProcessForkProvider, InProcessSpawnProvider
+        from atlas.subagents.registry import ProviderSpec
+
+        provider = (InProcessForkProvider if forked else InProcessSpawnProvider)(
+            self.run, provider_id=provider_id,
+        )
+        return ProviderSpec(
+            provider_id=provider_id,
+            factory=lambda: provider,
+            capabilities=provider.capabilities,
+            description=(
+                "kernel SubagentManager child run seeded with the parent prefix"
+                if forked
+                else "kernel SubagentManager child run on a fresh conversation"
+            ),
+        )
+
+
+def register_subagent_providers(
+    registry: Any,
+    manager: SubagentManager,
+    *,
+    replace: bool = True,
+) -> tuple[str, ...]:
+    """Register the kernel's in-process transports on ``registry``.
+
+    Both canonical ids resolve to the *same* manager, so fork and spawn differ
+    only in the seed contract they declare — exactly the DSH split. ``replace``
+    defaults to true because a placeholder registration (no runner configured)
+    is strictly less capable than this manager-backed one. Returns the ids that
+    were (re)registered.
+    """
+    registered: list[str] = []
+    for provider_id, forked in (("in-process-fork", True), ("in-process-spawn", False)):
+        registry.register(
+            manager.provider_spec(provider_id=provider_id, forked=forked),
+            replace=replace,
+        )
+        registered.append(provider_id)
+    return tuple(registered)
+
 
 class KernelWorkflowSubagentRunner:
     """Run each workflow node through Atlas's canonical child-run lifecycle.
