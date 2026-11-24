@@ -468,13 +468,6 @@ def test_with_sources_drop_removes_stale_project_family_from_the_view_only(tmp_p
     assert base.get_skill("stale") is not None
 
 
-@pytest.mark.skip(
-    reason=(
-        "needs the per-run workspace-scoped resolver in core/atlas/api/run_drive.py; "
-        "the source layer is integrated here and the exact run_drive/server diff is "
-        "handed to the main session (C workstation did not edit shared entries)"
-    ),
-)
 async def test_scoped_project_skill_activation_keeps_the_source_policy_gate(
     tmp_path: Path, monkeypatch,
 ) -> None:
@@ -525,13 +518,6 @@ def _install_run_env(monkeypatch, tmp_path: Path, base: SkillManager):
     return server, runtime, sent
 
 
-@pytest.mark.skip(
-    reason=(
-        "needs the per-run workspace-scoped resolver in core/atlas/api/run_drive.py; "
-        "the source layer is integrated here and the exact run_drive/server diff is "
-        "handed to the main session (C workstation did not edit shared entries)"
-    ),
-)
 async def test_desktop_run_start_resolves_skills_in_the_session_workspace(
     tmp_path: Path, monkeypatch,
 ) -> None:
