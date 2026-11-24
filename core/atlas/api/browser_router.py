@@ -3,7 +3,8 @@
 Endpoints (shapes fixed by the frontend ``services/x2Api.ts`` client):
 
 - ``POST /handoff``            — resolve a pending ``browser_handoff`` card
-- ``GET/POST /settings``       — browser takeover mode (standalone / copied-profile / cdp / extension)
+- ``GET/POST /settings``       — browser takeover mode (standalone / copied-profile / cdp /
+  extension)
 - ``POST /recordings``         — start/stop a learned-workflow recording
 - ``GET  /recordings/{id}``    — full recording document (steps)
 - ``DELETE /recordings/{id}``  — delete one recording
@@ -26,13 +27,16 @@ Integration note for the owner of ``atlas/server.py``:
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from atlas.api.app_services import AppServices
 from atlas.api.dependencies import get_optional_app_services
+from atlas.browser_use.errors import BrowserSessionError
+from atlas.browser_use.ownership import BrowserOwner
 from atlas.origin_guard import TOKEN_HEADER, is_trusted
 
 router = APIRouter(prefix="/api/browser", tags=["browser"])
@@ -118,10 +122,13 @@ class BrowserSettingsRequest(BaseModel):
 
 @router.get("/settings", dependencies=[Depends(_require_trusted_origin)])
 async def get_settings() -> dict[str, Any]:
-    from atlas.tools.x2.browser import get_browser_settings
-    from atlas.engine.tools.browser_extension_bridge import connection_info
     from pathlib import Path
-    extension = connection_info()
+
+    from atlas.browser_use.runtime import get_runtime
+    from atlas.tools.x2.browser import get_browser_settings
+    # The runtime owns the single loopback start path; the settings page asks
+    # it to ensure the bridge exists so a first-time pairing flow works.
+    extension = get_runtime().extension_info(start=True)
     manifest_path = Path(extension["extension_path"]) / "manifest.json"
     try:
         import json
@@ -141,23 +148,189 @@ async def save_settings(req: BrowserSettingsRequest) -> dict[str, Any]:
         return apply_browser_settings(
             mode=req.mode or "", cdp_url=req.cdp_url or "", proxy=req.proxy or "",
             profile_browser=req.profile_browser, profile=req.profile,
-            profile_sync_interval_minutes=req.profile_sync_interval_minutes, incognito=req.incognito)
+            profile_sync_interval_minutes=req.profile_sync_interval_minutes,
+            incognito=req.incognito)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.post("/extension/disconnect", dependencies=[Depends(_require_trusted_origin)])
 async def disconnect_extension() -> dict[str, Any]:
-    from atlas.engine.tools.browser_extension_bridge import disconnect
-    disconnect()
-    return {"connected": False}
+    from atlas.browser_use.runtime import get_runtime
+    # Release extension-owned sessions first, then the single bridge socket.
+    released = await get_runtime().disconnect_extension()
+    return {"connected": False, "released": released["released"]}
 
 
 @router.post("/connection-check", dependencies=[Depends(_require_trusted_origin)])
 async def browser_connection_check() -> dict[str, Any]:
-    from atlas.engine.tools.browser_tool_real_profile import live_chrome_cdp
-    endpoint, error = live_chrome_cdp()
+    from atlas.browser_use.runtime import get_runtime
+    endpoint, error = await get_runtime().probe_cdp()
     return {"connected": endpoint is not None, "endpoint": endpoint, "error": error}
+
+
+# ---------------------------------------------------------------------------
+# Unified browser runtime sessions (PACK-32)
+# ---------------------------------------------------------------------------
+class BrowserSessionRef(BaseModel):
+    session_id: str = Field(min_length=1, max_length=200)
+    run_id: str = Field(default="", max_length=200)
+    task_id: str = Field(default="", max_length=200)
+
+
+class BrowserSessionOpenRequest(BrowserSessionRef):
+    url: str | None = Field(default=None, max_length=8192)
+    backend: str | None = Field(default=None, max_length=40)
+    headless: bool = True
+
+
+class BrowserNavigateRequest(BrowserSessionRef):
+    url: str = Field(min_length=1, max_length=8192)
+
+
+class BrowserClickRequest(BrowserSessionRef):
+    ref: str = Field(min_length=1, max_length=1024)
+
+
+class BrowserTypeRequest(BrowserSessionRef):
+    ref: str = Field(min_length=1, max_length=1024)
+    text: str = Field(default="", max_length=100_000)
+
+
+class BrowserRunRef(BaseModel):
+    run_id: str = Field(min_length=1, max_length=200)
+
+
+_RUNTIME_ERROR_STATUS = {
+    "BROWSER_URL_REJECTED": 400,
+    "BROWSER_DRIVER_UNAVAILABLE": 503,
+    "BROWSER_UNSUPPORTED_ACTION": 422,
+    "BROWSER_ACTION_FAILED": 422,
+    "BROWSER_FOREIGN_SESSION": 409,
+    "BROWSER_LOCKED": 409,
+    "BROWSER_OWNER_NOT_LIVE": 409,
+    "BROWSER_CLOSED": 409,
+    "BROWSER_IDLE_TIMEOUT": 409,
+    "BROWSER_CLEANUP_FAILED": 500,
+}
+
+
+def _runtime_http_error(exc: BrowserSessionError) -> HTTPException:
+    return HTTPException(
+        status_code=_RUNTIME_ERROR_STATUS.get(exc.code, 500), detail=exc.to_dict(),
+    )
+
+
+def _owner(req: BrowserSessionRef) -> BrowserOwner:
+    try:
+        return BrowserOwner(
+            session_id=req.session_id.strip(), run_id=req.run_id.strip(),
+            task_id=req.task_id.strip(),
+        )
+    except BrowserSessionError as exc:
+        raise HTTPException(status_code=422, detail=exc.to_dict()) from exc
+
+
+@router.post("/session/open", dependencies=[Depends(_require_trusted_origin)])
+async def open_browser_session(req: BrowserSessionOpenRequest) -> dict[str, Any]:
+    """Open (once) the owner's browser and optionally navigate it."""
+    from atlas.browser_use.runtime import get_runtime
+    try:
+        return await get_runtime().open(
+            _owner(req), url=req.url, backend=req.backend,
+            options={"headless": req.headless},
+        )
+    except BrowserSessionError as exc:
+        raise _runtime_http_error(exc) from exc
+
+
+@router.post("/session/navigate", dependencies=[Depends(_require_trusted_origin)])
+async def navigate_browser_session(req: BrowserNavigateRequest) -> dict[str, Any]:
+    from atlas.browser_use.runtime import get_runtime
+    try:
+        return await get_runtime().navigate(_owner(req), req.url)
+    except BrowserSessionError as exc:
+        raise _runtime_http_error(exc) from exc
+
+
+@router.post("/session/snapshot", dependencies=[Depends(_require_trusted_origin)])
+async def snapshot_browser_session(req: BrowserSessionRef) -> dict[str, Any]:
+    from atlas.browser_use.runtime import get_runtime
+    try:
+        return await get_runtime().snapshot(_owner(req))
+    except BrowserSessionError as exc:
+        raise _runtime_http_error(exc) from exc
+
+
+@router.post("/session/click", dependencies=[Depends(_require_trusted_origin)])
+async def click_browser_session(req: BrowserClickRequest) -> dict[str, Any]:
+    from atlas.browser_use.runtime import get_runtime
+    try:
+        return await get_runtime().click(_owner(req), req.ref)
+    except BrowserSessionError as exc:
+        raise _runtime_http_error(exc) from exc
+
+
+@router.post("/session/type", dependencies=[Depends(_require_trusted_origin)])
+async def type_browser_session(req: BrowserTypeRequest) -> dict[str, Any]:
+    from atlas.browser_use.runtime import get_runtime
+    try:
+        return await get_runtime().type(_owner(req), req.ref, req.text)
+    except BrowserSessionError as exc:
+        raise _runtime_http_error(exc) from exc
+
+
+@router.post("/session/close", dependencies=[Depends(_require_trusted_origin)])
+async def close_browser_session(req: BrowserSessionRef) -> dict[str, Any]:
+    from atlas.browser_use.runtime import get_runtime
+    try:
+        return {"closed": await get_runtime().close(_owner(req))}
+    except BrowserSessionError as exc:
+        raise _runtime_http_error(exc) from exc
+
+
+@router.delete("/session/{session_id}", dependencies=[Depends(_require_trusted_origin)])
+async def release_browser_session(session_id: str, run_id: str = "") -> dict[str, Any]:
+    from atlas.browser_use.runtime import get_runtime
+    runtime = get_runtime()
+    if run_id:
+        released = await runtime.release_run(run_id)
+    else:
+        released = await runtime.release_session(session_id)
+    return {"released": released}
+
+
+@router.post("/run/close", dependencies=[Depends(_require_trusted_origin)])
+async def close_browser_run(req: BrowserRunRef) -> dict[str, Any]:
+    from atlas.browser_use.runtime import get_runtime
+    return {"released": await get_runtime().release_run(req.run_id)}
+
+
+@router.get("/runtime/ownership", dependencies=[Depends(_require_trusted_origin)])
+async def browser_runtime_ownership() -> dict[str, Any]:
+    """Ownership table for diagnostics: every owner and its resource counts."""
+    from atlas.browser_use.runtime import get_runtime
+    runtime = get_runtime()
+    stats = runtime.stats()
+    return {
+        "owners": runtime.ownership(),
+        "resources": stats["resources"],
+        "provider": stats["provider"],
+        "bridge": stats["bridge"],
+    }
+
+
+@router.get("/runtime/status", dependencies=[Depends(_require_trusted_origin)])
+async def browser_runtime_status() -> dict[str, Any]:
+    from atlas.browser_use.runtime import get_runtime
+    return get_runtime().stats()
+
+
+@router.post("/runtime/sweep", dependencies=[Depends(_require_trusted_origin)])
+async def sweep_browser_runtime(timeout: float | None = None) -> dict[str, Any]:
+    from atlas.browser_use.runtime import get_runtime
+    reclaimed = await get_runtime().reap_idle(timeout=timeout)
+    return {"reclaimed": [owner.as_dict() for owner in reclaimed]}
 
 
 # ---------------------------------------------------------------------------
@@ -212,7 +385,9 @@ async def get_recording(recording_id: str) -> dict[str, Any]:
 
 
 @router.post("/recordings/{recording_id}/steps", dependencies=[Depends(_require_trusted_origin)])
-async def append_user_recording_step(recording_id: str, req: BrowserUserStepRequest) -> dict[str, Any]:
+async def append_user_recording_step(
+    recording_id: str, req: BrowserUserStepRequest,
+) -> dict[str, Any]:
     """Persist an interaction recorded in the embedded webview by its user."""
     from atlas.tools.x2.browser import get_runtime
     from atlas.tools.x2.recording import Recorder
@@ -230,7 +405,10 @@ async def append_user_recording_step(recording_id: str, req: BrowserUserStepRequ
     elif req.action == "click":
         params = {"selector": req.selector[:1024], "target": req.target[:300]}
     else:
-        params = {"selector": req.selector[:1024], "target": req.target[:300], "password_field": req.password_field}
+        params = {
+            "selector": req.selector[:1024], "target": req.target[:300],
+            "password_field": req.password_field,
+        }
         if not req.password_field and req.value is not None:
             params["text"] = req.value[:2000]
     step = Recorder(doc, runtime.recordings).record(req.action, params)
@@ -307,19 +485,26 @@ def _vault_entry(meta: Any) -> dict[str, Any]:
         "url": str(meta.get("origin") or ""),
         "created_at": str(meta.get("created_at") or ""),
         "kind": str(meta.get("kind") or "login"),
-        "login_method": meta.get("login_method") if isinstance(meta.get("login_method"), dict) else None,
+        "login_method": (
+            meta.get("login_method") if isinstance(meta.get("login_method"), dict) else None
+        ),
     }
 
 
 @router.get("/vault", dependencies=[Depends(_require_trusted_origin)])
-async def list_vault_entries(services: AppServices | None = Depends(get_optional_app_services)) -> dict[str, Any]:
+async def list_vault_entries(
+    services: AppServices | None = Depends(get_optional_app_services),
+) -> dict[str, Any]:
     store = await asyncio.to_thread(_vault_store, services)
     metas = await asyncio.to_thread(store.list_items)
     return {"entries": [_vault_entry(meta) for meta in metas]}
 
 
 @router.post("/vault", dependencies=[Depends(_require_trusted_origin)])
-async def add_vault_entry(req: VaultNewEntry, services: AppServices | None = Depends(get_optional_app_services)) -> dict[str, Any]:
+async def add_vault_entry(
+    req: VaultNewEntry,
+    services: AppServices | None = Depends(get_optional_app_services),
+) -> dict[str, Any]:
     if not req.label.strip():
         raise HTTPException(status_code=422, detail="label 不能为空")
     if not req.password:
@@ -347,7 +532,10 @@ async def add_vault_entry(req: VaultNewEntry, services: AppServices | None = Dep
 
 
 @router.delete("/vault/{item_id}", dependencies=[Depends(_require_trusted_origin)])
-async def delete_vault_entry(item_id: str, services: AppServices | None = Depends(get_optional_app_services)) -> dict[str, Any]:
+async def delete_vault_entry(
+    item_id: str,
+    services: AppServices | None = Depends(get_optional_app_services),
+) -> dict[str, Any]:
     store = await asyncio.to_thread(_vault_store, services)
     removed = await asyncio.to_thread(store.remove_item, item_id)
     if not removed:
@@ -380,7 +568,10 @@ class VaultImportRequest(BaseModel):
 
 
 @router.post("/vault/import", dependencies=[Depends(_require_trusted_origin)])
-async def import_browser_passwords(req: VaultImportRequest, services: AppServices | None = Depends(get_optional_app_services)) -> dict[str, Any]:
+async def import_browser_passwords(
+    req: VaultImportRequest,
+    services: AppServices | None = Depends(get_optional_app_services),
+) -> dict[str, Any]:
     """Import only explicitly selected browser rows into the encrypted local vault."""
     if len(req.selected_ids) > 500 or any(len(item) > 64 for item in req.selected_ids):
         raise HTTPException(status_code=422, detail="选择的条目数量或标识无效")
@@ -390,7 +581,8 @@ async def import_browser_passwords(req: VaultImportRequest, services: AppService
     for meta in await asyncio.to_thread(store.list_items):
         data = meta.to_dict() if hasattr(meta, "to_dict") else meta
         if data.get("kind") == "login" and data.get("origin"):
-            existing[f"{data['origin']}\0{data.get('identifier') or ''}"] = str(data.get("id") or "")
+            key = f"{data['origin']}\0{data.get('identifier') or ''}"
+            existing[key] = str(data.get("id") or "")
     try:
         result = await asyncio.to_thread(import_selected, req.browser, req.selected_ids, store,
                                          existing_origins=existing,
@@ -406,7 +598,10 @@ class VaultCsvPreviewRequest(BaseModel):
 
 
 @router.post("/vault/import-preview", dependencies=[Depends(_require_trusted_origin)])
-async def preview_browser_password_csv(req: VaultCsvPreviewRequest, services: AppServices | None = Depends(get_optional_app_services)) -> dict[str, Any]:
+async def preview_browser_password_csv(
+    req: VaultCsvPreviewRequest,
+    services: AppServices | None = Depends(get_optional_app_services),
+) -> dict[str, Any]:
     """Keep an explicitly chosen password export in process memory for 15 minutes."""
     from atlas.engine.agent.browser_password_csv import preview_csv
     try:
@@ -416,7 +611,10 @@ async def preview_browser_password_csv(req: VaultCsvPreviewRequest, services: Ap
 
 
 @router.post("/vault/import-selected", dependencies=[Depends(_require_trusted_origin)])
-async def import_selected_browser_passwords(req: VaultImportRequest, services: AppServices | None = Depends(get_optional_app_services)) -> dict[str, Any]:
+async def import_selected_browser_passwords(
+    req: VaultImportRequest,
+    services: AppServices | None = Depends(get_optional_app_services),
+) -> dict[str, Any]:
     if not req.import_token:
         raise HTTPException(status_code=422, detail="缺少导入预览标识")
     from atlas.engine.agent.browser_password_csv import import_selected
@@ -429,7 +627,11 @@ async def import_selected_browser_passwords(req: VaultImportRequest, services: A
 
 
 @router.put("/vault/{item_id}/password", dependencies=[Depends(_require_trusted_origin)])
-async def rotate_vault_password(item_id: str, req: VaultRotateRequest, services: AppServices | None = Depends(get_optional_app_services)) -> dict[str, bool]:
+async def rotate_vault_password(
+    item_id: str,
+    req: VaultRotateRequest,
+    services: AppServices | None = Depends(get_optional_app_services),
+) -> dict[str, bool]:
     if not req.password:
         raise HTTPException(status_code=422, detail="password is required")
     store = await asyncio.to_thread(_vault_store, services)
