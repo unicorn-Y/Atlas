@@ -33,7 +33,7 @@ import { InspectorLayoutPersistence, moveInspectorFloat, type InspectorLayoutSna
 import { composeInspectorTabs, getInspectorTab, getInspectorTabOwner, getInspectorTabSlot, listInspectorTabs } from './inspectorTabs';
 import { SlotContent, SlotErrorBoundary } from './slots';
 import { observeDockFocus } from './dock';
-import SessionHistoryPanel from '../services/uiDataView/SessionHistoryPanel';
+import { SessionInspectorPanel } from '../components/inspector';
 import FeedbackAuditPanel from '../components/message-actions/FeedbackAuditPanel';
 import { StatsView, projectStats } from '../components/stats';
 import { ApprovalInspectorPanel } from '../components/approval';
@@ -117,7 +117,7 @@ function useResizableWidth(conversationId: string) {
   return { width, dragging, start, reset, resizeByKeyboard };
 }
 
-export default function Inspector({ tab, onTab, onClose, fullScreenDiff = false, onFullScreenDiffChange, run, canvasEvents, artifacts, conversationTitle, modelName, tools, skills, activeSkills, capabilities, apiBaseUrl, connected, onToast, workspace, onChooseWorkspace, browserUrl, onBrowserUrl, browserSuggestions, onPick, terminalCommand, onSendToAtlas, onCiteToChat, onPreview, conversationId, worktree, onWorktreeChanged, onAsk, previewPath = '' }: {
+export default function Inspector({ tab, onTab, onClose, fullScreenDiff = false, onFullScreenDiffChange, run, canvasEvents, artifacts, conversationTitle, modelName, tools, skills, activeSkills, capabilities, apiBaseUrl, connected, onToast, workspace, onChooseWorkspace, browserUrl, onBrowserUrl, browserSuggestions, onPick, terminalCommand, onSendToAtlas, onCiteToChat, onPreview, conversationId, worktree, onWorktreeChanged, onAsk, previewPath = '', username = '' }: {
   tab: InspectorTab;
   onTab: (tab: InspectorTab) => void;
   onClose: () => void;
@@ -151,6 +151,8 @@ export default function Inspector({ tab, onTab, onClose, fullScreenDiff = false,
   onWorktreeChanged: () => void;
   onAsk: (text: string) => void | Promise<void>;
   previewPath?: string;
+  /** Display name used by history message rows; the host passes its signed-in name. */
+  username?: string;
 }) {
   const [selected, setSelected] = useState('');
   const [raw, setRaw] = useState(false);
@@ -165,7 +167,7 @@ export default function Inspector({ tab, onTab, onClose, fullScreenDiff = false,
   const onTabRef = useRef(onTab);
   onTabRef.current = onTab;
   useEffect(() => { if (tab === 'terminal') setTerminalOpened(true); if (tab === 'browser') setBrowserOpened(true); }, [tab]);
-  const showingTranscript = ['overview', 'trajectory', 'stats', 'dashboard'].includes(tab);
+  const showingTranscript = ['overview', 'trajectory', 'stats', 'history', 'dashboard'].includes(tab);
   const messages: ConversationMessage[] = useAtlasStore((state) => showingTranscript
     ? state.conversationMessages[conversationId] ?? EMPTY_MESSAGES : EMPTY_MESSAGES);
   const conversationRuns = useAtlasStore((state) => tab === 'dashboard' ? state.runs : EMPTY_RUNS);
@@ -196,7 +198,7 @@ export default function Inspector({ tab, onTab, onClose, fullScreenDiff = false,
 
   const resize = useResizableWidth(conversationId);
   const tabs: Array<[InspectorTab, string]> = composeInspectorTabs([
-    ['overview', '任务概览'], ['artifacts', `产物${artifacts.length ? ` ${artifacts.length}` : ''}`], ['deliverables', '交付物'], ['activity', '步骤'], ['trajectory', '轨迹'], ['stats', '统计'], ['goals', '计划目标'], ['approvals', '审批审计'], ['changes', '改动'], ['rollout', '运行记录'], ['android', 'Android'], ['files', '文件'], ['treemap', '树图'], ['preview', '预览'], ['canvas', '画布'], ['specs', '规格'], ['terminal', '终端'], ['browser', '浏览器'], ['context', '上下文'], ['history', '历史数据'], ['processes', '进程'], ['dashboard', '看板'],
+    ['overview', '任务概览'], ['artifacts', `产物${artifacts.length ? ` ${artifacts.length}` : ''}`], ['deliverables', '交付物'], ['activity', '步骤'], ['trajectory', '轨迹'], ['stats', '统计'], ['goals', '计划目标'], ['approvals', '审批审计'], ['changes', '改动'], ['rollout', '运行记录'], ['android', 'Android'], ['files', '文件'], ['treemap', '树图'], ['preview', '预览'], ['canvas', '画布'], ['specs', '规格'], ['terminal', '终端'], ['browser', '浏览器'], ['context', '上下文'], ['history', '会话检查'], ['processes', '进程'], ['dashboard', '看板'],
   ], listInspectorTabs());
   const tabIds = ['tabs', ...tabs.map(([id]) => id)].join('|');
   const validLayoutTabs = useMemo(() => new Set(tabIds.split('|')), [tabIds]);
@@ -314,7 +316,8 @@ export default function Inspector({ tab, onTab, onClose, fullScreenDiff = false,
         eventsTruncated={run?.eventsTruncated} droppedEventCount={run?.droppedEventCount} />}
 
       {tab === 'stats' && <StatsView snapshot={statsSnapshot} />}
-      {tab === 'history' && <InspectorSessionHistory key={conversationId} conversationId={conversationId} />}
+      {tab === 'history' && <InspectorSessionHistory key={conversationId} conversationId={conversationId}
+        events={events} stats={statsSnapshot} username={username} />}
 
       {tab === 'goals' && <GoalPlanPanel apiBaseUrl={apiBaseUrl} connected={connected} conversationId={conversationId} events={events} onToast={onToast} refreshKey={refreshKey} />}
 
@@ -388,7 +391,12 @@ export default function Inspector({ tab, onTab, onClose, fullScreenDiff = false,
   </aside>;
 }
 
-function InspectorSessionHistory({ conversationId }: { conversationId: string }) {
+function InspectorSessionHistory({ conversationId, events, stats, username }: {
+  conversationId: string;
+  events: readonly AgentEvent[];
+  stats: ReturnType<typeof projectStats>;
+  username: string;
+}) {
   const source = useMemo(() => ({
     getSnapshot: () => useAtlasStore.getState().conversationMessages[conversationId] ?? EMPTY_MESSAGES,
     subscribe: (listener: () => void) => useAtlasStore.subscribe((current, previous) => {
@@ -397,8 +405,8 @@ function InspectorSessionHistory({ conversationId }: { conversationId: string })
   }), [conversationId]);
   const hasMore = useAtlasStore((state) => Boolean(state.messagesHasEarlier[conversationId]));
   const loadingOlder = useAtlasStore((state) => state.loadingEarlierConversationId === conversationId);
-  return <SessionHistoryPanel source={source} pager={{ hasMore, loadingOlder }}
-    loadOlder={() => useAtlasStore.getState().loadEarlier(conversationId)} username="" />;
+  return <SessionInspectorPanel conversationId={conversationId} source={source} pager={{ hasMore, loadingOlder }}
+    loadOlder={() => useAtlasStore.getState().loadEarlier(conversationId)} events={events} stats={stats} username={username} />;
 }
 
 function ContextTab({ conversationTitle, modelName, run, tools, skills, activeSkills, capabilities, workspace, onChooseWorkspace, connected, conversationId, worktree, onWorktreeChanged, onToast, onPreview, onAsk }: {

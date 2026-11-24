@@ -28,6 +28,8 @@ export function createSessionDataView<T>(options: {
   source: SnapshotSource<T>;
   state(): DataViewPageState;
   loadOlder(): Promise<void>;
+  /** Host-visible failure seam; the view still reports `retry` to its callers. */
+  onError?: (error: unknown) => void;
 }): SessionDataView<T> {
   const controller = new AbortController();
   let pending: Promise<LoadOlderResult> | undefined;
@@ -57,7 +59,10 @@ export function createSessionDataView<T>(options: {
         if (closed || controller.signal.aborted) return 'retry';
         if (options.source.getSnapshot() !== before) return 'grew';
         return options.state().hasMore ? 'retry' : 'exhausted';
-      }).catch((): LoadOlderResult => 'retry');
+      }).catch((error: unknown): LoadOlderResult => {
+        if (!closed && !controller.signal.aborted) options.onError?.(error);
+        return 'retry';
+      });
       const request = task.finally(() => { pending = undefined; });
       pending = request;
       return request;
@@ -89,4 +94,19 @@ export class ProjectedSnapshot<TSource, TView> implements SnapshotSource<TView |
   };
 
   subscribe = (listener: () => void): (() => void) => this.source.subscribe(listener);
+}
+
+/** One bounded render window over an already-filtered row list. */
+export interface BoundedRows<T> {
+  readonly rows: readonly T[];
+  /** Rows held back by the current limit; `0` means everything is rendered. */
+  readonly hidden: number;
+  readonly total: number;
+}
+
+/** Head slice used by long session views; never mutates or copies the full list twice. */
+export function boundedRows<T>(rows: readonly T[], limit: number): BoundedRows<T> {
+  const size = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : 0;
+  if (rows.length <= size) return { rows, hidden: 0, total: rows.length };
+  return { rows: rows.slice(0, size), hidden: rows.length - size, total: rows.length };
 }

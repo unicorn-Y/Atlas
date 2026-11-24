@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { ChevronDown, ChevronLeft, ChevronRight, Lightbulb, MessageSquare } from 'lucide-react';
 import type { ConversationSummary } from '@atlas/backend-adapter';
 import { relativeTime } from '../services/api';
@@ -20,8 +20,8 @@ export function greeting() {
   return hour < 5 ? '夜深了' : hour < 11 ? '早上好' : hour < 13 ? '中午好' : hour < 18 ? '下午好' : '晚上好';
 }
 
-export function stepHomeTip(index: number, offset: number): number {
-  return (index + offset + SUGGESTIONS.length) % SUGGESTIONS.length;
+export function stepHomeTip(index: number, offset: number, total = SUGGESTIONS.length): number {
+  return total > 0 ? (index + offset + total) % total : 0;
 }
 
 export default function HomeView({ username, composer, notice, recent, onOpen, onSuggest, suggestions = SUGGESTIONS }: {
@@ -35,14 +35,15 @@ export default function HomeView({ username, composer, notice, recent, onOpen, o
 }) {
   const [tipIndex, setTipIndex] = useState(0);
   const [recommendationPreferences] = useState(() => new RecommendationPreferencesStore());
-  const tip = SUGGESTIONS[tipIndex % SUGGESTIONS.length];
-  const recommendations: Recommendation[] = suggestions.map((suggestion) => ({
+  const tip = suggestions.length > 0 ? suggestions[tipIndex % suggestions.length] : null;
+  const recommendations: Recommendation[] = useMemo(() => suggestions.map((suggestion) => ({
     id: recommendationId(suggestion),
     capabilityId: `home:${suggestion.mode ?? 'chat'}`,
     title: suggestion.label,
     description: '',
     prompt: suggestion.text,
-  }));
+  })), [suggestions]);
+  const suggestionById = useMemo(() => new Map(suggestions.map((suggestion) => [recommendationId(suggestion), suggestion])), [suggestions]);
 
   return <div className="scroll-contain relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
     <div className="@container mx-auto w-full max-w-[936px] px-[clamp(16px,4vw,44px)] pt-[clamp(28px,8vh,72px)] pb-10">
@@ -72,12 +73,12 @@ export default function HomeView({ username, composer, notice, recent, onOpen, o
 
         {suggestions.length > 0 && <RecommendationList items={recommendations} preferences={recommendationPreferences}
           onChoose={(choice) => {
-            const selected = suggestions.find((suggestion) => recommendationId(suggestion) === choice.recommendationId);
+            const selected = suggestionById.get(choice.recommendationId);
             if (selected) onSuggest(selected);
           }} />}
       </div>
 
-      <details className="group mt-5 max-w-full border-t border-line text-[12px] text-fg-2">
+      {tip && <details className="group mt-5 max-w-full border-t border-line text-[12px] text-fg-2">
         <summary className="flex min-h-9 w-fit max-w-full cursor-pointer list-none items-center gap-2 rounded-md px-2 text-fg-2 hover:bg-hover [&::-webkit-details-marker]:hidden">
           <Lightbulb size={14} aria-hidden="true" className="shrink-0" />
           固定提示示例
@@ -86,16 +87,16 @@ export default function HomeView({ username, composer, notice, recent, onOpen, o
         <div className="mt-1.5 grid gap-3 rounded-xl bg-sunken/45 px-3 py-3">
           <p className="m-0 text-[13px] leading-relaxed text-fg [overflow-wrap:anywhere]" aria-live="polite" aria-atomic="true">{tip.text}</p>
           <div className="flex flex-wrap items-center gap-2">
-            <button type="button" aria-label="上一条首页示例" onClick={() => setTipIndex((index) => stepHomeTip(index, -1))}
+            <button type="button" aria-label="上一条首页示例" onClick={() => setTipIndex((index) => stepHomeTip(index, -1, suggestions.length))}
               className="pressable grid size-7 place-items-center rounded-md text-fg-2 hover:bg-hover hover:text-fg"><ChevronLeft size={14} aria-hidden="true" /></button>
-            <span className="text-[11.5px] tabular-nums text-fg-2">{tipIndex + 1} / {SUGGESTIONS.length}</span>
-            <button type="button" aria-label="下一条首页示例" onClick={() => setTipIndex((index) => stepHomeTip(index, 1))}
+            <span className="text-[11.5px] tabular-nums text-fg-2">{tipIndex % suggestions.length + 1} / {suggestions.length}</span>
+            <button type="button" aria-label="下一条首页示例" onClick={() => setTipIndex((index) => stepHomeTip(index, 1, suggestions.length))}
               className="pressable grid size-7 place-items-center rounded-md text-fg-2 hover:bg-hover hover:text-fg"><ChevronRight size={14} aria-hidden="true" /></button>
             <button type="button" onClick={() => onSuggest(tip)}
               className="pressable ml-auto min-h-8 rounded-lg bg-surface px-2.5 text-[12px] font-medium text-fg ring-1 ring-line-strong hover:bg-hover">填入完整示例</button>
           </div>
         </div>
-      </details>
+      </details>}
     </div>
   </div>;
 }

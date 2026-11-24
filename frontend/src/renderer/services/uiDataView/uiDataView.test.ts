@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createSessionDataView, DataViewTypeFilter, ProjectedSnapshot, type SnapshotSource } from './index';
+import { boundedRows, createSessionDataView, DataViewTypeFilter, ProjectedSnapshot, type SnapshotSource } from './index';
 
 describe('DataViewTypeFilter', () => {
   const rows = [
@@ -74,5 +74,58 @@ describe('session data view lifecycle', () => {
     store.set({ id: 2 });
     expect(snapshot.getSnapshot()).toEqual({ label: '2' });
     expect(project).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports a pager failure to the host and stays retryable', async () => {
+    const store = sourceWith({ id: 1 });
+    const onError = vi.fn();
+    const loadOlder = vi.fn<() => Promise<void>>()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockImplementationOnce(async () => { store.set({ id: 0 }); });
+    const view = createSessionDataView({
+      source: store.source,
+      state: () => ({ hasMore: true, loadingOlder: false }),
+      loadOlder,
+      onError,
+    });
+    await expect(view.loadOlder()).resolves.toBe('retry');
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(String((onError.mock.calls[0] as [unknown])[0])).toContain('offline');
+    await expect(view.loadOlder()).resolves.toBe('grew');
+    expect(loadOlder).toHaveBeenCalledTimes(2);
+    view.close();
+  });
+
+  it('does not report failures after the view is closed', async () => {
+    const store = sourceWith({ id: 1 });
+    let reject!: (error: Error) => void;
+    const onError = vi.fn();
+    const view = createSessionDataView({
+      source: store.source,
+      state: () => ({ hasMore: true, loadingOlder: false }),
+      loadOlder: () => new Promise<void>((_resolve, fail) => { reject = fail; }),
+      onError,
+    });
+    const pending = view.loadOlder();
+    view.close();
+    reject(new Error('late failure'));
+    await expect(pending).resolves.toBe('retry');
+    expect(onError).not.toHaveBeenCalled();
+  });
+});
+
+describe('boundedRows', () => {
+  it('returns the original list when it fits and a head slice with the remainder count otherwise', () => {
+    const rows = [1, 2, 3];
+    expect(boundedRows(rows, 5)).toEqual({ rows, hidden: 0, total: 3 });
+    const bounded = boundedRows(rows, 2);
+    expect(bounded.rows).toEqual([1, 2]);
+    expect(bounded.hidden).toBe(1);
+    expect(bounded.total).toBe(3);
+  });
+
+  it('treats a non-finite or negative limit as an empty window', () => {
+    expect(boundedRows([1, 2], Number.NaN)).toEqual({ rows: [], hidden: 2, total: 2 });
+    expect(boundedRows([1, 2], -4)).toEqual({ rows: [], hidden: 2, total: 2 });
   });
 });
