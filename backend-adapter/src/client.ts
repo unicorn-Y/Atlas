@@ -382,8 +382,8 @@ export class BackendAdapter {
   async duplicateConversation(id: string): Promise<ConversationSummary> {
     return this.request(`/api/conversations/${encodeURIComponent(id)}/duplicate`, { method: 'POST' });
   }
-  async searchWorkspace(root: string, q: string, limit = 20): Promise<Array<{ path: string; name: string; type: string }>> {
-    return (await this.request<{ files: Array<{ path: string; name: string; type: string }> }>(`/api/workspace/search?${new URLSearchParams({ root, q, limit: String(limit) })}`)).files;
+  async searchWorkspace(root: string, q: string, limit = 20, signal?: AbortSignal): Promise<Array<{ path: string; name: string; type: string }>> {
+    return (await this.request<{ files: Array<{ path: string; name: string; type: string }> }>(`/api/workspace/search?${new URLSearchParams({ root, q, limit: String(limit) })}`, { signal })).files;
   }
   /** URL that streams a workspace file with its real content type (HTML is sandboxed by the backend). */
   rawFileUrl(root: string, path: string): string {

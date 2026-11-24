@@ -4,6 +4,7 @@ import type { ModelInfo } from '@atlas/backend-adapter';
 import { fuzzyScore } from '../services/fuzzy';
 import { hasFileDropPayload, readDroppedItems } from '../services/fileDrop';
 import { matchSlashCommands, registerSlashCommands, resolveSlashAvailability, type SlashCommand } from '../services/slashCommands';
+import { detectComposerTrigger, LatestComposerLookup } from './composerInput';
 import { resolveMessageSkillReferences } from './skillMentions';
 import { cn } from '../ui/cn';
 import { ContextUsageControl } from './TokenUsage';
@@ -39,11 +40,16 @@ export interface MentionItem { kind: 'file' | 'conversation' | 'resource' | 'ele
 
 /** The @, #, or $ query being typed at the end of the draft, if any. */
 export function mentionAt(value: string): { trigger: '@' | '#' | '$'; query: string; start: number } | null {
-  const line = value.slice(value.lastIndexOf('\n') + 1);
+  const hit = composerMentionAt(value, value.length);
+  return hit && { trigger: hit.trigger, query: hit.query, start: hit.start };
+}
+
+function composerMentionAt(value: string, caret: number, composing = false) {
+  const before = value.slice(0, caret);
+  const line = before.slice(before.lastIndexOf('\n') + 1);
   if (/^\s*#(?:\s+|记住(?=[:：\s]|$))/.test(line)) return null;
-  const match = /(^|\s)([@#$])([^\s@#$]*)$/.exec(value);
-  if (!match) return null;
-  return { trigger: match[2] as '@' | '#' | '$', query: match[3], start: match.index + match[1].length };
+  const hit = detectComposerTrigger(value, caret, composing);
+  return hit && hit.trigger !== '/' ? { ...hit, trigger: hit.trigger } : null;
 }
 
 /**
@@ -55,7 +61,7 @@ export function mentionAt(value: string): { trigger: '@' | '#' | '$'; query: str
  * working directory. Both endpoints already exist on the backend; nothing is faked
  * or hard-coded here. Errors degrade to an empty list so the popup simply stays shut.
  */
-export async function findWorkspaceFileMentions(root: string, query: string, limit = 8): Promise<MentionItem[]> {
+export async function findWorkspaceFileMentions(root: string, query: string, limit = 8, signal?: AbortSignal): Promise<MentionItem[]> {
   const workspaceRoot = root.trim();
   if (!workspaceRoot) return [];
   const taken = new Set<string>();
@@ -66,12 +72,12 @@ export async function findWorkspaceFileMentions(root: string, query: string, lim
   };
   try {
     if (query.trim()) {
-      const hits = await backend.searchWorkspace(workspaceRoot, query, limit);
+      const hits = await backend.searchWorkspace(workspaceRoot, query, limit, signal);
       return hits.filter((hit) => hit.type === 'file').map((hit) => toItem(hit.path, hit.name)).filter((item): item is MentionItem => item !== null).slice(0, limit);
     }
     const params = new URLSearchParams({ root: workspaceRoot, path: '' });
     const tree = await api<{ entries?: Array<{ name?: string; path?: string; type?: string }> }>(
-      backend.apiBaseUrl, `/api/workspace/tree?${params.toString()}`,
+      backend.apiBaseUrl, `/api/workspace/tree?${params.toString()}`, { signal },
     );
     return (tree.entries ?? [])
       .filter((entry) => entry.type === 'file')
@@ -233,7 +239,7 @@ interface ComposerProps {
   files?: Array<{ name: string; size: number }>;
   onRemoveFile?: (index: number) => void;
   /** Looks up @ files / # conversations for the query being typed. */
-  findMentions?: (trigger: '@' | '#', query: string) => Promise<MentionItem[]>;
+  findMentions?: (trigger: '@' | '#', query: string, signal?: AbortSignal) => Promise<MentionItem[]>;
   /** Working directory used by the built-in `@file` source when `findMentions` is not supplied. */
   workspaceRoot?: string;
   /** Picked mentions, shown as chips and sent as context. */
@@ -456,14 +462,17 @@ export default function Composer(props: ComposerProps) {
   const registeredCommands = useMemo(() => registerSlashCommands(props.commands ?? []).map((command) => resolveSlashAvailability(command, props.commandAvailability ?? { hasConversation: true, busy: false })), [props.commands, props.commandAvailability]);
   const slashFrequency = commandFrequency(slashHistoryRef.current);
   const [dismissedSuggestions, setDismissedSuggestions] = useState<string | null>(null);
-  const suggestionsDismissed = dismissedSuggestions === props.value;
+  const [caret, setCaret] = useState<number | null>(null);
+  const [composing, setComposing] = useState(false);
+  const [mentionLookup] = useState(() => new LatestComposerLookup());
+  const suggestionsDismissed = composing || dismissedSuggestions === props.value;
   const commandMatches = suggestionsDismissed ? [] : matchSlashCommands(props.value, registeredCommands, slashFrequency);
-  const parsedMention = mentionAt(props.value);
+  const parsedMention = composerMentionAt(props.value, Math.min(caret ?? props.value.length, props.value.length), composing);
   const storeWorkspaceRoot = useAtlasStore((state) => props.workspaceRoot ?? composerWorkspaceRoot(state));
   const builtInMentionFinder = useMemo(
     () => storeWorkspaceRoot
-      ? (trigger: '@' | '#', query: string): Promise<MentionItem[]> =>
-        trigger === '@' ? findWorkspaceFileMentions(storeWorkspaceRoot, query) : Promise.resolve([])
+      ? (trigger: '@' | '#', query: string, signal?: AbortSignal): Promise<MentionItem[]> =>
+        trigger === '@' ? findWorkspaceFileMentions(storeWorkspaceRoot, query, 8, signal) : Promise.resolve([])
       : undefined,
     [storeWorkspaceRoot],
   );
@@ -471,12 +480,13 @@ export default function Composer(props: ComposerProps) {
     if (!props.findMentions) return builtInMentionFinder;
     if (!builtInMentionFinder) return props.findMentions;
     const hostFinder = props.findMentions;
-    return async (trigger: '@' | '#', query: string): Promise<MentionItem[]> => {
-      const items = await hostFinder(trigger, query).catch(() => [] as MentionItem[]);
+    return async (trigger: '@' | '#', query: string, signal?: AbortSignal): Promise<MentionItem[]> => {
+      const items = await hostFinder(trigger, query, signal).catch(() => [] as MentionItem[]);
       // Host finders may only search files once a query exists; fill a bare `@`
       // from the workspace tree and keep the host's sessions/resources after it.
       if (trigger !== '@' || query.trim() !== '' || items.some((item) => item.kind === 'file')) return items;
-      const files = await builtInMentionFinder('@', query);
+      signal?.throwIfAborted();
+      const files = await builtInMentionFinder('@', query, signal);
       return [...files, ...items].slice(0, 12);
     };
   }, [props.findMentions, builtInMentionFinder]);
@@ -494,10 +504,13 @@ export default function Composer(props: ComposerProps) {
     if (!mention || mention.trigger === '$' || !mentionFinder) { setFound([]); return; }
     const trigger = mention.trigger;
     const query = mention.query;
-    let stale = false;
-    const timer = window.setTimeout(() => { void mentionFinder(trigger, query).then((items) => { if (!stale) setFound(items.slice(0, 8)); }).catch(() => undefined); }, 120);
-    return () => { stale = true; window.clearTimeout(timer); };
-  }, [mentionKey, mention?.trigger, mention?.query, mentionFinder]);
+    const timer = window.setTimeout(() => {
+      void mentionLookup.run((signal) => mentionFinder(trigger, query, signal)).then((result) => {
+        if (result.status === 'current') setFound(result.value.slice(0, 8));
+      }).catch(() => undefined);
+    }, 120);
+    return () => { window.clearTimeout(timer); mentionLookup.cancel(); };
+  }, [mentionKey, mention?.trigger, mention?.query, mentionFinder, mentionLookup]);
   // Slash commands and mentions share one popup; a draft can only be in one of the two states.
   const matches: Array<SlashCommand | MentionItem | SkillSuggestion> = suggestionsDismissed ? [] : commandMatches.length
     ? commandMatches
@@ -568,15 +581,21 @@ export default function Composer(props: ComposerProps) {
     props.onChange('');
     command.run(argument);
   };
+  const replaceMention = (replacement: string) => {
+    if (!mention) return;
+    const nextCaret = mention.start + replacement.length;
+    props.onChange(props.value.slice(0, mention.start) + replacement + props.value.slice(mention.end));
+    setCaret(nextCaret);
+    requestAnimationFrame(() => textRef.current?.setSelectionRange(nextCaret, nextCaret));
+  };
   const choose = (item: SlashCommand | MentionItem | SkillSuggestion) => {
     if ('skillName' in item) {
-      // The typed token is resolved into a message-level run.start field on submit.
-      if (mention?.trigger === '$') props.onChange(`${props.value.slice(0, mention.start)}$${item.skillName} `);
+      if (mention?.trigger === '$') replaceMention(`$${item.skillName} `);
       textRef.current?.focus();
       return;
     }
     if ('run' in item) { runCommand(item); return; }
-    if (mention) props.onChange(props.value.slice(0, mention.start));
+    replaceMention('');
     props.onAddMention?.(item);
     textRef.current?.focus();
   };
@@ -837,7 +856,13 @@ export default function Composer(props: ComposerProps) {
       aria-autocomplete={matches.length ? 'list' : undefined}
       aria-expanded={matches.length > 0} aria-controls={matches.length ? suggestionListId : undefined}
       aria-activedescendant={matches.length ? `${suggestionListId}-${cursor}` : undefined}
-      onChange={(event) => props.onChange(event.target.value)} onKeyDown={onKey}
+      onChange={(event) => { setCaret(event.currentTarget.selectionStart); props.onChange(event.currentTarget.value); }}
+      onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
+      onKeyUp={(event) => setCaret(event.currentTarget.selectionStart)}
+      onPointerUp={(event) => setCaret(event.currentTarget.selectionStart)}
+      onCompositionStart={() => setComposing(true)}
+      onCompositionEnd={(event) => { setComposing(false); setCaret(event.currentTarget.selectionStart); }}
+      onKeyDown={onKey}
       onBlur={() => {
         // 正在翻发送历史时点到别处：结束翻阅，把原来的草稿放回来。
         if (historyIndex === null) return;

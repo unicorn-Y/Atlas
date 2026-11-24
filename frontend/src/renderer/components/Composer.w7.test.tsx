@@ -88,7 +88,7 @@ describe('Composer @file completion', () => {
 
     typeText(textarea, '@sr');
     await settle();
-    expect(finder).toHaveBeenCalledWith('@', 'sr');
+    expect(finder).toHaveBeenCalledWith('@', 'sr', expect.objectContaining({ aborted: false }));
     const listbox = container.querySelector('[role="listbox"]')!;
     expect(listbox).toBeTruthy();
     expect(listbox.querySelectorAll('[role="option"]')).toHaveLength(2);
@@ -127,7 +127,7 @@ describe('Composer @file completion', () => {
     const textarea = render(host, vi.fn(), undefined, 'D:/work');
     typeText(textarea, '@');
     await settle();
-    expect(host).toHaveBeenCalledWith('@', '');
+    expect(host).toHaveBeenCalledWith('@', '', expect.objectContaining({ aborted: false }));
     const options = Array.from(container.querySelectorAll('[role="option"]'));
     expect(options).toHaveLength(2);
     expect(options[0].textContent).toContain('README.md');
@@ -144,7 +144,7 @@ describe('Composer @file completion', () => {
       { kind: 'file', id: 'README.md', label: 'README.md', hint: 'README.md' },
       { kind: 'file', id: 'package.json', label: 'package.json', hint: 'package.json' },
     ]);
-    expect(api).toHaveBeenCalledWith(expect.any(String), '/api/workspace/tree?root=D%3A%2Fwork&path=');
+    expect(api).toHaveBeenCalledWith(expect.any(String), '/api/workspace/tree?root=D%3A%2Fwork&path=', { signal: undefined });
 
     vi.spyOn(backend, 'searchWorkspace').mockResolvedValue([
       { path: 'src/app.ts', name: 'app.ts', type: 'file' },

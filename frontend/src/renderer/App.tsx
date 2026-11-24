@@ -12,6 +12,7 @@ import type { AgentEvent, AgentRun, AgentRunPhase, AgentRunStatus } from '../typ
 import { latestTodos } from './components/runInsights';
 import { ConnectionRecovery } from './components/ConnectionRecovery';
 import Composer, { type ComposerMode, type MentionItem, type SlashCommand } from './components/Composer';
+import { AttachmentReadCancellation } from './components/composerInput';
 import KeymapDialog from './components/KeymapDialog';
 import { resolveMessageSkillReferences } from './components/skillMentions';
 import { cancelRoutedSpeech, speakRouted } from './services/speechPlayback';
@@ -898,7 +899,11 @@ function AppContent() {
   const [memoryMarkerSaving, setMemoryMarkerSaving] = useState(false);
   const [attachments, setAttachments] = useState<string[]>([]);
   const [stagedAttachments, setStagedAttachments] = useState<StagedAttachment[]>([]);
-  const attachmentUploadAbortRef = useRef<AbortController[]>([]);
+  const [attachmentCancellation] = useState(() => new AttachmentReadCancellation());
+  useEffect(() => {
+    const conversationId = store.activeConversationId;
+    return () => { attachmentCancellation.cancel(conversationId); };
+  }, [attachmentCancellation, store.activeConversationId]);
   const [recentScreenshots, setRecentScreenshots] = useState<RecentScreenshot[]>([]);
   const [files, setFiles] = useState<Array<RunFile & { size: number }>>([]);
   const [screenRecorderOpen, setScreenRecorderOpen] = useState(false);
@@ -1851,12 +1856,11 @@ function AppContent() {
     const tooBig = picked.find((file) => file.size > 10 * 1024 * 1024);
     if (tooBig) { setToast(`${tooBig.name} 超过 10 MB，发不了`); return; }
     if (files.reduce((sum, file) => sum + file.size, 0) + picked.reduce((sum, file) => sum + file.size, 0) > 20 * 1024 * 1024) { setToast('一条消息的文件加起来不能超过 20 MB'); return; }
-    const controller = new AbortController();
-    attachmentUploadAbortRef.current.push(controller);
+    const readOperation = attachmentCancellation.begin(conversationId);
     attachmentReadsRef.current += picked.length;
     Promise.allSettled(picked.map(async (file) => {
       setAttachmentProgress(`暂存 ${file.name}（0%）`);
-      const staged = await stageAttachment(file, 'file', controller.signal, (loaded, total) => {
+      const staged = await stageAttachment(file, 'file', readOperation.signal, (loaded, total) => {
         setAttachmentProgress(`暂存 ${file.name}（${total ? Math.round(loaded / total * 100) : 100}%）`);
       });
       const blob = await loadStagedAttachment(staged.id);
@@ -1864,7 +1868,7 @@ function AppContent() {
       const bytes = new Uint8Array(await blob.arrayBuffer());
       return { staged, file: { name: staged.name, mime: staged.mime, data_base64: base64FromBytes(bytes), size: staged.size, stagingId: staged.id } };
     })).then((results) => {
-      if (useAtlasStore.getState().activeConversationId !== conversationId) return;
+      if (readOperation.signal.aborted || useAtlasStore.getState().activeConversationId !== conversationId) return;
       const read = results.flatMap((result) => result.status === 'fulfilled' ? [result.value] : []);
       const failed = results.flatMap((result, index) => result.status === 'rejected' && !(result.reason instanceof DOMException && result.reason.name === 'AbortError') ? [picked[index]] : []);
       if (read.length) {
@@ -1874,7 +1878,7 @@ function AppContent() {
       if (failed.length) { setFailedAttachmentReads((current) => [...current, ...failed]); setToast(`读取 ${failed.length} 个文件失败，可重试`); }
     }).finally(() => {
       attachmentReadsRef.current = Math.max(0, attachmentReadsRef.current - picked.length);
-      attachmentUploadAbortRef.current = attachmentUploadAbortRef.current.filter((active) => active !== controller);
+      readOperation.finish();
       if (!attachmentReadsRef.current) setAttachmentProgress('');
     });
   };
@@ -1885,12 +1889,11 @@ function AppContent() {
     if (selected.some((file) => file.size > 4 * 1024 * 1024)) { setToast('单张图片不能超过 4 MiB'); return; }
     const queuedBytes = attachments.reduce((sum, image) => sum + Math.max(0, Math.floor((image.length - image.indexOf(',') - 1) * 3 / 4)), 0);
     if (queuedBytes + selected.reduce((sum, file) => sum + file.size, 0) > 8 * 1024 * 1024) { setToast('单条消息的图片总大小不能超过 8 MiB'); return; }
-    const controller = new AbortController();
-    attachmentUploadAbortRef.current.push(controller);
+    const readOperation = attachmentCancellation.begin(conversationId);
     attachmentReadsRef.current += selected.length;
     Promise.allSettled(selected.map(async (file) => {
       setAttachmentProgress(`暂存 ${file.name}（0%）`);
-      const staged = await stageAttachment(file, 'image', controller.signal, (loaded, total) => {
+      const staged = await stageAttachment(file, 'image', readOperation.signal, (loaded, total) => {
         setAttachmentProgress(`暂存 ${file.name}（${total ? Math.round(loaded / total * 100) : 100}%）`);
       });
       const blob = await loadStagedAttachment(staged.id);
@@ -1898,7 +1901,7 @@ function AppContent() {
       const bytes = new Uint8Array(await blob.arrayBuffer());
       return { staged, dataUrl: `data:${staged.mime};base64,${base64FromBytes(bytes)}` };
     })).then((results) => {
-      if (useAtlasStore.getState().activeConversationId !== conversationId) return;
+      if (readOperation.signal.aborted || useAtlasStore.getState().activeConversationId !== conversationId) return;
       const images = results.flatMap((result) => result.status === 'fulfilled' ? [result.value] : []);
       const failed = results.flatMap((result, index) => result.status === 'rejected' && !(result.reason instanceof DOMException && result.reason.name === 'AbortError') ? [selected[index]] : []);
       if (images.length) {
@@ -1908,11 +1911,11 @@ function AppContent() {
       if (failed.length) { setFailedAttachmentReads((current) => [...current, ...failed]); setToast(`读取 ${failed.length} 张图片失败，可重试`); }
     }).finally(() => {
       attachmentReadsRef.current = Math.max(0, attachmentReadsRef.current - selected.length);
-      attachmentUploadAbortRef.current = attachmentUploadAbortRef.current.filter((active) => active !== controller);
+      readOperation.finish();
       if (!attachmentReadsRef.current) setAttachmentProgress('');
     });
   };
-  const cancelAttachmentUpload = () => attachmentUploadAbortRef.current.forEach((controller) => controller.abort());
+  const cancelAttachmentUpload = () => attachmentCancellation.cancel(store.activeConversationId);
   const retryFailedAttachments = () => {
     const retry = failedAttachmentReads;
     setFailedAttachmentReads([]);
@@ -3466,7 +3469,7 @@ function AppContent() {
     store.setConversationSettings(store.activeConversationId, { permission_mode: next, ...executor });
     return next;
   };
-  const findMentions = async (trigger: '@' | '#', query: string): Promise<MentionItem[]> => {
+  const findMentions = useCallback(async (trigger: '@' | '#', query: string, signal?: AbortSignal): Promise<MentionItem[]> => {
     const taken = new Set(mentions.map((item) => `${item.kind}:${item.id}`));
     if (trigger === '#') {
       const q = query.toLowerCase();
@@ -3476,7 +3479,7 @@ function AppContent() {
     const q = query.toLocaleLowerCase();
     const sessions = store.conversations.filter((item) => item.id !== store.activeConversationId && item.title.toLocaleLowerCase().includes(q) && !taken.has(`conversation:${item.id}`))
       .slice(0, 6).map((item) => ({ kind: 'conversation' as const, id: item.id, label: item.title, hint: `会话 · ${item.id}` }));
-    const mcp = await api<{ servers: Array<{ name: string; resources?: Array<{ uri: string; name?: string; title?: string; description?: string }> }> }>(store.apiBaseUrl, '/api/mcp/resources').catch(() => ({ servers: [] }));
+    const mcp = await api<{ servers: Array<{ name: string; resources?: Array<{ uri: string; name?: string; title?: string; description?: string }> }> }>(store.apiBaseUrl, '/api/mcp/resources', { signal }).catch(() => ({ servers: [] }));
     const resources = mcp.servers.flatMap((server) => (server.resources ?? []).map((resource) => ({
       kind: 'resource' as const, id: `${server.name}\n${resource.uri}`,
       label: resource.title || resource.name || resource.uri,
@@ -3487,10 +3490,11 @@ function AppContent() {
     // @ refers to files in the working directory; without one there is nothing to search.
     if (!query) return [...sessions, ...resources].slice(0, 12);
     if (!root) return [...sessions, ...resources].slice(0, 12);
-    const hits = await backend.searchWorkspace(root, query, 12);
+    signal?.throwIfAborted();
+    const hits = await backend.searchWorkspace(root, query, 12, signal);
     const files = hits.filter((hit) => hit.type === 'file' && !taken.has(`file:${hit.path}`)).map((hit) => ({ kind: 'file' as const, id: hit.path, label: hit.name, hint: hit.path }));
     return [...files, ...sessions, ...resources].slice(0, 12);
-  };
+  }, [mentions, store.conversations, store.activeConversationId, store.apiBaseUrl, activeConversation?.workspace]);
   const currentModel = store.models.find((model) => model.id === store.model);
   const worktreeActive = Boolean(activeConversation?.worktree_path);
   const worktreeRequested = Boolean(store.worktreeRequests[store.activeConversationId]);
