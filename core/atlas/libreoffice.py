@@ -63,6 +63,15 @@ _EXPORTABLE = {
 
 _RENDERABLE = (".pdf", ".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp")
 
+#: Output extensions the explicit-path export accepts. The extension is the
+#: format request: LibreOffice is asked for exactly this filter, so a typo in
+#: the output name fails here instead of producing a surprise container.
+_CONVERT_TARGETS = frozenset({
+    "pdf", "docx", "doc", "odt", "rtf", "txt", "html",
+    "xlsx", "xls", "ods", "csv", "pptx", "ppt", "odp",
+    "png", "jpg",
+})
+
 
 def find_soffice() -> str | None:
     """Locate the LibreOffice binary, honoring an explicit override first."""
@@ -198,6 +207,137 @@ def convert(source: str, *, target: str = "pdf", out_dir: str | None = None) -> 
         "source": str(path),
         "path": str(produced),
         "bytes": produced.stat().st_size,
+        "target": target,
+    }
+
+
+def _sheet_index_for(path: Path, sheet: str) -> int:
+    """Resolve an exact worksheet name to LibreOffice's one-based sheet number.
+
+    ``--convert-to csv`` selects a sheet by ordinal, not by name, so the name
+    the caller gave has to be resolved against the real workbook first. Only
+    reader formats Atlas can already open are inspected; anything else is a
+    named refusal instead of a silently wrong sheet.
+    """
+    suffix = path.suffix.lower()
+    if suffix in {".xlsx", ".xlsm", ".xltx", ".xltm"}:
+        try:
+            import openpyxl
+        except ImportError as exc:  # pragma: no cover - openpyxl is a hard dep
+            raise ValueError("无法读取工作表列表：openpyxl 不可用") from exc
+        workbook = openpyxl.load_workbook(path, read_only=True, data_only=True)
+        try:
+            names = [str(name) for name in workbook.sheetnames]
+        finally:
+            workbook.close()
+    elif suffix == ".xls":
+        try:
+            import xlrd
+        except ImportError as exc:
+            raise ValueError("无法读取工作表列表：xlrd 不可用（.xls）") from exc
+        names = [str(name) for name in xlrd.open_workbook(str(path)).sheet_names()]
+    else:
+        raise ValueError(
+            f"工作表选择只支持 .xlsx/.xls 输入；{suffix or '（无扩展名）'} 请先转成 xlsx 或整本导出"
+        )
+    if sheet not in names:
+        raise ValueError(f"工作表不存在：{sheet}；可用：{', '.join(names) or '（无）'}")
+    return names.index(sheet) + 1
+
+
+def convert_to_path(
+    source: str,
+    output: str,
+    *,
+    sheet: str | None = None,
+    timeout: int = _TIMEOUT_SECONDS,
+) -> dict[str, Any]:
+    """Export ``source`` to the exact ``output`` path, format from its suffix.
+
+    This is the explicit-path variant of :func:`convert`: the caller names the
+    destination, so an existing file is never overwritten and a failed run
+    leaves no partial file behind. ``sheet`` selects one worksheet for CSV
+    export (LibreOffice selects sheets by number, so the name is resolved
+    first). Returns ``{ok, code, error}`` on failure and the saved result on
+    success.
+    """
+    src = Path(source)
+    dst = Path(output)
+    if not src.is_file():
+        return {"ok": False, "code": "input-missing", "error": f"文件不存在：{source}"}
+    target = dst.suffix.lower().lstrip(".")
+    if not target or target not in _CONVERT_TARGETS:
+        return {
+            "ok": False,
+            "code": "unsupported-output",
+            "error": f"不支持导出为 {dst.suffix or '（无扩展名）'}；支持：{', '.join(sorted(_CONVERT_TARGETS))}",
+        }
+    if dst.exists():
+        return {"ok": False, "code": "output-exists", "error": f"输出文件已存在：{output}"}
+
+    filter_argument = target
+    if sheet is not None:
+        if target != "csv":
+            return {
+                "ok": False,
+                "code": "sheet-unsupported",
+                "error": f"--sheet 只用于 CSV 导出，当前输出格式是 {target}",
+            }
+        try:
+            index = _sheet_index_for(src, sheet)
+        except ValueError as exc:
+            return {"ok": False, "code": "sheet-not-found", "error": str(exc)}
+        filter_argument = (
+            "csv:Text - txt - csv (StarCalc):44,34,76,1,,0,false,true,true,false,false,"
+            f"{index}"
+        )
+
+    binary = find_soffice()
+    if binary is None:
+        return {
+            "ok": False,
+            "code": "engine-missing",
+            "error": "未安装 LibreOffice，无法转换。",
+            **status(),
+        }
+    dst.parent.mkdir(parents=True, exist_ok=True)
+
+    with tempfile.TemporaryDirectory(prefix="atlas-lo-convert-") as scratch:
+        try:
+            completed = _run(
+                [binary, "--headless", "--norestore", "--convert-to", filter_argument,
+                 "--outdir", scratch, str(src)],
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "code": "timeout", "error": f"转换超时（>{timeout}s）"}
+        except OSError as exc:
+            return {"ok": False, "code": "failed", "error": f"启动 LibreOffice 失败：{exc}"}
+
+        produced = Path(scratch) / f"{src.stem}.{target}"
+        if not produced.is_file():
+            detail = (completed.stderr or completed.stdout or "").strip()[:400]
+            return {
+                "ok": False,
+                "code": "failed",
+                "error": "LibreOffice 没有产出文件。",
+                "exit_code": completed.returncode,
+                "detail": detail,
+            }
+        if dst.exists():
+            return {"ok": False, "code": "output-exists", "error": f"输出文件已存在：{output}"}
+        try:
+            shutil.move(str(produced), str(dst))
+        except OSError as exc:
+            return {"ok": False, "code": "failed", "error": f"保存输出失败：{exc}"}
+
+    return {
+        "ok": True,
+        "backend": "native",
+        "outputPath": str(dst),
+        "missingFonts": [],
+        "source": str(src),
+        "bytes": dst.stat().st_size,
         "target": target,
     }
 

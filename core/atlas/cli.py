@@ -841,6 +841,49 @@ def ide_context_command(as_json: bool) -> None:
         console.print(f"没有发现 IDE 环境；当前工作目录为 {Path.cwd()}。可通过 ATLAS_IDE_FILE、ATLAS_IDE_SELECTION 和 ATLAS_IDE_WORKSPACE 提供上下文。")
 
 
+@main.group("office")
+def office_group() -> None:
+    """本地 Office 转换（LibreOffice 后端，不创建会话、不调用模型）。"""
+
+
+@office_group.command("convert")
+@click.option("--input", "input_path", required=True, type=click.Path(path_type=Path),
+              help="源文件（Office/PDF）。")
+@click.option("--output", "output_path", required=True, type=click.Path(path_type=Path),
+              help="目标文件；扩展名决定导出格式，已存在的输出会被拒绝。")
+@click.option("--sheet", default=None, help="CSV 导出时选择的工作表名（按名称解析为序号）。")
+@click.option("--timeout", type=click.IntRange(1, 3600), default=None,
+              help="转换超时秒数（默认 180）。")
+def office_convert_command(input_path: Path, output_path: Path, sheet: str | None,
+                           timeout: int | None) -> None:
+    """Export one Office file to the format named by the output extension.
+
+    The JSON result on stdout is ``{backend, outputPath, missingFonts}``; a
+    refused or failed conversion writes ``{code, error}`` to stderr and exits
+    non-zero so a caller never mistakes absence for success.
+    """
+    from atlas import libreoffice
+
+    result = libreoffice.convert_to_path(
+        str(input_path), str(output_path), sheet=sheet,
+        **({"timeout": timeout} if timeout is not None else {}),
+    )
+    if not result.get("ok"):
+        click.echo(
+            json.dumps(
+                {"code": result.get("code") or "failed", "error": result.get("error") or ""},
+                ensure_ascii=False,
+            ),
+            err=True,
+        )
+        raise SystemExit(1)
+    click.echo(json.dumps({
+        "backend": result["backend"],
+        "outputPath": result["outputPath"],
+        "missingFonts": result["missingFonts"],
+    }, ensure_ascii=False))
+
+
 @lsp_group.command("status")
 @click.option("--workspace", type=click.Path(exists=True, file_okay=False, path_type=Path), default=Path.cwd())
 def lsp_status_command(workspace: Path) -> None:
