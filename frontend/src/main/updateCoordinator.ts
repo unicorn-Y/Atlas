@@ -36,7 +36,7 @@ export interface UpdateCoordinatorDeps {
   enabled(): boolean;
   currentVersion(): string;
   /** Existing release check; returns `error` instead of throwing for policy failures. */
-  check(source: string): Promise<ReleaseStatus>;
+  check(source: string, signal: AbortSignal): Promise<ReleaseStatus>;
   /** Existing verified download; resolves with the local installer path. */
   download(
     source: string,
@@ -134,6 +134,7 @@ export class DesktopUpdateCoordinator {
   private generation = 0;
   private downloadGeneration = 0;
   private cancellation: AbortController | undefined;
+  private checkController: AbortController | undefined;
   private checkOperation: Promise<DesktopUpdateState> | undefined;
   private downloadOperation: Promise<DesktopUpdateState> | undefined;
   private installOperation: Promise<DesktopUpdateState> | undefined;
@@ -181,11 +182,21 @@ export class DesktopUpdateCoordinator {
     if (!manual && this.current.phase === 'error' && this.current.failedOperation === 'download') {
       return this.state;
     }
-    this.checkOperation ??= Promise.resolve()
-      .then(() => this.doCheck())
-      .finally(() => { this.checkOperation = undefined; });
+    const generation = this.generation;
+    if (!this.checkOperation) {
+      const controller = new AbortController();
+      this.checkController = controller;
+      const source = this.source();
+      this.checkOperation = Promise.resolve()
+        .then(() => this.doCheck(generation, source, controller.signal))
+        .finally(() => {
+          if (this.checkController !== controller) return;
+          this.checkController = undefined;
+          this.checkOperation = undefined;
+        });
+    }
     const result = await this.checkOperation;
-    if (manual && result.phase === 'error') this.setState(result);
+    if (manual && generation === this.generation && result.phase === 'error') this.setState(result);
     return result;
   }
 
@@ -201,18 +212,23 @@ export class DesktopUpdateCoordinator {
       || this.downloaded
       || this.installOperation !== undefined
     ) return this.state;
+    if (this.downloadOperation) return this.downloadOperation;
     const generation = this.generation;
     this.downloadGeneration = generation;
+    const cancellation = new AbortController();
+    this.cancellation = cancellation;
     this.downloadOperation ??= Promise.resolve().then(async () => {
       await this.checkOperation;
       if (generation !== this.generation) return this.state;
+      if (cancellation.signal.aborted) {
+        return this.setState(this.failure(cancellation.signal.reason, 'download'));
+      }
       this.assertLive();
       const candidate = this.candidate;
       if (candidate === undefined) throw new Error('没有已检查的更新可用。');
       if (version !== candidate) throw new Error('下载确认已过期，请重新检查。');
       this.deps.track?.('desktop_upgrade_click');
       this.deps.journal?.('download-requested');
-      this.cancellation = new AbortController();
       this.setState({ phase: 'downloading', version, percent: 0 });
       try {
         const installer = await this.deps.download(this.source(), version, (percent) => {
@@ -223,8 +239,9 @@ export class DesktopUpdateCoordinator {
             version,
             percent: clamped,
           });
-        }, this.cancellation.signal);
+        }, cancellation.signal);
         if (generation !== this.generation || this.disposed) return this.state;
+        cancellation.signal.throwIfAborted();
         this.installer = installer;
         this.release = { kind: 'downloaded', version };
         this.deps.journal?.('download-ready');
@@ -235,7 +252,10 @@ export class DesktopUpdateCoordinator {
         this.deps.journal?.('download-failed');
         return this.setState(this.failure(error, 'download'));
       }
-    }).finally(() => { this.downloadOperation = undefined; });
+    }).finally(() => {
+      this.downloadOperation = undefined;
+      if (this.cancellation === cancellation) this.cancellation = undefined;
+    });
     return this.downloadOperation;
   }
 
@@ -251,15 +271,27 @@ export class DesktopUpdateCoordinator {
         || version !== this.candidate || !this.installer) {
       throw new Error('确认的更新目标尚未就绪。');
     }
+    const generation = this.generation;
+    const installer = this.installer;
     this.installOperation ??= Promise.resolve().then(async () => {
       this.setState({ phase: 'installing', version });
       try {
-        if (!(await this.deps.beforeRestart?.() ?? true)) {
-          return this.setState({ phase: 'ready', version });
+        if (this.deps.isQuitting?.() || this.deps.isSwitching?.()) {
+          return generation === this.generation && !this.disposed
+            ? this.setState({ phase: 'ready', version })
+            : this.state;
         }
+        if (!(await this.deps.beforeRestart?.() ?? true)) {
+          return generation === this.generation && !this.disposed
+            ? this.setState({ phase: 'ready', version })
+            : this.state;
+        }
+        if (generation !== this.generation || this.disposed
+            || this.deps.isSwitching?.() || this.deps.isQuitting?.()
+            || !this.downloaded || this.installer !== installer || this.candidate !== version) return this.state;
         this.assertLive();
         this.release = { kind: 'handed-off', version };
-        this.deps.install(this.installer, true, true);
+        this.deps.install(installer, true, true);
         return this.state;
       } catch (error) {
         if (this.current.phase === 'error' && this.current.failedOperation === 'install') return this.state;
@@ -270,8 +302,10 @@ export class DesktopUpdateCoordinator {
   }
 
   /** Cancel an in-flight download; the download promise settles with an error state. */
-  cancelDownload(): void {
-    this.cancellation?.abort(new Error('下载已取消。'));
+  cancelDownload(): boolean {
+    if (!this.cancellation || this.cancellation.signal.aborted || this.downloaded) return false;
+    this.cancellation.abort(new Error('下载已取消。'));
+    return true;
   }
 
   /**
@@ -281,15 +315,20 @@ export class DesktopUpdateCoordinator {
   invalidate(): void {
     if (this.disposed) return;
     this.generation += 1;
+    this.checkController?.abort();
+    this.checkController = undefined;
+    this.checkOperation = undefined;
     this.cancellation?.abort(new Error('更新目标已失效。'));
     this.cancellation = undefined;
     this.release = { kind: 'none' };
     this.installer = '';
+    this.status = undefined;
     this.setState({ phase: 'idle' });
   }
 
   dispose(): void {
     this.disposed = true;
+    this.checkController?.abort();
     this.cancellation?.abort(new Error('更新协调器已关闭。'));
     void Promise.allSettled([
       this.checkOperation, this.downloadOperation, this.installOperation,
@@ -325,12 +364,12 @@ export class DesktopUpdateCoordinator {
     };
   }
 
-  private async doCheck(): Promise<DesktopUpdateState> {
-    const generation = this.generation;
+  private async doCheck(generation: number, source: string, signal: AbortSignal): Promise<DesktopUpdateState> {
     try {
       this.assertLive();
       if (!this.deps.enabled()) throw new Error('desktop update: this application has no packaged update source');
-      const status = await this.deps.check(this.source());
+      signal.throwIfAborted();
+      const status = await this.deps.check(source, signal);
       if (generation !== this.generation || this.disposed) return this.state;
       this.status = status;
       if (status.error) throw new Error(status.error);

@@ -4040,7 +4040,7 @@ function AppContent() {
           </div>
           </>}
         </header>
-        {!focusedLayout && <UpdateBanner />}
+        <UpdateBanner hideOptional={focusedLayout} />
         {!focusedLayout && startupWarning && <div role="alert" className="flex items-center gap-3 border-b border-danger/20 bg-danger/10 px-4 py-2 text-[12.5px] text-fg"><ShieldAsk size={15} className="shrink-0 text-danger" /><button type="button" onClick={() => setSheet('diagnostics')} className="min-w-0 flex-1 truncate text-left hover:underline">启动检查发现问题：{startupWarning} · 点击查看 /doctor</button><button type="button" aria-label="关闭启动告警" onClick={() => setStartupWarning('')} className="grid size-6 place-items-center rounded hover:bg-hover"><X size={13} /></button></div>}
         {!focusedLayout && safeModeActive && <div role="status" aria-label="安全模式提示" className="flex items-center gap-3 border-b border-warning/30 bg-warning/10 px-4 py-2 text-[12.5px] text-fg"><ShieldCheck size={15} className="shrink-0 text-warning" /><span className="min-w-0 flex-1">后端正在以安全模式运行：MCP、市场技能、插件和扩展自动启动已跳过。</span><button type="button" className="rounded-md px-2 py-1 font-medium hover:bg-hover" onClick={() => void window.atlasDesktop?.restartBackend?.(false)}>正常重启</button></div>}
         {!focusedLayout && startupProgress?.phase === 'failed' && !store.connected && <div role="alert" className="mx-4 mt-2 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger/25 bg-danger-soft px-4 py-3 text-[12.5px] text-danger">

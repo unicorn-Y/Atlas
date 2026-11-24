@@ -53,7 +53,7 @@ describe('DesktopUpdateCoordinator check', () => {
     await expect(coordinator.check(true)).resolves.toEqual({ phase: 'available', version: 'v2.0.0' });
     expect(published.at(-1)).toEqual({ phase: 'available', version: 'v2.0.0' });
     expect(deps.download).not.toHaveBeenCalled();
-    expect((deps.check as ReturnType<typeof vi.fn>)).toHaveBeenCalledWith('https://updates.example/release');
+    expect(deps.check).toHaveBeenCalledWith('https://updates.example/release', expect.any(AbortSignal));
   });
 
   it('reports idle when the feed has no newer version', async () => {
@@ -100,6 +100,22 @@ describe('DesktopUpdateCoordinator check', () => {
     await expect(first).resolves.toEqual({ phase: 'available', version: 'v2.0.0' });
     await expect(second).resolves.toEqual({ phase: 'available', version: 'v2.0.0' });
     expect(check).toHaveBeenCalledTimes(1);
+  });
+
+  it('checks a newly selected feed without waiting for or storing the old response', async () => {
+    const gate = deferred<ReleaseStatus>();
+    const check = vi.fn<UpdateCoordinatorDeps['check']>()
+      .mockImplementationOnce(() => gate.promise)
+      .mockResolvedValueOnce({ ...AVAILABLE, latest: 'v3.0.0' });
+    const { coordinator } = harness({ check });
+    const previous = coordinator.check(true);
+    await Promise.resolve();
+    coordinator.invalidate();
+    expect(check.mock.calls[0][1].aborted).toBe(true);
+    await expect(coordinator.check(true)).resolves.toMatchObject({ version: 'v3.0.0' });
+    gate.resolve(AVAILABLE);
+    await previous;
+    expect(coordinator.lastStatus?.latest).toBe('v3.0.0');
   });
 
   it('treats an invalid feed version as a failure instead of offering it', async () => {
@@ -180,6 +196,20 @@ describe('DesktopUpdateCoordinator download', () => {
     expect(coordinator.installerPath).toBe('');
   });
 
+  it('honors cancellation while waiting for an existing check and never starts transport', async () => {
+    const gate = deferred<ReleaseStatus>();
+    const download = vi.fn(async () => 'unused.exe');
+    const { coordinator } = harness({ check: vi.fn(() => gate.promise), download });
+    const checking = coordinator.check(true);
+    await vi.waitFor(() => expect(coordinator.state.phase).toBe('idle'));
+    const operation = coordinator.download('v2.0.0');
+    coordinator.cancelDownload();
+    gate.resolve(AVAILABLE);
+    await checking;
+    await expect(operation).resolves.toMatchObject({ phase: 'error', message: '下载已取消。' });
+    expect(download).not.toHaveBeenCalled();
+  });
+
   it('blocks a new check while a download is in flight', async () => {
     const gate = deferred<string>();
     const download = vi.fn(() => gate.promise);
@@ -241,6 +271,35 @@ describe('DesktopUpdateCoordinator install handoff', () => {
     await coordinator.check(true);
     await coordinator.download('v2.0.0');
     await expect(coordinator.install('v2.0.0')).rejects.toThrow('更新渠道切换尚未完成。');
+  });
+
+  it('does not hand off a prepared installer after a channel switch during the async guard', async () => {
+    const guard = deferred<boolean>();
+    let switching = false;
+    const { coordinator, deps } = harness({ beforeRestart: () => guard.promise, isSwitching: () => switching });
+    await coordinator.check(true);
+    await coordinator.download('v2.0.0');
+    const operation = coordinator.install('v2.0.0');
+    await vi.waitFor(() => expect(coordinator.state.phase).toBe('installing'));
+    switching = true;
+    coordinator.invalidate();
+    guard.resolve(true);
+    await expect(operation).resolves.toEqual({ phase: 'idle' });
+    expect(deps.install).not.toHaveBeenCalled();
+  });
+
+  it('does not start handoff after shutdown begins during the async guard', async () => {
+    const guard = deferred<boolean>();
+    let quitting = false;
+    const { coordinator, deps } = harness({ beforeRestart: () => guard.promise, isQuitting: () => quitting });
+    await coordinator.check(true);
+    await coordinator.download('v2.0.0');
+    const operation = coordinator.install('v2.0.0');
+    await vi.waitFor(() => expect(coordinator.state.phase).toBe('installing'));
+    quitting = true;
+    guard.resolve(true);
+    await expect(operation).resolves.toMatchObject({ phase: 'installing' });
+    expect(deps.install).not.toHaveBeenCalled();
   });
 });
 

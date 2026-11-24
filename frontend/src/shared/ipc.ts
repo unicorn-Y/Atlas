@@ -168,6 +168,7 @@ export interface AtlasDesktopApi {
   applyUpdate?(): Promise<boolean>;
   checkReleaseUpdate?(source: string): Promise<ReleaseUpdateStatus>;
   downloadReleaseUpdate?(source: string, version: string): Promise<string>;
+  cancelReleaseDownload?(): Promise<boolean>;
   installReleaseUpdate?(): Promise<boolean>;
   skipReleaseVersion?(version: string): Promise<void>;
   remindReleaseLater?(): Promise<void>;

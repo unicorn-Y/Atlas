@@ -42,6 +42,10 @@ export function hasAuthenticodeSignature(pe: Buffer): boolean {
   const certEntry = optional + directoryOffset + (4 * 8);
   return certEntry + 8 <= pe.length && pe.readUInt32LE(certEntry + 4) > 0;
 }
+/** The unsigned build escape hatch is valid only for Electron's unpackaged default app. */
+export function allowUnsignedInstallerOverride(defaultApp: boolean | undefined, envValue: string | undefined): boolean {
+  return defaultApp === true && envValue === '1';
+}
 function releasePrefsPath(userData: string) { return path.join(userData, 'release-update-prefs.json'); }
 function prefs(userData: string): { skipped?: string; remindAfter?: number } {
   try { return JSON.parse(readFileSync(releasePrefsPath(userData), 'utf8')) as { skipped?: string; remindAfter?: number }; } catch { return {}; }
@@ -61,9 +65,20 @@ const githubToken = (): string | null => {
   return cachedToken;
 };
 
-/** Re-validate where a redirect actually landed; `fetch` follows them by default. */
-function assertResponseStayedTrusted(response: Response, label: string): void {
-  if (typeof response.url === 'string' && response.url) assertTrustedReleaseUrl(response.url, label);
+async function fetchTrustedRelease(raw: string, label: string, init: RequestInit): Promise<Response> {
+  let url = assertTrustedReleaseUrl(raw, label);
+  const headers = new Headers(init.headers);
+  for (let redirects = 0; redirects <= 5; redirects += 1) {
+    const response = await fetch(url.toString(), { ...init, headers, redirect: 'manual' });
+    if (![301, 302, 303, 307, 308].includes(response.status)) return response;
+    const location = response.headers.get('location');
+    if (!location) return response;
+    await response.body?.cancel();
+    const next = assertTrustedReleaseUrl(new URL(location, url).toString(), `${label}重定向地址`);
+    if (next.origin !== url.origin) headers.delete('Authorization');
+    url = next;
+  }
+  throw new Error(`${label}重定向次数过多。`);
 }
 
 /**
@@ -118,25 +133,22 @@ function abortedError(idle: IdleWindow, external: AbortSignal | undefined): Erro
   return null;
 }
 
-const jsonFetch = async (url: string) => {
-  let parsed: URL;
-  try { parsed = new URL(url); } catch { throw new Error('更新地址不是合法的 URL。'); }
-  if (parsed.protocol !== 'https:') throw new Error('更新地址必须使用 HTTPS。');
-  if (parsed.username || parsed.password) throw new Error('更新地址不能包含登录凭据。');
+const jsonFetch = async (url: string, signal?: AbortSignal) => {
+  assertTrustedReleaseUrl(url);
   const headers: Record<string, string> = { Accept: 'application/vnd.github+json', 'User-Agent': 'Atlas-Desktop-Updater' };
   const token = /^https:\/\/api\.github\.com\//.test(url) ? githubToken() : null;
   if (token) headers.Authorization = `Bearer ${token}`;
   const idle = idleWindow();
+  const linked = combineSignals([idle.signal, signal]);
   try {
-    const response = await fetch(url, { headers, signal: idle.signal });
-    assertResponseStayedTrusted(response, '更新源重定向地址');
+    const response = await fetchTrustedRelease(url, '更新源', { headers, signal: linked.signal });
     if (response.status === 404) throw new Error('更新源没有找到发布版（仓库可能是私有的且未登录 gh，或还没有发布过 Release）');
     if (!response.ok) throw new Error(`更新服务返回 HTTP ${response.status}`);
     idle.arm();
     return await response.json() as Promise<Record<string, any>>;
   } catch (error) {
-    throw abortedError(idle, undefined) ?? error;
-  } finally { idle.dispose(); }
+    throw abortedError(idle, signal) ?? error;
+  } finally { idle.dispose(); linked.dispose(); }
 };
 
 /**
@@ -175,10 +187,10 @@ function safeInstallerName(raw: unknown): string {
   }
   return name;
 }
-export async function checkReleaseUpdate(source: string, current: string, userData: string): Promise<ReleaseStatus> {
+export async function checkReleaseUpdate(source: string, current: string, userData: string, signal?: AbortSignal): Promise<ReleaseStatus> {
   if (!source.trim()) return { supported: false, available: false, current, error: '请在更新设置中配置 GitHub Releases 地址。' };
   try {
-    const release = await jsonFetch(source.trim());
+    const release = await jsonFetch(source.trim(), signal);
     const latest = String(release.tag_name ?? release.name ?? '').trim();
     semver(latest);
     const notes = String(release.body ?? '');
@@ -206,7 +218,7 @@ export async function downloadVerifiedInstaller(
     throw options.signal.reason instanceof Error ? options.signal.reason : new Error('下载已取消。');
   }
   assertTrustedReleaseUrl(source.trim());
-  const release = await jsonFetch(source.trim());
+  const release = await jsonFetch(source.trim(), options.signal);
   const tag = String(release.tag_name ?? release.name ?? '');
   if (compareSemver(tag, expectedVersion) !== 0) throw new Error('Release 版本已变化，请重新检查后重试。');
   const assets = release.assets as Array<{ name: string; browser_download_url: string }> | undefined;
@@ -220,8 +232,7 @@ export async function downloadVerifiedInstaller(
     const idle = idleWindow();
     const linked = combineSignals([idle.signal, options.signal]);
     try {
-      const response = await fetch(sidecar.browser_download_url, { signal: linked.signal });
-      assertResponseStayedTrusted(response, 'SHA256 文件重定向地址');
+      const response = await fetchTrustedRelease(sidecar.browser_download_url, 'SHA256 文件地址', { signal: linked.signal });
       if (!response.ok) throw new Error(`SHA256 文件读取失败：HTTP ${response.status}`);
       idle.arm();
       expected = (await response.text()).match(/[a-f\d]{64}/i)?.[0] ?? '';
@@ -236,7 +247,7 @@ export async function downloadVerifiedInstaller(
     const manifestAsset = assets?.find((item) => item.name === 'release-manifest.json');
     if (manifestAsset) {
       assertTrustedReleaseUrl(manifestAsset.browser_download_url, '发布清单地址');
-      const manifest = await jsonFetch(manifestAsset.browser_download_url);
+      const manifest = await jsonFetch(manifestAsset.browser_download_url, options.signal);
       const record = manifest.installer as Record<string, unknown> | undefined;
       if (record?.file === installerName) expected = String(record.sha256 ?? '');
     }
@@ -248,13 +259,12 @@ export async function downloadVerifiedInstaller(
   const linked = combineSignals([idle.signal, options.signal]);
   let response: Response;
   try {
-    response = await fetch(installer.browser_download_url, { signal: linked.signal });
+    response = await fetchTrustedRelease(installer.browser_download_url, '安装包下载地址', { signal: linked.signal });
   } catch (error) {
     idle.dispose();
     linked.dispose();
     throw abortedError(idle, options.signal) ?? error;
   }
-  assertResponseStayedTrusted(response, '安装包重定向地址');
   if (!response.ok || !response.body) {
     idle.dispose();
     linked.dispose();
@@ -293,7 +303,10 @@ export async function downloadVerifiedInstaller(
   if (process.platform === 'win32') {
     // An unsigned installer is executable code from the network: refuse it. The env
     // override exists only for local development builds and is never set by the app.
-    const allowUnsigned = process.env.ATLAS_ALLOW_UNSIGNED_UPDATE === '1';
+    const allowUnsigned = allowUnsignedInstallerOverride(
+      (process as typeof process & { defaultApp?: boolean }).defaultApp,
+      process.env.ATLAS_ALLOW_UNSIGNED_UPDATE,
+    );
     const signed = hasAuthenticodeSignature(installerBytes);
     if (!signed) {
       if (!allowUnsigned) {

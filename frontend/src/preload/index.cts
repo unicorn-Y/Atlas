@@ -46,6 +46,7 @@ const desktopApi: AtlasDesktopApi = {
   applyUpdate: () => ipcRenderer.invoke('update:apply') as Promise<boolean>,
   checkReleaseUpdate: (source: string) => ipcRenderer.invoke('update:release-check', source) as Promise<ReleaseUpdateStatus>,
   downloadReleaseUpdate: (source: string, version: string) => ipcRenderer.invoke('update:release-download', source, version) as Promise<string>,
+  cancelReleaseDownload: () => ipcRenderer.invoke('update:release-cancel-download') as Promise<boolean>,
   installReleaseUpdate: () => ipcRenderer.invoke('update:release-install') as Promise<boolean>,
   skipReleaseVersion: (version: string) => ipcRenderer.invoke('update:release-skip', version) as Promise<void>,
   remindReleaseLater: () => ipcRenderer.invoke('update:release-snooze') as Promise<void>,

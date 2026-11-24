@@ -26,8 +26,8 @@ export async function checkUpdateChannel(api: Pick<AtlasDesktopApi, 'checkForUpd
   return { release };
 }
 
-export function MandatoryUpdateDialog({ release, busy, progress, onDownload }: {
-  release: ReleaseUpdateStatus; busy: boolean; progress: number; onDownload: () => void;
+export function MandatoryUpdateDialog({ release, busy, progress, onDownload, onCancel }: {
+  release: ReleaseUpdateStatus; busy: boolean; progress: number; onDownload: () => void; onCancel?: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => { dialog.current?.showModal(); }, []);
@@ -38,17 +38,19 @@ export function MandatoryUpdateDialog({ release, busy, progress, onDownload }: {
       <button type="button" disabled={busy || !release.available || !release.assetName} onClick={onDownload} className="inline-flex min-h-10 items-center justify-center gap-2 rounded-lg bg-brand px-4 py-2 text-sm font-medium text-white disabled:cursor-not-allowed disabled:opacity-50">
         {busy && <LoaderCircle className="size-4 animate-spin" />}{busy ? `正在下载 ${progress}%` : tn('updates', '下载并安装受支持版本')}
       </button>
+      {onCancel && <button type="button" onClick={onCancel} className="rounded-lg px-3 py-2 text-sm hover:bg-hover">{tn('updates', '取消下载')}</button>}
       {!release.assetName && <p className="m-0 text-xs text-fg-3">{tn('updates', '该 Release 暂无 Windows 安装包，应用将保持锁定，直到发布包可用。')}</p>}
     </section>
   </dialog>;
 }
 
-export default function UpdateBanner() {
+export default function UpdateBanner({ hideOptional = false }: { hideOptional?: boolean } = {}) {
   const [view, setView] = useState<View | null>(null);
   const [forcedRelease, setForcedRelease] = useState<ReleaseUpdateStatus | null>(null);
   const [dismissed, setDismissed] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [downloading, setDownloading] = useState(false);
   const [progress, setProgress] = useState(0);
   const api = window.atlasDesktop;
   useEffect(() => {
@@ -83,19 +85,25 @@ export default function UpdateBanner() {
   const download = async () => {
     const version = forcedRelease?.latest ?? view?.release?.latest; const source = localStorage.getItem(SOURCE_KEY) || DEFAULT_RELEASE_SOURCE;
     if (!version || !api?.downloadReleaseUpdate || !api.installReleaseUpdate) return;
-    setBusy(true); setProgress(0);
+    setBusy(true); setDownloading(true); setProgress(0);
     const off = api.onReleaseDownloadProgress?.(setProgress);
-    try { await api.downloadReleaseUpdate(source, version); await api.installReleaseUpdate(); }
+    try {
+      await api.downloadReleaseUpdate(source, version);
+      setDownloading(false);
+      if (!await api.installReleaseUpdate()) throw new Error('安装未启动，请重新检查更新。');
+    }
     catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       setView((old) => old?.release ? { ...old, release: { ...old.release, error: message } } : old);
       setForcedRelease((old) => old ? { ...old, error: message } : old);
-      setBusy(false);
     }
-    finally { off?.(); }
+    finally { off?.(); setDownloading(false); setBusy(false); }
   };
-  if (forcedRelease) return <MandatoryUpdateDialog release={forcedRelease} busy={busy} progress={progress} onDownload={() => void download()} />;
-  if (!view || dismissed) return null;
+  const cancelDownload = downloading && api?.cancelReleaseDownload
+    ? () => { void api.cancelReleaseDownload?.().catch(() => undefined); }
+    : undefined;
+  if (forcedRelease) return <MandatoryUpdateDialog release={forcedRelease} busy={busy} progress={progress} onDownload={() => void download()} onCancel={cancelDownload} />;
+  if (hideOptional || !view || dismissed) return null;
   const sourceUpdate = view.channel === 'source' && view.source?.available;
   const releaseUpdate = view.channel === 'release' && view.release?.available;
   if (!sourceUpdate && !releaseUpdate) return null;
@@ -110,6 +118,7 @@ export default function UpdateBanner() {
         {view.channel === 'release'
           ? <button type="button" disabled={busy} onClick={() => void download()} className="inline-flex items-center gap-1.5 rounded-lg bg-brand px-3 py-1.5 font-medium text-white disabled:opacity-50">{busy && <LoaderCircle className="size-3.5 animate-spin" />}{busy ? `下载中 ${progress}%` : tn('updates', '下载并重启安装')}</button>
           : <button type="button" disabled={busy || Boolean(view.source?.blocked)} onClick={() => { setBusy(true); void api?.applyUpdate?.().finally(() => setBusy(false)); }} className="inline-flex items-center gap-1.5 rounded-lg bg-brand px-3 py-1.5 font-medium text-white disabled:opacity-50">{busy && <LoaderCircle className="size-3.5 animate-spin" />}{tn('updates', '立即更新源码')}</button>}
+        {cancelDownload && <button type="button" onClick={cancelDownload} className="rounded-lg px-2 py-1.5 text-fg-3 hover:bg-hover">{tn('updates', '取消下载')}</button>}
         <button type="button" onClick={() => setExpanded((value) => !value)} className="rounded-lg px-2 py-1.5 text-fg-3 hover:bg-hover">{tn('updates', expanded ? '收起' : '查看说明')}</button>
         {view.channel === 'release' && <><button type="button" onClick={() => { if (view.release?.latest) void api?.skipReleaseVersion?.(view.release.latest); setDismissed(true); }} className="rounded-lg px-2 py-1.5 text-fg-3 hover:bg-hover">{tn('updates', '跳过这个版本')}</button><button type="button" onClick={() => { void api?.remindReleaseLater?.(); setDismissed(true); }} className="rounded-lg px-2 py-1.5 text-fg-3 hover:bg-hover">{tn('updates', '稍后提醒')}</button></>}
       </div>

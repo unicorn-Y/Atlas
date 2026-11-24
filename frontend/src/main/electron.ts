@@ -2171,6 +2171,13 @@ ipcMain.on('window:close', (event) => senderWindow(event)?.close());
 const updateRoot = () => (!app.isPackaged && !process.env.VITE_DEV_SERVER_URL ? sourceRoot(app.getAppPath()) : null);
 let releaseUpdateSource = '';
 let releaseUpdateCoordinator: DesktopUpdateCoordinator | null = null;
+
+function selectReleaseUpdateSource(source: string): void {
+  const next = source.trim();
+  if (releaseUpdateSource === next) return;
+  releaseUpdateSource = next;
+  releaseUpdateCoordinator?.invalidate();
+}
 /**
  * One coordinator owns the release update from check to handoff: stale confirmations,
  * a channel switch mid-download, and a quit during install all settle here instead of
@@ -2187,7 +2194,7 @@ function updateCoordinator(): DesktopUpdateCoordinator {
     {
       enabled: () => releaseUpdateSource.trim().length > 0,
       currentVersion: () => app.getVersion(),
-      check: (source) => checkReleaseUpdate(source, app.getVersion(), app.getPath('userData')),
+      check: (source, signal) => checkReleaseUpdate(source, app.getVersion(), app.getPath('userData'), signal),
       download: (source, version, onProgress, signal) =>
         downloadVerifiedInstaller(source, version, app.getPath('userData'), onProgress, { signal }),
       install: (installer) => launchVerifiedInstaller(
@@ -2197,6 +2204,7 @@ function updateCoordinator(): DesktopUpdateCoordinator {
       ),
       beforeRestart: async () => { await stopManagedBackend(); return true; },
       isSwitching: () => updateChannelState.changing,
+      isQuitting: () => explicitQuit || shutdownStarted,
     },
     () => releaseUpdateSource,
   );
@@ -2214,7 +2222,7 @@ ipcMain.handle('update:apply', async (event) => {
 });
 ipcMain.handle('update:release-check', async (event, source: unknown) => {
   assertTrustedAppSender(event);
-  releaseUpdateSource = typeof source === 'string' ? source : '';
+  selectReleaseUpdateSource(typeof source === 'string' ? source : '');
   const coordinator = updateCoordinator();
   const state = await coordinator.check(true);
   const status = coordinator.lastStatus ?? {
@@ -2228,12 +2236,16 @@ ipcMain.handle('update:release-check', async (event, source: unknown) => {
 ipcMain.handle('update:release-download', async (event, source: unknown, version: unknown) => {
   assertTrustedAppSender(event);
   if (typeof source !== 'string' || typeof version !== 'string') throw new Error('更新源和版本号不能为空。');
-  releaseUpdateSource = source;
+  selectReleaseUpdateSource(source);
   const coordinator = updateCoordinator();
   const state = await coordinator.download(version);
   if (state.phase === 'error') throw new Error(state.message ?? '更新下载失败。');
   if (!coordinator.installerPath) throw new Error('更新包没有准备好。');
   return coordinator.installerPath;
+});
+ipcMain.handle('update:release-cancel-download', (event) => {
+  assertTrustedAppSender(event);
+  return releaseUpdateCoordinator?.cancelDownload() ?? false;
 });
 ipcMain.handle('update:release-install', async (event) => {
   assertTrustedAppSender(event);
@@ -2571,6 +2583,7 @@ app.on('before-quit', (event) => {
   event.preventDefault();
   if (shutdownStarted) return;
   shutdownStarted = true;
+  releaseUpdateCoordinator?.cancelDownload();
   if (pendingRetry) { clearTimeout(pendingRetry); pendingRetry = null; }
   if (trayRefreshTimer) { clearInterval(trayRefreshTimer); trayRefreshTimer = null; }
   globalShortcut.unregisterAll();
