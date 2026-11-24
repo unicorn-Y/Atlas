@@ -18,10 +18,12 @@ against the scripted model stack.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import queue
 import sys
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -477,6 +479,7 @@ def _isolated_app_server_env(root: Path, fake: FakeLLMServer) -> dict[str, str]:
     env.update(
         ATLAS_DATA_DIR=str(data), HERMES_HOME=str(data / "engine"),
         ATLAS_SCHEDULER_ENABLED="false", HERMES_TEST_MODE="1",
+        HF_HUB_OFFLINE="1",
         OPENAI_API_BASE=fake.base_url, OPENAI_BASE_URL=fake.base_url,
         OPENAI_API_KEY="sk-fake-e2e",
         HOME=str(root / "home"), USERPROFILE=str(root / "userprofile"),
@@ -499,6 +502,20 @@ def test_real_sdk_subprocess_cancel_notification_and_late_answer(tmp_path):
         Text("must not run after cancellation"),
     ]) as fake:
         env = _isolated_app_server_env(tmp_path, fake)
+        # The helper strips every key containing TOKEN (including
+        # TIKTOKEN_CACHE_DIR) to keep credentials out of the child. Re-add the
+        # pre-cached public tokenizer, as the other real app-server probes do;
+        # without it the child would try to reach the network through the
+        # dead-proxy isolation and exit nonzero during shutdown.
+        tokenizer_cache = Path(
+            os.environ.get("TIKTOKEN_CACHE_DIR") or (Path(tempfile.gettempdir()) / "data-gym-cache")
+        )
+        tokenizer_asset = tokenizer_cache / hashlib.sha1(
+            b"https://openaipublic.blob.core.windows.net/encodings/cl100k_base.tiktoken",
+        ).hexdigest()
+        if not tokenizer_asset.is_file():
+            pytest.skip("offline SDK cancellation probe requires the pre-cached public cl100k tokenizer asset")
+        env["TIKTOKEN_CACHE_DIR"] = str(tokenizer_cache)
         workspace = tmp_path / "workspace"
         workspace.mkdir()
         server = AppServer(
