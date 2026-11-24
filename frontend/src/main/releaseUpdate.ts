@@ -66,6 +66,58 @@ function assertResponseStayedTrusted(response: Response, label: string): void {
   if (typeof response.url === 'string' && response.url) assertTrustedReleaseUrl(response.url, label);
 }
 
+/**
+ * A release host that accepts the connection and then stops sending must not hold the
+ * updater forever. The budget is an idle window (reset whenever bytes arrive), matching
+ * the Desktop update transport contract; `ATLAS_DESKTOP_UPDATE_HTTP_IDLE_TIMEOUT_MS`
+ * exists for tests and slow self-hosted mirrors.
+ */
+export function updateIdleTimeoutMs(): number {
+  const configured = Number(process.env.ATLAS_DESKTOP_UPDATE_HTTP_IDLE_TIMEOUT_MS ?? 60_000);
+  return Number.isFinite(configured) && configured > 0 ? configured : 60_000;
+}
+
+interface IdleWindow { signal: AbortSignal; arm(): void; dispose(): void }
+
+function idleWindow(): IdleWindow {
+  const controller = new AbortController();
+  const timeout = updateIdleTimeoutMs();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const arm = () => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => controller.abort(new Error(`更新请求空闲超时（>${timeout}ms）`)), timeout);
+    (timer as unknown as { unref?: () => void }).unref?.();
+  };
+  arm();
+  return { signal: controller.signal, arm, dispose: () => { if (timer) clearTimeout(timer); } };
+}
+
+function combineSignals(signals: Array<AbortSignal | undefined>): { signal: AbortSignal; dispose: () => void } {
+  const controller = new AbortController();
+  const listeners: Array<() => void> = [];
+  for (const signal of signals) {
+    if (!signal) continue;
+    if (signal.aborted) { controller.abort(signal.reason); break; }
+    const onAbort = () => controller.abort(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+    listeners.push(() => signal.removeEventListener('abort', onAbort));
+  }
+  return {
+    signal: controller.signal,
+    dispose: () => { for (const off of listeners) off(); },
+  };
+}
+
+function abortedError(idle: IdleWindow, external: AbortSignal | undefined): Error | null {
+  if (external?.aborted) {
+    return external.reason instanceof Error ? external.reason : new Error('下载已取消。');
+  }
+  if (idle.signal.aborted) {
+    return idle.signal.reason instanceof Error ? idle.signal.reason : new Error('更新请求空闲超时。');
+  }
+  return null;
+}
+
 const jsonFetch = async (url: string) => {
   let parsed: URL;
   try { parsed = new URL(url); } catch { throw new Error('更新地址不是合法的 URL。'); }
@@ -74,11 +126,17 @@ const jsonFetch = async (url: string) => {
   const headers: Record<string, string> = { Accept: 'application/vnd.github+json', 'User-Agent': 'Atlas-Desktop-Updater' };
   const token = /^https:\/\/api\.github\.com\//.test(url) ? githubToken() : null;
   if (token) headers.Authorization = `Bearer ${token}`;
-  const response = await fetch(url, { headers });
-  assertResponseStayedTrusted(response, '更新源重定向地址');
-  if (response.status === 404) throw new Error('更新源没有找到发布版（仓库可能是私有的且未登录 gh，或还没有发布过 Release）');
-  if (!response.ok) throw new Error(`更新服务返回 HTTP ${response.status}`);
-  return response.json() as Promise<Record<string, any>>;
+  const idle = idleWindow();
+  try {
+    const response = await fetch(url, { headers, signal: idle.signal });
+    assertResponseStayedTrusted(response, '更新源重定向地址');
+    if (response.status === 404) throw new Error('更新源没有找到发布版（仓库可能是私有的且未登录 gh，或还没有发布过 Release）');
+    if (!response.ok) throw new Error(`更新服务返回 HTTP ${response.status}`);
+    idle.arm();
+    return await response.json() as Promise<Record<string, any>>;
+  } catch (error) {
+    throw abortedError(idle, undefined) ?? error;
+  } finally { idle.dispose(); }
 };
 
 /**
@@ -137,7 +195,16 @@ export async function checkReleaseUpdate(source: string, current: string, userDa
       available: compareSemver(latest, current) > 0 && (mandatory || (!skipped && !(p.remindAfter && Date.now() < p.remindAfter))), skipped };
   } catch (error) { return { supported: true, available: false, current, error: error instanceof Error ? error.message : String(error) }; }
 }
-export async function downloadVerifiedInstaller(source: string, expectedVersion: string, userData: string, progress: (percent: number) => void): Promise<string> {
+export async function downloadVerifiedInstaller(
+  source: string,
+  expectedVersion: string,
+  userData: string,
+  progress: (percent: number) => void,
+  options: { signal?: AbortSignal } = {},
+): Promise<string> {
+  if (options.signal?.aborted) {
+    throw options.signal.reason instanceof Error ? options.signal.reason : new Error('下载已取消。');
+  }
   assertTrustedReleaseUrl(source.trim());
   const release = await jsonFetch(source.trim());
   const tag = String(release.tag_name ?? release.name ?? '');
@@ -150,10 +217,20 @@ export async function downloadVerifiedInstaller(source: string, expectedVersion:
   const sidecar = assets?.find((item) => item.name.toLowerCase() === `${installerName.toLowerCase()}.sha256` || item.name.toLowerCase() === `${installerName.toLowerCase()}.sha256.txt`);
   if (sidecar) {
     assertTrustedReleaseUrl(sidecar.browser_download_url, 'SHA256 文件地址');
-    const response = await fetch(sidecar.browser_download_url);
-    assertResponseStayedTrusted(response, 'SHA256 文件重定向地址');
-    if (!response.ok) throw new Error(`SHA256 文件读取失败：HTTP ${response.status}`);
-    expected = (await response.text()).match(/[a-f\d]{64}/i)?.[0] ?? '';
+    const idle = idleWindow();
+    const linked = combineSignals([idle.signal, options.signal]);
+    try {
+      const response = await fetch(sidecar.browser_download_url, { signal: linked.signal });
+      assertResponseStayedTrusted(response, 'SHA256 文件重定向地址');
+      if (!response.ok) throw new Error(`SHA256 文件读取失败：HTTP ${response.status}`);
+      idle.arm();
+      expected = (await response.text()).match(/[a-f\d]{64}/i)?.[0] ?? '';
+    } catch (error) {
+      throw abortedError(idle, options.signal) ?? error;
+    } finally {
+      idle.dispose();
+      linked.dispose();
+    }
   }
   if (!expected) {
     const manifestAsset = assets?.find((item) => item.name === 'release-manifest.json');
@@ -167,9 +244,22 @@ export async function downloadVerifiedInstaller(source: string, expectedVersion:
   if (!expected) expected = String(release.body ?? '').match(new RegExp(`${installerName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[^\\n\\r]*?([a-f\\d]{64})`, 'i'))?.[1] ?? '';
   if (!/^[a-f\d]{64}$/i.test(expected)) throw new Error('Release 没有提供安装包 SHA256，已拒绝安装。');
   assertTrustedReleaseUrl(installer.browser_download_url, '安装包下载地址');
-  const response = await fetch(installer.browser_download_url);
+  const idle = idleWindow();
+  const linked = combineSignals([idle.signal, options.signal]);
+  let response: Response;
+  try {
+    response = await fetch(installer.browser_download_url, { signal: linked.signal });
+  } catch (error) {
+    idle.dispose();
+    linked.dispose();
+    throw abortedError(idle, options.signal) ?? error;
+  }
   assertResponseStayedTrusted(response, '安装包重定向地址');
-  if (!response.ok || !response.body) throw new Error(`安装包下载失败：HTTP ${response.status}`);
+  if (!response.ok || !response.body) {
+    idle.dispose();
+    linked.dispose();
+    throw new Error(`安装包下载失败：HTTP ${response.status}`);
+  }
   const targetDir = path.resolve(path.join(userData, 'updates'));
   mkdirSync(targetDir, { recursive: true });
   const target = path.resolve(targetDir, installerName);
@@ -180,8 +270,20 @@ export async function downloadVerifiedInstaller(source: string, expectedVersion:
   }
   const total = Number(response.headers.get('content-length') ?? 0); let received = 0;
   const stream = Readable.fromWeb(response.body as import('node:stream/web').ReadableStream);
-  stream.on('data', (chunk: Buffer) => { received += chunk.length; if (total) progress(Math.min(99, Math.round(received * 100 / total))); });
-  await pipeline(stream, createWriteStream(target));
+  stream.on('data', (chunk: Buffer) => {
+    received += chunk.length;
+    idle.arm();
+    if (total) progress(Math.min(99, Math.round(received * 100 / total)));
+  });
+  try {
+    await pipeline(stream, createWriteStream(target), { signal: linked.signal });
+  } catch (error) {
+    try { rmSync(target, { force: true }); } catch { /* best effort */ }
+    throw abortedError(idle, options.signal) ?? error;
+  } finally {
+    idle.dispose();
+    linked.dispose();
+  }
   const installerBytes = readFileSync(target);
   const actual = createHash('sha256').update(installerBytes).digest('hex');
   if (actual.toLowerCase() !== expected.toLowerCase()) {
