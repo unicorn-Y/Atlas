@@ -219,6 +219,20 @@ async def run_team_task(
         raise _error(exc) from exc
 
 
+@router.post("/api/teams/{team_id}/tasks/{task_id}/dispatch")
+async def dispatch_team_task(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    team_id: str,
+    task_id: str,
+    body: TeamTaskClaimBody,
+) -> dict[str, Any]:
+    """Claim and run in the background; progress arrives as ``team.updated``."""
+    try:
+        return _coordinator(services).dispatch_task(team_id, task_id, body.owner)
+    except _TEAM_ERRORS as exc:
+        raise _error(exc) from exc
+
+
 @router.get("/api/teams/{team_id}/messages")
 async def list_team_messages(
     services: Annotated[AppServices, Depends(get_app_services)],
