@@ -49,6 +49,9 @@ _MCP_START_FAILURE_COOLDOWN_SECONDS = 60.0
 # the budget; a recovered server is not the same failure as one that never came back.
 _MCP_MAX_RECONNECT_ATTEMPTS = 10
 _MCP_RECONNECT_STABLE_SECONDS = 60.0
+# Backoff for the bounded reconnect loop; doubling continues until the cap.
+_MCP_RECONNECT_INITIAL_DELAY_SECONDS = 0.5
+_MCP_RECONNECT_MAX_DELAY_SECONDS = 30.0
 _SENSITIVE_ARGUMENT_KEYS = frozenset({
     "api_key", "apikey", "access_token", "refresh_token", "authorization",
     "password", "secret", "client_secret", "private_key", "token",
@@ -294,6 +297,59 @@ class MCPServerHandle:
     tool_cache_ttl: float = 0.0
 
 
+class _ObservedReceiveStream:
+    """Forward a transport receive stream and report a peer hang-up.
+
+    The MCP SDK's dispatcher owns the transport read stream and silently treats
+    EOF as a closed connection; nothing above it observes the closure. Wrapping
+    the stream gives the owning task an explicit loss signal without protocol
+    traffic, so a killed stdio child cannot keep the client reporting
+    ``connected`` forever. Normal teardown also reports closure, but by then
+    the owner is already leaving its wait.
+    """
+
+    __slots__ = ("_inner", "_on_closed", "last_context")
+
+    def __init__(self, inner: Any, on_closed: Any) -> None:
+        self._inner = inner
+        self._on_closed = on_closed
+        self.last_context: Any = None
+
+    def __aiter__(self) -> "_ObservedReceiveStream":
+        return self
+
+    async def __anext__(self) -> Any:
+        try:
+            item = await self._inner.receive()
+        except StopAsyncIteration:
+            self._on_closed()
+            raise
+        except Exception as exc:
+            if type(exc).__name__ in {
+                "EndOfStream", "ClosedResourceError", "BrokenResourceError",
+            }:
+                self._on_closed()
+                raise StopAsyncIteration from None
+            raise
+        self.last_context = getattr(self._inner, "last_context", None)
+        return item
+
+    async def aclose(self) -> None:
+        await self._inner.aclose()
+
+    async def __aenter__(self) -> "_ObservedReceiveStream":
+        enter = getattr(self._inner, "__aenter__", None)
+        if enter is not None:
+            await enter()
+        return self
+
+    async def __aexit__(self, exc_type: Any, exc: Any, traceback: Any) -> Any:
+        exit_ = getattr(self._inner, "__aexit__", None)
+        if exit_ is not None:
+            return await exit_(exc_type, exc, traceback)
+        return None
+
+
 # ---------------------------------------------------------------------------
 # Server config from TOML
 # ---------------------------------------------------------------------------
@@ -506,6 +562,9 @@ class MCPClient:
         # batch-reconnect route explicitly restarts it.
         self._reconnect_attempts: dict[str, int] = {}
         self._unreachable: dict[str, str] = {}
+        # Serializes restart/disconnect for one server: concurrent user actions
+        # must not spawn two children or reconnect an instance being stopped.
+        self._lifecycle_locks: dict[str, asyncio.Lock] = {}
         self._stopping = False
 
     def for_scope(self, server_names: list[str] | tuple[str, ...] | set[str]) -> "ScopedMCPClient":
@@ -548,6 +607,11 @@ class MCPClient:
         the old behaviour, and direct ``connect_server()`` calls always work.
         """
         self._stopping = False
+        # An explicit start is a fresh lifecycle, not the continuation of an
+        # exhausted or cooling-down episode: do not inherit a terminal budget.
+        self._unreachable.clear()
+        self._reconnect_attempts.clear()
+        self._startup_failures.clear()
         configs = _parse_server_configs()
         self._configured_configs = {config.name: config for config in configs}
         suppressed = (
@@ -610,7 +674,17 @@ class MCPClient:
         try:
             task.result()
         except Exception as exc:
-            log.warning("mcp.background_start_failed", reason=_failure_reason(exc))
+            reason = _failure_reason(exc)
+            log.warning("mcp.background_start_failed", reason=reason)
+            # A raised startup attempt must settle the server's lifecycle state:
+            # stay fail-closed (state=failed + blocking reason) instead of leaving
+            # it "starting" forever. _failure_reason never echoes command args.
+            server_name = task.get_name().removeprefix("mcp-start:")
+            status = self._server_status.get(server_name)
+            if status is not None and status.get("state") == "starting":
+                status["state"] = "failed"
+                status["blocking_reason"] = reason
+                self._progress(server_name, "failed", reason, status.get("transport") or "")
 
     async def stop(self) -> None:
         """Disconnect all MCP servers."""
@@ -638,6 +712,15 @@ class MCPClient:
                 log.warning("mcp.stop_error", server=name, error=str(e))
         self._servers.clear()
         self._tool_index.clear()
+        # Also settle servers that were mid-reconnect or mid-handshake. Their
+        # handles may be gone already, but leaving "reconnecting"/"starting"
+        # behind would make a user stop look like a live outage.
+        for name, status in self._server_status.items():
+            if status.get("enabled") is False:
+                continue
+            status.update({
+                "connected": False, "state": "stopped", "blocking_reason": None,
+            })
 
     # -- connecting ----------------------------------------------------------
 
@@ -645,6 +728,16 @@ class MCPClient:
         """Connect to a single MCP server."""
         self._configured_configs[cfg.name] = cfg
         status = self._server_status.setdefault(cfg.name, {"name": cfg.name})
+        if not cfg.enabled:
+            # A disabled instance is never spawned, including when a restart
+            # route asks for one: the configured opt-out wins over the retry.
+            status.update({
+                "configured": True, "enabled": False, "transport": cfg.transport,
+                "state": "disabled", "connected": False,
+                "tool_discovery": "not_started", "tool_count": 0,
+                "blocking_reason": cfg.blocking_reason or "server is disabled",
+            })
+            return
         previous_failure = self._startup_failures.get(cfg.name)
         if previous_failure is not None:
             failed_config, failed_at = previous_failure
@@ -655,13 +748,22 @@ class MCPClient:
                 # and explicit restart_server() both allow an immediate retry.
                 return
             self._startup_failures.pop(cfg.name, None)
+        attempt_state = (
+            "reconnecting" if self._reconnect_attempts.get(cfg.name, 0) > 0
+            else "starting"
+        )
         status.update({
             "configured": True, "enabled": cfg.enabled, "transport": cfg.transport,
-            "state": "starting", "connected": False,
+            "state": attempt_state, "connected": False,
             "tool_discovery": "pending", "tool_count": 0,
             "blocking_reason": None,
         })
-        self._progress(cfg.name, "connecting", "正在建立传输连接", cfg.transport)
+        self._progress(
+            cfg.name,
+            "reconnecting" if attempt_state == "reconnecting" else "connecting",
+            "正在重新连接 MCP 服务" if attempt_state == "reconnecting" else "正在建立传输连接",
+            cfg.transport,
+        )
         handle = MCPServerHandle(name=cfg.name, transport=cfg.transport)
         try:
             if cfg.transport == "stdio":
@@ -764,7 +866,30 @@ class MCPClient:
             self._startup_failures.pop(cfg.name, None)
             log.info("mcp.server_ready", server=cfg.name,
                      tools=[t.name for t in handle.tools])
+            if attempt_state == "reconnecting":
+                log.info("mcp.server_reconnected", server=cfg.name,
+                         attempts=self._reconnect_attempts.get(cfg.name, 0))
             self._progress(cfg.name, "ready", f"已就绪 · {len(handle.tools)} 个工具", cfg.transport)
+            if self._stopping:
+                # A stop started while this connect was in flight. Never
+                # publish a live server into a client that is shutting down:
+                # settle it stopped here, because stop's snapshot may have
+                # been taken before the handle existed.
+                self._servers.pop(cfg.name, None)
+                self._server_configs.pop(cfg.name, None)
+                for tool in handle.tools:
+                    self._tool_index.pop(tool.qualified_name, None)
+                try:
+                    await self._stop_handle(handle)
+                except Exception as cleanup_exc:
+                    log.warning("mcp.stop_error", server=cfg.name, error=str(cleanup_exc))
+                status.update({
+                    "connected": False, "state": "stopped",
+                    "tool_discovery": "not_started", "tool_count": 0,
+                    "blocking_reason": None,
+                })
+                log.info("mcp.server_stopped", server=cfg.name)
+                return
             old_monitor = self._reconnect_tasks.pop(cfg.name, None)
             if old_monitor and old_monitor is not asyncio.current_task():
                 old_monitor.cancel()
@@ -835,7 +960,7 @@ class MCPClient:
         # Keep child stderr private; expose only recognized, safe startup diagnostics.
         handle._stderr_log = tempfile.TemporaryFile(mode="w+b")
         transport_cm = stdio_client(params, errlog=handle._stderr_log)
-        await self._start_transport_owner(handle, transport_cm)
+        await self._start_transport_owner(handle, transport_cm, observe_transport_close=True)
 
     async def _connect_sse(self, cfg: MCPServerConfig,
                            handle: MCPServerHandle) -> None:
@@ -913,13 +1038,17 @@ class MCPClient:
         owner = handle._owner_task
         if owner is None:
             return
-        delay = 0.5
+        delay = _MCP_RECONNECT_INITIAL_DELAY_SECONDS
         try:
             try:
                 await owner
             except asyncio.CancelledError:
                 if self._stopping or self._servers.get(cfg.name) is not handle:
                     return
+                # Cancelled while the handle was still live: a lifecycle
+                # operation (restart/disconnect) owns the next step. Ending the
+                # monitor here keeps that operation from waiting on a reconnect.
+                raise
             except Exception as exc:
                 log.warning("mcp.connection_lost", server=cfg.name, reason=_failure_reason(exc))
             if self._stopping or self._servers.get(cfg.name) is not handle:
@@ -927,16 +1056,61 @@ class MCPClient:
             for tool in handle.tools:
                 self._tool_index.pop(tool.qualified_name, None)
             self._servers.pop(cfg.name, None)
-            self._server_status.setdefault(cfg.name, {}).update(
+            status = self._server_status.setdefault(cfg.name, {"name": cfg.name})
+            status.update(
                 connected=False, state="reconnecting", tool_discovery="pending",
+                tool_count=0, blocking_reason="MCP connection lost; reconnecting",
             )
+            self._progress(cfg.name, "reconnecting", "连接已断开，正在重连", cfg.transport)
             if cfg.name in self._unreachable:
                 # A previous episode already gave up; do not start another one.
+                status.update(
+                    connected=False, state="unreachable", tool_discovery="failed",
+                    blocking_reason=self._unreachable[cfg.name],
+                )
+                return
+            if not cfg.enabled:
+                status.update(
+                    connected=False, state="disabled", tool_discovery="not_started",
+                    blocking_reason=cfg.blocking_reason or "server is disabled",
+                )
+                return
+            exhausted = self._reconnect_attempts.get(cfg.name, 0)
+            if exhausted >= _MCP_MAX_RECONNECT_ATTEMPTS:
+                # A server whose connects briefly succeed and then crash again
+                # must still hit the cap: only an uptime past
+                # _MCP_RECONNECT_STABLE_SECONDS clears the budget.
+                reason = (
+                    f"reconnect gave up after {exhausted} attempts; "
+                    "retry explicitly to reconnect"
+                )
+                self._unreachable[cfg.name] = reason
+                status.update(
+                    connected=False, state="unreachable", tool_discovery="failed",
+                    blocking_reason=reason,
+                )
+                self._progress(cfg.name, "failed", reason, cfg.transport)
+                log.warning("mcp.reconnect_exhausted", server=cfg.name, attempts=exhausted)
                 return
             while not self._stopping:
                 await asyncio.sleep(delay)
+                if self._stopping:
+                    return
+                if not cfg.enabled:
+                    status.update(
+                        connected=False, state="disabled", tool_discovery="not_started",
+                        blocking_reason=cfg.blocking_reason or "server is disabled",
+                    )
+                    return
+                if cfg.name in self._servers:
+                    # A concurrent restart already owns a live instance.
+                    return
                 attempt = self._reconnect_attempts.get(cfg.name, 0) + 1
                 self._reconnect_attempts[cfg.name] = attempt
+                # An automatic reconnect attempt is a deliberate retry. Do not
+                # let the 60 s startup-failure cooldown burn the attempt budget
+                # without ever spawning a replacement child.
+                self._startup_failures.pop(cfg.name, None)
                 try:
                     await self._connect_server(cfg)
                     if cfg.name in self._servers:
@@ -954,13 +1128,14 @@ class MCPClient:
                         "retry explicitly to reconnect"
                     )
                     self._unreachable[cfg.name] = reason
-                    self._server_status.setdefault(cfg.name, {}).update(
+                    status.update(
                         connected=False, state="unreachable", tool_discovery="failed",
                         blocking_reason=reason,
                     )
+                    self._progress(cfg.name, "failed", reason, cfg.transport)
                     log.warning("mcp.reconnect_exhausted", server=cfg.name, attempts=attempt)
                     return
-                delay = min(30.0, delay * 2)
+                delay = min(_MCP_RECONNECT_MAX_DELAY_SECONDS, delay * 2)
         finally:
             if self._reconnect_tasks.get(cfg.name) is asyncio.current_task():
                 self._reconnect_tasks.pop(cfg.name, None)
@@ -988,13 +1163,27 @@ class MCPClient:
         self._startup_tasks.add(task)
         task.add_done_callback(self._startup_finished)
 
-    async def _start_transport_owner(self, handle: MCPServerHandle, transport_cm: Any) -> None:
-        """Enter, hold, and exit MCP contexts in one dedicated owner task."""
+    async def _start_transport_owner(
+        self, handle: MCPServerHandle, transport_cm: Any,
+        *, observe_transport_close: bool = False,
+    ) -> None:
+        """Enter, hold, and exit MCP contexts in one dedicated owner task.
+
+        With ``observe_transport_close`` (stdio subprocesses), the owner also
+        ends when the transport read stream closes. Without it, a killed child
+        leaves the owner parked on ``stop_event`` and every observer above it
+        keeps seeing a connected server.
+        """
         handshake_timeout = _mcp_handshake_timeout_seconds()
         loop = asyncio.get_running_loop()
         ready: asyncio.Future[None] = loop.create_future()
         stop_event = asyncio.Event()
         handle._owner_stop = stop_event
+        transport_closed = asyncio.Event() if observe_transport_close else None
+
+        def mark_transport_closed() -> None:
+            if transport_closed is not None:
+                transport_closed.set()
 
         async def own_connection() -> None:
             session: ClientSession | None = None
@@ -1013,13 +1202,39 @@ class MCPClient:
                     if "ToolListChanged" in type(message).__name__:
                         asyncio.create_task(self._refresh_tools(handle.name, handle))
 
-                session = ClientSession(read_stream, write_stream, message_handler=message_handler)
+                session_read_stream: Any = (
+                    _ObservedReceiveStream(read_stream, mark_transport_closed)
+                    if transport_closed is not None else read_stream
+                )
+                session = ClientSession(session_read_stream, write_stream,
+                                        message_handler=message_handler)
                 await session.__aenter__()
                 session_entered = True
                 handle.session = session
                 if not ready.done():
                     ready.set_result(None)
-                await stop_event.wait()
+                if transport_closed is None:
+                    await stop_event.wait()
+                else:
+                    stop_waiter = asyncio.create_task(
+                        stop_event.wait(), name=f"mcp-stop-wait:{handle.name}",
+                    )
+                    close_waiter = asyncio.create_task(
+                        transport_closed.wait(), name=f"mcp-close-wait:{handle.name}",
+                    )
+                    try:
+                        await asyncio.wait(
+                            {stop_waiter, close_waiter},
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+                    finally:
+                        stop_waiter.cancel()
+                        close_waiter.cancel()
+                        await asyncio.gather(
+                            stop_waiter, close_waiter, return_exceptions=True,
+                        )
+                    if transport_closed.is_set() and not stop_event.is_set():
+                        raise ConnectionError("MCP transport closed unexpectedly")
             except BaseException as exc:
                 if not ready.done():
                     ready.set_exception(exc)
@@ -1320,11 +1535,24 @@ class MCPClient:
         node_blocker = needs_node and not node_status["available"]
         failed_servers = [
             item for item in statuses
-            if item["enabled"] and item["state"] == "failed"
+            if item["enabled"] and item["state"] in ("failed", "unreachable")
         ]
-        server_blocker = failed_servers[0]["blocking_reason"] if failed_servers else None
+        # Fail closed while a configured server's lifecycle is undecided:
+        # background handshakes and bounded reconnect episodes must not delay
+        # startup, but the MCP runtime is only available once every enabled
+        # server has settled (connected, disabled, or terminally failed).
+        pending_servers = [
+            item for item in statuses
+            if item["enabled"] and item["state"] in ("starting", "connecting", "reconnecting")
+        ]
+        reconnecting = any(item["state"] == "reconnecting" for item in pending_servers)
+        server_blocker = (
+            failed_servers[0]["blocking_reason"] if failed_servers
+            else ("MCP server is reconnecting" if reconnecting
+                  else "MCP server startup is still in progress" if pending_servers else None)
+        )
         return {
-            "available": not node_blocker and not failed_servers,
+            "available": not node_blocker and not failed_servers and not pending_servers,
             "node_required": needs_node,
             "blocking_reason": (
                 node_status["blocking_reason"] if node_blocker else server_blocker
@@ -1453,24 +1681,49 @@ class MCPClient:
         """Return the stored config for a connected server, if any."""
         return self._server_configs.get(server_name)
 
-    async def disconnect_server(self, server_name: str) -> None:
-        """Disconnect and remove a single MCP server."""
-        handle = self._servers.pop(server_name, None)
-        if handle is None:
+    def _lifecycle_lock(self, server_name: str) -> asyncio.Lock:
+        """One serialization lock per server for user lifecycle operations."""
+        lock = self._lifecycle_locks.get(server_name)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._lifecycle_locks[server_name] = lock
+        return lock
+
+    async def _cancel_reconnect_monitor(self, server_name: str) -> None:
+        """Cancel and join a server's reconnect loop before another owner acts."""
+        task = self._reconnect_tasks.pop(server_name, None)
+        if task is None or task is asyncio.current_task():
             return
-        # Remove tools from index
-        for tool in handle.tools:
-            self._tool_index.pop(tool.qualified_name, None)
-        # Stop the task that owns the transport and its cancellation scopes.
-        try:
-            await self._stop_handle(handle)
-            log.info("mcp.server_stopped", server=server_name)
-        except Exception as e:
-            log.warning("mcp.stop_error", server=server_name, error=str(e))
-        self._server_configs.pop(server_name, None)
-        self._server_status.setdefault(server_name, {"name": server_name}).update({
-            "connected": False, "state": "stopped",
-        })
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    async def _disconnect_server(self, server_name: str) -> None:
+        """Disconnect one server, including a reconnect loop that owns no handle."""
+        await self._cancel_reconnect_monitor(server_name)
+        handle = self._servers.pop(server_name, None)
+        if handle is not None:
+            # Remove tools from index
+            for tool in handle.tools:
+                self._tool_index.pop(tool.qualified_name, None)
+            # Stop the task that owns the transport and its cancellation scopes.
+            try:
+                await self._stop_handle(handle)
+                log.info("mcp.server_stopped", server=server_name)
+            except Exception as e:
+                log.warning("mcp.stop_error", server=server_name, error=str(e))
+            self._server_configs.pop(server_name, None)
+        status = self._server_status.get(server_name)
+        if handle is not None or status is not None:
+            if status is None:
+                status = self._server_status.setdefault(server_name, {"name": server_name})
+            status.update({
+                "connected": False, "state": "stopped", "blocking_reason": None,
+            })
+
+    async def disconnect_server(self, server_name: str) -> None:
+        """Disconnect and remove a single MCP server, cancelling its reconnect loop."""
+        async with self._lifecycle_lock(server_name):
+            await self._disconnect_server(server_name)
 
     async def restart_server(self, server_name: str) -> None:
         """Disconnect then reconnect a server using its stored config."""
@@ -1479,14 +1732,33 @@ class MCPClient:
         cfg = self._server_configs.get(server_name) or self._configured_configs.get(server_name)
         if cfg is None:
             raise ValueError(f"No stored config for server: {server_name}")
-        await self.disconnect_server(server_name)
-        self._startup_failures.pop(server_name, None)
-        # An explicit restart is the user saying "try again", so it clears the
-        # terminal state and the accumulated budget rather than inheriting them.
-        self._unreachable.pop(server_name, None)
-        self._reconnect_attempts.pop(server_name, None)
-        self._server_status.setdefault(server_name, {}).update(blocking_reason=None)
-        await self._connect_server(cfg)
+        async with self._lifecycle_lock(server_name):
+            if self._stopping:
+                # A stop in flight wins: never resurrect an instance the user
+                # is shutting down, even when both requests race.
+                status = self._server_status.get(server_name)
+                if status is not None:
+                    status.update({"connected": False, "state": "stopped"})
+                return
+            await self._disconnect_server(server_name)
+            self._startup_failures.pop(server_name, None)
+            # An explicit restart is the user saying "try again", so it clears
+            # the terminal state and the accumulated budget rather than
+            # inheriting them.
+            self._unreachable.pop(server_name, None)
+            self._reconnect_attempts.pop(server_name, None)
+            status = self._server_status.setdefault(server_name, {"name": server_name})
+            status.update(blocking_reason=None)
+            if not cfg.enabled:
+                status.update({
+                    "connected": False, "state": "disabled",
+                    "tool_discovery": "not_started", "tool_count": 0,
+                    "blocking_reason": cfg.blocking_reason or "server is disabled",
+                })
+                return
+            if self._stopping:
+                return
+            await self._connect_server(cfg)
 
     @property
     def connected(self) -> bool:
