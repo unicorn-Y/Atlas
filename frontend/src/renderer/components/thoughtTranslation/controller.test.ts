@@ -62,3 +62,139 @@ describe('ThoughtTranslationController', () => {
     controller.dispose();
   });
 });
+
+type Chunk = { seq: number; delta: string };
+
+function controlledStream() {
+  const queue: Array<Chunk | null> = [];
+  let wake: (() => void) | undefined;
+  async function* stream() {
+    for (;;) {
+      if (queue.length === 0) await new Promise<void>(resolve => { wake = resolve; });
+      const next = queue.shift();
+      if (next === undefined || next === null) return;
+      yield next;
+    }
+  }
+  const push = (value: Chunk | null): void => {
+    queue.push(value);
+    wake?.();
+    wake = undefined;
+  };
+  return { stream, push };
+}
+
+describe('ThoughtTranslationController streaming', () => {
+  it('applies ordered deltas only, throttles publication, and finishes with the complete text', async () => {
+    vi.useFakeTimers();
+    const sender = controlledStream();
+    const translate = vi.fn(async () => 'unused');
+    const updates: Array<{ status: string; translated?: string; streaming?: boolean }> = [];
+    const controller = new ThoughtTranslationController(state => updates.push(state), translate, {
+      stream: sender.stream,
+      throttleMs: 500,
+    });
+    expect(controller.streamingEnabled).toBe(true);
+    controller.request('streamed reasoning', { provider: 'local', targetLanguage: 'zh' });
+    await vi.advanceTimersByTimeAsync(700);
+    expect(translate).not.toHaveBeenCalled();
+
+    sender.push({ seq: 1, delta: 'A' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(controller.getSnapshot()).toMatchObject({ status: 'translating', translated: 'A', streaming: true });
+
+    sender.push({ seq: 2, delta: 'B' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(controller.getSnapshot().translated).toBe('A');
+
+    sender.push({ seq: 1, delta: 'STALE' });
+    sender.push({ seq: 2, delta: 'DUPLICATE' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(controller.getSnapshot().translated).toBe('A');
+
+    await vi.advanceTimersByTimeAsync(500);
+    expect(controller.getSnapshot().translated).toBe('AB');
+
+    sender.push({ seq: 3, delta: 'C' });
+    sender.push(null);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(controller.getSnapshot()).toMatchObject({ status: 'ready', translated: 'ABC', streaming: false });
+    const emitted = updates.map(update => update.translated).filter((value): value is string => value !== undefined);
+    expect(emitted.every(value => 'ABC'.startsWith(value))).toBe(true);
+    expect(emitted.join('')).not.toContain('STALE');
+    expect(emitted.join('')).not.toContain('DUPLICATE');
+    controller.dispose();
+  });
+
+  it('treats plain string chunks as append-only incremental text', async () => {
+    vi.useFakeTimers();
+    async function* stream() { yield '一'; yield '二'; }
+    const controller = new ThoughtTranslationController(vi.fn(), vi.fn(), { stream, throttleMs: 50 });
+    controller.request('string chunk reasoning', { provider: 'local', targetLanguage: 'zh' });
+    await vi.advanceTimersByTimeAsync(700);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(controller.getSnapshot()).toMatchObject({ status: 'ready', translated: '一二' });
+    controller.dispose();
+  });
+
+  it('rapid live toggles abort the running stream and ignore its late chunks', async () => {
+    vi.useFakeTimers();
+    const sender = controlledStream();
+    const updates: Array<{ status: string; translated?: string }> = [];
+    const controller = new ThoughtTranslationController(state => updates.push(state), vi.fn(), { stream: sender.stream });
+    controller.request('toggle reasoning', { provider: 'local', targetLanguage: 'zh' });
+    await vi.advanceTimersByTimeAsync(700);
+    sender.push({ seq: 1, delta: '旧' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(controller.getSnapshot().translated).toBe('旧');
+
+    controller.setStreaming(false);
+    expect(controller.streamingEnabled).toBe(false);
+    expect(controller.getSnapshot().status).toBe('idle');
+
+    sender.push({ seq: 2, delta: '不应出现' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(controller.getSnapshot()).toEqual({ status: 'idle' });
+    expect(updates.every(update => (update.translated ?? '') !== '旧不应出现')).toBe(true);
+
+    controller.setStreaming(true);
+    controller.request('toggle reasoning', { provider: 'local', targetLanguage: 'zh' });
+    await vi.advanceTimersByTimeAsync(700);
+    sender.push({ seq: 1, delta: '新' });
+    sender.push(null);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(controller.getSnapshot()).toMatchObject({ status: 'ready', translated: '新' });
+    controller.dispose();
+  });
+
+  it('cancel and dispose suppress stream results and later publications', async () => {
+    vi.useFakeTimers();
+    const sender = controlledStream();
+    const updates: unknown[] = [];
+    const controller = new ThoughtTranslationController(state => updates.push(state), vi.fn(), { stream: sender.stream });
+    controller.request('cancel reasoning', { provider: 'local', targetLanguage: 'zh' });
+    await vi.advanceTimersByTimeAsync(700);
+    sender.push({ seq: 1, delta: '部分' });
+    await vi.advanceTimersByTimeAsync(0);
+    controller.cancel();
+    expect(controller.getSnapshot()).toEqual({ status: 'cancelled' });
+    sender.push({ seq: 2, delta: '迟到' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(controller.getSnapshot()).toEqual({ status: 'cancelled' });
+    controller.dispose();
+    const afterDispose = updates.length;
+    sender.push({ seq: 3, delta: '更迟' });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(updates.length).toBe(afterDispose);
+  });
+
+  it('reports an empty stream instead of a silent blank translation', async () => {
+    vi.useFakeTimers();
+    async function* stream() { /* no chunks */ }
+    const controller = new ThoughtTranslationController(vi.fn(), vi.fn(), { stream });
+    controller.request('empty reasoning', { provider: 'local', targetLanguage: 'zh' });
+    await vi.advanceTimersByTimeAsync(700);
+    expect(controller.getSnapshot()).toMatchObject({ status: 'failed', error: '翻译服务未返回内容。' });
+    controller.dispose();
+  });
+});

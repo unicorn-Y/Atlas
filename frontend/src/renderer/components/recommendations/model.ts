@@ -48,10 +48,18 @@ export function validateRecommendations(value: readonly Recommendation[]): Recom
 
 export class RecommendationPreferencesStore {
   private value: RecommendationPreferences;
+  private readonly listeners = new Set<() => void>();
   constructor(private readonly storage: Pick<Storage, 'getItem' | 'setItem'> | undefined = browserStorage()) {
     this.value = this.read();
   }
   getSnapshot(): RecommendationPreferences { return { pinned: [...this.value.pinned], hidden: [...this.value.hidden] }; }
+
+  /** Observe preference changes; the caller must return the disposer from an effect. */
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  }
+
   isPinned(id: string): boolean { return this.value.pinned.includes(id); }
   isHidden(id: string): boolean { return this.value.hidden.includes(id); }
   togglePinned(id: string): void {
@@ -73,6 +81,9 @@ export class RecommendationPreferencesStore {
   private save(value: RecommendationPreferences): void {
     this.value = value;
     try { this.storage?.setItem(STORAGE_KEY, JSON.stringify(value)); } catch { /* Preference persistence must not block current UI. */ }
+    for (const listener of [...this.listeners]) {
+      try { listener(); } catch { /* One UI subscriber must not block the rest. */ }
+    }
   }
 }
 
