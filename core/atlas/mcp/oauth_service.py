@@ -34,6 +34,7 @@ log = structlog.get_logger()
 __all__ = [
     "McpOAuthError",
     "authorize_server",
+    "cancel_pending",
     "oauth_status",
     "revoke_tokens",
 ]
@@ -111,7 +112,8 @@ def oauth_status(
         "record_key": key,
         "authorized": False,
         "pending": pending,
-        "authorization_url": _URLS.get(server_name, ""),
+        "authorization_url": _URLS.get(server_name, "") if pending else "",
+        "flow_status": "pending" if pending else (_RESULTS.get(server_name) or {}).get("status", ""),
         "needs_reauth": False,
         "expires_at": None,
         "expires_in_seconds": None,
@@ -192,7 +194,6 @@ async def authorize_server(
 
     loop = asyncio.get_running_loop()
     ready = loop.create_future()
-    browser_error: list[str] = []
 
     async def capturing_opener(target: str) -> None:
         _URLS[server_name] = target
@@ -218,10 +219,11 @@ async def authorize_server(
                 timeout=timeout,
             )
         except _FAILURES as exc:
+            log.debug("mcp.oauth.authorization_failed", server=server_name, error_type=type(exc).__name__)
             _RESULTS[server_name] = {
                 "server": server_name,
                 "status": "failed",
-                "error": str(exc)[:500],
+                "error": "无法完成授权，请检查服务配置后重试。",
             }
             raise
         _RESULTS[server_name] = {
@@ -237,24 +239,23 @@ async def authorize_server(
     _RESULTS.pop(server_name, None)
 
     def settled(done: asyncio.Task[OAuthGrant]) -> None:
-        _TASKS.pop(server_name, None)
+        if not ready.done():
+            ready.set_result(None)
+        is_current = _TASKS.get(server_name) is done
+        if is_current:
+            _TASKS.pop(server_name, None)
+            _URLS.pop(server_name, None)
         try:
             done.exception()
         except asyncio.CancelledError:
-            _RESULTS[server_name] = {
-                "server": server_name, "status": "cancelled", "error": "cancelled",
-            }
-        except (RuntimeError, ValueError, TypeError):
-            _RESULTS.setdefault(server_name, {
-                "server": server_name, "status": "failed", "error": "authorization failed",
-            })
-        if browser_error:
-            log.debug("mcp.oauth.browser_open_failed", server=server_name)
+            if is_current:
+                _RESULTS[server_name] = {"status": "cancelled"}
 
     task.add_done_callback(settled)
 
+    authorization_url = ""
     try:
-        await asyncio.wait_for(asyncio.shield(ready), timeout=5.0)
+        authorization_url = await asyncio.wait_for(asyncio.shield(ready), timeout=5.0) or ""
     except TimeoutError:
         # Metadata discovery / dynamic registration can legitimately take
         # longer than the request budget. The status endpoint keeps reporting
@@ -267,13 +268,13 @@ async def authorize_server(
             return {
                 "server": server_name,
                 "status": "authorized",
-                "authorization_url": _URLS.get(server_name, ""),
+                "authorization_url": authorization_url,
                 **{key: value for key, value in result.items() if key not in {"server", "status"}},
             }
         return {
             "server": server_name,
             "status": str(result.get("status") or "failed"),
-            "authorization_url": _URLS.get(server_name, ""),
+            "authorization_url": "",
             "error": str(result.get("error") or ""),
         }
     return {
@@ -286,6 +287,9 @@ async def authorize_server(
 
 def revoke_tokens(server_name: str, *, store: Any | None = None) -> bool:
     """Delete the local grant record; returns whether a record was present."""
+    task = _TASKS.get(server_name)
+    if task is not None and not task.done():
+        task.cancel()
     source = _source(server_name, store)
     key = default_record_key(server_name)
     try:
@@ -299,13 +303,13 @@ def revoke_tokens(server_name: str, *, store: Any | None = None) -> bool:
 
 
 async def cancel_pending(server_name: str) -> bool:
-    """Cancel one in-flight flow (used by tests and shutdown)."""
-    task = _TASKS.pop(server_name, None)
+    """Close the callback receiver without removing an existing grant."""
+    task = _TASKS.get(server_name)
     if task is None or task.done():
         return False
     task.cancel()
     try:
-        await task
+        await asyncio.shield(task)
     except asyncio.CancelledError:
         return True
     return True

@@ -130,6 +130,7 @@ export interface McpOAuthStatus {
   authorized: boolean;
   pending: boolean;
   authorization_url: string;
+  flow_status?: string;
   needs_reauth: boolean;
   expires_at: number | null;
   expires_in_seconds: number | null;
@@ -164,6 +165,10 @@ export function startMcpOAuth(baseUrl: string, name: string, options: { scope?: 
 
 export function revokeMcpOAuthToken(baseUrl: string, name: string): Promise<{ server: string; revoked: boolean }> {
   return request(baseUrl, `/api/mcp/servers/${encodeURIComponent(name)}/oauth/token`, { method: 'DELETE' });
+}
+
+export function cancelMcpOAuth(baseUrl: string, name: string): Promise<{ server: string; cancelled: boolean }> {
+  return request(baseUrl, `/api/mcp/servers/${encodeURIComponent(name)}/oauth/pending`, { method: 'DELETE' });
 }
 
 export function removeMcpServer(baseUrl: string, name: string): Promise<{ status: string }> {

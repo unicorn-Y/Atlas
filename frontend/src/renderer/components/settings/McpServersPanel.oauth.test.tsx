@@ -51,13 +51,15 @@ async function settle() { await act(async () => { await Promise.resolve(); await
 
 beforeEach(() => {
   vi.stubGlobal('window', {
-    setInterval: globalThis.setInterval.bind(globalThis),
-    clearInterval: globalThis.clearInterval.bind(globalThis),
+    setInterval: (...args: Parameters<typeof setInterval>) => setInterval(...args),
+    clearInterval: (...args: Parameters<typeof clearInterval>) => clearInterval(...args),
+    setTimeout: (...args: Parameters<typeof setTimeout>) => setTimeout(...args),
+    clearTimeout: (...args: Parameters<typeof clearTimeout>) => clearTimeout(...args),
     open: vi.fn(),
   });
 });
 
-afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe('mcpOAuthSummary', () => {
   it('names the four authorization states without exposing token material', () => {
@@ -92,10 +94,12 @@ describe('McpServersPanel OAuth', () => {
   });
 
   it('starts a PKCE flow from settings and shows the pending result link', async () => {
+    vi.useFakeTimers();
     let started = false;
+    let finished = false;
     const calls = stubFetch((url) => {
       if (url.endsWith('/oauth/authorize')) { started = true; return { ok: true, status: 200, body: { server: 'remote-notes', status: 'pending', authorization_url: 'https://auth.example.test/authorize?state=1', message: '请在浏览器完成授权后回到 Atlas。' } }; }
-      if (url.endsWith('/oauth/status')) return { ok: true, status: 200, body: started ? PENDING : STATUS };
+      if (url.endsWith('/oauth/status')) return { ok: true, status: 200, body: finished ? AUTHORIZED : started ? PENDING : STATUS };
       if (url.endsWith('/api/mcp/servers')) return { ok: true, status: 200, body: { servers: [{ name: 'remote-notes', tool_count: 0, tools: [] }] } };
       if (url.includes('/api/runtime/dependency-check')) return { ok: true, status: 200, body: { mcp_servers: [SERVER], mcp_runtime: { startup_progress: [] } } };
       return { ok: true, status: 200, body: {} };
@@ -113,6 +117,11 @@ describe('McpServersPanel OAuth', () => {
     expect(JSON.parse(String(authorizeCall.body))).toMatchObject({ open_browser: false });
     expect(textOf(renderer)).toContain('等待浏览器授权回调');
     expect(textOf(renderer)).toContain('重新打开授权页面');
-    renderer.unmount();
+    finished = true;
+    await act(async () => { await vi.advanceTimersByTimeAsync(1200); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    expect(textOf(renderer)).toContain('OAuth 已授权');
+    expect(textOf(renderer)).not.toContain('重新打开授权页面');
+    await act(async () => { renderer.unmount(); });
   });
 });

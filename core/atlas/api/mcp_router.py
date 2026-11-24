@@ -307,3 +307,15 @@ async def revoke_mcp_oauth_token_route(
     from atlas.mcp.oauth_service import revoke_tokens
 
     return {"server": name, "revoked": revoke_tokens(name)}
+
+
+@router.delete("/api/mcp/servers/{name}/oauth/pending")
+async def cancel_mcp_oauth_route(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    name: str,
+) -> dict[str, Any]:
+    """Cancel the loopback authorization that is awaiting a browser callback."""
+    _server_spec(_manager(services), name)
+    from atlas.mcp.oauth_service import cancel_pending
+
+    return {"server": name, "cancelled": await cancel_pending(name)}

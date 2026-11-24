@@ -143,7 +143,31 @@ async def test_authorize_server_returns_url_and_never_tokens(monkeypatch) -> Non
     assert "secret-access" not in json.dumps(outcome)
     assert "secret-refresh" not in json.dumps(outcome)
     status = oauth_service.oauth_status("srv")
-    assert status["authorization_url"].startswith("https://auth.example.com/authorize")
+    assert status["authorization_url"] == ""
+    assert status["flow_status"] == "authorized"
+
+
+@pytest.mark.unit
+async def test_cancel_pending_preserves_existing_grant(monkeypatch) -> None:
+    async def authorize(**kwargs):
+        await kwargs["opener"]("https://auth.example.com/authorize?state=initial")
+        await asyncio.Future()
+
+    source = InMemoryCredentialSource(records={
+        oauth_service.default_record_key("pending"): _grant_payload(expires_at=None, refresh=False),
+    })
+    monkeypatch.setattr(oauth_service, "authorize_mcp_server", authorize)
+    monkeypatch.setattr(oauth_service, "_source", lambda name, store: source)
+    outcome = await oauth_service.authorize_server(
+        "pending", "https://mcp.example.com/mcp", store=object(), open_browser=False,
+    )
+    assert outcome["status"] == "pending"
+    assert await oauth_service.cancel_pending("pending") is True
+    assert await oauth_service.cancel_pending("pending") is False
+    status = oauth_service.oauth_status("pending")
+    assert status["authorization_url"] == ""
+    assert status["flow_status"] == "cancelled"
+    assert status["authorized"] is True
 
 
 @pytest.mark.unit
