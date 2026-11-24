@@ -3,13 +3,33 @@
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import asdict
 from typing import Any
 
-from .types import WorkflowCollection, WorkflowEdge, WorkflowGraph, WorkflowNode
-
+from .types import WorkflowCollection, WorkflowEdge, WorkflowGraph, WorkflowNode, WorkflowPhase
 
 TERMINAL_DEPENDENCY_STATUSES = {"completed", "failed", "skipped", "cancelled"}
+
+
+def node_idempotency_key(workflow_id: str, node_id: str) -> str:
+    """Stable key for one node of one run; never includes the attempt number.
+
+    Retries and crash recovery of the same node share the key, so a node (or the
+    tool it drives) can deduplicate a side effect that already committed. A
+    *completed* node's key is recorded in the journal and blocks re-execution.
+    """
+    return hashlib.sha256(f"{workflow_id}\x1f{node_id}".encode("utf-8")).hexdigest()[:32]
+
+
+def ensure_idempotency_keys(graph: WorkflowGraph) -> WorkflowGraph:
+    """Fill every node's durable idempotency key for the graph's workflow id."""
+    if not graph.workflow_id:
+        raise ValueError("Workflow graph must have a workflow_id before assigning idempotency keys")
+    for node in graph.nodes:
+        if not node.idempotency_key:
+            node.idempotency_key = node_idempotency_key(graph.workflow_id, node.id)
+    return graph
 
 
 def dependencies(graph: WorkflowGraph) -> dict[str, list[str]]:
@@ -134,6 +154,8 @@ def graph_from_dict(value: dict[str, Any]) -> WorkflowGraph:
         for item in value.get("edges", [])
     ]
     collections = [WorkflowCollection(**_collection_fields(item)) for item in value.get("collections", [])]
+    phases = [WorkflowPhase(**_phase_fields(item)) for item in value.get("phases", [])]
+    args = value.get("args")
     return WorkflowGraph(
         goal=value["goal"],
         nodes=nodes,
@@ -144,6 +166,9 @@ def graph_from_dict(value: dict[str, Any]) -> WorkflowGraph:
         max_attempts=value.get("max_attempts", 3),
         failure_threshold=value.get("failure_threshold", 3),
         collections=collections,
+        kind=value.get("kind", "dag"),
+        phases=phases,
+        args=dict(args) if isinstance(args, dict) else {},
     )
 
 
@@ -154,6 +179,11 @@ def _node_fields(value: dict[str, Any]) -> dict[str, Any]:
 
 def _collection_fields(value: dict[str, Any]) -> dict[str, Any]:
     names = WorkflowCollection.__dataclass_fields__.keys()
+    return {name: value[name] for name in names if name in value}
+
+
+def _phase_fields(value: dict[str, Any]) -> dict[str, Any]:
+    names = WorkflowPhase.__dataclass_fields__.keys()
     return {name: value[name] for name in names if name in value}
 
 

@@ -12,9 +12,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
-from .graph import graph_from_dict, graph_to_dict
+from .graph import ensure_idempotency_keys, graph_from_dict, graph_to_dict, node_idempotency_key
 from .types import WorkflowGraph
-
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS workflow_runs (
@@ -40,8 +39,20 @@ CREATE TABLE IF NOT EXISTS workflow_context (
     conversation_id TEXT NOT NULL,
     kind TEXT NOT NULL DEFAULT 'workflow'
 );
+CREATE TABLE IF NOT EXISTS workflow_node_commits (
+    workflow_id TEXT NOT NULL,
+    node_id TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    attempt INTEGER NOT NULL DEFAULT 0,
+    output TEXT,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    committed_at TEXT NOT NULL,
+    PRIMARY KEY (workflow_id, idempotency_key)
+);
 CREATE INDEX IF NOT EXISTS workflow_events_by_type
     ON workflow_events(workflow_id, timestamp);
+CREATE INDEX IF NOT EXISTS workflow_node_commits_by_node
+    ON workflow_node_commits(workflow_id, node_id);
 """
 
 
@@ -83,6 +94,7 @@ class WorkflowJournal:
         """Create a run once or load its persisted graph for deterministic resume."""
         if not graph.workflow_id:
             raise ValueError("Workflow graph must have a workflow_id before journaling")
+        ensure_idempotency_keys(graph)
         now = _utc_now()
         graph_json = _encode_graph(graph)
         input_hash = _input_hash(graph)
@@ -191,8 +203,22 @@ class WorkflowJournal:
             if cursor.rowcount == 0:
                 raise KeyError(f"Unknown workflow id: {workflow_id}")
 
-    def record_event(self, graph: WorkflowGraph, event: dict[str, Any], *, status: str | None = None) -> int:
-        """Atomically append an event and persist the matching graph state."""
+    def record_event(
+        self,
+        graph: WorkflowGraph,
+        event: dict[str, Any],
+        *,
+        status: str | None = None,
+        node_commit: dict[str, Any] | None = None,
+    ) -> int:
+        """Atomically append an event, persist the graph state, and commit a node result.
+
+        ``node_commit`` carries ``node_id``/``idempotency_key`` (plus optional
+        ``attempt``/``output``/``metadata``). It is written in the same SQLite
+        transaction as the matching ``node_completed`` event and graph snapshot,
+        so a crash can never leave a completed side effect without its durable
+        commit record: a resumed run adopts the commit instead of re-executing.
+        """
         if not graph.workflow_id:
             raise ValueError("Workflow graph has no workflow_id")
         now = _utc_now()
@@ -212,20 +238,71 @@ class WorkflowJournal:
                 "INSERT INTO workflow_events(workflow_id,sequence,timestamp,event_json) VALUES(?,?,?,?)",
                 (graph.workflow_id, sequence, str(event.get("timestamp", now)), event_json),
             )
+            if node_commit is not None:
+                _write_node_commit(connection, graph.workflow_id, node_commit, now)
             connection.execute(
                 "UPDATE workflow_runs SET graph_json = ?, status = ?, sequence = ?, updated_at = ? WHERE workflow_id = ?",
                 (graph_json, next_status, sequence, now, graph.workflow_id),
             )
             return sequence
 
-    def events(self, workflow_id: str, *, after_sequence: int = 0) -> list[dict[str, Any]]:
-        """Read journal events in their durable sequence order."""
+    def node_commit(self, workflow_id: str, node_id: str) -> dict[str, Any] | None:
+        """Return the durable result commit of one node, if it ever completed."""
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT node_id, idempotency_key, attempt, output, metadata_json, committed_at "
+                "FROM workflow_node_commits WHERE workflow_id = ? AND node_id = ? ORDER BY committed_at DESC LIMIT 1",
+                (workflow_id, node_id),
+            ).fetchone()
+        return _commit_row(row)
+
+    def node_commits(self, workflow_id: str) -> dict[str, dict[str, Any]]:
+        """Return every durable node commit of a run, keyed by node id."""
         with self._connect() as connection:
             rows = connection.execute(
-                "SELECT event_json FROM workflow_events WHERE workflow_id = ? AND sequence > ? ORDER BY sequence",
+                "SELECT node_id, idempotency_key, attempt, output, metadata_json, committed_at "
+                "FROM workflow_node_commits WHERE workflow_id = ? ORDER BY committed_at",
+                (workflow_id,),
+            ).fetchall()
+        commits: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            commit = _commit_row(row)
+            if commit is not None:
+                commits[str(commit["node_id"])] = commit
+        return commits
+
+    def committed_node_ids(self, workflow_id: str) -> set[str]:
+        """Return the ids of nodes whose side effects are durably committed."""
+        return set(self.node_commits(workflow_id))
+
+    def latest_sequence(self, workflow_id: str) -> int:
+        """Return the newest durable event sequence of a run (0 when none)."""
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT sequence FROM workflow_runs WHERE workflow_id = ?", (workflow_id,)
+            ).fetchone()
+        if row is None:
+            raise KeyError(f"Unknown workflow id: {workflow_id}")
+        return int(row[0])
+
+    def events(self, workflow_id: str, *, after_sequence: int = 0) -> list[dict[str, Any]]:
+        """Read journal events in durable sequence order, each carrying its sequence."""
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT sequence, event_json FROM workflow_events "
+                "WHERE workflow_id = ? AND sequence > ? ORDER BY sequence",
                 (workflow_id, after_sequence),
             ).fetchall()
-        return [json.loads(row[0]) for row in rows]
+        events: list[dict[str, Any]] = []
+        for sequence, event_json in rows:
+            event = json.loads(event_json)
+            event["sequence"] = int(sequence)
+            events.append(event)
+        return events
+
+    def observe(self, workflow_id: str, *, after_sequence: int = 0) -> list[dict[str, Any]]:
+        """Ordered observation read: identical to :meth:`events` for the durable stream."""
+        return self.events(workflow_id, after_sequence=after_sequence)
 
     def list_runs(self, *, limit: int = 100) -> list[dict[str, Any]]:
         """Return recent durable workflow snapshots with their complete event streams."""
@@ -254,6 +331,55 @@ class WorkflowJournal:
             raise
         finally:
             connection.close()
+
+
+def _write_node_commit(
+    connection: sqlite3.Connection,
+    workflow_id: str,
+    commit: dict[str, Any],
+    now: str,
+) -> None:
+    """Insert one node commit once; the first commit of a key is authoritative."""
+    node_id = str(commit.get("node_id") or "").strip()
+    if not node_id:
+        raise ValueError("node_commit requires a node_id")
+    key = str(commit.get("idempotency_key") or "").strip()
+    if not key:
+        key = node_idempotency_key(workflow_id, node_id)
+    metadata = commit.get("metadata")
+    metadata_json = json.dumps(metadata if isinstance(metadata, dict) else {}, ensure_ascii=False, separators=(",", ":"))
+    output = commit.get("output")
+    connection.execute(
+        "INSERT OR IGNORE INTO workflow_node_commits"
+        "(workflow_id,node_id,idempotency_key,attempt,output,metadata_json,committed_at) "
+        "VALUES(?,?,?,?,?,?,?)",
+        (
+            workflow_id,
+            node_id,
+            key,
+            max(0, int(commit.get("attempt") or 0)),
+            None if output is None else str(output),
+            metadata_json,
+            now,
+        ),
+    )
+
+
+def _commit_row(row: tuple[Any, ...] | None) -> dict[str, Any] | None:
+    if row is None:
+        return None
+    try:
+        metadata = json.loads(row[4]) if row[4] else {}
+    except (TypeError, ValueError):
+        metadata = {}
+    return {
+        "node_id": str(row[0]),
+        "idempotency_key": str(row[1]),
+        "attempt": int(row[2]),
+        "output": row[3],
+        "metadata": metadata if isinstance(metadata, dict) else {},
+        "committed_at": str(row[5]),
+    }
 
 
 def default_journal_path() -> Path:

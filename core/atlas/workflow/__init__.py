@@ -1,22 +1,33 @@
 """Standalone DAG workflow orchestration for Atlas.
 
-The package exposes data contracts and callback boundaries only. Kernel/API wiring is
-left to the integration step after ENGINE-V1 is merged.
+The package exposes durable data contracts, one scheduler entry point, a
+replayable observation stream, and the PTC script compiler. Kernel/API wiring is
+left to the caller; workflow code does not own models.
 """
 
 from .journal import WorkflowJournal
-from .definition import (
-    BUILT_IN_EXPERT_WORKFLOW_DEFINITION_ID,
-    BUILT_IN_EXPERT_WORKFLOW_DEFINITION_VERSION,
-    BUILT_IN_EXPERT_WORKFLOW_KIND,
-    DEFAULT_EXPERT_WORKFLOW_STRATEGY,
-    WorkflowDefinition,
-    WorkflowPhaseDefinition,
-    WorkflowStrategy,
-    create_expert_workflow_definition,
-    workflow_definition_phase_map,
+from .observe import (
+    EventFanout,
+    ObservationStreamError,
+    WorkflowObservationStream,
+    WorkflowObserver,
+    replay_events,
 )
-from .planner import PlannerCallback, apply_planner_expansion, graph_from_planner_payload, plan_workflow
+from .planner import (
+    PlannerCallback,
+    apply_planner_expansion,
+    graph_from_planner_payload,
+    plan_workflow,
+)
+from .ptc import (
+    PTC_ERROR_CODES,
+    PtcError,
+    WorkflowMeta,
+    compile_ptc_workflow,
+    default_ptc_limits,
+    run_ptc_workflow,
+    validate_meta,
+)
 from .scheduler import pause_workflow, resume_workflow, run_workflow
 from .types import (
     NodeResult,
@@ -27,36 +38,41 @@ from .types import (
     WorkflowEvent,
     WorkflowGraph,
     WorkflowNode,
+    WorkflowPhase,
     WorkflowResult,
     WorkflowStatus,
 )
 
 __all__ = [
-    "BUILT_IN_EXPERT_WORKFLOW_DEFINITION_ID",
-    "BUILT_IN_EXPERT_WORKFLOW_DEFINITION_VERSION",
-    "BUILT_IN_EXPERT_WORKFLOW_KIND",
-    "DEFAULT_EXPERT_WORKFLOW_STRATEGY",
+    "EventFanout",
     "NodeResult",
     "NodeStatus",
+    "ObservationStreamError",
+    "PTC_ERROR_CODES",
     "PlannerCallback",
+    "PtcError",
     "SubagentRunner",
     "WorkflowCollection",
-    "WorkflowDefinition",
     "WorkflowEdge",
     "WorkflowEvent",
     "WorkflowGraph",
     "WorkflowJournal",
+    "WorkflowMeta",
     "WorkflowNode",
-    "WorkflowPhaseDefinition",
+    "WorkflowObservationStream",
+    "WorkflowObserver",
+    "WorkflowPhase",
     "WorkflowResult",
-    "WorkflowStrategy",
     "WorkflowStatus",
     "apply_planner_expansion",
-    "create_expert_workflow_definition",
+    "compile_ptc_workflow",
+    "default_ptc_limits",
     "graph_from_planner_payload",
     "pause_workflow",
     "plan_workflow",
+    "replay_events",
     "resume_workflow",
+    "run_ptc_workflow",
     "run_workflow",
-    "workflow_definition_phase_map",
+    "validate_meta",
 ]

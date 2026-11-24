@@ -3,18 +3,51 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from .types import WorkflowGraph, WorkflowNode
 
 
-def reconcile_for_resume(graph: WorkflowGraph) -> list[str]:
-    """Repair nodes left active by interruption, preserving completed work and attempts."""
+def reconcile_for_resume(
+    graph: WorkflowGraph,
+    commits: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, list[str]]:
+    """Repair a graph loaded from the journal before a resumed run dispatches.
+
+    Two recoveries happen, in this order:
+
+    1. A node with a **durable commit** is completed from that commit, even if
+       the persisted snapshot still says ``active`` (a crash between a node's
+       side effect and its snapshot write can leave that shape). This is what
+       makes resume idempotent: a committed side effect is never executed
+       twice.
+    2. An interrupted ``active`` node **without** a commit is reset to pending
+       so it can retry; the attempt counter is preserved, and its stable
+       idempotency key lets the node itself deduplicate partial side effects.
+
+    Returns ``{"adopted": [...], "repaired": [...]}`` for the resume event.
+    """
+    commits = commits or {}
+    adopted: list[str] = []
     repaired: list[str] = []
     for node in graph.nodes:
+        commit = commits.get(node.id)
+        if commit is not None:
+            node.status = "completed"
+            node.error = None
+            node.output = commit.get("output")
+            metadata = commit.get("metadata")
+            node.metadata = dict(metadata) if isinstance(metadata, dict) else {}
+            key = str(commit.get("idempotency_key") or "")
+            if key:
+                node.idempotency_key = key
+            adopted.append(node.id)
+            continue
         if node.status == "active":
             node.status = "pending"
             node.error = "Recovered after an interrupted workflow run."
             repaired.append(node.id)
-    return repaired
+    return {"adopted": adopted, "repaired": repaired}
 
 
 def activate_node(node: WorkflowNode) -> None:
@@ -31,4 +64,3 @@ def fail_node(graph: WorkflowGraph, node: WorkflowNode, error: str) -> bool:
     retry = node.attempts < max_attempts
     node.status = "pending" if retry else "failed"
     return retry
-
