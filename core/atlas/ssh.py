@@ -23,7 +23,19 @@ from urllib.parse import quote, unquote, urlsplit
 
 import logging
 
+try:  # asyncssh is a declared dependency; keep the module importable without it
+    import asyncssh
+except ImportError:  # pragma: no cover - asyncssh is a declared dependency
+    asyncssh = None  # type: ignore[assignment]
+
 logger = logging.getLogger(__name__)
+
+#: Expected failures while reading a checkpoint manifest or file: transport errors plus
+#: malformed content. Used by the best-effort checkpoint helpers below.
+_SSH_FILE_ERRORS: tuple[type[Exception], ...] = (
+    *((asyncssh.Error,) if asyncssh is not None else ()),
+    OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError,
+)
 
 #: A remote command that never returns must not pin the caller forever.
 DEFAULT_REMOTE_COMMAND_TIMEOUT_SECONDS = 120.0
@@ -1181,14 +1193,14 @@ class SSHWorkspaceManager:
                 manifest_path = posixpath.join(root, ".atlas-checkpoints", run_id, "manifest.json")
                 try:
                     manifest = json.loads((await self.read_bytes(host, manifest_path)).decode())
-                except Exception:
+                except _SSH_FILE_ERRORS:
                     manifest = {"run_id": run_id, "workspace": root, "files": []}
                 if any(item.get("path") == relative for item in manifest["files"]):
                     return
                 try:
                     raw = await self.read_bytes(host, path)
                     exists = True
-                except Exception:
+                except _SSH_FILE_ERRORS:
                     raw, exists = b"", False
                 snapshot = posixpath.join(root, ".atlas-checkpoints", run_id, "files", relative)
                 if exists:
@@ -1207,7 +1219,7 @@ class SSHWorkspaceManager:
         manifest_path = posixpath.join(root, ".atlas-checkpoints", run_id, "manifest.json")
         try:
             manifest = json.loads((await self.read_bytes(host, manifest_path)).decode())
-        except Exception:
+        except _SSH_FILE_ERRORS:
             return {"run_id": run_id, "files": []}
         files = []
         import difflib
@@ -1219,11 +1231,11 @@ class SSHWorkspaceManager:
             try:
                 after = await self.read_bytes(host, current_path)
                 exists_after = True
-            except Exception:
+            except _SSH_FILE_ERRORS:
                 after, exists_after = b"", False
             try:
                 before = await self.read_bytes(host, before_path) if item.get("exists") else b""
-            except Exception:
+            except _SSH_FILE_ERRORS:
                 before = b""
             old = before.decode("utf-8", errors="replace").splitlines(keepends=True)
             new = after.decode("utf-8", errors="replace").splitlines(keepends=True)
@@ -1258,7 +1270,7 @@ class SSHWorkspaceManager:
         async def checkpoint_tree(target: str) -> None:
             try:
                 entries = await self.list_dir(host, target)
-            except Exception:
+            except _SSH_FILE_ERRORS:
                 await self._checkpoint(host, root, target, run_id)
                 return
             for entry in entries:
@@ -1283,7 +1295,7 @@ class SSHWorkspaceManager:
                     )
                 ).decode()
             )
-        except Exception:
+        except _SSH_FILE_ERRORS:
             manifest = {"run_id": run_id, "workspace": root, "files": []}
         manifest.setdefault("created_at", datetime.now(UTC).isoformat())
         conn = await self._connect(host)
@@ -1307,7 +1319,7 @@ class SSHWorkspaceManager:
         parent = posixpath.join(root, ".atlas-checkpoints")
         try:
             entries = await self.list_dir(host, parent)
-        except Exception:
+        except _SSH_FILE_ERRORS:
             return []
         result = []
         for entry in entries:

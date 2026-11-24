@@ -18,7 +18,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Optional
 
 from atlas.engine.atlas_constants import get_atlas_home
 from atlas.engine.utils import is_truthy_value
@@ -94,7 +94,8 @@ def _quiet(fn: Callable[[], Any], default: Any, log_prefix: str = "") -> Any:
     """``fn()``, or ``default`` on any exception (debug-logged when ``log_prefix`` is set)."""
     try:
         return fn()
-    except Exception as e:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, ImportError,
+            AssertionError) as e:
         if log_prefix:
             logger.debug("%s: %s", log_prefix, e)
     return default
@@ -128,7 +129,8 @@ def _export_session_cdp(env: dict, get_session_info: Callable[[str], Any], cache
     """Export the CDP endpoint from ``get_session_info(cache_key)``; error string on failure / no CDP."""
     try:
         cdp = str((get_session_info(cache_key) or {}).get("cdp_url") or "")
-    except Exception as e:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, ImportError,
+            AssertionError) as e:
         return fail_msg(e)
     if not cdp:
         return no_cdp_msg
@@ -181,7 +183,7 @@ def _read_browser_cfg() -> dict:
         from atlas.engine.config import cfg_get, read_raw_config
         cfg = cfg_get(read_raw_config(), "browser", default={})
         return cfg if isinstance(cfg, dict) else {}
-    except Exception as e:
+    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError) as e:
         logger.debug("Could not read browser config section: %s", e)
         return {}
 
@@ -195,7 +197,7 @@ def _use_gateway(browser_cfg: dict) -> bool:
         return True
     try:
         from atlas.engine.tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER
-    except Exception:  # pragma: no cover — helper ships with the package
+    except ImportError:  # pragma: no cover — helper ships with the package
         return False
     return str(browser_cfg.get("cloud_provider") or "").strip().lower() == NOUS_MANAGED_PROVIDER
 
@@ -260,7 +262,8 @@ def default_downgrade_notice() -> Optional[str]:
             os.utime(stamp, (now, now))
         return ("browser-harness is missing from Hermes's Python environment — using the built-in browser tools. "
                 "Run `hermes update` to re-sync it, or set `browser.backend: off` in config.yaml to silence this.")
-    except Exception as e:  # pragma: no cover — a notice must never break startup
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, ImportError,
+            AssertionError) as e:  # pragma: no cover — a notice must never break startup
         logger.debug("browser-use downgrade notice failed: %s", e)
         return None
 
@@ -290,7 +293,7 @@ def _workspace_dir(task_id: Optional[str]) -> Optional[str]:
         path = Path(get_atlas_home()) / "cache" / "browser-use" / "workspace" / safe
         path.mkdir(parents=True, exist_ok=True)
         return str(path)
-    except Exception as e:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as e:
         logger.debug("browser_exec workspace unavailable: %s", e)
         return None
 
@@ -324,7 +327,8 @@ def _native_screenshot_result(result: dict[str, Any], path: str) -> Optional[dic
         attached = text + "\n\nThe screenshot from this call is attached — inspect it with your native vision."
         return {"_multimodal": True, "text_summary": text, "meta": {"screenshot_path": path, "native_vision": True},
                 "content": [{"type": "text", "text": attached}, {"type": "image_url", "image_url": {"url": data_url}}]}
-    except Exception as e:
+    except (ImportError, OSError, ValueError, TypeError, KeyError,
+            AttributeError, RuntimeError) as e:
         logger.debug("Native screenshot attach failed (falling back to text): %s", e)
         return None
 
@@ -353,7 +357,8 @@ def _resolve_lightpanda_cdp(env: dict, task_id: Optional[str], session_name: str
         from atlas.engine.tools.browser_tool_lightpanda_fallback import _using_lightpanda_engine
         if not _using_lightpanda_engine():
             return None
-    except Exception as e:  # stubbed browser_tool in tests / engine lookup failure
+    except (ImportError, OSError, ValueError, TypeError, KeyError,
+            RuntimeError) as e:  # stubbed browser_tool in tests / engine lookup failure
         logger.debug("browser engine lookup failed: %s", e)
         return None
     err = _export_session_cdp(
@@ -388,7 +393,8 @@ def _reach_sandbox_cdp(cdp: str) -> str:
             return cdp
         local = streams.forward_port(sandbox, parts.port, user=sandbox_host._user_for(sandbox))
         return urlunsplit(parts._replace(netloc=f"127.0.0.1:{local}"))
-    except Exception as e:  # a failed forward degrades to the unreachable endpoint's own error
+    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError,
+            RuntimeError) as e:  # a failed forward degrades to the unreachable endpoint's error
         logger.debug("sandbox CDP forward unavailable: %s", e)
         return cdp
 
@@ -404,7 +410,7 @@ def _resolve_managed_chromium_cdp(env: dict, task_id: Optional[str], session_nam
     try:
         from atlas.engine.tools.browser_tool_session import _run_browser_command
         from atlas.engine.tools.browser_tool import _get_open_command_timeout
-    except Exception as e:  # pragma: no cover — stubbed browser_tool in tests
+    except ImportError as e:  # pragma: no cover — stubbed browser_tool in tests
         logger.debug("managed chromium resolution unavailable: %s", e)
         return None
     res = _run_browser_command(_backend_cache_key(task_id, session_name), "get", ["cdp-url"],
@@ -445,7 +451,7 @@ def _resolve_backend_cdp(env: dict, task_id: Optional[str], session_name: str = 
         from atlas.engine.tools.browser_tool_cloud import _get_cloud_provider
         from atlas.engine.tools.browser_tool_session import _get_session_info
         from atlas.engine.tools.browser_tool_cdp import _get_cdp_override
-    except Exception as e:  # pragma: no cover — stubbed browser_tool in tests
+    except ImportError as e:  # pragma: no cover — stubbed browser_tool in tests
         logger.debug("browser_tool backend resolution unavailable: %s", e)
         return None
     override = _quiet(_get_cdp_override, "")
@@ -493,7 +499,7 @@ def _resolve_real_profile_cdp(env: dict, force_local: bool) -> Optional[str]:
         from atlas.engine.tools.browser_tool_cdp import _get_cdp_override_raw
         from atlas.engine.tools.browser_tool_cloud import _get_cloud_provider
         from atlas.engine.tools.browser_tool_real_profile import _real_profile_cdp
-    except Exception as e:  # pragma: no cover — stubbed browser_tool in tests
+    except ImportError as e:  # pragma: no cover — stubbed browser_tool in tests
         logger.debug("real-profile backend resolution unavailable: %s", e)
         return None
     if _quiet(_get_cdp_override_raw, ""):
@@ -523,7 +529,8 @@ def _attach_vault_supervisor(env: dict, task_id: Optional[str]) -> None:
         policy, timeout_s = _get_dialog_policy_config()
         SUPERVISOR_REGISTRY.get_or_start(task_id=task_id or "default", cdp_url=_resolve_cdp_override(cdp),
                                          dialog_policy=policy, dialog_timeout_s=timeout_s)
-    except Exception as exc:
+    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+            TimeoutError) as exc:
         logger.debug("browser_exec: CDP supervisor attach failed (non-fatal): %s", exc)
 
 

@@ -37,7 +37,16 @@ def _describe_value(value: Any) -> dict[str, Any]:
     cls = type(value)
     try:
         members = inspect.getmembers_static(value)
-    except Exception:  # noqa: BLE001 - a hostile __dir__ must not 500 the endpoint
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        RuntimeError,
+        ImportError,
+        AssertionError,
+    ):
         members = []
     methods = sorted(
         name
@@ -56,7 +65,16 @@ def _describe_value(value: Any) -> dict[str, Any]:
 def _list_services(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     container = ctx.services
     if container is None:
-        return {"count": 0, "services": [], "note": "当前应用还没有 AppServices 容器。"}
+        # A missing container is not "zero services" — it means this process
+        # never built an application, so every count here is unknowable. Say so
+        # instead of returning a reassuring empty list (the fake-green failure
+        # this provider was created to prevent).
+        return {
+            "status": "unavailable",
+            "count": 0,
+            "services": [],
+            "error": "当前应用没有 AppServices 容器，服务图谱不可用。",
+        }
 
     rows: list[dict[str, Any]] = []
     for name in sorted(_slots(container)):
@@ -85,7 +103,9 @@ def _list_services(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
 def _service_detail(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     name = args["name"]
     container = ctx.services
-    if container is None or name not in _slots(container):
+    if container is None:
+        raise KeyError("当前应用没有 AppServices 容器，无法查看服务字段。")
+    if name not in _slots(container):
         declared = ", ".join(sorted(_slots(container))) or "无"
         raise KeyError(f"AppServices 没有字段 {name!r}（已声明：{declared}）")
     return {"name": name, **_describe_value(getattr(container, name, None))}
@@ -99,9 +119,25 @@ def _unbound(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     request time rather than a startup error.
     """
     container = ctx.services
+    if container is None:
+        # The old answer (``declared: 0, count: 0``) was indistinguishable from
+        # a fully wired container with no debt. An absent composition root means
+        # the wiring question cannot be answered at all, so it reports that.
+        return {
+            "status": "unavailable",
+            "declared": None,
+            "count": 0,
+            "unbound": [],
+            "error": "当前应用没有 AppServices 容器，未接线字段无从判断。",
+        }
     slots = _slots(container)
     empty = [name for name in sorted(slots) if getattr(container, name, None) is None]
-    return {"count": len(empty), "unbound": empty, "declared": len(slots)}
+    return {
+        "status": "ok",
+        "count": len(empty),
+        "unbound": empty,
+        "declared": len(slots),
+    }
 
 
 def _projections(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:

@@ -687,7 +687,7 @@ def _run_clean_user_flow(
         with httpx.Client(trust_env=False, timeout=90) as http:
             report = http.get(f"{base_url}/api/runtime/dependency-check", timeout=15).json()
             assert report["node"]["source"] == "bundled", report
-            assert report["node"]["version"] == "v22.23.3", report
+            assert report["node"]["version"] == "v24.21.0", report
             assert report["node"]["system"]["available"] is False, report
             added = http.post(
                 f"{base_url}/api/mcp/servers",

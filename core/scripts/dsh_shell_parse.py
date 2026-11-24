@@ -188,7 +188,8 @@ def parse(root: Path, paths: list[str]) -> list[dict[str, object]]:
         if parser is not None:
             try:
                 result = subprocess.run(
-                    [parser, "-n"], input=text, capture_output=True, text=True, check=False,
+                    [parser, "-n"], input=text, capture_output=True, text=True,
+                        encoding="utf-8", errors="replace", check=False,
                     timeout=20,
                 )
             except (OSError, subprocess.SubprocessError):

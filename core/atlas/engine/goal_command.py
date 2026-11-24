@@ -282,7 +282,8 @@ def _set(mgr, arg, *, drafting, last_user_message, render, progress):
             progress("Drafting completion contract…")
         try:
             contract = goals.draft_contract(arg)
-        except Exception as exc:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+                ImportError, AssertionError, TimeoutError) as exc:
             logger.debug("goal draft failed: %s", exc)
             contract = None
         headline = arg

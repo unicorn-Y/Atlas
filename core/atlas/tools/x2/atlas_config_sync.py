@@ -32,7 +32,8 @@ def _load_yaml(path: Path) -> dict[str, Any]:
         return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     except FileNotFoundError:
         return {}
-    except Exception as exc:  # noqa: BLE001 - unreadable config must not break startup
+    except (ImportError, OSError, ValueError, TypeError, AttributeError, yaml.YAMLError) as exc:
+        # Unreadable config must not break startup.
         log.warning("x2.config_read_failed", extra={"error": str(exc)})
         return {}
 
@@ -58,7 +59,7 @@ def _invalidate_engine_config_cache() -> None:
             cache = getattr(hc, cache_name, None)
             if isinstance(cache, dict):
                 cache.clear()
-    except Exception as exc:  # noqa: BLE001
+    except (ImportError, AttributeError, KeyError, OSError, RuntimeError, TypeError, ValueError) as exc:
         log.debug("x2.config_cache_invalidate_failed", extra={"error": str(exc)})
 
 

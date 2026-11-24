@@ -77,7 +77,8 @@ def _credential_store() -> Any:
     try:
         import keyring
         legacy = keyring.get_password(KEYRING_SERVICE, KEYRING_ACCOUNT)
-    except Exception:
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError,
+            KeyError):
         legacy = None
     if legacy:
         secrets_store.set_secret(SECRET_NAME, legacy, "Linear connector API key")
@@ -100,7 +101,8 @@ def _delete_credential() -> None:
         try:
             import keyring
             keyring.delete_password(KEYRING_SERVICE, KEYRING_ACCOUNT)
-        except Exception:
+        except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError,
+                KeyError):
             pass
     except Exception as exc:
         raise HTTPException(status_code=503, detail="系统凭据库删除失败。") from exc

@@ -16,7 +16,7 @@ def load_engine_env_vars() -> dict[str, str]:
     try:
         from atlas.engine.config import load_env
         return load_env() or {}
-    except Exception:
+    except (ImportError, OSError, ValueError, TypeError, KeyError):
         return {}
 
 
@@ -41,7 +41,7 @@ def resolve_passthrough_env(explicit_forward: Iterable[str] = (),
         from atlas.engine.agent.secret_scope import _is_global_env as is_global_env, is_multiplex_active
         multiplex_active = is_multiplex_active()
         passthrough_keys = set(get_all_passthrough())
-    except Exception:
+    except (ImportError, AttributeError, TypeError, ValueError, RuntimeError):
         pass
     implicit_forward = {k for k in passthrough_keys if not _is_legacy_internal_secret(k)}
     forward_keys = set(explicit_forward) | {

@@ -204,7 +204,7 @@ def get_env_value(key: str) -> str | None:
         from atlas.engine.agent.secret_scope import get_secret
 
         value = get_secret(key)
-    except Exception:
+    except (ImportError, OSError, ValueError, KeyError):
         value = os.environ.get(key)
     return load_env().get(key) if value is None else value
 
@@ -253,6 +253,11 @@ def _platform_plugin_manifests(home: Path | None = None, source: str = "all", *,
             continue
         try:
             import yaml
+        except ImportError:
+            if skipped is not None:
+                skipped.append(str(path))
+            continue
+        try:
             manifest = yaml.safe_load(path.read_text(encoding="utf-8-sig")) or {}
         except OSError:
             if strict and not require_kind:
@@ -260,7 +265,7 @@ def _platform_plugin_manifests(home: Path | None = None, source: str = "all", *,
             if skipped is not None:
                 skipped.append(str(path))
             continue
-        except Exception:
+        except (yaml.YAMLError, ValueError, TypeError):
             if skipped is not None:
                 skipped.append(str(path))
             continue

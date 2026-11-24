@@ -181,7 +181,8 @@ class SubagentManager:
             )
         except asyncio.CancelledError:
             raise  # DelegationService must relay cancellation to its parent.
-        except Exception as exc:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+                ImportError, AssertionError, TimeoutError) as exc:
             # Render only the safe outer message. The exception class travels as
             # a separate field instead of being spliced into model-visible text.
             result = {

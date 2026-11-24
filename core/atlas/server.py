@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import imaplib
 import inspect
 import json
 import os
+import sqlite3
 import subprocess  # noqa: F401 — compat: tests patch ``atlas.server.subprocess.run``
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
@@ -886,7 +888,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
         try:
             schedule_timezone = cfg.user_timezone
-        except Exception:  # noqa: BLE001 - a bad timezone must not block startup
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+            # a bad timezone must not block startup
             log.warning("schedule.timezone_fallback", value=str(cfg.get("scheduler.timezone", "")))
             schedule_timezone = "UTC"
         # Wave 7 A4: a service pre-populated by the caller/test is authoritative.
@@ -923,7 +926,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                     objective = str((state or {}).get("goal") or "").strip()
                     if objective:
                         message = objective
-                except Exception:  # noqa: BLE001 - a missing goal row keeps the old message
+                except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
+                    # a missing goal row keeps the old message
                     log.warning("schedule.goal_state_unavailable", task_id=task_id)
             return await _automation_dispatch_turn({
                 "automation_id": task_id,
@@ -1055,7 +1059,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 claim_default = getattr(mcp_manager, "claim_default_path", None)
                 if callable(claim_default):
                     claim_default()
-        except Exception:  # noqa: BLE001 - a broken config must not block startup
+        except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
+            # a broken config must not block startup
             log.warning("mcp.default_path_claim_failed")
         from atlas.w6_extension_tools import register_extension_tools
 
@@ -1229,7 +1234,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                         await asyncio.sleep(2)
                     else:
                         queue.set_status(str(item["id"]), "failed", run_id)
-                except Exception as exc:  # keep background dispatch alive
+                except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, AttributeError,
+                        RuntimeError, ImportError, AssertionError) as exc:
+                    # keep background dispatch alive
                     queue.set_status(str(item["id"]), "failed", run_id)
                     log.warning("idle_queue.run_failed", task_id=str(item["id"]), error_type=type(exc).__name__)
 
@@ -1266,7 +1273,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                             "run_id": run_id, "conversation_id": conversation_id,
                             "content": message["task_prompt"], "source": "email-trigger",
                         }, manager)
-                except Exception as exc:  # do not log server responses or mailbox contents
+                except (imaplib.IMAP4.error, sqlite3.Error, OSError, ValueError, TypeError, KeyError,
+                        AttributeError, RuntimeError, ImportError, AssertionError) as exc:
+                    # do not log server responses or mailbox contents
                     log.warning("mail_trigger.poll_failed", error_type=type(exc).__name__)
 
         mail_trigger_task = asyncio.create_task(poll_mail_triggers(), name="atlas-mail-trigger")
@@ -1326,7 +1335,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                                 "content": str(task["title"]) + ("\n\n" + str(task["description"]) if task.get("description") else ""),
                                 "workspace": None, "source": "kanban", "profile_id": str(task.get("assignee") or "") or None,
                             }, manager)
-                        except Exception as exc:
+                        except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, AttributeError,
+                                RuntimeError, ImportError) as exc:
                             store.record_failure(board_id, task_id, type(exc).__name__)
                             active.pop(task_id, None)
 

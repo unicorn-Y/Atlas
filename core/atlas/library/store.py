@@ -303,7 +303,7 @@ class LibraryStore:
         for path in sorted(self.inbox.glob("*.json*")):
             try:
                 result = self.import_text(path.read_text(encoding="utf-8"))
-            except Exception as exc:  # noqa: BLE001 — report per file
+            except (OSError, ValueError, TypeError, KeyError) as exc:
                 totals["errors"].append(f"{path.name}：{exc}")
                 continue
             totals["files"] += 1
@@ -403,7 +403,16 @@ class LibraryStore:
                             classifier([row[0] for row in chunk], self.categories()), timeout=batch_timeout,
                         )
                         return chunk, answer
-                    except Exception as exc:  # noqa: BLE001 — this batch falls back to rules
+                    except (
+                        OSError,
+                        ValueError,
+                        TypeError,
+                        KeyError,
+                        AttributeError,
+                        RuntimeError,
+                        ImportError,
+                        AssertionError,
+                    ) as exc:
                         report["model_error"] = (str(exc) or type(exc).__name__)[:300]
                         log.warning("library.organize_model_failed", error=str(exc))
                         return chunk, None

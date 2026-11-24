@@ -11,9 +11,9 @@ import signal
 import subprocess
 import threading
 import time
-from datetime import datetime, timezone, UTC
+from datetime import datetime, UTC
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Optional
 
 from atlas.engine.atlas_constants import get_atlas_home, reset_atlas_home_override, set_atlas_home_override
 from atlas.engine.tools.browser_tool_origin import origin as _bt
@@ -60,7 +60,8 @@ def _best_effort(label: str, fn) -> None:
     """Run ``fn()``; log (debug) and swallow any exception — teardown must never abort."""
     try:
         fn()
-    except Exception as e:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, ImportError,
+            AssertionError, subprocess.SubprocessError) as e:
         _bt.logger.debug("%s failed: %s", label, e)
 
 
@@ -77,7 +78,7 @@ def _emergency_cleanup_all_sessions():
         if _bt._cleanup_done:
             return
         _bt._cleanup_done = True
-    except Exception:
+    except (ImportError, AttributeError, OSError, RuntimeError):
         # Interpreter shutdown (or a half-updated tree mid-`hermes update` where the
         # origin's fresh import fails, e.g. #112437): no resolvable state, nothing to clean.
         return
@@ -90,7 +91,8 @@ def _emergency_cleanup_all_sessions():
         _bt.logger.info("Emergency cleanup: closing %s active session(s)...", len(_bt._active_sessions))
         try:
             cleanup_all_browsers()
-        except Exception as e:
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError,
+                subprocess.SubprocessError) as e:
             _bt.logger.error("Emergency cleanup error: %s", e)
         finally:
             with _bt._cleanup_lock:
@@ -170,7 +172,8 @@ def _cleanup_inactive_browser_sessions():
             with _session_owner_scope(task_id):
                 cleanup_browser(task_id)
             _forget_session_tracking(task_id)
-        except Exception as e:
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError,
+                subprocess.SubprocessError) as e:
             with _bt._cleanup_lock:
                 failures = _bt._cleanup_failures[task_id] = _bt._cleanup_failures.get(task_id, 0) + 1
             if failures < _bt.MAX_INACTIVITY_CLEANUP_FAILURES:
@@ -182,7 +185,7 @@ def _cleanup_inactive_browser_sessions():
             try:
                 with _session_owner_scope(task_id):
                     _force_reap_browser_session(task_id)
-            except Exception as reap_exc:
+            except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as reap_exc:
                 _bt.logger.error("Force-reap of browser session %s failed: %s", task_id, reap_exc)
             finally:
                 _forget_session_tracking(task_id, activity=False)
@@ -420,13 +423,13 @@ def _browser_cleanup_thread_worker():
         if cycle % reap_every_cycles == 0:  # cycle 0 is the startup reap
             try:
                 _reap_orphaned_browser_sessions()
-            except Exception as e:
+            except (ImportError, AttributeError, OSError, RuntimeError, ValueError, TypeError, KeyError) as e:
                 _bt.logger.warning("Orphan reap error: %s", e)
         cycle += 1
 
         try:
             _cleanup_inactive_browser_sessions()
-        except Exception as e:
+        except (ImportError, AttributeError, OSError, RuntimeError, ValueError, TypeError, KeyError) as e:
             _bt.logger.warning("Cleanup thread error: %s", e)
 
         for _ in range(30):  # 1s granularity so stop is quick
@@ -451,7 +454,7 @@ def _stop_browser_cleanup_thread():
     try:
         _bt._cleanup_running = False
         thread = _bt._cleanup_thread
-    except Exception:
+    except (ImportError, AttributeError, OSError, RuntimeError):
         # Same unimportable-origin case as _emergency_cleanup_all_sessions (#112437):
         # no resolvable thread state, nothing to stop.
         return
@@ -507,7 +510,7 @@ def _legacy_kill_process_tree(proc: subprocess.Popen) -> None:
         try:
             subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
                            check=False, capture_output=True, stdin=subprocess.DEVNULL)
-        except Exception:
+        except (OSError, subprocess.SubprocessError):
             pass
         return
     # POSIX-only below (the nt guard returned), but resolve killpg/SIGKILL via
@@ -516,7 +519,7 @@ def _legacy_kill_process_tree(proc: subprocess.Popen) -> None:
     if killpg is None:  # windows-footgun: ok - non-POSIX fallback
         try:
             proc.kill()
-        except Exception:
+        except OSError:
             pass
         return
     try:
@@ -544,12 +547,16 @@ def _legacy_kill_process_tree(proc: subprocess.Popen) -> None:
         try:
             import psutil
 
-            descendants = psutil.Process(proc.pid).children(recursive=True)
-        except Exception:
+        except ImportError:
             descendants = []
+        else:
+            try:
+                descendants = psutil.Process(proc.pid).children(recursive=True)
+            except (psutil.Error, OSError):
+                descendants = []
     try:
         proc.kill()
-    except Exception:
+    except OSError:
         pass
     for child in descendants:
         with contextlib.suppress(Exception):
@@ -573,9 +580,11 @@ def _process_start_time(pid: int) -> Optional[float]:
     """Return a process start fingerprint when psutil is available."""
     try:
         import psutil
-
+    except (ImportError, OSError):
+        return None
+    try:
         return float(psutil.Process(pid).create_time())
-    except Exception:
+    except (psutil.Error, OSError, ValueError):
         return None
 
 
@@ -583,7 +592,9 @@ def _kill_verified_process_tree(pid: int, expected_start: float) -> bool:
     """Kill a process tree only while psutil still identifies the original root PID."""
     try:
         import psutil
-
+    except (ImportError, OSError):
+        return False
+    try:
         root = psutil.Process(pid)
         if abs(float(root.create_time()) - expected_start) > 0.01:
             return False
@@ -594,7 +605,7 @@ def _kill_verified_process_tree(pid: int, expected_start: float) -> bool:
         with contextlib.suppress(psutil.Error):
             root.kill()
         return True
-    except Exception:
+    except (psutil.Error, OSError, ValueError):
         return False
 
 
@@ -606,9 +617,9 @@ def _unlink_older_than(directory: Path, pattern: str, max_age_hours: float, labe
             try:
                 if f.stat().st_mtime < cutoff:
                     f.unlink()
-            except Exception as e:
+            except (OSError, ValueError) as e:
                 _bt.logger.debug("Failed to clean old %s %s: %s", label, f, e)
-    except Exception as e:
+    except (OSError, ValueError) as e:
         _bt.logger.debug("%s cleanup error (non-critical): %s", label.capitalize(), e)
 
 
@@ -626,7 +637,7 @@ def _cleanup_old_recordings(max_age_hours=72):
     """Prune old browser recordings."""
     try:
         recordings_dir = get_atlas_home() / "browser_recordings"
-    except Exception as e:
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError) as e:
         _bt.logger.debug("Recording cleanup error (non-critical): %s", e)
         return
     if recordings_dir.exists():
@@ -695,7 +706,7 @@ def _release_session_resources(task_id: str, session_info: dict[str, Any]) -> No
         if provider is not None:
             try:
                 provider.close_session(bb_session_id)
-            except Exception as e:
+            except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
                 _bt.logger.warning("Could not close cloud browser session: %s", e)
 
     session_name = session_info.get("session_name", "")
@@ -754,7 +765,7 @@ def _cleanup_single_browser_session(task_id: str) -> None:
         try:
             from atlas.engine.tools.browser_lightpanda import stop_lightpanda
             stop_lightpanda(session_info.get("session_name", ""))
-        except Exception as e:
+        except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
             _bt.logger.warning("lightpanda stop failed for task %s: %s", task_id, e)
     elif _session_has_expired(session_info):
         _bt.logger.debug("Skipping agent-browser close for expired session %s", task_id)
@@ -762,7 +773,8 @@ def _cleanup_single_browser_session(task_id: str) -> None:
         try:
             _session._run_browser_command(task_id, "close", [], timeout=10)
             _bt.logger.debug("agent-browser close command completed for task %s", task_id)
-        except Exception as e:
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError,
+                subprocess.SubprocessError) as e:
             _bt.logger.warning("agent-browser close failed for task %s: %s", task_id, e)
 
     _release_session_resources(task_id, session_info)
@@ -779,7 +791,7 @@ def cleanup_all_browsers() -> None:
     try:  # tear down CDP supervisors so background threads exit
         from atlas.engine.tools.browser_supervisor import SUPERVISOR_REGISTRY  # type: ignore[import-not-found]
         SUPERVISOR_REGISTRY.stop_all()
-    except Exception:
+    except (ImportError, AttributeError, TypeError, ValueError, KeyError, RuntimeError, OSError):
         pass
 
     def _stop_harness():

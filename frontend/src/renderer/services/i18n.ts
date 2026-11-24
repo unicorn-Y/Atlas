@@ -1,4 +1,3 @@
-import { messages as enUS } from './locales/en-US';
 import { messages as zhCN } from './locales/zh-CN';
 
 export type Locale = 'zh-CN' | 'en-US';
@@ -8,6 +7,38 @@ const KEY = 'atlas.preference.locale';
 const SLOT_PATTERN = /__U26_SLOT_(\d+)__/g;
 const namespaceCatalogs = new Map<LocaleNamespace, Partial<Record<Locale, Record<string, string>>>>();
 const namespaceEnglishPatterns = new Map<LocaleNamespace, ReturnType<typeof compilePatterns>>();
+
+/**
+ * en-US 目录约 590 KB：中文默认模式下不再同步导入、复制 7,700+ 项或编译
+ * 900+ 条正则。只有真正切换到英文时才 `import('./locales/en-US')` 懒加载。
+ */
+let englishCatalog: Record<string, string> = {};
+let englishPatterns: ReturnType<typeof compilePatterns> = [];
+let englishLoaded = false;
+let englishLoading: Promise<void> | null = null;
+
+export function isLocaleMessagesLoaded(locale: Locale): boolean {
+  return locale !== 'en-US' || englishLoaded;
+}
+
+/** 懒加载某个语言的完整目录；中文已静态内置，立即完成。 */
+export function loadLocaleMessages(locale: Locale): Promise<void> {
+  if (locale !== 'en-US' || englishLoaded) return Promise.resolve();
+  if (englishLoading) return englishLoading;
+  englishLoading = import('./locales/en-US')
+    .then((module) => {
+      englishCatalog = module.messages;
+      englishPatterns = compilePatterns(englishCatalog);
+      englishLoaded = true;
+      englishLoading = null;
+    })
+    .catch((error: unknown) => {
+      englishLoading = null;
+      // A missing catalog must never break the UI: fall back to the Chinese source.
+      if (typeof console !== 'undefined') console.warn('en-US locale load failed', error);
+    });
+  return englishLoading;
+}
 
 registerLocaleNamespace('updates', 'en-US', {
   '查看说明': 'View details',
@@ -58,7 +89,6 @@ function compilePatterns(catalog: Record<string, string>) { return Object.entrie
     expression += source.slice(cursor).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$';
     return { regex: new RegExp(expression), slots, translated };
   }); }
-const englishPatterns = compilePatterns(enUS);
 
 function translatePattern(source: string, patterns: ReturnType<typeof compilePatterns>): string | undefined {
   if (!/[\u3400-\u9fff]/.test(source)) return undefined;
@@ -71,9 +101,10 @@ function translatePattern(source: string, patterns: ReturnType<typeof compilePat
   return undefined;
 }
 
-
 const originals = new WeakMap<Text, { source: string; translated: string }>();
 const attributeOriginals = new WeakMap<Element, Map<string, { source: string; translated: string }>>();
+/** 裸单字（开/关/中/高/低…）在任意正文里都可能出现；不参与整页翻译。 */
+const BARE_SINGLE_CHAR = /^[\u3400-\u9fff]$/;
 
 function localizeNode(node: Node, locale: Locale): void {
   if (node.nodeType === Node.TEXT_NODE) {
@@ -90,6 +121,7 @@ function localizeNode(node: Node, locale: Locale): void {
     }
     const parts = /^(\s*)([\s\S]*?)(\s*)$/.exec(saved.source);
     if (!parts) return;
+    if (BARE_SINGLE_CHAR.test(parts[2])) return;
     const translated = t(parts[2], locale);
     const value = `${parts[1]}${translated}${parts[3]}`;
     if (text.nodeValue !== value) text.nodeValue = value;
@@ -122,8 +154,16 @@ function localizeAttributes(element: Element, locale: Locale): void {
 }
 
 export function observeLocalizedCopy(root: HTMLElement, locale: Locale): () => void {
-  localizeNode(root, locale);
+  let stop = false;
+  const apply = () => { if (!stop) localizeNode(root, locale); };
+  if (locale === 'en-US' && !englishLoaded) {
+    // 首次进入英文模式：先按中文原样渲染，目录就绪后只重跑一次整树本地化。
+    void loadLocaleMessages(locale).then(apply);
+  }
+  apply();
   const observer = new MutationObserver((records) => {
+    // While the lazy English catalog is in flight the tree is intentionally untouched.
+    if (locale === 'en-US' && !englishLoaded) return;
     for (const record of records) {
       if (record.type === 'attributes' && record.target.nodeType === Node.ELEMENT_NODE) localizeAttributes(record.target as Element, locale);
       else if (record.type === 'characterData') localizeNode(record.target, locale);
@@ -131,7 +171,7 @@ export function observeLocalizedCopy(root: HTMLElement, locale: Locale): () => v
     }
   });
   observer.observe(root, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['aria-label', 'title', 'placeholder'] });
-  return () => observer.disconnect();
+  return () => { stop = true; observer.disconnect(); };
 }
 
 export function readLocale(): Locale {
@@ -141,6 +181,7 @@ export function readLocale(): Locale {
 
 export function saveLocale(locale: Locale): void {
   try { localStorage.setItem(KEY, locale); } catch { /* storage can be unavailable */ }
+  if (locale === 'en-US') void loadLocaleMessages(locale);
   if (typeof document !== 'undefined') {
     document.documentElement.lang = locale;
     document.body.dataset.language = locale;
@@ -150,7 +191,8 @@ export function saveLocale(locale: Locale): void {
 
 export function t(source: string, locale: Locale = readLocale()): string {
   if (locale !== 'en-US') return zhCN[source] ?? source;
-  const exact = enUS[source];
+  if (!englishLoaded) return source;
+  const exact = englishCatalog[source];
   if (exact !== undefined) return exact;
   return translatePattern(source, englishPatterns) ?? source;
 }

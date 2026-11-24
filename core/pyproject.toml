@@ -54,7 +54,7 @@ dependencies = [
     "mss>=10.0.0",
     # P18X upstream integrations (versions pinned for reproducible packaging).
     "cua-driver==0.34.1",
-    "pywinauto==0.6.9",
+    "pywinauto==0.6.9; platform_system == 'Windows'",
     "pynput>=1.7.7",
     "cryptography>=41.0.0",
     "Pillow>=10.0.0",
@@ -99,6 +99,9 @@ dev = [
     "pytest-timeout>=2.4",
     "pytest-xdist>=3.6",
     "ruff>=0.7.0",
+    # The DSH capability audit parses Bash without executing it; without this
+    # grammar its shell contracts silently degrade to empty coverage.
+    "tree-sitter-bash==0.25.1",
 ]
 terminal = ["pywinpty>=2.0.13; platform_system == 'Windows'"]
 release = ["pyinstaller>=6.11"]
@@ -157,6 +160,10 @@ select = ["E", "F", "I", "N", "W", "UP", "BLE001", "S110", "S112"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+# pytest-asyncio warns when this is unset and plans to make "function" the
+# default; state it explicitly so fixture-loop scoping is stable across
+# upgrades (the value matches the intended behaviour, not a new policy).
+asyncio_default_fixture_loop_scope = "function"
 addopts = "-m unit"
 # pytest's built-in defaults, kept because overriding norecursedirs replaces the
 # whole list: without ".*" the stale .pytest_cache/.pytest-wave1-* dirs are

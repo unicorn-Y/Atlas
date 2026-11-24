@@ -236,7 +236,10 @@ async def _collect_completed(
                 raise error
             if result is None:
                 raise RuntimeError("Subagent runner returned no node result")
-        except Exception as exc:
+        except (
+            OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+            ImportError, AssertionError,
+        ) as exc:
             retry = fail_node(graph, node, str(exc) or exc.__class__.__name__)
             await emit_event(
                 journal,
@@ -276,7 +279,10 @@ async def _run_node(
     loop = asyncio.get_running_loop()
     try:
         return loop.time(), await run_workflow_node(graph, node, runner), None
-    except Exception as exc:
+    except (
+        OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+        ImportError, AssertionError,
+    ) as exc:
         return loop.time(), None, exc
 
 
@@ -333,7 +339,10 @@ async def _advance_collections(
                 call_model=planner,
                 unseen_completions=unseen,
             )
-        except Exception as exc:
+        except (
+            OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+            ImportError, AssertionError,
+        ) as exc:
             collection.error_count += 1
             collection.exhausted = collection.error_count >= collection.max_consecutive_errors
             collection.status = "exhausted" if collection.exhausted else "draining"

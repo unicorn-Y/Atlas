@@ -24,7 +24,7 @@ import logging
 import random
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Callable, Iterable, Iterator
 
@@ -337,7 +337,7 @@ def _close_iterator(iterator: Any) -> None:
     if callable(close):
         try:
             close()
-        except Exception:
+        except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
             pass
 
 
@@ -439,7 +439,7 @@ def resilient_stream(
             if last_error is not None:
                 try:
                     setattr(last_error, "fallback_error", fallback_error)
-                except Exception:
+                except (AttributeError, TypeError):
                     pass
             raise last_error from fallback_error
 

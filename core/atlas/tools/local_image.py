@@ -36,6 +36,19 @@ def _sniff_mime(payload: bytes, fallback: str) -> str:
     return fallback
 
 
+def _probe_errors() -> tuple[type[Exception], ...]:
+    """Failures a header probe can raise; PIL stays lazily imported."""
+    types: tuple[type[Exception], ...] = (
+        ImportError, AttributeError, OSError, RuntimeError,
+        ValueError, TypeError, SyntaxError,
+    )
+    try:
+        from PIL import Image
+    except (ImportError, OSError):
+        return types
+    return (*types, Image.DecompressionBombError)
+
+
 def _probe_dimensions(payload: bytes) -> tuple[int | None, int | None, str | None]:
     """Return (width, height, format) from the decoded header, never raising."""
     try:
@@ -44,7 +57,7 @@ def _probe_dimensions(payload: bytes) -> tuple[int | None, int | None, str | Non
         with Image.open(io.BytesIO(payload)) as probe:
             width, height = probe.size
             return int(width), int(height), str(probe.format or "").upper() or None
-    except Exception:  # noqa: BLE001 - missing PIL or a corrupt header is reported as unknown
+    except (*_probe_errors(),):  # missing PIL or a corrupt header is reported as unknown
         return None, None, None
 
 

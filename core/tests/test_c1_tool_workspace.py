@@ -24,9 +24,11 @@ async def test_terminal_defaults_to_run_workspace_and_honors_explicit_workdir(tm
         ],
     )
     tool_messages = [
-        str(item.get("content", ""))
-        for item in events[-1]["result"]["messages"]
-        if item.get("role") == "tool"
+        str(event.get("content", ""))
+        for event in events
+        if event.get("type") == "tool_result"
+        and event.get("name") in {"terminal", "local_shell"}
+        and not event.get("is_error")
     ]
     assert len(tool_messages) == 2, tool_messages
     workspace_text = tool_messages[0].replace("\\\\", "\\").replace("/", "\\").casefold()
@@ -37,13 +39,23 @@ async def test_terminal_defaults_to_run_workspace_and_honors_explicit_workdir(tm
 
 @pytest.mark.asyncio
 async def test_local_exec_and_process_start_inherit_runtime_workspace(tmp_path, monkeypatch):
-    from tools.registry import registry
+    from atlas.engine.tools.registry import registry
 
     captured = []
 
     class Agent:
         def _model_facing_tools(self):
-            return []
+            # bind_atlas_tools only registers alias names that a schema source
+            # (agent or the engine registry) actually offers. This process does
+            # not import the terminal/process modules, so the double supplies
+            # exactly the two aliases this test routes through the bridge.
+            return [
+                {"type": "function", "function": {
+                    "name": name, "description": f"{name} fixture",
+                    "parameters": {"type": "object", "properties": {}},
+                }}
+                for name in ("process_manage", "terminal")
+            ]
 
         async def _execute_tools_node(self, state):
             call = state["messages"][0].tool_calls[0]

@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass, replace
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Optional
 
 # Logger-name parity with the origin module (records must look unchanged).
 logger = logging.getLogger("tools.browser_supervisor")
@@ -113,9 +113,10 @@ class FrameTrackingMixin:
 
     async def _enable_child_domains(self, sid: str) -> None:
         """Enable Page+Runtime (+nested setAutoAttach) and the dialog bridge on a child session."""
+        from websockets.exceptions import WebSocketException
         try:
             await self._enable_page_domains(sid, timeout=3.0)
-        except Exception as e:
+        except (OSError, RuntimeError, ValueError, TypeError, TimeoutError, WebSocketException) as e:
             logger.debug("child session %s setup failed: %s", sid[:16], e)
         await self._install_dialog_bridge(sid)
 

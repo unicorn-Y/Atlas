@@ -102,6 +102,12 @@ class CustomModelRequest(BaseModel):
     name: str
     provider: str
     litellm_model: str
+    # The renderer's ModelForm sends the native identity and capability block on
+    # create; dropping them here made the first save lose data that the very
+    # next edit (PUT) would have persisted. Accept what the contract sends.
+    native_model: str | None = None
+    atlas_provider: str | None = None
+    capabilities: dict[str, Any] | None = None
     prompt_cache: str | None = None
     prompt_cache_ttl: str | None = None
     max_output_tokens: int | None = None
@@ -378,6 +384,9 @@ async def add_custom_model(
             "provider": req.provider.strip(),
             "litellm_model": req.litellm_model.strip(),
             "category": "custom",
+            **({"native_model": req.native_model.strip()} if req.native_model else {}),
+            **({"atlas_provider": req.atlas_provider.strip()} if req.atlas_provider else {}),
+            **({"capabilities": req.capabilities} if req.capabilities else {}),
             **({"prompt_cache": req.prompt_cache} if req.prompt_cache else {}),
             **({"prompt_cache_ttl": req.prompt_cache_ttl} if req.prompt_cache_ttl else {}),
             **({"max_output_tokens": req.max_output_tokens} if req.max_output_tokens else {}),
@@ -388,30 +397,12 @@ async def add_custom_model(
     return _configuration_payload(_resolved_model_mgr(services))
 
 
-@router.put("/api/models/custom/{model_id}")
-async def update_custom_model(
-    model_id: str,
-    patch: dict[str, Any],
-    services: Annotated[AppServices, Depends(get_app_services)],
-) -> dict[str, Any]:
-    model_mgr = _resolved_model_mgr(services)
-    try:
-        return model_mgr.update_model(model_id, patch)
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-
-
-@router.delete("/api/models/custom/{model_id}")
-async def delete_custom_model(
-    model_id: str,
-    services: Annotated[AppServices, Depends(get_app_services)],
-) -> dict[str, Any]:
-    model_mgr = _resolved_model_mgr(services)
-    try:
-        model_mgr.delete_model(model_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    return _configuration_payload(model_mgr)
+# NOTE: PUT/DELETE /api/models/custom/{model_id} live in ``atlas.models.routes``
+# only. This module used to declare the same two paths, so FastAPI registered
+# both and the copies here were unreachable (routes.shadowed counted 2). The
+# typed patch in ``atlas.models.routes`` is the authoritative implementation:
+# it validates every field the renderer's ModelForm sends and DELETE answers
+# 204, which is the contract the renderer/tests rely on. Do not re-add them.
 
 
 @router.post("/api/settings/test-connection")

@@ -7,10 +7,11 @@ from __future__ import annotations
 import atexit
 import contextlib
 import logging
+import sqlite3
 import threading
 import time
 import weakref
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Optional
 
 # caplog tests pin the "atlas_state" logger name.
 logger = logging.getLogger("atlas_state")
@@ -199,14 +200,15 @@ class SessionUsageMixin:
         """Apply queued deltas in order, coalescing where safe. Never raises."""
         try:
             coalesced = self._coalesce_token_deltas(batch)
-        except Exception as exc:
+        except (ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
             # Coalescing must never kill the writer; the merge is only an optimization.
             logger.warning("async token accounting: coalesce failed, applying raw batch: %s", exc)
             coalesced = batch
         for session_id, kwargs in coalesced:
             try:
                 self.update_token_counts(session_id, **kwargs)
-            except Exception as exc:
+            except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, AttributeError,
+                    RuntimeError, AssertionError) as exc:
                 # Accounting loss is logged, never raised into a turn.
                 logger.warning("async token accounting: apply failed (session=%s): %s", session_id, exc)
 

@@ -43,13 +43,14 @@ def _socket_origin(socket: Any) -> str:
         if headers is not None:
             try:
                 return str(headers.get("Origin") or headers.get("origin") or "")
-            except Exception:  # noqa: BLE001 - malformed header containers are untrusted
+            except (AttributeError, TypeError, ValueError, KeyError):
+                # malformed header containers are untrusted
                 return ""
     headers = getattr(socket, "request_headers", None)
     if headers is not None:
         try:
             return str(headers.get("Origin") or headers.get("origin") or "")
-        except Exception:  # noqa: BLE001
+        except (AttributeError, TypeError, ValueError, KeyError):
             return ""
     return ""
 
@@ -153,7 +154,8 @@ async def _handle_socket(socket: Any, *_: Any) -> None:
     if not _origin_allowed(origin):
         try:
             await socket.close(code=4003, reason="origin not allowed")
-        except Exception:  # noqa: BLE001 - refusing is the point; close may race
+        except (OSError, RuntimeError, TimeoutError):
+            # refusing is the point; close may race
             pass
         return
     try:

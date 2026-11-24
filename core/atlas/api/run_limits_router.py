@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
@@ -45,7 +45,7 @@ def _user_max_cost_usd(settings: dict[str, Any]) -> Decimal | None:
     raw = limits.get("max_cost_usd") if isinstance(limits, dict) else None
     try:
         value = Decimal(str(raw)) if raw is not None else None
-    except Exception:
+    except (InvalidOperation, ValueError, TypeError):
         return None
     if value is None or not value.is_finite() or value < Decimal("0.001") or value > Decimal("100000"):
         return None

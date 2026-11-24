@@ -57,7 +57,7 @@ def default_runs_dir() -> Path:
         return Path(override).expanduser()
     try:
         from atlas.config import DATA_ROOT  # noqa: PLC0415 - lazy by design
-    except Exception:  # pragma: no cover - only when Atlas is not importable
+    except (ImportError, AttributeError, RuntimeError, OSError, ValueError, TypeError):  # pragma: no cover - only when Atlas is not importable
         return Path.home() / "Atlas" / "data" / "logs" / "runs"
     return Path(DATA_ROOT) / "data" / "logs" / "runs"
 

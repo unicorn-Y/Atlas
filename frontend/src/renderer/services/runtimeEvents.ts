@@ -55,6 +55,45 @@ export function normalizeRuntimeEvent(envelope: RuntimeEventEnvelope): AgentEven
   return { ...base, type: envelope.event as AgentEvent['type'], data: envelope.data ?? {} };
 }
 
+/** 单次运行的常驻事件上限；超出后丢弃中段的流式 delta，保留首尾与关键事件。 */
+export const MAX_RUN_EVENTS = 2_000;
+/** 裁剪后保留的头尾事件数：开头保留 run.started 等上下文，尾部保留当前流式进度。 */
+const TRIM_HEAD_EVENTS = 12;
+const TRIM_TAIL_EVENTS = 1_200;
+
+/**
+ * 把事件数组裁剪到上限以内。
+ *
+ * 优先级：头部 12 条（run.started 等）→ 尾部最新 1200 条（当前流式内容）→ 中段全部非 delta 事件
+ * （审批、工具、计划等关键节点）→ 中段最早的 delta 补齐剩余预算。整个过程中事件顺序保持不变。
+ * @param events 当前事件数组。
+ * @param max 上限（默认 {@link MAX_RUN_EVENTS}）。
+ * @returns 裁剪后的事件与真实丢弃条数。
+ */
+export function trimRunEvents(
+  events: readonly AgentEvent[],
+  max: number = MAX_RUN_EVENTS,
+): { events: AgentEvent[]; dropped: number } {
+  if (events.length <= max) return { events: events as AgentEvent[], dropped: 0 };
+  const headCount = Math.min(TRIM_HEAD_EVENTS, max);
+  const tailCount = Math.min(TRIM_TAIL_EVENTS, max - headCount);
+  const middleBudget = max - headCount - tailCount;
+  const middleEnd = events.length - tailCount;
+  const head = events.slice(0, headCount);
+  const middle = events.slice(headCount, middleEnd);
+  const tail = events.slice(middleEnd);
+  const nonDelta = middle.filter((event) => event.type !== 'message.delta');
+  const chosenNonDelta = nonDelta.length <= middleBudget ? nonDelta : nonDelta.slice(nonDelta.length - middleBudget);
+  const chosenSet = new Set(chosenNonDelta);
+  const remaining = middleBudget - chosenNonDelta.length;
+  const chosenDelta = remaining > 0
+    ? middle.filter((event) => event.type === 'message.delta' && !chosenSet.has(event)).slice(0, remaining)
+    : [];
+  const keptMiddle = [...chosenNonDelta, ...chosenDelta].sort((left, right) => left.sequence - right.sequence);
+  const kept = [...head, ...keptMiddle, ...tail];
+  return { events: kept, dropped: events.length - kept.length };
+}
+
 export interface AttemptTextState { text: string; attemptChunks?: Record<string, string> }
 
 export function reduceAttemptText(
@@ -131,6 +170,9 @@ export function applyRuntimeEvent(run: AgentRun, event: AgentEvent): AgentRun {
         || run.events.some(alreadyCovered)) return run;
     events = [...run.events, event].sort((a, b) => a.sequence - b.sequence);
   }
-  return { ...run, status, phase, background, updatedAt: event.timestamp, lastEventSequence: Math.max(run.lastEventSequence, event.sequence), events,
-    eventsTruncated: run.eventsTruncated ?? false, droppedEventCount: run.droppedEventCount ?? 0 };
+  const trimmed = events.length > MAX_RUN_EVENTS ? trimRunEvents(events) : null;
+  const finalEvents = trimmed?.events ?? events;
+  const droppedEventCount = (run.droppedEventCount ?? 0) + (trimmed?.dropped ?? 0);
+  return { ...run, status, phase, background, updatedAt: event.timestamp, lastEventSequence: Math.max(run.lastEventSequence, event.sequence), events: finalEvents,
+    eventsTruncated: Boolean(run.eventsTruncated) || droppedEventCount > 0, droppedEventCount };
 }

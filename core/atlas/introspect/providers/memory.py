@@ -44,7 +44,16 @@ def _pages(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
         return {"count": 0, "pages": [], "note": "memory 服务没有 overview()。"}
     try:
         overview = fn()
-    except Exception as exc:  # noqa: BLE001 - a broken library must not 500 the endpoint
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        RuntimeError,
+        ImportError,
+        AssertionError,
+    ) as exc:
         return {"count": 0, "pages": [], "error": f"{type(exc).__name__}: {exc}"}
 
     rows = list(overview.get("pages") or [])
@@ -75,7 +84,16 @@ def _today(ctx: Context, _args: dict[str, Any]) -> dict[str, Any]:
         return {"note": "memory 服务没有 today()。"}
     try:
         return dict(fn())
-    except Exception as exc:  # noqa: BLE001
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        RuntimeError,
+        ImportError,
+        AssertionError,
+    ) as exc:
         return {"error": f"{type(exc).__name__}: {exc}"}
 
 

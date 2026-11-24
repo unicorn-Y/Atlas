@@ -480,6 +480,14 @@ def classify_failure(exc: BaseException) -> tuple[bool, str]:
         return True, "config_error"
     if isinstance(exc, MCPConfigError):
         return True, "config_error"
+    # A launcher whose file vanished (old absolute path, deleted repo, moved
+    # project) or that the OS refuses to execute cannot heal itself. Treat the
+    # stdio spawn errors as permanent so startup fails fast instead of six
+    # exponential-backoff rounds that block every healthy server behind it.
+    if isinstance(exc, (FileNotFoundError, NotADirectoryError, IsADirectoryError)):
+        return True, "command_not_found"
+    if isinstance(exc, PermissionError):
+        return True, "permission_denied"
     if isinstance(exc, OAuthError):
         prefix = "oauth_transient" if not exc.permanent else "oauth"
         return exc.permanent, f"{prefix}:{exc.kind.value}"
@@ -980,7 +988,16 @@ class MCPClient:
         if callable(setter):
             try:
                 result = setter(self._dispatch_server_notification)
-            except Exception:  # noqa: BLE001 - optional notification hook
+            except (
+                OSError,
+                ValueError,
+                TypeError,
+                KeyError,
+                AttributeError,
+                RuntimeError,
+                ImportError,
+                AssertionError,
+            ):
                 log.warning(
                     "mcp.notification_hook_failed",
                     server=self.server_name,
@@ -1006,7 +1023,7 @@ class MCPClient:
                 self._previous_message_handler = previous
                 try:
                     session._message_handler = self._session_notification_handler
-                except Exception:  # noqa: BLE001 - SDK internals may be frozen
+                except (AttributeError, TypeError, RuntimeError):
                     return False
             self._notification_bridge_installed = True
             return True
@@ -1038,7 +1055,16 @@ class MCPClient:
             return
         try:
             result = handler(uri)
-        except Exception as exc:  # noqa: BLE001 - callback ownership boundary
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            KeyError,
+            AttributeError,
+            RuntimeError,
+            ImportError,
+            AssertionError,
+        ) as exc:
             log.warning(
                 "mcp.resource_notification_handler_failed",
                 server=self.server_name,
@@ -1256,7 +1282,19 @@ class MCPClient:
             if transport is not None:
                 await self._close_transport(transport)
             raise
-        except Exception as exc:  # noqa: BLE001 - classified and reported
+        except (
+            TransportError,
+            OAuthError,
+            MCPError,
+            OSError,
+            ValueError,
+            TypeError,
+            KeyError,
+            AttributeError,
+            RuntimeError,
+            ImportError,
+            AssertionError,
+        ) as exc:
             if transport is not None:
                 await self._close_transport(transport)
             exc = self._auth_rejection_from_transport(exc, auth_snapshot)
@@ -1709,7 +1747,19 @@ class MCPClient:
                 approval_outcome=approval_outcome,
                 risk=tool.risk.value,
             )
-        except Exception as exc:  # noqa: BLE001 - translated below or degraded
+        except (
+            TransportError,
+            OAuthError,
+            MCPError,
+            OSError,
+            ValueError,
+            TypeError,
+            KeyError,
+            AttributeError,
+            RuntimeError,
+            ImportError,
+            AssertionError,
+        ) as exc:
             if _is_breaker_failure(exc):
                 self._breaker.record_failure()
                 _, reason = classify_failure(exc)
@@ -1792,7 +1842,16 @@ class MCPClient:
             )
         except asyncio.CancelledError:
             raise
-        except Exception as exc:  # noqa: BLE001 - surfaced as a degraded result
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            KeyError,
+            AttributeError,
+            RuntimeError,
+            ImportError,
+            AssertionError,
+        ) as exc:
             raise MCPApprovalError(
                 f"approval service failed: {type(exc).__name__}",
                 cause=exc,
@@ -1818,7 +1877,19 @@ class MCPClient:
             await self._request("ping", {}, effective_timeout)
         except asyncio.CancelledError:
             raise
-        except Exception as exc:  # noqa: BLE001 - a probe reports, never raises
+        except (
+            TransportError,
+            OAuthError,
+            MCPError,
+            OSError,
+            ValueError,
+            TypeError,
+            KeyError,
+            AttributeError,
+            RuntimeError,
+            ImportError,
+            AssertionError,
+        ) as exc:
             if _is_breaker_failure(exc):
                 self._breaker.record_failure()
             else:
@@ -1876,7 +1947,7 @@ class MCPClient:
                 await asyncio.wait_for(transport.close(), self._close_timeout)
         except asyncio.CancelledError:
             raise
-        except Exception as exc:  # noqa: BLE001 - teardown must keep going
+        except (TransportError, OSError, RuntimeError, ValueError, TypeError) as exc:
             self._last_cleanup_error = self._safe_error(exc)
             log.warning(
                 "mcp.client_transport_close_failed",
@@ -1968,6 +2039,6 @@ class MCPClient:
             from atlas.secrets_store import scrub_bare_tokens
 
             text = scrub_bare_tokens(text)
-        except Exception as exc:  # noqa: BLE001 - redaction is best-effort, never fatal
+        except (ImportError, AttributeError, OSError, ValueError, TypeError, RuntimeError) as exc:
             log.debug("mcp.redaction_unavailable", error_type=type(exc).__name__)
         return text[:1000]

@@ -110,7 +110,7 @@ def _formula_engine() -> str | None:
         try:
             __import__(name)
             return name
-        except Exception as exc:  # noqa: BLE001 - optional dependency probe
+        except (ImportError, AttributeError, OSError, RuntimeError, ValueError, TypeError) as exc:
             log.debug("libreoffice.formula_engine_absent", module=name, error=str(exc))
             continue
     return None
@@ -146,7 +146,7 @@ def _run(
         return subprocess.run(  # noqa: S603 - fixed binary, argument list, no shell
             command,
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
             timeout=timeout,
             env=env,
             check=False,
@@ -250,7 +250,8 @@ def render(source: str, *, page: int = 1, out_dir: str | None = None) -> dict[st
             result = subprocess.run(  # noqa: S603 - fixed binary, argument list
                 [*command, "-f", str(page), "-l", str(page), "-png", "-singlefile",
                  str(pdf_source), str(target.with_suffix(""))],
-                capture_output=True, text=True, timeout=_TIMEOUT_SECONDS, check=False,
+                capture_output=True, text=True,
+                    encoding="utf-8", errors="replace", timeout=_TIMEOUT_SECONDS, check=False,
             )
             if not target.is_file():
                 return {"ok": False, "error": "pdftoppm 没有产出图片。",
@@ -274,7 +275,7 @@ def _rasteriser() -> tuple[list[str], str] | None:
         import fitz  # noqa: F401
 
         return ([], "pymupdf")
-    except Exception:  # noqa: BLE001 - optional dependency probe
+    except (ImportError, AttributeError, OSError, RuntimeError, ValueError, TypeError):
         return None
 
 
@@ -337,7 +338,7 @@ def _recalculate_with_formulas(path: Path, *, out_dir: str | None = None) -> dic
 
     try:
         import formulas
-    except Exception as exc:  # noqa: BLE001 - optional dependency
+    except (ImportError, AttributeError, OSError, RuntimeError, ValueError, TypeError) as exc:
         return {"ok": False, "error": f"formulas 导入失败：{exc}"}
 
     destination = Path(out_dir) if out_dir else path.parent
@@ -349,7 +350,15 @@ def _recalculate_with_formulas(path: Path, *, out_dir: str | None = None) -> dic
         # ``calculate`` returns the solved cell map; ``write`` persists it.
         workbook.calculate()
         workbook.write(dirpath=str(destination), filename=target.name)
-    except Exception as exc:  # noqa: BLE001 - a bad workbook must not crash the tool
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        RuntimeError,
+        ImportError,
+    ) as exc:
         return {"ok": False, "error": f"formulas 重算失败：{type(exc).__name__}: {exc}"}
 
     if not target.is_file():

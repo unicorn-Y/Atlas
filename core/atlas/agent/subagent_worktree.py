@@ -288,7 +288,7 @@ def create_subagent_worktree(
         return None
     try:
         prune_orphan_worktrees(repo_root)
-    except Exception as exc:  # the sweep must never block creating the child's tree
+    except (OSError, subprocess.SubprocessError) as exc:  # the sweep must never block creating the child's tree
         log.warning("Subagent orphan worktree sweep failed: %s", exc)
     suffix = re.sub(r"[^A-Za-z0-9._-]", "-", subagent_id or uuid.uuid4().hex[:8])
     name = f"subagent-{suffix}"

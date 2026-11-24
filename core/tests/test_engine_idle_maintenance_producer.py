@@ -46,8 +46,16 @@ def test_producer_survives_a_broken_state_db_without_raising(monkeypatch, tmp_pa
     def _boom(*args, **kwargs):
         raise RuntimeError("database is locked")
 
+    # Patch the authoritative sys.modules entry (same reason as
+    # test_conversation_timeline_route.py: a legacy hermes_state alias import
+    # earlier in the batch can leave the parent-package attribute pointing at a
+    # different module object than lazy ``from ... import SessionDB`` resolves).
+    import sys
+
+    import atlas.engine.state.atlas_state  # noqa: F401 - populate sys.modules
+
     monkeypatch.setattr(
-        "atlas.engine.state.atlas_state.SessionDB", _boom, raising=False,
+        sys.modules["atlas.engine.state.atlas_state"], "SessionDB", _boom, raising=False,
     )
     report = asyncio.run(run_phases._idle_maintenance_callback()())
     assert report["skipped"] is True

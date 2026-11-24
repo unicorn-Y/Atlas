@@ -58,7 +58,7 @@ def _scrub_enabled() -> bool:
         from atlas.config import get_config
 
         return bool(get_config().get("local_execution.scrub_child_env", True))
-    except Exception:
+    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError):
         # Keep command execution functional if optional config loading fails.
         return True
 
@@ -82,7 +82,7 @@ def _policy() -> dict[str, object]:
         from atlas.config import get_config
 
         value = get_config().get("local_execution.env_policy", {})
-    except Exception:
+    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError):
         value = {}
     return value if isinstance(value, dict) else {}
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -21,6 +22,56 @@ log = structlog.get_logger(__name__)
 # repeats would otherwise restart the same work on every boot; after this the
 # run stays failed and the user decides.
 MAX_RESUME_ATTEMPTS = 3
+
+# Restart recovery only needs active runs plus the recent tail. The old query
+# loaded every runtime row ever written into RAM on every boot, so startup cost
+# grew with lifetime usage and the sidebar replayed thousands of dead runs.
+MAX_STARTUP_RUNS = 200
+
+# Streaming deltas arrive every few dozen milliseconds. Persisting each one
+# rewrites runtime_runs and commits while holding the global persist lock, which
+# serialises the whole event loop. Key/lifecycle events persist immediately;
+# deltas batch up to this many events or this interval, whichever comes first.
+_PERSIST_IMMEDIATE_EVENTS = frozenset({
+    "run.started", "run.completed", "run.failed", "run.cancelled",
+    "run.paused", "run.resumed", "run.status", "run.recovery.notice",
+    "approval.required", "approval.responded", "input.required",
+    "run.plan.proposed", "rules.loaded", "rules.trust_required",
+    "subtask.completed", "subtask.group_completed", "subtask.background_completed",
+})
+_PERSIST_EVERY_N_EVENTS = 25
+_PERSIST_MAX_INTERVAL_S = 2.0
+
+# A cancelled run latches ``cancel_event`` and the WebSocket stop path waits for
+# ``run.task`` to drain its rollback events. A worker wedged in an
+# uninterruptible await never observes the latch, which used to hang stop
+# forever; after this drain window the latch force-cancels the task so stop
+# always ends. Cooperative workers finish well inside it and are untouched.
+_CANCEL_DRAIN_GRACE_S = 0.5
+
+
+class _RunCancelEvent(asyncio.Event):
+    """Cancel latch bound to one run.
+
+    ``set()`` behaves exactly like :class:`asyncio.Event`, but also arms a
+    bounded drain window after which a still-blocked run task is cancelled.
+    """
+
+    __slots__ = ("_run",)
+
+    def __init__(self, run: "RunState") -> None:
+        super().__init__()
+        self._run = run
+
+    def set(self) -> None:
+        super().set()
+        run = self._run
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            # No loop to schedule on: whoever owns the run is already unwinding.
+            return
+        loop.call_later(_CANCEL_DRAIN_GRACE_S, run._force_cancel_task)
 
 
 class RunState:
@@ -45,7 +96,7 @@ class RunState:
         "project_id",
         "task_id",
         "telegram_user_id",
-        "updated_at", "waiting_for", "persisted_sequence",
+        "updated_at", "waiting_for", "persisted_sequence", "last_persist_at",
         "dynamic_plan_mode", "plan_approval_callback", "plan_mode_callback", "end_conversation_reason",
         "end_conversation_callback",
         "config_override", "ignore_project_config", "ignore_workspace_rules",
@@ -61,10 +112,11 @@ class RunState:
         self.updated_at = self.started_at
         self.waiting_for: str | None = None
         self.persisted_sequence = 0
+        self.last_persist_at = 0.0
         self.sequence = 0
         self.status = "running"  # running | paused | waiting | completed | failed | cancelled
         self.events: list[dict[str, Any]] = []  # full event log for replay
-        self.cancel_event = asyncio.Event()
+        self.cancel_event = _RunCancelEvent(self)
         self.pause_event = asyncio.Event()
         self.pause_event.set()  # not paused initially
         self.approval_futures: dict[str, asyncio.Future[str]] = {}
@@ -125,6 +177,20 @@ class RunState:
         self.config_override: dict[str, Any] | None = None
         self.ignore_project_config = False
         self.ignore_workspace_rules = False
+
+    def _force_cancel_task(self) -> None:
+        """Cancel a worker that did not observe the cancel latch in time.
+
+        Called by :class:`_RunCancelEvent` after the drain grace. Cancelling a
+        task that already finished is a harmless no-op, so a cooperative run
+        that drained normally is never touched. Approval/input waits live inside
+        that task (or already watch ``cancel_event``), so cancelling it wakes them.
+        """
+        task = self.task
+        if task is None or task.done():
+            return
+        log.warning("run.cancel_forced", run_id=self.run_id)
+        task.cancel()
 
     def next_envelope(self, event: str, data: dict[str, Any]) -> dict[str, Any]:
         """Build a Runtime Event envelope and append to log."""
@@ -287,7 +353,19 @@ class RuntimeManager:
             (datetime.now(UTC).isoformat(),),
         )
         await self._db.commit()
-        async with self._db.execute("SELECT * FROM runtime_runs") as cursor:
+        async with self._db.execute(
+            """
+            SELECT * FROM runtime_runs
+            WHERE status IN ('running', 'paused', 'waiting')
+               OR run_id IN (
+                    SELECT run_id FROM runtime_runs
+                    ORDER BY COALESCE(updated_at, started_at) DESC, rowid DESC
+                    LIMIT ?
+               )
+            ORDER BY COALESCE(updated_at, started_at) DESC, rowid DESC
+            """,
+            (MAX_STARTUP_RUNS,),
+        ) as cursor:
             rows = await cursor.fetchall()
         for row in rows:
             run = RunState(row["run_id"], row["conversation_id"], row["model"])
@@ -669,6 +747,18 @@ class RuntimeManager:
             ),
             fallback_conn_id,
         )
+        now = time.monotonic()
+        # Deltas are lossy progress, not state: persisting each one would take the
+        # global persist lock and commit a full row per token. Lifecycle events
+        # (started/approvals/terminal) still land immediately.
+        persist_now = (
+            event in _PERSIST_IMMEDIATE_EVENTS
+            or run.sequence - run.persisted_sequence >= _PERSIST_EVERY_N_EVENTS
+            or now - run.last_persist_at >= _PERSIST_MAX_INTERVAL_S
+            or run.status not in {"running", "paused", "waiting"}
+        )
         async with run.event_lock:
-            await self.persist_run(run)
+            if persist_now:
+                await self.persist_run(run)
+                run.last_persist_at = time.monotonic()
             await self.send(conn_id, data)

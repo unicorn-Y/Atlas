@@ -6,7 +6,7 @@ import copy
 import json
 import logging
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Optional
 
 from atlas.engine.tools.registry import tool_error
 from atlas.engine.tools.tool_search_catalog import BRIDGE_TOOL_NAMES, _registry_entry
@@ -224,7 +224,7 @@ def not_deferrable_error(name: str) -> str:
     try:
         from atlas.engine.tools.registry import registry
         candidates = sorted(n for n in registry.get_all_tool_names() if n.endswith(suffix))
-    except Exception:
+    except (ImportError, AttributeError, TypeError, ValueError, RuntimeError, KeyError, OSError):
         candidates = []
     hint = (f" Did you mean {', '.join(repr(c) for c in candidates)}?" if candidates
             else " Use tool_search to find the exact name.")

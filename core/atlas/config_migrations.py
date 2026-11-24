@@ -23,6 +23,20 @@ def _keyring():
     return KeyringCredentialStore()
 
 
+def _credential_errors() -> tuple[type[Exception], ...]:
+    """Migration backstop: file work plus OS-keyring failures must preserve the plaintext."""
+    try:
+        from keyring.errors import KeyringError
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError):
+        keyring_errors: tuple[type[Exception], ...] = ()
+    else:
+        keyring_errors = (KeyringError,)
+    return (
+        OSError, ValueError, TypeError, KeyError, RuntimeError, AttributeError,
+        ImportError, AssertionError, *keyring_errors,
+    )
+
+
 def _atomic_json(path: Path, data: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_suffix(path.suffix + ".tmp")
@@ -109,7 +123,7 @@ def migrate_configuration(config_path: Path, settings_path: Path) -> dict[str, A
                 _backup_json_without_secrets(settings_path, json.loads(settings_path.read_text(encoding="utf-8")))
                 _atomic_json(settings_path, settings)
             result["settings_version"] = SETTINGS_SCHEMA_VERSION
-        except Exception:
+        except _credential_errors():
             # Do not delete a plaintext legacy key unless the keyring write succeeded.
             result["settings_version"] = int(settings.get("schema_version", 0) or 0)
             result["settings_error"] = "OS credential migration failed; existing settings were preserved"
@@ -166,7 +180,7 @@ def migrate_configuration(config_path: Path, settings_path: Path) -> dict[str, A
                 else:
                     result["config_conflict"] = "系统钥匙串里已有不同的网关 key，atlas.toml 中的 key 保留未迁移"
             result["config_version"] = CONFIG_SCHEMA_VERSION
-        except Exception:
+        except _credential_errors():
             result["config_error"] = "TOML schema migration failed; original config was preserved"
     return result
 

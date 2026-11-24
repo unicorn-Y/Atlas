@@ -16,6 +16,7 @@ from typing import Annotated, Any
 from urllib.parse import quote, quote_plus
 
 from fastapi import APIRouter, Depends, HTTPException
+from mcp.shared.exceptions import MCPError
 from mcp.types import PaginatedRequestParams
 from atlas.api.app_services import AppServices
 from atlas.api.dependencies import get_app_services
@@ -264,7 +265,8 @@ async def _list_server_resources(
     except ResourceLimitExceeded as exc:
         row["resource_state"] = "limit_exceeded"
         row["error"] = str(exc)
-    except Exception as exc:  # noqa: BLE001 — isolate one server's protocol error from the rest
+    except (MCPError, OSError, ValueError, TypeError, KeyError, AttributeError,
+            RuntimeError, ImportError, AssertionError) as exc:  # isolate one server's protocol error from the rest
         message, code, unsupported = _error_details(exc)
         row["resource_state"] = "unsupported" if unsupported else "error"
         row["error"] = message
@@ -508,7 +510,8 @@ async def list_mcp_resource_templates(
             row["template_state"] = "timeout"; row["error"] = "MCP 资源模板请求超时。"
         except ResourceLimitExceeded as exc:
             row["template_state"] = "limit_exceeded"; row["error"] = str(exc)[:500]
-        except Exception as exc:  # noqa: BLE001
+        except (MCPError, OSError, ValueError, TypeError, KeyError, AttributeError,
+                RuntimeError, ImportError, AssertionError) as exc:
             row["template_state"] = "error"; row["error"] = _CONTROL_CHARS.sub(" ", str(exc))[:500]
         rows.append(row)
     return {"available": True, "servers": rows}

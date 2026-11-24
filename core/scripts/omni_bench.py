@@ -720,6 +720,7 @@ def dsh_boot_ms(samples: int = 3) -> int | None:
         try:
             subprocess.run(["pnpm", "dsh", "--profile", "headless", "--help"],
                            cwd=str(DSH_ROOT), capture_output=True, text=True,
+                               encoding="utf-8", errors="replace",
                            timeout=180, env=_dsh_env(), shell=True)
         except (OSError, subprocess.TimeoutExpired):
             return None
@@ -890,7 +891,7 @@ def main() -> int:
         try:
             version = subprocess.run(
                 ["git", "rev-parse", "--short", "HEAD"], cwd=str(DSH_ROOT),
-                capture_output=True, text=True, timeout=15,
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15,
             ).stdout.strip() or "unknown"
         except Exception:  # noqa: BLE001
             version = "unknown"

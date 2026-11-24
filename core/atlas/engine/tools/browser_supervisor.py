@@ -19,7 +19,7 @@ import logging
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional, Tuple, TYPE_CHECKING
+from typing import Any, Callable, Optional, TYPE_CHECKING
 
 from atlas.engine.tools.browser_supervisor_dialogs import (
     DEFAULT_DIALOG_POLICY, DEFAULT_DIALOG_TIMEOUT_S, RECENT_DIALOGS_MAX, _VALID_POLICIES, DialogRecord,
@@ -51,7 +51,7 @@ def _redact_cdp_error_text(exc: object) -> str:
         from atlas.engine.agent.redact import redact_cdp_url
 
         return redact_cdp_url(str(exc))
-    except Exception:
+    except (ImportError, AttributeError, TypeError, ValueError, RuntimeError):
         return "<error redacted>"
 
 
@@ -202,12 +202,14 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
         loop = self._loop
         if loop is None:
             return _fail("supervisor loop is not running")
+        from websockets.exceptions import WebSocketException
+
         try:
             coro = self._handle_dialog_cdp(dialog, accept=(action == "accept"), prompt_text=prompt_text or "")
             _schedule(coro, loop, timeout=timeout)
         except _LoopUnavailable as e:
             return _fail(str(e))
-        except Exception as e:
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, TimeoutError, WebSocketException) as e:
             return _err(e)
         return {"ok": True, "dialog": dialog.to_dict()}
 
@@ -234,9 +236,11 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
             coro = self._cdp("Runtime.evaluate", params, session_id=session_id, timeout=timeout)
             return _schedule(coro, loop, timeout=timeout + 1)
 
+        from websockets.exceptions import WebSocketException
+
         try:
             response = _run_eval(return_by_value)
-        except Exception as exc:
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, TimeoutError, WebSocketException) as exc:
             # Deep-serializing live DOM nodes / NodeLists / Window can blow past
             # CDP's recursion guard (``Object reference chain is too long``).
             # Retry once with returnByValue=False so Chrome returns the description.
@@ -244,7 +248,7 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
                 return _err(exc)
             try:
                 response = _run_eval(False)
-            except Exception as exc2:
+            except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, TimeoutError, WebSocketException) as exc2:
                 return _err(exc2)
 
         # Response: {"result": {"result": {"type", "value", ...}, "exceptionDetails"?}}
@@ -295,7 +299,7 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
                     if t.get("type") == "page" and url.startswith(("http://", "https://")) \
                             and (not origin or normalize_origin(url) == origin):
                         candidates.append((t["targetId"], url))
-                except Exception:
+                except (AttributeError, TypeError, ValueError, KeyError):
                     continue
             for target_id, url in candidates:
                 sid = await _attach(target_id)
@@ -310,21 +314,25 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
                 return {"ok": True, "url": url}
             return _fail(f"no open page on {origin or 'any site'}" + (" with the expected form" if accept and candidates else ""))
 
+        from websockets.exceptions import WebSocketException
+
         try:
             return _schedule(_focus(), loop, timeout=timeout + 1)
-        except Exception as exc:
+        except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, TimeoutError, WebSocketException) as exc:
             return _err(exc)
 
     # ── Supervisor loop internals ────────────────────────────────────────────
 
     def _thread_main(self) -> None:
         """Entry point for the supervisor's dedicated thread."""
+        from websockets.exceptions import WebSocketException
         loop = asyncio.new_event_loop()
         self._loop = loop
         try:
             asyncio.set_event_loop(loop)
             loop.run_until_complete(self._run())
-        except BaseException as e:
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError,
+                ImportError, AssertionError, asyncio.CancelledError, WebSocketException) as e:
             if not self._fail_start(e):
                 logger.warning("CDP supervisor %s crashed: %s", self.task_id, e)
         finally:
@@ -375,12 +383,13 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
         A failure before the first successful attach is fatal for ``start()``."""
         reconnect_failures, last_success_at, backoff = 0, 0.0, 0.5
         import websockets  # deferred: only supervisors that connect pay the import
+        from websockets.exceptions import WebSocketException
         from atlas.engine.agent.proxy_bypass import loopback_connect_kwargs
         connect_kwargs = {"max_size": 50 * 1024 * 1024, **loopback_connect_kwargs(self.cdp_url)}
         while not self._stop_requested:
             try:
                 self._ws = await asyncio.wait_for(websockets.connect(self.cdp_url, **connect_kwargs), timeout=10.0)
-            except Exception as e:
+            except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, TimeoutError, WebSocketException) as e:
                 if self._fail_start(e):
                     return
                 reconnect_failures += 1
@@ -467,6 +476,7 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
 
     async def _read_loop(self) -> None:
         """Continuously dispatch incoming CDP frames (responses → futures, events → handlers)."""
+        from websockets.exceptions import WebSocketException
         assert self._ws is not None
         try:
             async for raw in self._ws:
@@ -474,7 +484,7 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
                     break
                 try:
                     msg = json.loads(raw)
-                except Exception:
+                except (TypeError, ValueError):
                     logger.debug("CDP supervisor: non-JSON frame dropped")
                     continue
                 if "id" in msg:
@@ -489,7 +499,7 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
                     result = handler(self, msg.get("params", {}), msg.get("sessionId"))
                     if result is not None:
                         await result
-        except Exception as e:
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, WebSocketException) as e:
             logger.debug("CDP read loop exited: %s", e)
 
     # CDP event → handler(self, params, session_id). Async handlers return an

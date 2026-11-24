@@ -1,0 +1,204 @@
+................................F....F...F.............................. [  6%]
+........................................................................ [ 13%]
+........................................................................ [ 19%]
+..................................................................s..... [ 26%]
+.s.s.................................................................... [ 32%]
+........................................................................ [ 39%]
+........................................................................ [ 45%]
+........................................................................ [ 52%]
+..........................................s............................. [ 58%]
+........................................................................ [ 65%]
+........................................................................ [ 71%]
+........................................................................ [ 78%]
+................s....................................................... [ 84%]
+.........................................s.............................. [ 91%]
+........................................................................ [ 97%]
+.......................                                                  [100%]
+================================== FAILURES ===================================
+__ test_app_server_provider_timeout_keeps_old_partial_only_in_attempt_audit ___
+
+tmp_path = WindowsPath('C:/Users/youdu/AppData/Local/Temp/pytest-of-youdu/pytest-734/test_app_server_provider_timeo0')
+
+    def test_app_server_provider_timeout_keeps_old_partial_only_in_attempt_audit(tmp_path):
+        provider_attempt = 0
+    
+        def drop_then_stall(_request):
+            nonlocal provider_attempt
+            provider_attempt += 1
+            if provider_attempt == 1:
+                return DropMidStream("OLD timeout partial must not commit", after_chars=12)
+            return Hang(seconds=8)
+    
+        with FakeLLMServer(drop_then_stall) as fake:
+            isolated_env = _isolated_app_server_env(tmp_path, fake)
+            isolated_env.update(
+                HERMES_STREAM_RETRIES="0",
+                ATLAS_MODEL_RETRY_BUDGET_ATTEMPTS="2",
+                ATLAS_MODEL_RETRY_BUDGET_SECONDS="8",
+            )
+            config_path = tmp_path / "atlas" / "config" / "atlas.toml"
+            config_path.write_text(
+                config_path.read_text(encoding="utf-8")
+                + "\n[models.provider_timeouts.openai]\nread=1\n",
+                encoding="utf-8",
+            )
+            workspace = tmp_path / "workspace"
+            workspace.mkdir()
+            server = AppServer(
+                [sys.executable, "-m", "atlas.cli"], workspace=workspace,
+                env=isolated_env, request_timeout=30,
+            ).start()
+            process = server._process
+            try:
+                session = server.new_session()
+                server.enqueue(session.session_id, "timeout after an OLD stream", request_id="oldnew-timeout-1")
+>               server.wait(session.session_id)
+
+tests\test_app_server_sdk_subprocess_attempts.py:1301: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+..\sdk\python\atlas_sdk\app_server.py:343: in wait
+    self._request("session/wait", {"session_id": value})
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+self = <atlas_sdk.app_server.AppServer object at 0x000002EF6A715C10>
+method = 'session/wait'
+params = {'session_id': '303c5755-3977-4fea-9718-b5b0d40a1c77'}
+
+    def _request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        request_id, pending = self._begin_request(method, params)
+        if self._reader_thread is None:
+            try:
+                while True:
+                    message = self._read()
+                    if message.get("id") == request_id:
+                        pending["message"] = message
+                        pending["event"].set()
+                        break
+            except BaseException:
+                with self._state_lock:
+                    self._pending.pop(request_id, None)
+                raise
+        if not pending["event"].wait(timeout=self.request_timeout):
+            with self._state_lock:
+                self._pending.pop(request_id, None)
+>           raise TimeoutError(f"Atlas app-server {method} request timed out")
+E           TimeoutError: Atlas app-server session/wait request timed out
+
+..\sdk\python\atlas_sdk\app_server.py:212: TimeoutError
+____ test_app_server_cancelled_retry_is_unknown_through_sdk_without_replay ____
+
+tmp_path = WindowsPath('C:/Users/youdu/AppData/Local/Temp/pytest-of-youdu/pytest-734/test_app_server_cancelled_retr0')
+
+    def test_app_server_cancelled_retry_is_unknown_through_sdk_without_replay(tmp_path):
+        with FakeLLMServer([
+            DropMidStream("OLD answer", after_chars=3),
+            Hang(seconds=2),
+            Text("must not replay"),
+        ]) as fake:
+            isolated_env = _isolated_app_server_env(tmp_path, fake)
+            isolated_env.update(
+                HERMES_STREAM_RETRIES="1",
+                ATLAS_MODEL_RETRY_BUDGET_ATTEMPTS="2",
+                ATLAS_MODEL_RETRY_BUDGET_SECONDS="30",
+            )
+            workspace = tmp_path / "workspace"
+            workspace.mkdir()
+            server = AppServer(
+                [sys.executable, "-m", "atlas.cli"], workspace=workspace,
+                env=isolated_env, request_timeout=60,
+            ).start()
+            process = server._process
+            try:
+                session = server.new_session()
+                receipt = server.enqueue(
+                    session.session_id, "cancel second request", request_id="cancel-retry-unknown",
+                )
+>               fake.wait_for_requests(2, timeout=15)
+
+tests\test_app_server_sdk_subprocess_attempts.py:1539: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+self = <tests.fakes.fake_llm_provider.FakeLLMServer object at 0x000002EF6C2CE210>
+n = 2, timeout = 15, kind = 'main'
+
+    def wait_for_requests(self, n: int, timeout: float = 30.0, kind: str = "main") -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if sum(1 for r in self.requests if r["kind"] == kind) >= n:
+                return
+            time.sleep(0.02)
+>       raise AssertionError(f"expected {n} {kind} requests, saw {len(self.requests)} total")
+E       AssertionError: expected 2 main requests, saw 0 total
+
+tests\fakes\fake_llm_provider.py:236: AssertionError
+_ test_two_app_server_processes_drain_distinct_same_session_requests_in_fifo_order _
+
+tmp_path = WindowsPath('C:/Users/youdu/AppData/Local/Temp/pytest-of-youdu/pytest-734/test_two_app_server_processes_1')
+
+    @pytest.mark.unit
+    def test_two_app_server_processes_drain_distinct_same_session_requests_in_fifo_order(tmp_path):
+        from atlas.engine.session_sync import read_session_events
+    
+        first_started = threading.Event()
+        release_first = threading.Event()
+        second_started = threading.Event()
+    
+        def responder(record):
+            messages = record["body"].get("messages") or []
+            last_user = next((row.get("content") for row in reversed(messages)
+                              if row.get("role") == "user"), "")
+            value = str(last_user)
+            if "CROSS_PROCESS_FIFO_FIRST" in value:
+                first_started.set()
+                if not release_first.wait(timeout=15):
+                    return Error(status=503, message="first request gate expired")
+                return Text("CROSS_PROCESS_FIFO_FIRST_DONE")
+            if "CROSS_PROCESS_FIFO_SECOND" in value:
+                second_started.set()
+                return Text("CROSS_PROCESS_FIFO_SECOND_DONE")
+            return Error(status=400, message="unexpected cross-process FIFO request")
+    
+        with FakeLLMServer(responder) as fake:
+            isolated_env = _isolated_app_server_env(tmp_path, fake)
+            workspace = tmp_path / "workspace"
+            workspace.mkdir()
+            first = AppServer(
+                [sys.executable, "-m", "atlas.cli"], workspace=workspace,
+                env=isolated_env, request_timeout=60,
+            ).start()
+            second = AppServer(
+                [sys.executable, "-m", "atlas.cli"], workspace=workspace,
+                env=isolated_env, request_timeout=60,
+            ).start()
+            processes = [first._process, second._process]
+            sessions = []
+            try:
+                first_session = first.new_session()
+                second_session = second.new_session(conversation_id=first_session.conversation_id)
+                sessions = [(first, first_session), (second, second_session)]
+    
+                first_receipt = first.enqueue(
+                    first_session.session_id, "CROSS_PROCESS_FIFO_FIRST", request_id="fifo-first",
+                )
+>               assert first_started.wait(timeout=15), "first request did not reach the held provider gate"
+E               AssertionError: first request did not reach the held provider gate
+E               assert False
+E                +  where False = wait(timeout=15)
+E                +    where wait = <threading.Event at 0x2ef6a751c70: unset>.wait
+
+tests\test_app_server_sdk_subprocess_attempts.py:1887: AssertionError
+============================== warnings summary ===============================
+tests/test_startup_failure_resilience.py::test_production_lifespan_survives_dbos_mcp_and_channel_failures
+  C:\Users\youdu\Atlas\core\.venv\Lib\site-packages\lark_oapi\ws\pb\google\protobuf\internal\well_known_types.py:91: DeprecationWarning: datetime.datetime.utcfromtimestamp() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.fromtimestamp(timestamp, datetime.UTC).
+    _EPOCH_DATETIME_NAIVE = datetime.datetime.utcfromtimestamp(0)
+
+tests/test_web_tools.py::test_web_fetch_reports_final_status_and_effective_truncation
+  C:\Users\youdu\Atlas\core\.venv\Lib\site-packages\urllib3\contrib\socks.py:50: DependencyWarning: SOCKS support in urllib3 requires the installation of optional dependencies: specifically, PySocks.  For more information, see https://urllib3.readthedocs.io/en/latest/advanced-usage.html#socks-proxies
+    warnings.warn(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+FAILED tests/test_app_server_sdk_subprocess_attempts.py::test_app_server_provider_timeout_keeps_old_partial_only_in_attempt_audit
+FAILED tests/test_app_server_sdk_subprocess_attempts.py::test_app_server_cancelled_retry_is_unknown_through_sdk_without_replay
+FAILED tests/test_app_server_sdk_subprocess_attempts.py::test_two_app_server_processes_drain_distinct_same_session_requests_in_fifo_order
+3 failed, 1094 passed, 12 skipped, 37 deselected, 2 warnings in 794.08s (0:13:14)

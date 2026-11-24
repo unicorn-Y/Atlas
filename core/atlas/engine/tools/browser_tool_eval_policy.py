@@ -52,7 +52,7 @@ def _current_page_private_url(effective_task_id: str) -> Optional[str]:
             current_url = url_result.get("data", {}).get("result", "").strip().strip('"').strip("'")
             if current_url and _url_blocked(_bt, current_url):
                 return current_url
-    except Exception as exc:
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as exc:
         _bt.logger.debug("_current_page_private_url: probe failed (%s)", exc)
     return None
 
@@ -112,7 +112,7 @@ def _decode_js_string_literal(literal: str) -> str:
         return literal
     try:
         return bytes(literal[1:-1], "utf-8").decode("unicode_escape")
-    except Exception:
+    except (ValueError, TypeError):
         return literal[1:-1]
 
 
@@ -163,7 +163,7 @@ def _camofox_current_page_private_url(tab_id: str, user_id: str) -> Optional[str
         current_url = current_url.strip().strip('"').strip("'")
         if current_url and _url_blocked(_bt, current_url):
             return current_url
-    except Exception as exc:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
         _bt.logger.debug("_camofox_current_page_private_url: probe failed (%s)", exc)
     return None
 

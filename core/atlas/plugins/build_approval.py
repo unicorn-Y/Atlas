@@ -224,7 +224,11 @@ def carries_credential(spec: str) -> bool:
 def _clean_build_name(value: str) -> str:
     text = value.strip().strip("`'\" ").lstrip("\u251c\u2514\u2500* ").strip()
     match = _BUILD_NAME.search(text)
-    return match.group(1) if match is not None else text
+    # pnpm prints the ignored list as a sentence ("Ignored build scripts:
+    # @scope/pkg."), so strip sentence punctuation the greedy name match keeps.
+    # npm package names cannot end in a dot.
+    name = match.group(1) if match is not None else text
+    return name.rstrip(".;,:").strip()
 
 
 def blocked_build_names(output: str) -> list[str]:

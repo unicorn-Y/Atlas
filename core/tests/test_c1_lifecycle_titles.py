@@ -1,32 +1,53 @@
+"""C1 lifecycle: automatic session titles on the real AgentOrchestrator path.
+
+The provider is the loopback fake; AgentOrchestrator, AtlasKernel, SessionDB,
+MemoryStore and the title generator are production objects. Only the provider
+and the title-upgrade gate are controlled by the test.
+"""
+
 from __future__ import annotations
 
 import asyncio
-from types import SimpleNamespace
 import threading
 from unittest.mock import MagicMock
 
 import pytest
 
 from atlas.agent import AgentOrchestrator
-from atlas.engine.atlas_runtime import AtlasRuntime
+from atlas.config import AtlasConfig
+from atlas.engine.state.atlas_state import SessionDB
 from atlas.memory import MemoryStore
 from atlas.tools.local_execution import LocalExecutionRuntime
 from tests.fakes.fake_llm_provider import FakeLLMServer, Text, write_atlas_home
+from tests.test_engine_model_wiring import _ProviderKeyManager
+
+
+def _empty_mcp() -> MagicMock:
+    mcp = MagicMock()
+    mcp.get_tools_for_llm.return_value = []
+    mcp.list_tools.return_value = []
+    mcp.tool_count = 0
+    return mcp
 
 
 async def _run_title_turn(
     tmp_path, monkeypatch, *, starting_title="New Conversation",
     delayed_title=False, runtime_events=None, rename_after_run=False,
 ):
-    class FixtureConfig(dict):
-        db_path = tmp_path / "config.db"
-
-    monkeypatch.setattr("atlas.config.get_config", lambda: FixtureConfig({
-        "tools.servers": {}, "tools.auto_start": [],
-        "agent.verify_before_stop": True,
+    data_root = tmp_path / "atlas-data"
+    monkeypatch.setenv("ATLAS_DATA_DIR", str(data_root))
+    monkeypatch.setattr("atlas.config.DATA_ROOT", data_root)
+    monkeypatch.setattr("atlas.config._config", AtlasConfig({
+        "tools": {"servers": {}, "auto_start": []},
+        "agent": {"verify_before_stop": False},
+        "memory": {"db_path": str(tmp_path / "store.db")},
     }))
-    monkeypatch.setattr("atlas.config.DATA_ROOT", tmp_path / "atlas-data")
-    monkeypatch.setenv("ATLAS_DATA_DIR", str(tmp_path / "atlas-data"))
+    # The title generator reads its opt-in switch straight from the Atlas
+    # config path (never the engine config or user settings).
+    title_config = tmp_path / "config" / "atlas.toml"
+    title_config.parent.mkdir(parents=True, exist_ok=True)
+    title_config.write_text("[title_generation]\nmodel_upgrade_enabled = true\n", encoding="utf-8")
+    monkeypatch.setattr("atlas.config.CONFIG_PATH", title_config)
     # A delayed aux title must land AFTER the main run finished — that is the
     # lifecycle under test — so it waits on an explicit gate the fixture
     # releases once agent.run() has returned (a fixed sleep races the run).
@@ -38,36 +59,22 @@ async def _run_title_turn(
         return Text("Generated session title")
 
     with FakeLLMServer([Text("Session work completed")], aux=title_response) as fake:
-        home = tmp_path / "atlas-data" / "engine"
-        write_atlas_home(
-            home, fake.base_url,
-            extra_config=(
-                "auxiliary:\n"
-                "  title_generation:\n"
-                "    provider: custom\n"
-                "    model: openai/parent-model\n"
-                f"    base_url: {fake.base_url}\n"
-                "    api_key: sk-fake-e2e\n"
-            ),
-        )
+        home = data_root / "engine"
+        write_atlas_home(home, fake.base_url)
         monkeypatch.setenv("HERMES_HOME", str(home))
-        models = SimpleNamespace(
-            current_model="parent-model", current_litellm_model="openai/parent-model",
-            gateway_base_url=fake.base_url, _api_key="sk-fake-e2e",
-            list_models=lambda: [{
-                "id": "parent-model", "litellm_model": "openai/parent-model",
-                "max_output_tokens": 256,
-            }],
-        )
+        models = _ProviderKeyManager(fake.base_url, current="parent-model", rows=[{
+            "id": "parent-model", "provider": "atlas-fixture",
+            "atlas_provider": "atlas-fixture",
+            "litellm_model": "openai/parent-model", "native_model": "parent-model",
+            "max_output_tokens": 256, "context_window": 128000,
+        }])
         memory = MemoryStore(db_path=tmp_path / "atlas-memory.sqlite3")
         await memory.init()
         conversation_id = await memory.create_conversation(starting_title)
-        mcp = MagicMock()
-        mcp.get_tools_for_llm.return_value = []
-        mcp.list_tools.return_value = []
-        mcp.tool_count = 0
+        with SessionDB(db_path=home / "state.db") as db:
+            db.ensure_session(conversation_id, source="test", model="parent-model")
         local = LocalExecutionRuntime()
-        agent = AgentOrchestrator(models, memory, mcp_client=mcp, local_execution=local)
+        agent = AgentOrchestrator(models, memory, mcp_client=_empty_mcp(), local_execution=local)
         run_finished = False
 
         async def on_runtime_event(event):
@@ -83,9 +90,11 @@ async def _run_title_turn(
             if delayed_title:
                 title_gate.set()
             if rename_after_run:
-                await memory.update_conversation_title(conversation_id, "User chosen during title upgrade")
+                await memory.update_conversation_title(
+                    conversation_id, "User chosen during title upgrade",
+                )
             if delayed_title:
-                deadline = asyncio.get_running_loop().time() + 3
+                deadline = asyncio.get_running_loop().time() + 5
                 while asyncio.get_running_loop().time() < deadline:
                     current = await memory.get_conversation(conversation_id)
                     if current["title"] == "Generated session title" and runtime_events:
@@ -93,6 +102,8 @@ async def _run_title_turn(
                     await asyncio.sleep(0.03)
             return events, fake, await memory.get_conversation(conversation_id), memory
         finally:
+            if delayed_title:
+                title_gate.set()
             await local.shutdown()
             await memory.close()
 

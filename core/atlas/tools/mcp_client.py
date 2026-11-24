@@ -58,6 +58,25 @@ _SENSITIVE_ARGUMENT_KEYS = frozenset({
 })
 
 
+def _mcp_errors() -> tuple[type[Exception], ...]:
+    """Protocol/transport failures a live MCP session can raise."""
+    from mcp.shared.exceptions import MCPError
+
+    types: tuple[type[Exception], ...] = (
+        MCPError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError,
+    )
+    try:
+        import anyio
+    except ImportError:
+        return types
+    types = (*types, anyio.ClosedResourceError, anyio.BrokenResourceError, anyio.EndOfStream)
+    try:
+        import httpx2
+    except ImportError:
+        return types
+    return (*types, httpx2.HTTPError)
+
+
 def _manager_owns_default_path() -> bool:
     """Whether a live ``McpManager`` already owns the configured server table.
 
@@ -70,7 +89,15 @@ def _manager_owns_default_path() -> bool:
         from atlas.mcp.manager import default_path_owned_by_manager
 
         return bool(default_path_owned_by_manager())
-    except Exception:  # noqa: BLE001 - an optional claim probe cannot break legacy use
+    except (
+        ImportError,
+        AttributeError,
+        OSError,
+        RuntimeError,
+        ValueError,
+        TypeError,
+        KeyError,
+    ):  # an optional claim probe cannot break legacy use
         return False
 
 
@@ -453,7 +480,15 @@ def _parse_server_configs() -> list[MCPServerConfig]:
                 sc.enabled = False
                 sc.blocking_reason = "Missing environment variables: " + ", ".join(missing_env)
                 log.warning("mcp.server_skipped_missing_credentials", server=name, missing=missing_env)
-        except Exception as exc:
+        except (
+            TypeError,
+            ValueError,
+            KeyError,
+            AttributeError,
+            OSError,
+            RuntimeError,
+            ImportError,
+        ) as exc:
             sc = MCPServerConfig(
                 name=str(name), enabled=False,
                 blocking_reason=f"Invalid MCP server configuration ({type(exc).__name__})",
@@ -673,7 +708,7 @@ class MCPClient:
             return
         try:
             task.result()
-        except Exception as exc:
+        except (*_mcp_errors(), ImportError, AssertionError) as exc:
             reason = _failure_reason(exc)
             log.warning("mcp.background_start_failed", reason=reason)
             # A raised startup attempt must settle the server's lifecycle state:
@@ -708,7 +743,7 @@ class MCPClient:
                     "connected": False, "state": "stopped",
                 })
                 log.info("mcp.server_stopped", server=name)
-            except Exception as e:
+            except (*_mcp_errors(), ImportError, AssertionError) as e:
                 log.warning("mcp.stop_error", server=name, error=str(e))
         self._servers.clear()
         self._tool_index.clear()
@@ -793,7 +828,7 @@ class MCPClient:
                     log.info("mcp.server_stateless_discovered", server=cfg.name,
                              versions=str(getattr(discover_result, "supported_versions", "")),
                              ttl_ms=getattr(discover_result, "ttl_ms", None))
-                except Exception as exc:
+                except (*_mcp_errors(),) as exc:
                     log.info("mcp.server_discover_unavailable", server=cfg.name,
                              reason=type(exc).__name__)
 
@@ -816,7 +851,7 @@ class MCPClient:
                     log.info("mcp.server_initialized", server=cfg.name,
                              protocol=init_result.protocol_version,
                              server_info=str(init_result.server_info))
-                except Exception as exc:
+                except (*_mcp_errors(),) as exc:
                     if not http_like:
                         raise
                     # Last-resort compatibility: a stateless server that also
@@ -899,16 +934,16 @@ class MCPClient:
         except asyncio.CancelledError:
             try:
                 await asyncio.shield(self._stop_handle(handle))
-            except Exception as cleanup_exc:
+            except (*_mcp_errors(), ImportError, AssertionError) as cleanup_exc:
                 log.warning("mcp.stop_error", server=cfg.name, error=str(cleanup_exc))
             raise
-        except Exception as exc:
+        except (*_mcp_errors(), ImportError, AssertionError) as exc:
             diagnostic = _stdio_startup_diagnostic(handle._stderr_log, cfg)
             if not diagnostic and cfg.transport == "stdio":
                 diagnostic = f"启动命令 {cfg.command!r} 失败：{_failure_reason(exc)}"
             try:
                 await self._stop_handle(handle)
-            except Exception as cleanup_exc:
+            except (*_mcp_errors(), ImportError, AssertionError) as cleanup_exc:
                 log.warning("mcp.stop_error", server=cfg.name, error=str(cleanup_exc))
             finally:
                 if handle._stderr_log is not None:
@@ -1049,7 +1084,7 @@ class MCPClient:
                 # operation (restart/disconnect) owns the next step. Ending the
                 # monitor here keeps that operation from waiting on a reconnect.
                 raise
-            except Exception as exc:
+            except (*_mcp_errors(), ImportError, AssertionError) as exc:
                 log.warning("mcp.connection_lost", server=cfg.name, reason=_failure_reason(exc))
             if self._stopping or self._servers.get(cfg.name) is not handle:
                 return
@@ -1118,7 +1153,7 @@ class MCPClient:
                         return
                 except asyncio.CancelledError:
                     raise
-                except Exception as exc:
+                except (*_mcp_errors(), ImportError, AssertionError) as exc:
                     log.warning("mcp.reconnect_failed", server=cfg.name,
                                 attempt=attempt, delay_seconds=delay,
                                 reason=_failure_reason(exc))
@@ -1303,7 +1338,7 @@ class MCPClient:
                     tool_count=len(refreshed), tool_discovery="complete",
                 )
                 log.info("mcp.tools_refreshed", server=server_name, count=len(refreshed))
-            except Exception as exc:
+            except (*_mcp_errors(), ImportError) as exc:
                 log.warning("mcp.tools_refresh_failed", server=server_name,
                             reason=_failure_reason(exc))
     async def _stop_handle(self, handle: MCPServerHandle) -> None:
@@ -1443,7 +1478,7 @@ class MCPClient:
             return {"content": [{"type": "text",
                                  "text": f"Tool call timed out after {timeout}s"}],
                     "is_error": True}
-        except Exception as e:
+        except (*_mcp_errors(), ImportError, AssertionError) as e:
             log.error("mcp.call_tool.error", tool=qualified_name,
                       error=str(e))
             if is_terminal_mcp_connection_error(e):
@@ -1452,7 +1487,7 @@ class MCPClient:
                         and handle.transport in {"sse", "streamable_http", "streamable-http", "http"}):
                     try:
                         await self._recover_expired_session(tool.server_name, handle)
-                    except Exception as recovery_error:
+                    except (*_mcp_errors(), ImportError) as recovery_error:
                         log.warning(
                             "mcp.terminal_error_recovery_failed", server=tool.server_name,
                             error_type=type(recovery_error).__name__,
@@ -1463,7 +1498,7 @@ class MCPClient:
             if is_expired_remote_mcp_session(e, handle.transport):
                 try:
                     await self._recover_expired_session(tool.server_name, handle)
-                except Exception as recovery_error:
+                except (*_mcp_errors(), ImportError) as recovery_error:
                     log.warning(
                         "mcp.expired_session_recovery_failed", server=tool.server_name,
                         error_type=type(recovery_error).__name__,
@@ -1597,7 +1632,7 @@ class MCPClient:
                         for item in response.resources
                     ],
                 }
-            except Exception as exc:
+            except (*_mcp_errors(), ImportError) as exc:
                 result[name] = {
                     "instructions": handle.instructions, "resources": [],
                     "error": f"{type(exc).__name__}: {exc}",
@@ -1634,7 +1669,7 @@ class MCPClient:
                         for item in response.resourceTemplates
                     ],
                 }
-            except Exception as exc:
+            except (*_mcp_errors(), ImportError) as exc:
                 result[name] = {
                     "resourceTemplates": [], "error": f"{type(exc).__name__}: {exc}",
                 }
@@ -1674,7 +1709,7 @@ class MCPClient:
                         value["text"] = (normalized.get("contents") or [{}])[0].get("text", "")
                 contents.append(value)
             return {"contents": contents, "is_error": False}
-        except Exception as exc:
+        except (*_mcp_errors(), ImportError) as exc:
             return {"is_error": True, "error": f"{type(exc).__name__}: {exc}"}
 
     def get_server_config(self, server_name: str) -> MCPServerConfig | None:
@@ -1709,7 +1744,7 @@ class MCPClient:
             try:
                 await self._stop_handle(handle)
                 log.info("mcp.server_stopped", server=server_name)
-            except Exception as e:
+            except (*_mcp_errors(), ImportError, AssertionError) as e:
                 log.warning("mcp.stop_error", server=server_name, error=str(e))
             self._server_configs.pop(server_name, None)
         status = self._server_status.get(server_name)

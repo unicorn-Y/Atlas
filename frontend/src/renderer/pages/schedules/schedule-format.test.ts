@@ -87,9 +87,13 @@ describe('formatScheduleAbsolute and relative text', () => {
   });
 
   it('wraps the relative text in parentheses for the next-run pair', () => {
-    const parts = nextRunParts(new Date(NOW + 90_000).toISOString(), NOW);
+    // 显式传入 UTC：绝对文本不再依赖宿主机时区（本机 UTC-5 与东八区结果一致）。
+    const parts = nextRunParts(new Date(NOW + 90_000).toISOString(), NOW, 'zh-CN', 'UTC');
     expect(parts.absolute).toContain('1月1日');
     expect(parts.relative).toBe('(还有 2 分钟)');
+    const shanghai = nextRunParts(new Date(NOW + 90_000).toISOString(), NOW, 'zh-CN', 'Asia/Shanghai');
+    expect(shanghai.absolute).toContain('1月1日');
+    expect(shanghai.relative).toBe('(还有 2 分钟)');
   });
 });
 

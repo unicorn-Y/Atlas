@@ -40,18 +40,22 @@ def test_model_router_applies_memory_timeouts_only(
     expected_timeout: float | None,
     expected_extra_body: dict[str, object] | None,
 ) -> None:
-    import agent.auxiliary_client as auxiliary_client
+    from atlas.models import router as router_module
 
     calls: list[dict[str, object]] = []
 
-    def fake_call_llm(**call_kwargs: object) -> dict[str, object]:
-        calls.append(call_kwargs)
+    def fake_post(route, messages, call_kwargs, network, semaphore, allow_retries):
+        calls.append(dict(call_kwargs))
         return {
             "choices": [{"message": {"content": "ok"}}],
             "usage": {"prompt_tokens": 1, "completion_tokens": 1},
         }
 
-    monkeypatch.setattr(auxiliary_client, "call_llm", fake_call_llm)
+    # H4: ModelRouter.complete owns the HTTP call now (the legacy direct
+    # ``agent.auxiliary_client.call_llm`` seam was removed). Asserting the
+    # arguments it hands to its transport call is the same contract at the
+    # current seam.
+    monkeypatch.setattr(router_module, "_post_completion_queued", fake_post)
     router = ModelRouter(object())
     route = RouteSpec(
         provider="test-provider", api_mode="chat_completions", model="test-model",
@@ -62,5 +66,11 @@ def test_model_router_applies_memory_timeouts_only(
     asyncio.run(router.complete(route, [{"role": "user", "content": "hello"}], **kwargs))
 
     assert len(calls) == 1
-    assert calls[0].get("timeout") == expected_timeout
+    timeout = calls[0].get("timeout")
+    if expected_timeout is None:
+        # Non-memory purposes get the provider default (connect 15s, read 120s).
+        assert getattr(timeout, "read", None) == 120.0
+        assert getattr(timeout, "connect", None) == 15.0
+    else:
+        assert timeout == expected_timeout
     assert calls[0].get("extra_body") == expected_extra_body

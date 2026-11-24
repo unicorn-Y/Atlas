@@ -40,7 +40,9 @@ def _process_owner() -> str:
             import psutil
 
             identity = f"{os.getpid()}:{psutil.Process(os.getpid()).create_time():.3f}"
-        except Exception:  # noqa: BLE001 - pid alone still separates processes
+        except ImportError:  # pid alone still separates processes
+            pass
+        except (psutil.Error, OSError, ValueError):
             pass
         _PROCESS_OWNER = identity
     return _PROCESS_OWNER
@@ -287,13 +289,14 @@ def draft_contract(goal: str, *, complete: Callable[..., Any] | None = None) -> 
     if complete is None:
         try:
             complete = _routed_completion()
-        except Exception:  # noqa: BLE001 - drafting is optional; any wiring fault means "no draft"
+        except (ImportError, AttributeError, RuntimeError, OSError):  # drafting is optional
             return None
     if complete is None:
         return None
     try:
         raw = complete(_DRAFT_PROMPT.format(goal=text[:4000]))
-    except Exception:  # noqa: BLE001 - a model/provider fault must fall back, not kill /goal
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+            ImportError, AssertionError, TimeoutError):  # a provider fault must not kill /goal
         return None
     payload = _json_object(str(raw or ""))
     if payload is None:
@@ -317,7 +320,8 @@ def _routed_completion():
     """Bind ``(prompt) -> text`` to Atlas' routed model API, or ``None``."""
     try:
         from atlas import server as _server
-    except Exception:  # noqa: BLE001 - goals.py must import standalone, outside a server
+    except (ImportError, OSError, RuntimeError, ValueError, AttributeError):
+        # goals.py must import standalone, outside a server
         return None
     manager = getattr(_server, "model_mgr", None)
     router = getattr(manager, "model_router", None)
@@ -662,7 +666,8 @@ class GoalManager:
                 return {"status": "active", "should_continue": False, "continuation_prompt": None, "verdict": "judge_unavailable", "reason": s.last_reason, "message": "Goal state was retained; no completion judge is wired."}
             try:
                 verdict, reason = judge(s.goal, response, s)
-            except Exception:  # noqa: BLE001 - a broken judge must not destroy the goal
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+                    ImportError, AssertionError, TimeoutError):  # a broken judge must not destroy the goal
                 s.last_verdict = "judge_error"
                 s.last_reason = "The goal judge raised; the goal was kept active without a verdict."
                 self._save()

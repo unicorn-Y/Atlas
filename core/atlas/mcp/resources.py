@@ -465,7 +465,7 @@ class McpResourceHub:
                 if inspect.isawaitable(result):
                     await result
                 delivered += 1
-            except Exception:  # noqa: BLE001, S112 - callback ownership boundary
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, ImportError, AssertionError):  # callback ownership boundary
                 continue
         return delivered
 
@@ -493,7 +493,7 @@ class McpResourceHub:
         for callback in self._listeners(slot, uri):
             try:
                 result = callback(change)
-            except Exception:  # noqa: BLE001, S112 - callback ownership boundary
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, ImportError, AssertionError):  # callback ownership boundary
                 continue
             if inspect.isawaitable(result):
                 try:

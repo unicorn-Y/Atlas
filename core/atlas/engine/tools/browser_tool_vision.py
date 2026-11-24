@@ -7,9 +7,8 @@ Split out of ``tools/browser_tool.py``. Facade-owned state is read through ``_bt
 import os
 import shutil
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Optional
 
-from atlas.engine.config import cfg_get
 from atlas.engine.tools.browser_tool_origin import origin as _bt
 from atlas.engine.tools import browser_tool_cloud as _cloud
 from atlas.engine.tools import browser_tool_lightpanda_fallback as _lp
@@ -116,11 +115,13 @@ def _analyze_screenshot_with_aux_llm(screenshot_path: Path, question: str) -> st
         return result.text
 
     box: list[str] = []
-    errors: list[BaseException] = []
+    errors: list[Exception] = []
     def run() -> None:
         try:
             box.append(asyncio.run(complete()))
-        except BaseException as exc:  # hand the provider error back to the tool caller
+        # hand the provider error back to the tool caller
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+                ImportError, AssertionError, TimeoutError) as exc:
             errors.append(exc)
     try:
         asyncio.get_running_loop()

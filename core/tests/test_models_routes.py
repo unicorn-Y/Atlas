@@ -434,8 +434,14 @@ async def test_model_test_uses_provider_key_and_base_url(
     client: AsyncClient, fake_keyring: dict[tuple[str, str], str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """端点经共享模型路由出请求，不再自建 litellm 客户端。"""
-    import agent.auxiliary_client as auxiliary_client
+    """端点经共享模型路由出请求，不再自建 litellm 客户端。
+
+    H4 moved this probe from ``agent.auxiliary_client.call_llm`` (the module no
+    longer exists) onto ``ModelManager.model_router``. The route is where the
+    provider key, base URL, wire id and api mode are resolved, so that is the
+    seam under test — patching a removed legacy module tested nothing.
+    """
+    from atlas.models.router import CompletionResult
 
     secret = "sk-atlas-test-key"
     added = (await client.post(
@@ -449,14 +455,13 @@ async def test_model_test_uses_provider_key_and_base_url(
     )
 
     calls: list[dict[str, Any]] = []
+    router = app.state.services.model_mgr.model_router
 
-    def fake_call_llm(**kwargs: Any) -> Any:
-        calls.append(kwargs)
-        from types import SimpleNamespace
+    async def fake_complete(route: Any, messages: list[dict[str, Any]], **kwargs: Any) -> Any:
+        calls.append({"route": route, "messages": messages, **kwargs})
+        return CompletionResult(text="OK")
 
-        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="OK"))])
-
-    monkeypatch.setattr(auxiliary_client, "call_llm", fake_call_llm)
+    monkeypatch.setattr(router, "complete", fake_complete)
     resp = await client.post("/api/models/test", json={"model_id": "deepseek-v3"})
     assert resp.status_code == 200
     body = resp.json()
@@ -465,28 +470,30 @@ async def test_model_test_uses_provider_key_and_base_url(
     _assert_no_secret(resp.text, [secret])
 
     assert len(calls) == 1
-    kwargs = calls[0]
+    call = calls[0]
+    route = call["route"]
     # bare wire id on the transport call: the litellm routing prefix never
     # reaches a provider (H10.2-DEFECT-1 — real relays 404 the prefixed form)
-    assert kwargs["model"] == "deepseek-chat"
-    assert kwargs["api_key"] == secret  # keyring 里的原文，请求内只此一处
-    assert kwargs["max_tokens"] == 2
-    assert kwargs["stream"] is False
-    assert kwargs["base_url"] == deepseek["base_url"]
-    assert kwargs["api_mode"] == "chat_completions"
+    assert route.wire_model == "deepseek-chat"
+    assert route.key == secret  # keyring 里的原文，只存在于路由凭据里
+    assert call["max_tokens"] == 2
+    assert route.base_url == deepseek["base_url"]
+    assert route.api_mode == "chat_completions"
+    assert route.purpose == "model_test"
+    assert call["messages"] == [{"role": "user", "content": "Reply with OK."}]
 
 
 async def test_model_test_reports_gateway_error(client: AsyncClient,
                                                 fake_keyring: dict[tuple[str, str], str],
                                                 monkeypatch: pytest.MonkeyPatch) -> None:
-    import agent.auxiliary_client as auxiliary_client
-
     await client.post("/api/providers/deepseek/keys", json={"secret": "sk-bad"})
 
-    def failing_call_llm(**kwargs: Any) -> Any:
+    router = app.state.services.model_mgr.model_router
+
+    async def failing_complete(*_args: Any, **_kwargs: Any) -> Any:
         raise RuntimeError("连接被拒绝")
 
-    monkeypatch.setattr(auxiliary_client, "call_llm", failing_call_llm)
+    monkeypatch.setattr(router, "complete", failing_complete)
     resp = await client.post("/api/models/test", json={"model_id": "deepseek-v3"})
     assert resp.status_code == 200
     body = resp.json()

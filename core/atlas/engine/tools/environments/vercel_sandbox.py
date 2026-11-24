@@ -212,7 +212,8 @@ class VercelSandboxEnvironment(BaseEnvironment):
                 return _retry_vercel_call(
                     "sandbox restore", lambda: Sandbox.create(**restore_kwargs, source=source),
                     attempts=_CREATE_RETRY_ATTEMPTS)
-            except Exception as exc:
+            except (httpx.HTTPError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+                    ImportError, AssertionError) as exc:
                 logger.warning("Vercel: failed to restore snapshot %s for task %s; falling back to a fresh sandbox: %s",
                                snapshot_id, self._task_id, exc)
                 _delete_snapshot(self._task_id, snapshot_id)
@@ -238,7 +239,8 @@ class VercelSandboxEnvironment(BaseEnvironment):
     def _detect_remote_home(self) -> str:
         try:
             result = self._require_sandbox().run_command("sh", ["-lc", 'printf %s "$HOME"'], cwd=self._workspace_root)
-        except Exception as exc:
+        except (httpx.HTTPError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+                ImportError, AssertionError) as exc:
             logger.debug("Vercel: home detection failed for task %s: %s", self._task_id, exc)
             return self._workspace_root
         home = _result_parts(result)[0].strip()
@@ -278,7 +280,8 @@ class VercelSandboxEnvironment(BaseEnvironment):
             return
         try:
             snapshot_id = _extract_snapshot_id(sandbox.snapshot())
-        except Exception as exc:
+        except (httpx.HTTPError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+                ImportError, AssertionError) as exc:
             logger.warning("Vercel: filesystem snapshot failed for task %s: %s", self._task_id, exc)
             return
         if not snapshot_id:
@@ -294,7 +297,8 @@ class VercelSandboxEnvironment(BaseEnvironment):
         if sandbox is not None:
             try:
                 sandbox.refresh()
-            except Exception as exc:
+            except (httpx.HTTPError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+                    ImportError, AssertionError) as exc:
                 logger.warning("Vercel: sandbox refresh failed for task %s: %s; recreating", self._task_id, exc)
             else:
                 status = sandbox.status
@@ -403,7 +407,7 @@ class VercelSandboxEnvironment(BaseEnvironment):
             if sandbox is not None and sync_manager is not None:
                 try:
                     sync_manager.sync_back()
-                except Exception as exc:
+                except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as exc:
                     logger.warning("Vercel: sync_back failed for task %s: %s", self._task_id, exc)
             self._sandbox = None
             self._sync_manager = None

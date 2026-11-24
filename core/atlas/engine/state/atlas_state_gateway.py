@@ -8,10 +8,11 @@ from __future__ import annotations
 
 import json
 import logging
+import sqlite3
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Optional
 
 from atlas.engine.state.atlas_state_common import (
     _RECOVERABLE_END_REASONS_SQL, _RESET_CHILD_SQL, _RESET_END_REASONS_SQL, _sql_json_extract,
@@ -190,7 +191,7 @@ class SessionGatewayMixin:
             return []
         try:
             from atlas.engine.state.dashboard_procs import _is_ephemeral_port_zero_backend
-        except Exception:
+        except ImportError:
             return []
         now = time.time()
         candidates = []
@@ -204,7 +205,7 @@ class SessionGatewayMixin:
                     ephemeral_backend=_is_ephemeral_port_zero_backend(process.cmdline()),
                     connection_statuses=statuses):
                     continue
-            except Exception:
+            except (psutil.Error, OSError, ValueError, TypeError):
                 continue
             candidates.append(process)
         signalled: list[int] = []
@@ -218,7 +219,7 @@ class SessionGatewayMixin:
             return []
         try:
             _gone, alive = psutil.wait_procs(candidates, timeout=1.5)
-        except Exception:
+        except (psutil.Error, OSError):
             alive = []
         for process in alive:
             try:
@@ -228,7 +229,7 @@ class SessionGatewayMixin:
         if alive:
             try:
                 psutil.wait_procs(alive, timeout=1.5)
-            except Exception:
+            except (psutil.Error, OSError):
                 pass
         return signalled
 
@@ -373,7 +374,7 @@ class SessionGatewayMixin:
         for row in self._read_all("SELECT entry_json FROM gateway_routing"):
             try:
                 entry = json.loads(row["entry_json"] or "{}")
-            except Exception:
+            except (ValueError, TypeError):
                 continue
             if isinstance(entry, dict) and entry.get("session_id") == session_id:
                 return entry
@@ -388,7 +389,7 @@ class SessionGatewayMixin:
         for row in self._read_all("SELECT scope, session_key, entry_json FROM gateway_routing"):
             try:
                 entry = json.loads(row["entry_json"] or "{}")
-            except Exception:
+            except (ValueError, TypeError):
                 continue
             if isinstance(entry, dict) and entry.get("session_id") in session_ids:
                 doomed.append((row["scope"], row["session_key"]))
@@ -815,7 +816,7 @@ class SessionGatewayMixin:
         if isinstance(raw, str):
             try:
                 raw = json.loads(raw)
-            except Exception:
+            except (ValueError, TypeError):
                 raw = {}
         if not isinstance(raw, dict):
             raw = {}
@@ -901,7 +902,7 @@ class SessionGatewayMixin:
                 return None
             return {"state": row["handoff_state"], "platform": row["handoff_platform"],
                     "error": row["handoff_error"]}
-        except Exception:
+        except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, IndexError, RuntimeError):
             return None
 
     def list_pending_handoffs(self) -> list[dict[str, Any]]:
@@ -913,7 +914,7 @@ class SessionGatewayMixin:
                 "WHERE s.handoff_state = 'pending' "
                 "ORDER BY s.started_at ASC")
             return [self._session_row_dict(r) for r in rows]
-        except Exception:
+        except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, IndexError, RuntimeError):
             return []
 
     def claim_handoff(self, session_id: str) -> bool:

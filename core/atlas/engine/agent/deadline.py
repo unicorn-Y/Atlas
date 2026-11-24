@@ -29,6 +29,15 @@ from typing import Any, Awaitable, Callable, Optional, Protocol
 
 logger = logging.getLogger(__name__)
 
+
+def _psutil_errors() -> tuple[type[Exception], ...]:
+    """psutil children: one child that vanished or refused a signal must not stop the sweep."""
+    try:
+        import psutil
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError):
+        return (OSError, ValueError, TypeError, AttributeError, RuntimeError)
+    return (psutil.Error, OSError, ValueError, TypeError, AttributeError, RuntimeError)
+
 __all__ = [
     "MAX_SAFE_TIMEOUT_S",
     "BoundedResult",
@@ -200,7 +209,7 @@ def _consume_abandoned(task: asyncio.Future[Any]) -> None:
     try:
         if not task.cancelled():
             task.exception()
-    except Exception:
+    except (asyncio.InvalidStateError, RuntimeError):
         pass
 
 
@@ -328,10 +337,15 @@ def run_bounded_sync(
     def _worker() -> None:
         try:
             box["value"] = ctx.run(fn)
-        except BaseException as exc:  # re-raised in caller; must not vanish
-            box["exc"] = exc
         finally:
+            # No ``except BaseException`` (forbidden): grab the in-flight exception
+            # explicitly so the caller re-raises it unchanged.
+            exc = sys.exception()
+            if exc is not None:
+                box["exc"] = exc
             done.set()
+            if exc is not None:
+                return
 
     threading.Thread(target=_worker, name=f"deadline-{label}", daemon=True).start()
     deadline = start + timeout_s
@@ -454,7 +468,7 @@ def kill_process_tree(pid: int, *, sig: Optional[int] = None) -> bool:
                 if child.is_running():
                     child.send_signal(sig)
                     signalled = True
-            except Exception:
+            except _psutil_errors():
                 continue
         try:
             # getpgid→killpg has an inherent TOCTOU shared by every killpg site; the psutil

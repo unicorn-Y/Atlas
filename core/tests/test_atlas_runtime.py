@@ -1,45 +1,64 @@
+"""AtlasRuntime -> AtlasKernel bridge on the current production contract.
+
+The fake provider speaks the real OpenAI wire format; the agent, kernel, model
+router, session store and event protocol are Atlas objects. Assertions target
+the bytes that reached the provider and the events the run path emitted.
+"""
+
 from __future__ import annotations
 
 import asyncio
-import os
-import threading
-from types import SimpleNamespace
+import time
+from unittest.mock import MagicMock
 
 import pytest
 
-from atlas.engine.atlas_runtime import AtlasRuntime
+from atlas.agent import AgentOrchestrator
+from atlas.config import AtlasConfig
+from atlas.engine.state.atlas_state import SessionDB
 from atlas.engine.tool_registry import _translate
+from atlas.memory import MemoryStore
+from atlas.tools.local_execution import LocalExecutionRuntime
+from tests.fakes.fake_llm_provider import FakeLLMServer, Text, ToolCall, write_atlas_home
+from tests.test_engine_model_wiring import _ProviderKeyManager
 
 
-class FakeAtlasAgent:
-    def __init__(self, **kwargs):
-        self.kwargs = kwargs
-        self.interrupted = False
-        self.closed = False
-        self.model = "test-model"
-        self._config_context_length = 4096
-        self._last_turn_usage = {
-            "prompt_tokens": 37,
-            "completion_tokens": 12,
-            "total_tokens": 49,
-        }
+def _empty_mcp() -> MagicMock:
+    mcp = MagicMock()
+    mcp.get_tools_for_llm.return_value = []
+    mcp.list_tools.return_value = []
+    mcp.tool_count = 0
+    return mcp
 
-    def run_conversation(self, *, user_message, system_message, conversation_history, task_id=None):
-        assert user_message == "continue"
-        assert system_message == "Atlas rules"
-        assert conversation_history[-1]["role"] == "tool"
-        self.kwargs["stream_delta_callback"]("reply")
-        self.kwargs["stream_delta_callback"](None)
-        self.kwargs["tool_start_callback"]("tc-1", "read_file", {"path": "a.py"})
-        self.kwargs["tool_complete_callback"]("tc-1", "read_file", {}, "source")
-        self.kwargs["event_callback"]("session:compress", {"compression_count": 1})
-        return {"final_response": "reply", "messages": conversation_history}
 
-    def interrupt(self, *, hard_cancel=False):
-        self.interrupted = hard_cancel
+def _isolate_config(tmp_path, monkeypatch):
+    data_root = tmp_path / "atlas-data"
+    monkeypatch.setenv("ATLAS_DATA_DIR", str(data_root))
+    monkeypatch.setattr("atlas.config.DATA_ROOT", data_root)
+    monkeypatch.setattr("atlas.config.load_user_settings", lambda: {})
+    monkeypatch.setattr("atlas.config._config", AtlasConfig({
+        "tools": {"servers": {}, "auto_start": []},
+        "agent": {"verify_before_stop": False},
+        "memory": {"db_path": str(tmp_path / "store.db")},
+    }))
+    return data_root
 
-    def close(self):
-        self.closed = True
+
+def _row(model_id: str, **overrides) -> dict:
+    row = {
+        "id": model_id, "provider": "atlas-fixture", "atlas_provider": "atlas-fixture",
+        "litellm_model": f"openai/{model_id}", "native_model": model_id,
+        "max_output_tokens": 256, "context_window": 128000,
+    }
+    row.update(overrides)
+    return row
+
+
+async def _agent(fake, memory, rows, current="main-model"):
+    manager = _ProviderKeyManager(fake.base_url, current=current, rows=rows)
+    local = LocalExecutionRuntime()
+    agent = AgentOrchestrator(manager, memory, mcp_client=_empty_mcp(), local_execution=local)
+    return agent, local, manager
 
 
 def test_atlas_tool_calls_translate_to_atlas_tools():
@@ -97,257 +116,140 @@ def test_atlas_tool_calls_translate_to_atlas_tools():
 
 @pytest.mark.asyncio
 async def test_runtime_bridges_thread_callbacks_and_uses_atlas_session_home(tmp_path, monkeypatch):
-    captured = {}
+    data_root = _isolate_config(tmp_path, monkeypatch)
+    with FakeLLMServer([
+        ToolCall("todo_list", {"todos": []}),
+        Text("reply", chunk_chars=2),
+    ]) as fake:
+        home = data_root / "engine"
+        write_atlas_home(home, fake.base_url)
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        memory = MemoryStore(db_path=tmp_path / "memory.sqlite3")
+        await memory.init()
+        agent, local, _manager = await _agent(
+            fake, memory, [_row("main-model", max_output_tokens=1024)],
+        )
+        try:
+            events = [event async for event in agent.run(
+                "continue", "conversation-1", model="main-model",
+                workspace=str(tmp_path),
+            )]
+        finally:
+            await local.shutdown()
+            await memory.close()
 
-    class UsageReportingFakeAtlasAgent(FakeAtlasAgent):
-        def run_conversation(self, **kwargs):
-            result = super().run_conversation(**kwargs)
-            self.kwargs["hooks"].on_usage({
-                "input_tokens": 37, "uncached_input_tokens": 37,
-                "output_tokens": 12, "cached_input_tokens": 0,
-                "cache_write_tokens": 0, "context_tokens": 49,
-                "context_limit": 4096, "request_count": 1,
-            })
-            return result
-
-    def factory(**kwargs):
-        captured.update(kwargs)
-        captured["home"] = os.environ.get("HERMES_HOME")
-        return UsageReportingFakeAtlasAgent(**kwargs)
-
-    models = SimpleNamespace(
-        current_model="test-model",
-        current_litellm_model="openai/test-model",
-        gateway_base_url="http://fake.invalid/v1",
-        _api_key="fake-key",
-        list_models=lambda: [{"id": "test-model", "max_output_tokens": 1024}],
-    )
-    runtime = AtlasRuntime(data_dir=tmp_path / "atlas-data", model_manager=models,
-                            agent_factory=factory)
-    events = [event async for event in runtime.run_turn(
-        message="continue",
-        conversation_id="conversation-1",
-        workspace=str(tmp_path),
-        history=[{"role": "user", "content": "first"},
-                 {"role": "assistant", "content": "reply"},
-                 {"role": "tool", "content": "source"}],
-        system_message="Atlas rules",
-    )]
-
-    assert [event["type"] for event in events] == [
-        "chunk", "tool_call", "tool_result", "run.compaction.progress",
-        "run_usage", "run_usage", "atlas.result",
-    ]
-    assert captured["home"] == str((tmp_path / "atlas-data" / "engine").resolve())
-    assert captured["session_id"] == "conversation-1"
-    assert captured["skip_memory"] is True
-    assert captured["checkpoints_enabled"] is False
-    assert captured["enabled_toolsets"] == [
-        "file", "terminal", "todo", "clarify", "code_execution",
-        "session_search", "delegation", "atlas",
-    ]
-    assert events[-1]["result"]["final_response"] == "reply"
-    assert events[-2]["usage"]["context_tokens"] == 49
-    assert events[-2]["usage"]["context_limit"] == 4096
-    assert events[-3]["usage"]["request_id"] == events[-2]["usage"]["request_id"]
-    assert "fake-key" not in repr(events)
+        types = [event.get("type") for event in events]
+        for expected in ("chunk", "tool_call", "tool_result", "run_usage", "done"):
+            assert expected in types, types
+        done = next(event for event in events if event["type"] == "done")
+        assert done["model"] == "main-model"
+        assert "main-model" in {request["model"] for request in fake.main_requests()}
+        # The durable transcript lives in the Atlas engine home, keyed by the
+        # real conversation id (not in the faked provider or a temp thread).
+        with SessionDB(db_path=home / "state.db") as db:
+            transcript = db.get_messages_as_conversation("conversation-1")
+        assert transcript[-1]["role"] == "assistant"
+        assert transcript[-1]["content"] == "reply"
+        assert all("sk-provider-secret" not in repr(event) for event in events)
 
 
 @pytest.mark.asyncio
-async def test_runtime_interrupts_atlas_when_atlas_cancel_is_set(tmp_path):
-    started = threading.Event()
-    release = threading.Event()
-    agents = []
+async def test_runtime_interrupts_atlas_when_atlas_cancel_is_set(tmp_path, monkeypatch):
+    _isolate_config(tmp_path, monkeypatch)
+    with FakeLLMServer([Text("slow answer", chunk_chars=2, delay_per_chunk=0.1)]) as fake:
+        home = tmp_path / "atlas-data" / "engine"
+        write_atlas_home(home, fake.base_url)
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        memory = MemoryStore(db_path=tmp_path / "memory.sqlite3")
+        await memory.init()
+        agent, local, _manager = await _agent(fake, memory, [_row("main-model")])
+        cancel = asyncio.Event()
+        started = time.monotonic()
+        try:
+            events = []
+            async for event in agent.run(
+                "cancel me", "cancel-session", model="main-model",
+                workspace=str(tmp_path), cancel_event=cancel,
+            ):
+                events.append(event)
+                if event.get("type") == "chunk":
+                    cancel.set()
+        finally:
+            await local.shutdown()
+            await memory.close()
 
-    class BlockingAgent(FakeAtlasAgent):
-        def run_conversation(self, **_kwargs):
-            started.set()
-            release.wait(timeout=2)
-            return {"final_response": "stopped", "messages": []}
-
-        def interrupt(self, *, hard_cancel=False):
-            super().interrupt(hard_cancel=hard_cancel)
-            release.set()
-
-    def factory(**kwargs):
-        agent = BlockingAgent(**kwargs)
-        agents.append(agent)
-        return agent
-
-    models = SimpleNamespace(
-        current_model="test-model", current_litellm_model="openai/test-model",
-        gateway_base_url="http://fake.invalid/v1", _api_key="fake-key",
-        list_models=lambda: [{"id": "test-model"}],
-    )
-    cancel = asyncio.Event()
-    runtime = AtlasRuntime(data_dir=tmp_path / "atlas-data", model_manager=models,
-                            agent_factory=factory)
-    stream = runtime.run_turn(message="x", conversation_id="c", workspace=None,
-                              history=[], cancel_event=cancel)
-    pending = asyncio.create_task(anext(stream))
-    await asyncio.to_thread(started.wait, 1)
-    cancel.set()
-    events = [await pending]
-    while events[-1]["type"] != "atlas.result":
-        events.append(await anext(stream))
-    assert events[-1]["type"] == "atlas.result"
-    assert agents[0].interrupted
-    await stream.aclose()
-    assert agents[0].closed
+        assert any(event.get("type") == "cancelled" for event in events)
+        assert not any(event.get("type") == "done" for event in events)
+        assert time.monotonic() - started < 10
 
 
 @pytest.mark.asyncio
 async def test_runtime_moa_uses_atlas_models_and_fake_reference_consult(tmp_path, monkeypatch):
-    captured = {}
+    data_root = _isolate_config(tmp_path, monkeypatch)
+    monkeypatch.setattr("atlas.config._config", AtlasConfig({
+        "tools": {"servers": {}, "auto_start": []},
+        "agent": {"verify_before_stop": False},
+        "memory": {"db_path": str(tmp_path / "store.db")},
+        "moa": {"reference_models": ["ref-model"], "max_references": 2},
+    }))
+    with FakeLLMServer(
+        [Text("primary answer")],
+        aux=lambda _req: Text("reference says check the migration boundary"),
+    ) as fake:
+        home = data_root / "engine"
+        write_atlas_home(home, fake.base_url)
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        memory = MemoryStore(db_path=tmp_path / "memory.sqlite3")
+        await memory.init()
+        agent, local, _manager = await _agent(
+            fake, memory, [_row("main-model"), _row("ref-model")],
+        )
+        try:
+            events = [event async for event in agent.run(
+                "review this migration", "moa-session", model="main-model",
+                workspace=str(tmp_path), moa=True,
+            )]
+        finally:
+            await local.shutdown()
+            await memory.close()
 
-    class CapturingAgent(FakeAtlasAgent):
-        def run_conversation(self, *, user_message, system_message, conversation_history, task_id=None):
-            captured["system_message"] = system_message
-            return {"final_response": "primary answer", "messages": conversation_history}
-
-    async def consult(model, messages, api_key, api_base):
-        captured.update({"model": model, "messages": messages,
-                         "api_key": api_key, "api_base": api_base})
-        return "reference says check the migration boundary"
-
-    models = SimpleNamespace(
-        current_model="primary",
-        current_litellm_model="openai/primary",
-        gateway_base_url="http://fake.invalid/v1",
-        _api_key="fake-key",
-        list_models=lambda: [
-            {"id": "primary", "litellm_model": "openai/primary"},
-            {"id": "reference", "litellm_model": "openai/reference"},
-        ],
-    )
-    monkeypatch.setattr("atlas.config.get_config", lambda: {
-        "moa.reference_models": ["reference"], "moa.max_references": 2,
-    })
-    runtime = AtlasRuntime(
-        data_dir=tmp_path / "atlas-data", model_manager=models,
-        agent_factory=CapturingAgent, reference_consult=consult,
-    )
-    events = [event async for event in runtime.run_turn(
-        message="review this migration", conversation_id="moa-session", workspace=None,
-        history=[], system_message="Atlas rules", moa_enabled=True,
-    )]
-
-    moa = next(event for event in events if event["type"] == "moa_references")
-    assert moa["models"] == ["reference"]
-    assert "migration boundary" in moa["references"][0]["text"]
-    assert captured["model"] == "openai/reference"
-    assert captured["api_key"] == "fake-key"
-    assert captured["api_base"] == "http://fake.invalid/v1"
-    assert captured["messages"][-1] == {
-        "role": "user", "content": "review this migration",
-    }
-    assert "reference says check the migration boundary" in captured["system_message"]
-    assert events[-1]["result"]["final_response"] == "primary answer"
-
-
-@pytest.mark.asyncio
-async def test_runtime_bridges_atlas_run_budget_reminders(tmp_path, monkeypatch):
-    monkeypatch.setattr("atlas.config.get_config", lambda: {
-        "agent.run_budget_seconds": 120,
-        "agent.budget_warning_ratio": 0.8,
-    })
-    models = SimpleNamespace(
-        current_model="test-model",
-        current_litellm_model="openai/test-model",
-        gateway_base_url="http://fake.invalid/v1",
-        _api_key="fake-key",
-        list_models=lambda: [{"id": "test-model", "max_output_tokens": 1024}],
-    )
-    agents = []
-
-    class BudgetAgent(FakeAtlasAgent):
-        def __init__(self, **kwargs):
-            super().__init__(**kwargs)
-            agents.append(self)
-
-        def run_conversation(self, *, user_message, system_message, conversation_history, task_id=None):
-            return {"final_response": "budget answer", "messages": conversation_history}
-
-    runtime = AtlasRuntime(
-        data_dir=tmp_path / "atlas-data", model_manager=models, agent_factory=BudgetAgent,
-    )
-    events = [event async for event in runtime.run_turn(
-        message="continue", conversation_id="budget-session", workspace=str(tmp_path),
-        history=[], system_message="Atlas rules",
-    )]
-    assert agents[0].run_budget_seconds == 120
-    assert agents[0].budget_warning_ratio == 0.8
-    assert events[-1]["result"]["final_response"] == "budget answer"
-
-
-@pytest.mark.asyncio
-async def test_slow_agent_construction_does_not_block_the_event_loop(tmp_path):
-    """Building the Hermes agent (imports, tool discovery) used to run on the event
-    loop; on a busy machine that stalled WebSocket keepalive past its timeout."""
-    import time
-
-    class QuietAgent(FakeAtlasAgent):
-        def run_conversation(self, **_kwargs):
-            return {"final_response": "ok", "messages": []}
-
-    def slow_factory(**kwargs):
-        time.sleep(1.0)  # stands in for the multi-second first Hermes import/build
-        return QuietAgent(**kwargs)
-
-    models = SimpleNamespace(
-        current_model="test-model", current_litellm_model="openai/test-model",
-        gateway_base_url="http://fake.invalid/v1", _api_key="fake-key",
-        list_models=lambda: [{"id": "test-model"}],
-    )
-    runtime = AtlasRuntime(data_dir=tmp_path / "atlas-data", model_manager=models,
-                            agent_factory=slow_factory)
-    gaps: list[float] = []
-    stop = asyncio.Event()
-
-    async def ticker() -> None:
-        last = time.perf_counter()
-        while not stop.is_set():
-            await asyncio.sleep(0.02)
-            now = time.perf_counter()
-            gaps.append(now - last)
-            last = now
-
-    ticking = asyncio.create_task(ticker())
-    while not gaps:  # the ticker must already be running before the turn starts
-        await asyncio.sleep(0.01)
-    stream = runtime.run_turn(message="x", conversation_id="c", workspace=None, history=[])
-    async for event in stream:
-        if event["type"] == "atlas.result":
-            break
-    await stream.aclose()
-    stop.set()
-    await ticking
-    assert max(gaps) < 0.5, f"event loop stalled for {max(gaps):.2f}s"
+        main_request = fake.main_requests()[-1]
+        system_text = " ".join(
+            str(item.get("content")) for item in main_request["messages"]
+            if item.get("role") == "system"
+        )
+        assert "Reference model opinions" in system_text
+        assert "[ref-model]" in system_text
+        assert "reference says check the migration boundary" in system_text
+        aux_requests = [r for r in fake.requests if r["kind"] == "aux"]
+        assert aux_requests and aux_requests[0]["body"]["model"] == "ref-model"
+        assert any(event.get("type") == "done" for event in events)
 
 
 @pytest.mark.asyncio
 async def test_budget_stopped_turn_is_reported_as_failed(tmp_path, monkeypatch):
     """A turn the input-token budget stopped must not look completed (exit 0)."""
-    monkeypatch.setenv("ATLAS_RUN_INPUT_TOKEN_LIMIT", "100")
+    _isolate_config(tmp_path, monkeypatch)
+    monkeypatch.setenv("ATLAS_RUN_INPUT_TOKEN_LIMIT", "1")
     monkeypatch.setenv("ATLAS_RUN_BUDGET_ID", f"budget-stop-{tmp_path.name}")
+    with FakeLLMServer([Text("must never be sent")]) as fake:
+        home = tmp_path / "atlas-data" / "engine"
+        write_atlas_home(home, fake.base_url)
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        memory = MemoryStore(db_path=tmp_path / "memory.sqlite3")
+        await memory.init()
+        agent, local, _manager = await _agent(fake, memory, [_row("main-model")])
+        try:
+            events = [event async for event in agent.run(
+                "exceed the budget", "budget-session", model="main-model",
+                workspace=str(tmp_path),
+            )]
+        finally:
+            await local.shutdown()
+            await memory.close()
 
-    class BudgetedAgent(FakeAtlasAgent):
-        def run_conversation(self, **_kwargs):
-            blocked = self.kwargs["hooks"].before_provider_request(10_000, "req-1")
-            assert blocked is True
-            return {"final_response": "", "messages": []}
-
-    models = SimpleNamespace(
-        current_model="test-model", current_litellm_model="openai/test-model",
-        gateway_base_url="http://fake.invalid/v1", _api_key="fake-key",
-        list_models=lambda: [{"id": "test-model"}],
-    )
-    runtime = AtlasRuntime(data_dir=tmp_path / "atlas-data", model_manager=models,
-                            agent_factory=BudgetedAgent)
-    result = None
-    async for event in runtime.run_turn(message="x", conversation_id="c", workspace=None,
-                                        history=[]):
-        if event["type"] == "atlas.result":
-            result = event["result"]
-    assert result is not None and result["failed"] is True
-    assert "预算" in result["error"]
+        errors = [event for event in events if event.get("type") == "error"]
+        assert errors, [event.get("type") for event in events]
+        assert "预算" in str(errors[-1].get("detail"))
+        assert not any(event.get("type") == "done" for event in events)
+        assert fake.main_requests() == []

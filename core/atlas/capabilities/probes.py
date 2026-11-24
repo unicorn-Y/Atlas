@@ -26,6 +26,7 @@ import asyncio
 import hashlib
 import importlib.util
 import inspect
+import sqlite3
 import sys
 import time
 from dataclasses import dataclass
@@ -33,6 +34,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Callable
 
+import httpx
 import structlog
 
 log = structlog.get_logger(__name__)
@@ -190,7 +192,7 @@ async def _check_chat_model(ctx: ProbeContext) -> ProbeOutcome:
 async def _probe_chat_model(manager: Any, model_id: str) -> ProbeOutcome:
     try:
         availability = manager.model_availability(model_id)
-    except Exception as error:  # noqa: BLE001 - a broken catalog is a finding, not a crash
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:  # a broken catalog is a finding, not a crash
         return ProbeOutcome(STATUS_UNAVAILABLE, f"{model_id}: 无法确定可用性 ({error})")
     if not availability.get("available"):
         reason = availability.get("reason") or "unknown"
@@ -207,7 +209,8 @@ async def _probe_chat_model(manager: Any, model_id: str) -> ProbeOutcome:
             messages=[{"role": "user", "content": "Reply with OK."}],
             max_tokens=2,
         )
-    except Exception as error:  # noqa: BLE001 - unreachable provider is the point
+    except (httpx.HTTPError, OSError, ValueError, TypeError, KeyError, AttributeError,
+            RuntimeError, TimeoutError) as error:  # unreachable provider is the point
         return ProbeOutcome(STATUS_UNAVAILABLE, f"{model_id}: 调用失败 ({type(error).__name__}: {error})")
 
     text = str(getattr(result, "text", "") or "").strip()
@@ -248,18 +251,18 @@ def _check_memory_index(ctx: ProbeContext) -> ProbeOutcome:
 
     try:
         db = readonly_connection(index_path)
-    except Exception as error:  # noqa: BLE001 - locked or corrupt is a finding
+    except (sqlite3.Error, OSError) as error:  # locked or corrupt is a finding
         return ProbeOutcome(STATUS_UNAVAILABLE, f"索引无法打开 ({error})")
 
     try:
         try:
             item_rows = db.execute("SELECT count(*) FROM items").fetchone()[0]
             fts_rows = db.execute("SELECT count(*) FROM items_fts").fetchone()[0]
-        except Exception as error:  # noqa: BLE001 - missing FTS5 table is the failure
+        except (sqlite3.Error, OSError) as error:  # missing FTS5 table is the failure
             return ProbeOutcome(STATUS_UNAVAILABLE, f"FTS5 索引不可用 ({error})")
         try:
             indexed = {row["path"]: row["sha"] for row in db.execute("SELECT path, sha FROM files")}
-        except Exception as error:  # noqa: BLE001
+        except (sqlite3.Error, OSError) as error:
             return ProbeOutcome(STATUS_UNAVAILABLE, f"索引清单不可读 ({error})")
     finally:
         db.close()
@@ -369,7 +372,8 @@ def _check_mcp_servers(ctx: ProbeContext) -> ProbeOutcome:
 
     try:
         status = client.get_runtime_status()
-    except Exception as error:  # noqa: BLE001
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+            ImportError) as error:
         return ProbeOutcome(STATUS_UNAVAILABLE, f"无法读取 MCP 运行状态 ({error})")
 
     if not status.get("available"):
@@ -416,7 +420,8 @@ def _check_computer_use(ctx: ProbeContext) -> ProbeOutcome:
 
     try:
         tools = list(runtime.get_tools_for_llm() or [])
-    except Exception as error:  # noqa: BLE001
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+            ImportError) as error:
         return ProbeOutcome(STATUS_UNAVAILABLE, f"无法列出电脑操作工具 ({error})")
     if not tools:
         return ProbeOutcome(STATUS_UNAVAILABLE, "电脑操作运行时没有注册任何工具")
@@ -442,7 +447,7 @@ def _check_browser_runtime(ctx: ProbeContext) -> ProbeOutcome:
 
     try:
         key = str(get_config().gateway_api_key or "").strip()
-    except Exception as error:  # noqa: BLE001
+    except (OSError, ValueError, TypeError) as error:
         return ProbeOutcome(STATUS_DEGRADED, f"适配器已导入，但配置不可读 ({error})")
     if not key:
         return ProbeOutcome(
@@ -476,7 +481,7 @@ def _check_scheduler_store(ctx: ProbeContext) -> ProbeOutcome:
 
     try:
         parsed_document = tomllib.loads(raw)
-    except Exception as error:  # noqa: BLE001 - malformed TOML is a finding
+    except (OSError, ValueError, TypeError) as error:  # malformed TOML is a finding
         return ProbeOutcome(STATUS_UNAVAILABLE, f"{path.name} 解析失败 ({error})")
 
     declared = parsed_document.get("tasks") or {}
@@ -485,7 +490,7 @@ def _check_scheduler_store(ctx: ProbeContext) -> ProbeOutcome:
 
     try:
         tasks = _load_tasks_from_toml(path)
-    except Exception as error:  # noqa: BLE001
+    except (OSError, ValueError, TypeError, KeyError) as error:
         return ProbeOutcome(STATUS_UNAVAILABLE, f"定时任务加载失败 ({type(error).__name__}: {error})")
 
     if len(tasks) != len(declared):
@@ -597,7 +602,9 @@ async def _run_probe(probe: Probe, ctx: ProbeContext) -> dict[str, Any]:
         status, detail = outcome.status, outcome.detail
     except (asyncio.TimeoutError, TimeoutError):
         status, detail = STATUS_DEGRADED, f"检查超时（>{probe.timeout:g}s）"
-    except Exception as error:  # noqa: BLE001 - one broken probe must not blank the report
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+            ImportError, AssertionError, ExceptionGroup) as error:
+        # one broken probe must not blank the report
         log.warning("capabilities.probe_error", probe=probe.id, error=str(error))
         status, detail = STATUS_UNAVAILABLE, f"检查失败 ({type(error).__name__}: {error})"
     latency_ms = int((time.perf_counter() - started) * 1000)

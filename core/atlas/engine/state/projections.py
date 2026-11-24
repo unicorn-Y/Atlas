@@ -26,6 +26,7 @@ listing already had to build, and only while their key holds.
 from __future__ import annotations
 
 import logging
+import sqlite3
 import threading
 from collections import OrderedDict
 from typing import Any, Callable, Hashable
@@ -126,7 +127,8 @@ class ProjectionCache:
             try:
                 row = connection.execute("PRAGMA data_version").fetchone()
                 foreign = int(row[0]) if row else 0
-            except Exception:  # noqa: BLE001 - see docstring
+            except (sqlite3.Error, OSError, RuntimeError, ValueError, TypeError,
+                    IndexError, AttributeError):  # see docstring
                 foreign = 0
         return (self._local_generation, foreign)
 

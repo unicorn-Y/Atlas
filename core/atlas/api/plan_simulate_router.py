@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
 from atlas.api.app_services import AppServices
@@ -55,7 +55,8 @@ async def simulate_plan(
                 schemas = list(candidate._model_facing_tools() or [])
                 source = type(candidate).__name__
                 break
-            except Exception:  # noqa: BLE001 - a dry run must degrade, not fail
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+                    ImportError):  # a dry run must degrade, not fail
                 schemas = []
 
     tier = tool_pruning.tier_key(body.prompt, body.workspace)
@@ -69,7 +70,8 @@ async def simulate_plan(
                 budget=body.budget,
                 max_per_family=body.max_per_family,
             )
-        except Exception as exc:  # noqa: BLE001
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+                ImportError) as exc:
             selection = {"error": f"{type(exc).__name__}: {exc}"}
 
     # ``explain_selection`` returns names in ``selected``, the surviving schemas in

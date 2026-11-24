@@ -106,6 +106,7 @@ def _run_cross_process_enqueue_race(tmp_path, session_id, contents):
                 ],
                 cwd=Path(__file__).resolve().parents[1],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                    encoding="utf-8", errors="replace",
             ))
 
         deadline = time.monotonic() + 20
@@ -151,6 +152,7 @@ def _run_cross_process_start_race(tmp_path, session_id, event_id):
                 ],
                 cwd=Path(__file__).resolve().parents[1],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                    encoding="utf-8", errors="replace",
             ))
 
         deadline = time.monotonic() + 20
@@ -199,6 +201,7 @@ def _run_cross_process_cancel_start_order(tmp_path, session_id, event_id, first_
                 ],
                 cwd=Path(__file__).resolve().parents[1],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                    encoding="utf-8", errors="replace",
             )
 
         deadline = time.monotonic() + 20

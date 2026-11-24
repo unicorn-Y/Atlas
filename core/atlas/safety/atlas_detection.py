@@ -578,7 +578,7 @@ def _rewrite_resolved_user_home(command: str) -> str:
         # expanduser, realpath, and an explicit HOME — Windows expanduser uses USERPROFILE, not HOME.
         home = os.path.expanduser("~")
         paths = [home, os.path.realpath(home), os.environ.get("HOME", "")]
-    except Exception:
+    except (OSError, ValueError):
         return command
     return _fold_home_prefixes(command, paths, "~")
 
@@ -590,7 +590,7 @@ def _rewrite_resolved_atlas_home(command: str) -> str:
         from atlas.config import get_config
         home = get_config().db_path.parent.expanduser()
         paths = [str(home), str(home.resolve(strict=False))]
-    except Exception:
+    except (ImportError, AttributeError, RuntimeError, OSError, ValueError, TypeError, KeyError):
         return command
     return _fold_home_prefixes(command, paths, "~/.atlas")
 

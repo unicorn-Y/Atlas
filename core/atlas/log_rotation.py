@@ -79,7 +79,7 @@ def rotate_log(
         else:
             archive.write_bytes(path.read_bytes())
             compressed = archive.stat().st_size
-    except Exception as exc:  # noqa: BLE001 - maintenance must not raise
+    except (OSError, ValueError, TypeError, ImportError, RuntimeError) as exc:
         log.warning("log.rotate.compress_failed", path=str(path), error=str(exc))
         return None
 
@@ -201,7 +201,7 @@ def archive_run_log(
             return None
         target.write_bytes(compressed)
         path.unlink()
-    except Exception:  # noqa: BLE001 - maintenance must never break the caller
+    except (OSError, ValueError, TypeError, ImportError, RuntimeError):
         log.warning("log_rotation.run_archive_failed", path=str(path), exc_info=True)
         return None
     original = len(payload)
@@ -325,7 +325,14 @@ def run_retention_once(
     try:
         runs = maintain_run_logs(directory, older_than_hours=older_than_hours,
                                  keep_total_bytes=keep_total_bytes, now=now)
-    except Exception as exc:  # noqa: BLE001 —— 维护任务不能把主进程带走
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        RuntimeError,
+        ImportError,
+    ) as exc:
         report["errors"].append(f"run_logs: {exc}")
         log.warning("retention.run_logs_failed", error=str(exc))
     else:
@@ -336,7 +343,14 @@ def run_retention_once(
     try:
         texts = maintain_logs(directory, keep_days=keep_days,
                               keep_total_bytes=keep_total_bytes)
-    except Exception as exc:  # noqa: BLE001
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        RuntimeError,
+        ImportError,
+    ) as exc:
         report["errors"].append(f"text_logs: {exc}")
         log.warning("retention.text_logs_failed", error=str(exc))
     else:
@@ -355,7 +369,14 @@ def run_retention_once(
         plan = spill_store.prune(
             spill_root, keep_days=keep_days, keep_total_bytes=keep_total_bytes
         )
-    except Exception as exc:  # noqa: BLE001
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        RuntimeError,
+        ImportError,
+    ) as exc:
         report["errors"].append(f"spill: {exc}")
         log.warning("retention.spill_failed", error=str(exc))
     else:

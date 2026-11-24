@@ -10,6 +10,7 @@ import asyncio
 import json
 import logging
 import os
+import sqlite3
 import sys
 import uuid
 from pathlib import Path
@@ -265,7 +266,10 @@ async def serve_stdio(*, workspace: str | None = None,
                     meta["request_id"], meta["session_id"], "input", "resolved",
                     meta["instance_id"], meta["conversation_id"],
                 )
-            except Exception:
+            except (
+                sqlite3.Error, OSError, ValueError, TypeError, KeyError, RuntimeError,
+                ImportError, AttributeError,
+            ):
                 meta["state"] = "pending"
                 raise
             meta["state"] = "resolved"
@@ -307,10 +311,15 @@ async def serve_stdio(*, workspace: str | None = None,
                     request_id, meta["session_id"], "input", "invalidated",
                     meta["instance_id"], meta["conversation_id"],
                 )
-            except Exception:  # noqa: BLE001, S110 - audit failure cannot suppress cancellation
+            except (
+                sqlite3.Error, OSError, ValueError, TypeError, KeyError, RuntimeError,
+                ImportError, AttributeError,
+            ):
                 # The wire notification is authoritative for the client; a
                 # failed durable audit must not suppress the cancellation.
-                pass
+                logging.getLogger(__name__).warning(
+                    "appserver input invalidate audit failed", exc_info=True,
+                )
             meta["state"] = "invalidated"
             return True
 
@@ -352,7 +361,10 @@ async def serve_stdio(*, workspace: str | None = None,
                         complete = True
                         break
                     cursor = int(page[-1]["seq"])
-            except Exception:  # noqa: BLE001 - missing/locked audit DB must not block session start
+            except (
+                sqlite3.Error, OSError, ValueError, TypeError, KeyError, RuntimeError,
+                ImportError, AttributeError,
+            ):  # missing/locked audit DB must not block session start
                 return
             if not complete:
                 # Never guess from a truncated history: leaving rows pending is
@@ -384,8 +396,13 @@ async def serve_stdio(*, workspace: str | None = None,
                             "instance_id": str(payload.get("instance_id") or "unknown"),
                         },
                     )
-                except Exception:  # noqa: BLE001, S110 - best-effort closure of stale rows
-                    pass
+                except (
+                    sqlite3.Error, OSError, ValueError, TypeError, KeyError, RuntimeError,
+                    ImportError, AttributeError,
+                ):
+                    logging.getLogger(__name__).warning(
+                        "appserver stale input close failed", exc_info=True,
+                    )
 
         async def list_pending_requests(session_id: str) -> list[dict[str, Any]]:
             session = sessions.get(session_id)
@@ -559,13 +576,32 @@ async def serve_stdio(*, workspace: str | None = None,
                 if done:
                     try:
                         worker.result()
-                    except Exception:
-                        pass
+                    except (
+                        sqlite3.Error,
+                        OSError,
+                        ValueError,
+                        TypeError,
+                        KeyError,
+                        AttributeError,
+                        RuntimeError,
+                        AssertionError,
+                    ) as exc:
+                        logging.getLogger(__name__).debug(
+                            "app-server task worker failed while reporting cancellation: %s", exc,
+                        )
                 status = await get_task_status(session_id, request_id)
                 if not done and status["status"] not in {"cancelled", "failed", "completed"}:
                     status["status"] = "cancelling"
                 await response(rpc_id, result=status)
-            except Exception:
+            except (
+                sqlite3.Error,
+                OSError,
+                ValueError,
+                TypeError,
+                KeyError,
+                AttributeError,
+                RuntimeError,
+            ):
                 await response(rpc_id, error={
                     "code": -32603, "message": "task cancellation status is unavailable",
                 })
@@ -730,14 +766,26 @@ async def serve_stdio(*, workspace: str | None = None,
                         DATA_ROOT / "engine", conversation_id,
                         "working-directory/change", change,
                     )
-                except Exception:
-                    pass
+                except (
+                    ImportError,
+                    sqlite3.Error,
+                    OSError,
+                    ValueError,
+                    TypeError,
+                    KeyError,
+                    RuntimeError,
+                ) as exc:
+                    logging.getLogger(__name__).debug(
+                        "app-server failed to mirror working-directory change: %s", exc,
+                    )
                 try:
                     await notify("working-directory/change", {
                         "session_id": session_id, **change,
                     })
-                except Exception:
-                    pass
+                except (RuntimeError, ValueError) as exc:
+                    logging.getLogger(__name__).debug(
+                        "app-server failed to notify working-directory change: %s", exc,
+                    )
                 return selected
 
             failure_detail = ""
@@ -852,7 +900,15 @@ async def serve_stdio(*, workspace: str | None = None,
                     try:
                         if not await inbox.ack(inbox_item.event_id, lane=inbox_item.lane):
                             raise RuntimeError("queued item no longer exists")
-                    except Exception:
+                    except (
+                        sqlite3.Error,
+                        OSError,
+                        RuntimeError,
+                        ValueError,
+                        TypeError,
+                        KeyError,
+                        AttributeError,
+                    ):
                         outcome = "failed"
                         failure_detail = "Queued work finished but its durable acknowledgement could not be stored."
                         await notify("session/event", {
@@ -894,7 +950,17 @@ async def serve_stdio(*, workspace: str | None = None,
                             "text": "".join(text_parts),
                             "status": "cancelled",
                         })
-            except Exception as exc:  # keep the JSON-RPC process alive across run failures
+            except (
+                sqlite3.Error,
+                OSError,
+                ValueError,
+                TypeError,
+                KeyError,
+                AttributeError,
+                RuntimeError,
+                ImportError,
+                AssertionError,
+            ) as exc:  # keep the JSON-RPC process alive across run failures
                 outcome = "failed"
                 if request_id is not None:
                     await response(request_id, error={"code": -32010, "message": f"{type(exc).__name__}: {exc}"})
@@ -1269,7 +1335,15 @@ async def serve_stdio(*, workspace: str | None = None,
                             "workspace": str(session["workspace"]),
                             "applies_from_next_run": True,
                         })
-                    except Exception as exc:
+                    except (
+                        ImportError,
+                        sqlite3.Error,
+                        OSError,
+                        ValueError,
+                        TypeError,
+                        KeyError,
+                        RuntimeError,
+                    ) as exc:
                         event_mirror_error = str(exc)
                     result = {
                         "working_directory": selected,
@@ -1301,7 +1375,14 @@ async def serve_stdio(*, workspace: str | None = None,
                     except ValueError as exc:
                         await response(request_id, error={"code": -32012, "message": str(exc)})
                         continue
-                    except Exception:
+                    except (
+                        sqlite3.Error,
+                        OSError,
+                        RuntimeError,
+                        TypeError,
+                        KeyError,
+                        AttributeError,
+                    ):
                         # Do not acknowledge an enqueue whose durable receipt could not
                         # be written, but keep the JSON-RPC process available for a
                         # retry with the same request id.
@@ -1315,7 +1396,14 @@ async def serve_stdio(*, workspace: str | None = None,
                             await record_task_state(
                                 session_id, request_id_value, event_id, "queued",
                             )
-                    except Exception:
+                    except (
+                        sqlite3.Error,
+                        OSError,
+                        RuntimeError,
+                        ValueError,
+                        TypeError,
+                        KeyError,
+                    ):
                         logging.getLogger(__name__).exception(
                             "app-server failed to persist queued task state",
                         )
@@ -1495,7 +1583,14 @@ async def serve_stdio(*, workspace: str | None = None,
                             session_id, task_id, task["event_id"],
                             "cancelling", task.get("run_id"),
                         )
-                    except Exception:
+                    except (
+                        sqlite3.Error,
+                        OSError,
+                        RuntimeError,
+                        ValueError,
+                        TypeError,
+                        KeyError,
+                    ):
                         await response(request_id, error={
                             "code": -32603, "message": "task cancellation intent could not be persisted",
                         })
@@ -1680,7 +1775,14 @@ async def serve_stdio(*, workspace: str | None = None,
                         try:
                             if durable_id:
                                 await set_pending_request_state(durable_id, "resolved")
-                        except Exception:
+                        except (
+                            sqlite3.Error,
+                            OSError,
+                            RuntimeError,
+                            ValueError,
+                            TypeError,
+                            KeyError,
+                        ):
                             await response(request_id, error={
                                 "code": -32603, "message": "approval request could not be durably recorded",
                             })
@@ -1713,7 +1815,14 @@ async def serve_stdio(*, workspace: str | None = None,
                             accepted = await resolve_input_request(
                                 meta, str(params.get("value") or ""),
                             )
-                        except Exception:  # noqa: BLE001 - durable write failure rejects the answer
+                        except (
+                            sqlite3.Error,
+                            OSError,
+                            RuntimeError,
+                            ValueError,
+                            TypeError,
+                            KeyError,
+                        ):
                             await response(request_id, error={
                                 "code": -32603,
                                 "message": "input request could not be durably recorded",
@@ -1800,7 +1909,14 @@ async def serve_stdio(*, workspace: str | None = None,
         for pending_id, meta in list(pending_request_meta.items()):
             try:
                 await set_pending_request_state(pending_id, "invalidated")
-            except Exception:
+            except (
+                sqlite3.Error,
+                OSError,
+                RuntimeError,
+                ValueError,
+                TypeError,
+                KeyError,
+            ):
                 pass
         for future in pending_approvals.values():
             if not future.done():

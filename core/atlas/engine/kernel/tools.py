@@ -83,6 +83,7 @@ READ_ONLY_TOOLS = frozenset({
     # Durable session reads (E31): fail-closed workspace gates live in the
     # handlers, so the kernel classifies them as reads like session_search.
     "session_event_search", "session_trace", "session_event_trace", "session_event_read",
+    "session_context_search", "session_context_read",
 })
 EDIT_TOOL_NAMES = frozenset({"apply_patch", "edit", "write", "notebook_edit"})
 
@@ -111,6 +112,7 @@ TOOL_TIMEOUT_FAMILIES: tuple[tuple[str, frozenset[str], float], ...] = (
         "read_terminal", "lsp_diagnostics", "lsp_hover", "lsp_definition",
         "lsp_implementation", "lsp_references", "lsp_document_symbols", "local_file", "local_git",
         "session_event_search", "session_trace", "session_event_trace", "session_event_read",
+        "session_context_search", "session_context_read",
     }), 60.0),
 )
 #: Fallback for tools that belong to no family (unknown/MCP/plugin tools).
@@ -714,7 +716,8 @@ class ToolScheduler:
         """
         try:
             return self.supports_parallel(call)
-        except Exception:  # noqa: BLE001 - a broken classifier must serialize
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+                ImportError, AssertionError):  # a broken classifier must serialize
             return False
 
     async def _execute(
@@ -812,7 +815,8 @@ class ToolScheduler:
                 ),
                 "cancellation_phase": phase,
             }
-        except Exception as exc:
+        except (ToolTimeoutError, OSError, ValueError, TypeError, KeyError, AttributeError,
+                RuntimeError, ImportError, AssertionError, TimeoutError) as exc:
             state = "failed"
             output = error_output(error_from_exception(exc, name=name), outcome=state)
         if isinstance(output, dict) and is_error(output):
@@ -861,7 +865,8 @@ class ToolScheduler:
             return None
         try:
             value = self.partial_snapshot(call_id, name)
-        except Exception:  # noqa: BLE001 - partial evidence is strictly optional
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+                ImportError, AssertionError):  # partial evidence is strictly optional
             return None
         if value is None:
             return None
@@ -1005,7 +1010,8 @@ class ToolScheduler:
                 for index, call in enumerate(calls):
                     try:
                         parallel = self.supports_parallel(call)
-                    except Exception:
+                    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+                            ImportError, AssertionError):
                         # A bad classifier must serialize the call, not prevent its
                         # canonical dispatch path from returning an error or result.
                         parallel = False

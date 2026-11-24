@@ -49,6 +49,7 @@ async def _query(service: Any, server: Any, path: Path, method: str,
     if client is None:
         return {"available": False, "reason": "No trusted and ready LSP server is available for this workspace."}
     from atlas.lsp.servers import language_id_for
+    from atlas.lsp.protocol import LSPProtocolError, LSPRequestError
 
     version = await client.open_file(str(path), language_id=language_id_for(str(path), server))
     del version
@@ -59,7 +60,8 @@ async def _query(service: Any, server: Any, path: Path, method: str,
         params["context"] = {"includeDeclaration": include_declaration}
     try:
         result = await client._send_request_with_retry(method, params, timeout=20.0)
-    except Exception as exc:  # server-specific errors are returned as tool results
+    except (LSPProtocolError, LSPRequestError, OSError, RuntimeError, ValueError, TypeError,
+            KeyError, AttributeError, ImportError) as exc:  # server-specific errors are tool results
         return {"available": False, "reason": f"LSP {method} failed: {exc}"}
     service._touch(client)
     return {"available": True, "result": result}
@@ -73,12 +75,14 @@ def query_lsp(workspace: str, *, operation: str, path: str,
     service, server_or_error = _service_for(file_path)
     if service is None:
         return {**server_or_error, "path": relative}
+    from atlas.lsp.protocol import LSPProtocolError, LSPRequestError
     if operation == "diagnostics":
         try:
             diagnostics = service._loop.run(
                 service._open_and_wait_async(str(file_path), remote_world=remote_world), timeout=25.0,
             )
-        except Exception as exc:
+        except (LSPProtocolError, LSPRequestError, OSError, RuntimeError, ValueError, TypeError,
+                KeyError, AttributeError, ImportError) as exc:
             return {"available": False, "path": relative,
                     "reason": f"LSP diagnostics failed: {exc}"}
         if diagnostics is None:
@@ -104,7 +108,8 @@ def query_lsp(workspace: str, *, operation: str, path: str,
             _query(service, server_or_error, file_path, method, line, character,
                    include_declaration, remote_world), timeout=25.0,
         )
-    except Exception as exc:
+    except (LSPProtocolError, LSPRequestError, OSError, RuntimeError, ValueError, TypeError,
+            KeyError, AttributeError, ImportError) as exc:
         result = {"available": False, "reason": f"LSP {operation} failed: {exc}"}
     result["path"] = relative
     return result

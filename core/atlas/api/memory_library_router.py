@@ -424,7 +424,8 @@ async def _dream_scheduler() -> None:
             library = get_library()
             if library:
                 await run_dream(library, getattr(server, "model_mgr", None))
-        except Exception as exc:  # noqa: BLE001 - daemon must survive a failed daily run.
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+                ImportError, AssertionError) as exc:  # daemon must survive a failed daily run.
             log.warning("memory.library.dream_scheduler_failed", error=str(exc))
 
 

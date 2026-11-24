@@ -177,7 +177,7 @@ def _new_output_collector(proc, bounded_capture: bool) -> _BoundedOutputCollecto
     try:
         from atlas.engine.tools.tool_output_limits import get_max_bytes
         capture_limit = get_max_bytes()
-    except Exception:
+    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError):
         capture_limit = 50_000
     spill_path = None
     try:
@@ -191,7 +191,7 @@ def _new_output_collector(proc, bounded_capture: bool) -> _BoundedOutputCollecto
                         old.unlink()
                 except OSError:
                     pass
-    except Exception:
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError):
         spill_path = None
     return _BoundedOutputCollector(capture_limit, spill_path=spill_path)
 
@@ -234,13 +234,13 @@ def _pipe_stdin(proc: subprocess.Popen, data: str) -> None:
                 raise RuntimeError(f"short stdin write: {written} of {len(raw)} bytes")
         except (BrokenPipeError, OSError):
             pass  # child closed stdin early — normal
-        except Exception as exc:
+        except (ValueError, TypeError, RuntimeError, AttributeError) as exc:
             # Only reachable with out-of-range surrogates (e.g. literal U+D800).
             errors.append(exc)
         finally:
             try:
                 target.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
     thread = threading.Thread(target=_write, daemon=True)
@@ -304,7 +304,8 @@ class _ThreadedProcessHandle:
                     os.write(self._write_fd, output.encode("utf-8", errors="replace"))
                 except OSError:
                     pass
-            except Exception:
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+                    ImportError, AssertionError):
                 self._returncode = 1
             finally:
                 try:
@@ -330,7 +331,7 @@ class _ThreadedProcessHandle:
         if self._cancel_fn:
             try:
                 self._cancel_fn()
-            except Exception:
+            except (OSError, ValueError, TypeError, RuntimeError, subprocess.SubprocessError):
                 pass
 
     def wait(self, timeout: float | None = None) -> int:
@@ -371,7 +372,8 @@ def _drain_stdout(proc: ProcessHandle, output: _BoundedOutputCollector, stop: th
     decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
     try:
         fd = stream.fileno()
-    except Exception:  # mocks / in-memory adapters without a real descriptor
+    # mocks / in-memory adapters without a real descriptor
+    except (OSError, ValueError, AttributeError, TypeError):
         fd = None
     try:
         if not isinstance(fd, int) or fd < 0:
@@ -382,7 +384,7 @@ def _drain_stdout(proc: ProcessHandle, output: _BoundedOutputCollector, stop: th
             _drain_fd_windows(proc, fd, output, decoder, stop)
         else:
             _drain_fd_select(proc, fd, output, decoder, stop)
-    except Exception:
+    except (OSError, ValueError, TypeError, RuntimeError):
         pass  # closed fd / broken stream: keep what was captured
     finally:
         # With errors="replace" this emits U+FFFD for a final incomplete sequence.
@@ -390,7 +392,7 @@ def _drain_stdout(proc: ProcessHandle, output: _BoundedOutputCollector, stop: th
             tail = decoder.decode(b"", final=True)
             if tail:
                 output.append(tail)
-        except Exception:
+        except (ValueError, RuntimeError):
             pass
 
 

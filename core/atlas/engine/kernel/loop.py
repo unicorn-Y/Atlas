@@ -155,7 +155,9 @@ def _plugin_realm_admits_skill(runtime: Any, agent: Any, args: Any) -> bool:
         return True
     try:
         info = get_skill(name)
-    except Exception:  # noqa: BLE001 - a broken index must not turn into a fake denial
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+            ImportError, AssertionError) as exc:
+        log.debug("skill index lookup failed: %s", exc)
         return True
     source = str(getattr(info, "source", "") or "") if info is not None else ""
     admits = getattr(realm, "admits_plugin_source", None)
@@ -380,9 +382,12 @@ def _presentation_schema_violation(output: Any, schema: dict[str, Any]) -> str |
         target = text
     try:
         import jsonschema
-
+    except ImportError as exc:
+        return str(exc)[:300]
+    try:
         jsonschema.validate(target, schema)
-    except Exception as exc:  # noqa: BLE001 - host output must stay in the tool-result channel
+    except (jsonschema.SchemaError, jsonschema.ValidationError, TypeError, ValueError) as exc:
+        # host output must stay in the tool-result channel
         return str(exc)[:300]
     return None
 
@@ -644,7 +649,7 @@ def _frame_thumbnail(data_url: str, width: int = 480) -> str:
         buffer = io.BytesIO()
         image.convert("RGB").save(buffer, format="JPEG", quality=70)
         return "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
-    except Exception:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, ImportError):
         return data_url if data_url.startswith("data:") and len(data_url) <= 600_000 else ""
 
 
@@ -675,8 +680,8 @@ def _model_display_name(agent: Any, model_id: str) -> str:
         for item in agent._model_router.model_manager.list_models():
             if item.get("id") == model_id:
                 return str(item.get("name") or model_id)
-    except Exception:
-        pass
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, ImportError) as exc:
+        log.debug("model display name lookup failed: %s", exc)
     return model_id
 
 
@@ -1138,7 +1143,7 @@ class AtlasKernel:
                 from atlas.run_checkpoints import classify_tool
 
                 return classify_tool(name)
-            except Exception:
+            except (ImportError, OSError, ValueError, TypeError, AttributeError, RuntimeError):
                 return False
 
         def transition(phase: RunPhase) -> None:
@@ -1181,7 +1186,10 @@ class AtlasKernel:
                     import psutil
 
                     process_started_at = psutil.Process(os.getpid()).create_time()
-                except Exception:
+                except ImportError:
+                    process_started_at = None
+                except (psutil.Error, OSError, ValueError) as exc:
+                    log.debug("process start time unavailable: %s", exc)
                     process_started_at = None
                 append_session_event(self.data_dir / "engine", session_id, "turn/start", {
                     "turn_id": run_id,
@@ -1408,7 +1416,8 @@ class AtlasKernel:
                     return ""
                 try:
                     rows = getter()
-                except Exception:  # noqa: BLE001 - instructions are advisory context
+                except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+                        ImportError, AssertionError, TimeoutError):  # instructions are advisory context
                     return ""
                 if not rows:
                     return ""
@@ -1521,7 +1530,8 @@ class AtlasKernel:
                 proxy_runtime.workspace_worktree_service = WorktreeService(
                     get_config().db_path.parent,
                 )
-            except Exception:
+            except (ImportError, OSError, ValueError, TypeError, AttributeError, RuntimeError) as exc:
+                log.debug("worktree service unavailable: %s", exc)
                 proxy_runtime.workspace_worktree_service = None
             proxy_runtime._preapproved_tool_call_ids = set()
             tool_allow = getattr(runtime, "tool_allow", None)
@@ -2099,6 +2109,11 @@ class AtlasKernel:
             pending_stop_responses: list[dict[str, str]] = []
             stop_hook_active = False
             unfulfilled_action_continuations = 0
+            # One run-scoped verification nudge: the kernel used to rely on the
+            # legacy pre-verify policy hook, which the kernel migration left
+            # unwired. A run that changed non-prose files must be told once to
+            # verify before its final answer is accepted.
+            verify_nudge_sent = False
             compaction_trigger = "automatic"
 
             async def preserve_partial_output(finish_reason: str) -> None:
@@ -3007,7 +3022,7 @@ class AtlasKernel:
                                 if not queue_get.cancelled():
                                     try:
                                         queued_event = queue_get.result()
-                                    except BaseException:
+                                    except (asyncio.CancelledError, asyncio.InvalidStateError):
                                         pass
                                     else:
                                         yield queued_event
@@ -3173,6 +3188,44 @@ class AtlasKernel:
                         state.streamed_refusal = ""
                         state.streamed_tool_calls.clear()
                         continue
+                    if getattr(proxy_runtime, "verification_passed", False):
+                        # Dispatch records verification on the run-scoped proxy
+                        # context; mirror it to the caller's context as well.
+                        runtime.verification_passed = True
+                    if (not verify_nudge_sent and not request.ephemeral
+                            and str(request.source or "") not in {"subagent", "worker"}
+                            and int(getattr(runtime, "agent_depth", 0) or 0) == 0):
+                        if not getattr(runtime, "verification_passed", False):
+                            from atlas.agent.verification_stop import requires_verification
+
+                            changed = getattr(runtime, "changed_paths", None) or set()
+                            verify_paths = sorted({
+                                str(path) for path in changed
+                                if isinstance(path, str) and requires_verification(path)
+                            })
+                            if (verify_paths
+                                    and app_config.get("agent.verify_before_stop", True)):
+                                # This is the stop gate the legacy policy hook used
+                                # to provide: accept one more model turn whose only
+                                # job is to verify the code it just changed.
+                                verify_nudge_sent = True
+                                runtime.verify_nudge_sent = True
+                                if final_response:
+                                    blocked_response = {
+                                        "role": "assistant", "content": final_response,
+                                    }
+                                    pending_stop_responses.append(blocked_response)
+                                    messages.append(copy.deepcopy(blocked_response))
+                                feedback = (
+                                    "完成前请验证本次代码改动：运行相关测试或检查，修复失败，"
+                                    "再报告验证结果。改动文件：" + ", ".join(verify_paths[:8])
+                                )
+                                queue_nudge(feedback, role="user")
+                                record("verify_nudge", changed_paths=verify_paths[:8])
+                                yield emit("run_verify_nudge", data={
+                                    "changed_paths": verify_paths[:8],
+                                })
+                                continue
                     stop_hook = await self._run_hook(request, "Stop", {
                         "last_assistant_message": final_response,
                         "stop_hook_active": stop_hook_active,
@@ -3782,6 +3835,45 @@ class AtlasKernel:
             result = await result
         return result if isinstance(result, dict) else {}
 
+    async def _attach_read_diagnostics(
+        self, content: str, runtime: Any, name: str, arguments: dict[str, Any], *,
+        is_error: bool,
+    ) -> str:
+        """Append the version-fresh LSP verdict to a successful source read.
+
+        Reading source files should bring the current diagnostics into the same
+        model turn. This is deliberately bounded and carries a relative
+        file/line citation. LSP absence or timeout never prevents source reading.
+        """
+        if name not in {"read_file", "read", "local_file"} or is_error:
+            return content
+        workspace = str(getattr(runtime, "workspace", "") or "")
+        path = arguments.get("path") or arguments.get("file_path")
+        if not workspace or not path:
+            return content
+        try:
+            from atlas.tools.workspace_lsp import query_lsp
+            remote_world = None
+            if workspace.startswith("ssh://"):
+                from atlas.ssh import ssh_workspaces
+                remote_world = await ssh_workspaces.make_lsp_workspace(
+                    workspace, trusted=bool(getattr(runtime, "workspace_trusted", False)),
+                )
+            verdict = await asyncio.to_thread(
+                query_lsp, workspace, operation="diagnostics", path=str(path),
+                remote_world=remote_world,
+            )
+            diagnostics = verdict.get("diagnostics", []) if verdict.get("available") else []
+            if diagnostics:
+                citation = str(verdict.get("path") or path)
+                lines = [f"[LSP 当前诊断 · {citation} · {len(diagnostics)} 条，最多附 8 条]"]
+                for item in diagnostics[:8]:
+                    lines.append(f"- {item.get('severity', 'unknown')} {citation}:{item.get('line', '?')}:{item.get('column', '?')} {item.get('code') or ''} {item.get('message', '')}".strip())
+                content = f"{content}\n\n" + "\n".join(lines)
+        except (OSError, RuntimeError, ValueError, TimeoutError):
+            pass
+        return content
+
     async def _dispatch(
         self, agent: Any, runtime: Any, call_id: str | None, name: str, arguments: dict[str, Any],
         event_queue: asyncio.Queue[Any], *, exec_manager: Any = None, nested: bool = False,
@@ -3986,8 +4078,8 @@ class AtlasKernel:
                     runtime.workspace_worktree_service = WorktreeService(
                         get_config().db_path.parent,
                     )
-                except Exception:
-                    pass
+                except (ImportError, OSError, ValueError, TypeError, AttributeError, RuntimeError) as exc:
+                    log.debug("worktree service unavailable: %s", exc)
             from atlas.tools.workspace_workflows import workspace_workflow_dispatch
 
             return await workspace_workflow_dispatch(name, arguments, agent, runtime)
@@ -4033,10 +4125,16 @@ class AtlasKernel:
                     return {"content": str(exc), "is_error": True, "outcome": "denied"}
                 except ValueError as exc:
                     return {"content": str(exc), "is_error": True, "outcome": "failed"}
-                except Exception as exc:
+                except (OSError, TypeError, KeyError, AttributeError, RuntimeError,
+                        ImportError, AssertionError, TimeoutError) as exc:
                     return {"content": f"Remote file read failed ({type(exc).__name__}).",
                             "is_error": True, "outcome": "failed"}
-                return {"content": content, "outcome": "completed"}
+                return {
+                    "content": await self._attach_read_diagnostics(
+                        content, runtime, name, arguments, is_error=False,
+                    ),
+                    "outcome": "completed",
+                }
             if not workspace:
                 return {"content": "read_file requires an active workspace.",
                         "is_error": True, "outcome": "denied"}
@@ -4065,7 +4163,12 @@ class AtlasKernel:
             except (OSError, TypeError) as exc:
                 return {"content": f"{type(exc).__name__}: {exc}",
                         "is_error": True, "outcome": "failed"}
-            return {"content": content, "outcome": "completed"}
+            return {
+                "content": await self._attach_read_diagnostics(
+                    content, runtime, name, arguments, is_error=False,
+                ),
+                "outcome": "completed",
+            }
         if name in {"glob", "grep"}:
             from atlas.tools.workspace_queries import glob_workspace, grep_workspace
 
@@ -4820,6 +4923,13 @@ class AtlasKernel:
         result = await agent._execute_tools_node(ToolExecutionState({
             "messages": [message], "pending_events": [], "runtime": proxy,
         }))
+        # The tool node records verification evidence on the per-call runtime
+        # copy (the proxy); its changed_paths set is shared, but the boolean is
+        # not, so copy it back for the stop gate and the outer run context.
+        if getattr(proxy, "verification_passed", False) and not getattr(
+            runtime, "verification_passed", False
+        ):
+            runtime.verification_passed = True
         events = result.get("pending_events", [])
         event = next((item for item in reversed(events)
                       if item.get("type") == "tool_result" and item.get("id") == call_id), None)
@@ -4836,33 +4946,9 @@ class AtlasKernel:
             for block in event.get("content", [])
         )
         data = event.get("data") if isinstance(event.get("data"), dict) else {}
-        # Reading source files should bring the current, version-fresh LSP verdict into the
-        # same model turn. This is deliberately bounded and carries a relative file/line citation.
-        if name in {"read_file", "read", "local_file"} and not event.get("is_error"):
-            workspace = str(getattr(runtime, "workspace", "") or "")
-            path = arguments.get("path") or arguments.get("file_path")
-            if workspace and path:
-                try:
-                    from atlas.tools.workspace_lsp import query_lsp
-                    remote_world = None
-                    if workspace.startswith("ssh://"):
-                        from atlas.ssh import ssh_workspaces
-                        remote_world = await ssh_workspaces.make_lsp_workspace(
-                            workspace, trusted=bool(getattr(runtime, "workspace_trusted", False)),
-                        )
-                    verdict = await asyncio.to_thread(
-                        query_lsp, workspace, operation="diagnostics", path=str(path),
-                        remote_world=remote_world,
-                    )
-                    diagnostics = verdict.get("diagnostics", []) if verdict.get("available") else []
-                    if diagnostics:
-                        citation = str(verdict.get("path") or path)
-                        lines = [f"[LSP 当前诊断 · {citation} · {len(diagnostics)} 条，最多附 8 条]"]
-                        for item in diagnostics[:8]:
-                            lines.append(f"- {item.get('severity', 'unknown')} {citation}:{item.get('line', '?')}:{item.get('column', '?')} {item.get('code') or ''} {item.get('message', '')}".strip())
-                        content = f"{content}\n\n" + "\n".join(lines)
-                except (OSError, RuntimeError, ValueError, TimeoutError):
-                    pass  # LSP absence/timeout never prevents source reading.
+        content = await self._attach_read_diagnostics(
+            content, runtime, name, arguments, is_error=bool(event.get("is_error")),
+        )
         return {
             "content": content, "is_error": bool(event.get("is_error")),
             "data": data,

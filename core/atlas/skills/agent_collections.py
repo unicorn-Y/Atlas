@@ -319,6 +319,8 @@ def record_skill_use(skill_name: str, agent_id: str = AGGREGATE_AGENT) -> None:
         from atlas.skills.registry import SkillRegistry
 
         AgentSkillCollections(SkillRegistry(path)).record_usage(skill_name, agent_id)
-    except Exception as exc:  # noqa: BLE001 - telemetry is never load-bearing
+    except (ImportError, OSError, sqlite3.Error, ValueError, TypeError, KeyError,
+            AttributeError, RuntimeError) as exc:
+        # telemetry is never load-bearing
         log.debug("skills.usage_record_failed", skill=skill_name,
                   error=str(exc), error_type=type(exc).__name__)

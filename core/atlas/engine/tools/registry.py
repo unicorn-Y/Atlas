@@ -17,7 +17,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Set
+from typing import Any, Callable, Optional, Set
 
 import jsonschema
 
@@ -145,7 +145,8 @@ def discover_builtin_tools(tools_dir: Optional[Path] = None) -> list[str]:
         try:
             importlib.import_module(mod_name)
             imported.append(mod_name)
-        except Exception as e:
+        except (ImportError, AttributeError, TypeError, ValueError, RuntimeError, OSError, KeyError,
+                AssertionError, SyntaxError) as e:
             logger.warning("Could not import tool module %s: %s", mod_name, e)
     return imported
 
@@ -156,7 +157,7 @@ def _discovery_cache_path() -> Optional[Path]:
         # Deferred import keeps tools/registry.py a no-deps leaf at import time.
         from atlas.engine.atlas_constants import get_atlas_home
         return Path(get_atlas_home()) / "cache" / "tool_discovery_cache.json"
-    except Exception:
+    except (ImportError, AttributeError, TypeError, ValueError, OSError, RuntimeError):
         return None
 
 
@@ -183,7 +184,7 @@ def _save_discovery_cache(cache: dict[str, list]) -> None:
         from atlas.engine.utils import atomic_json_write  # stdlib+yaml only; no cycle
         mkdir_under_atlas_home(path.parent)
         atomic_json_write(path, cache, indent=0)
-    except Exception as e:
+    except (ImportError, OSError, TypeError, ValueError, AttributeError, RuntimeError) as e:
         logger.debug("Could not write tool discovery cache %s: %s", path, e)
 
 
@@ -311,7 +312,7 @@ def check_fn_cache_scope() -> Optional[str]:
             return None
         override = get_atlas_home_override()
         return str(Path(override).expanduser().resolve()) if override else CHECK_FN_CACHE_BYPASS
-    except Exception:
+    except (ImportError, AttributeError, TypeError, ValueError, OSError, RuntimeError):
         # Fail closed: bypass both cache layers rather than aliasing requests
         # whose multiplex profile identity could not be resolved.
         return CHECK_FN_CACHE_BYPASS
@@ -365,7 +366,8 @@ def _check_fn_cached(fn: Callable) -> bool:
     exc_info = None
     try:
         value, outcome = bool(fn()), "returned False"
-    except Exception as exc:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, ImportError,
+            AssertionError) as exc:
         # Keep the exception for the verdict log below (emitted outside this block, where
         # ``exc_info=True`` would resolve to nothing): a check_fn that raises is a bug in the probe
         # or its resolver, and a bare "raised" verdict reads as "nothing configured" (#87950).
@@ -772,7 +774,7 @@ class ToolRegistry:
         so frame inspection is the only way to know who is asking."""
         try:
             return sys._getframe(2).f_globals.get("__name__", "") or ""
-        except Exception:
+        except (AttributeError, ValueError):
             return ""
 
     def register(
@@ -997,7 +999,8 @@ class ToolRegistry:
             if entry.dynamic_schema_overrides is not None:
                 try:
                     overrides = entry.dynamic_schema_overrides()
-                except Exception as exc:
+                except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, ImportError,
+                        AssertionError) as exc:
                     overrides = None
                     logger.warning(
                         "dynamic_schema_overrides for tool %s raised %s; using static schema",
@@ -1100,6 +1103,12 @@ class ToolRegistry:
         if isinstance(output, dict) and (
             output.get("is_error") or output.get("error") or output.get("success") is False
         ):
+            return output
+        if isinstance(output, dict) and "content" in output and "is_error" in output:
+            # Already a ToolResult envelope from the tool node. Re-normalizing it
+            # as a raw handler return would reject the envelope's dict shape
+            # (e.g. review_command's text contract) even though its content was
+            # built and validated on the original dispatch.
             return output
         return self._normalize_handler_result(name, output, self.get_output_contract(name))
 

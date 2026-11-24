@@ -30,7 +30,16 @@ def _models(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
         return {"count": 0, "models": [], "note": "model_mgr 没有 list_models()。"}
     try:
         rows = list(lister())
-    except Exception as exc:  # noqa: BLE001
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        RuntimeError,
+        ImportError,
+        AssertionError,
+    ) as exc:
         return {"count": 0, "models": [], "error": f"{type(exc).__name__}: {exc}"}
 
     wanted = str(args.get("filter") or "").strip().lower()
@@ -59,14 +68,22 @@ def _current(ctx: Context, _args: dict[str, Any]) -> dict[str, Any]:
         """
         try:
             value = getattr(mgr, attr, None)
-        except Exception as exc:  # noqa: BLE001 - a property may raise
+        except (AttributeError, TypeError, ValueError, RuntimeError) as exc:
             return f"<{type(exc).__name__}>"
         if callable(value):
             try:
                 return value()
             except TypeError:
                 return value
-            except Exception as exc:  # noqa: BLE001
+            except (
+                OSError,
+                ValueError,
+                KeyError,
+                AttributeError,
+                RuntimeError,
+                ImportError,
+                AssertionError,
+            ) as exc:
                 return f"<{type(exc).__name__}>"
         return value
 
@@ -81,7 +98,16 @@ def _current(ctx: Context, _args: dict[str, Any]) -> dict[str, Any]:
             return None
         try:
             return fn(model)
-        except Exception as exc:  # noqa: BLE001
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            KeyError,
+            AttributeError,
+            RuntimeError,
+            ImportError,
+            AssertionError,
+        ) as exc:
             return f"<{type(exc).__name__}: {exc}>"
 
     out["context_window"] = limit("context_window_for_model")
@@ -104,7 +130,16 @@ def _readiness(ctx: Context, _args: dict[str, Any]) -> dict[str, Any]:
     try:
         missing = probe() if callable(probe) else probe
         missing = list(missing or [])
-    except Exception as exc:  # noqa: BLE001
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        RuntimeError,
+        ImportError,
+        AssertionError,
+    ) as exc:
         return {"error": f"{type(exc).__name__}: {exc}"}
     return {
         "missing_credentials": missing,

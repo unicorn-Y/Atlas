@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import asyncio
+import concurrent.futures
 import json
 import tempfile
 import threading
@@ -68,21 +69,10 @@ def run_async(coro):
         asyncio.get_running_loop()
     except RuntimeError:
         return asyncio.run(coro)
-    result = []
-    error = []
-
-    def worker():
-        try:
-            result.append(asyncio.run(coro))
-        except BaseException as exc:
-            error.append(exc)
-
-    thread = threading.Thread(target=worker, daemon=True)
-    thread.start()
-    thread.join()
-    if error:
-        raise error[0]
-    return result[0] if result else None
+    # A worker thread's Future propagates the coroutine's exception (including
+    # keyboard interrupts and process exits) back to the waiting caller unchanged.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, coro).result()
 
 
 def safe_json_loads(value: Any, default: Any = None) -> Any:

@@ -11,7 +11,7 @@ from atlas.memory.library import MemoryLibrary
 def _git_commits(root: Path) -> list[str]:
     result = subprocess.run(
         ["git", "-C", str(root), "log", "--oneline"],
-        capture_output=True, text=True, check=False,
+        capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
     )
     return [line for line in result.stdout.splitlines() if line.strip()]
 

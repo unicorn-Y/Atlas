@@ -20,6 +20,8 @@ from email.utils import parsedate_to_datetime
 from typing import Any, Awaitable, Callable
 from urllib.parse import urlsplit
 
+import httpx
+
 from atlas.engine.kernel.repair import normalize_tool_results
 
 
@@ -207,14 +209,14 @@ def _error_text(exc: BaseException) -> str:
                     parts.append(json.dumps(value, ensure_ascii=False, default=str))
                 else:
                     parts.append(str(value))
-            except Exception:
+            except (ValueError, TypeError, KeyError, AttributeError, RuntimeError, OSError):
                 continue
         response = _get(current, "response")
         try:
             response_text = _get(response, "text")
             if response_text:
                 parts.append(str(response_text))
-        except Exception:
+        except (ValueError, TypeError, KeyError, AttributeError, RuntimeError, OSError):
             pass
         current = _get(current, "__cause__") or _get(current, "__context__")
     return " ".join(parts).lower()
@@ -305,8 +307,11 @@ def classify_error(exc: BaseException) -> tuple[str, bool, int | None]:
         return "model_not_found", False, status
     if status == 429 or any(marker in text for marker in (
         "rate_limit_error", "rate_limit_exceeded", "rate limit", "too many requests",
-        "slow_down", "http 429", "(429)", "429",
-    )):
+        "slow_down", "http 429", "(429)",
+    )) or re.search(r"(?<!\d)429(?!\d)", text):
+        # Status-code boundary match: a bare substring test matched identifiers
+        # such as "request_id=142900" and classified an unrelated failure as a
+        # rate limit (retry storms against a healthy quota).
         return "rate_limit", True, status or 429
     if status == 529 or "overload" in text or "server_is_overloaded" in text:
         return "overloaded", True, status
@@ -341,7 +346,7 @@ def _is_non_json_server_error(exc: BaseException) -> bool:
             headers = _get(response, "headers") or {}
             try:
                 content_type = str(headers.get("content-type", "")).lower()
-            except Exception:
+            except (ValueError, TypeError, KeyError, AttributeError, RuntimeError, OSError):
                 content_type = ""
             if content_type and "json" not in content_type:
                 return True
@@ -374,7 +379,7 @@ def _header(exc: BaseException, name: str) -> str | None:
                     value = next((v for k, v in headers.items() if str(k).lower() == name.lower()), None)
                 if value is not None:
                     return str(value).strip()
-            except Exception:
+            except (ValueError, TypeError, KeyError, AttributeError, RuntimeError, OSError):
                 pass
         current = _get(current, "__cause__") or _get(current, "__context__")
         if current is None:
@@ -440,7 +445,7 @@ def _retry_after(exc: BaseException) -> float | None:
                 if raw is None and callable(getattr(headers, "items", None)):
                     raw = next((value for key, value in headers.items()
                                 if str(key).lower() == "retry-after"), None)
-            except Exception:
+            except (ValueError, TypeError, KeyError, AttributeError, RuntimeError, OSError):
                 raw = None
         delay = _retry_after_value(raw)
         if delay is not None:
@@ -460,7 +465,7 @@ def _retry_after(exc: BaseException) -> float | None:
                         return max(0.0, reset_at.timestamp() - time.time())
                     except (TypeError, ValueError, OverflowError):
                         continue
-            except Exception:
+            except (ValueError, TypeError, KeyError, AttributeError, RuntimeError, OSError):
                 pass
         delay = _retry_after_value(_get(current, "retry_after"))
         if delay is not None:
@@ -655,6 +660,37 @@ def _discard_task(task: "asyncio.Task[Any]") -> None:
     task.add_done_callback(lambda done: done.cancelled() or done.exception())
 
 
+# Streams abandoned on a stall are closed from a background task: the read that
+# timed out is still blocked in a worker thread holding the HTTP socket, so a
+# fire-and-forget close is what actually releases it. Strong references keep the
+# close task alive until it finishes.
+_BACKGROUND_CLOSE_TASKS: set["asyncio.Task[Any]"] = set()
+
+
+def _close_stream_in_background(stream: Any) -> None:
+    """Ask the transport to abort/close *stream* without blocking the event loop."""
+    if stream is None:
+        return
+    close = getattr(stream, "abort", None)
+    if not callable(close):
+        close = getattr(stream, "close", None)
+    if not callable(close):
+        return
+
+    async def _close() -> None:
+        try:
+            await asyncio.to_thread(close)
+        except Exception:
+            logging.getLogger(__name__).debug("model stream background close failed", exc_info=True)
+
+    try:
+        task = asyncio.get_running_loop().create_task(_close())
+    except RuntimeError:
+        return
+    _BACKGROUND_CLOSE_TASKS.add(task)
+    task.add_done_callback(_BACKGROUND_CLOSE_TASKS.discard)
+
+
 def _stream_next(stream: Any) -> tuple[bool, Any]:
     try:
         return True, next(stream)
@@ -680,7 +716,7 @@ def _usage_dict(value: Any) -> dict[str, Any]:
             result = dump(exclude_none=True)
             if isinstance(result, dict):
                 return result
-        except Exception:
+        except (ValueError, TypeError, KeyError, AttributeError, RuntimeError, OSError):
             pass
     fields = (
         "prompt_tokens", "completion_tokens", "input_tokens", "output_tokens",
@@ -692,7 +728,7 @@ def _usage_dict(value: Any) -> dict[str, Any]:
     for key in fields:
         try:
             item = getattr(value, key, None)
-        except Exception:
+        except (ValueError, TypeError, KeyError, AttributeError, RuntimeError, OSError):
             continue
         if item is not None:
             result[key] = item.model_dump(exclude_none=True) if callable(
@@ -722,7 +758,7 @@ def _repair_arguments(raw: str) -> dict[str, Any] | None:
         return None
     try:
         repaired = json_repair.loads(raw)
-    except Exception:
+    except (ValueError, TypeError, KeyError, AttributeError, RuntimeError, OSError):
         return None
     return repaired if isinstance(repaired, dict) and repaired else None
 
@@ -885,6 +921,16 @@ async def complete_stream(
     task_retry_count = 0
     task_retry_wait_s = 0.0
     fast_downgrade_notified = False
+    # A 401/402 is a credential verdict for THIS provider endpoint, not for every
+    # configured candidate. Remember which one failed so the outer loop can still
+    # reach a fallback hosted elsewhere while never retrying the same endpoint.
+    auth_failed_provider: str | None = None
+
+    def _route_identity(value: Any) -> str:
+        return (
+            f"{getattr(value, 'provider', '') or ''}\0"
+            f"{urlsplit(str(getattr(value, 'base_url', '') or '')).hostname or ''}"
+        )
 
     for candidate_index, candidate in enumerate(candidates):
         if last_error is not None and last_error.category == "consumer_callback":
@@ -911,6 +957,11 @@ async def complete_stream(
         route_capabilities = getattr(route, "capabilities", {})
         service_tiers = route_capabilities.get("service_tiers", []) if isinstance(route_capabilities, dict) else []
         fast_tier_supported = isinstance(service_tiers, list) and "priority" in service_tiers
+        if (auth_failed_provider is not None
+                and _route_identity(route) == auth_failed_provider):
+            # This endpoint already rejected the credentials: do not spend
+            # another request on it; keep walking to a different provider.
+            continue
         if fast_requested and not fast_tier_supported and not fast_downgrade_notified:
             fast_downgrade_notified = True
             await _publish(on_event, {
@@ -923,6 +974,7 @@ async def complete_stream(
                 category="authentication", retryable=False,
             )
             last_error.fault = FAULT_AUTH
+            auth_failed_provider = _route_identity(route)
             if candidate_index + 1 < len(candidates):
                 continue
             raise last_error
@@ -936,6 +988,10 @@ async def complete_stream(
         overflow_retry_used = False
         network_retry_count = 0
         transient_retry_limit = _transient_retry_limit()
+        # The request kwargs are rebuilt on every while-loop iteration, so a
+        # flag popped inside the loop was re-added by the next attempt and the
+        # downgrade never reached the provider. This lives outside the loop.
+        stream_options_enabled = True
 
         while True:
             if cancel_event is not None and cancel_event.is_set():
@@ -996,8 +1052,9 @@ async def complete_stream(
                     wire_messages, wire_tools = cache_plan.messages, cache_plan.tools
                 kwargs: dict[str, Any] = {
                     "tools": wire_tools or None, "stream": True,
-                    "stream_options": {"include_usage": True},
                 }
+                if stream_options_enabled:
+                    kwargs["stream_options"] = {"include_usage": True}
                 if sdk_betas is not None:
                     kwargs["sdk_betas"] = sdk_betas
                 if max_output_tokens:
@@ -1060,7 +1117,11 @@ async def complete_stream(
                     if next_task not in done:
                         # The read is blocked in a worker thread; leave it to the socket's own
                         # backstop timeout and retry now instead of waiting on a dead stream.
+                        # The stream itself must still be closed/aborted in the background: the
+                        # old code only dropped the reference, leaking the HTTP socket and its
+                        # connection slot for the life of the process.
                         _discard_task(next_task)
+                        _close_stream_in_background(stream)
                         stream = None
                         raise ModelCallError(
                             f"Model stream stalled: no data for {int(limit)}s "
@@ -1258,7 +1319,11 @@ async def complete_stream(
                     "retry_denied_reason": "cancelled", "partial_text": attempt_text,
                 })
                 raise
-            except BaseException as exc:
+            except (httpx.HTTPError, OSError, ValueError, TypeError, KeyError, AttributeError,
+                    RuntimeError, ImportError, AssertionError, TimeoutError) as exc:
+                # Never BaseException: KeyboardInterrupt/SystemExit are operator
+                # control flow, not provider failures, and must not be converted
+                # into retries (or swallowed by the fallback loop).
                 if cancel_event is not None and cancel_event.is_set():
                     try:
                         from atlas.diagnostic_store import finish_model_request
@@ -1360,7 +1425,8 @@ async def complete_stream(
                         recovered = await _invoke_overflow_recovery(agent)
                     except asyncio.CancelledError:
                         raise
-                    except Exception as recovery_error:  # noqa: BLE001 - recovery is best-effort
+                    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+                            ImportError, AssertionError, TimeoutError) as recovery_error:  # best-effort
                         logging.getLogger(__name__).warning(
                             "context overflow compaction failed: %s", recovery_error,
                         )
@@ -1530,7 +1596,7 @@ async def complete_stream(
                 if fault.fault == FAULT_TRANSIENT_NETWORK:
                     network_retry_count += 1
                 if stream_options_compat_retry:
-                    kwargs.pop("stream_options", None)
+                    stream_options_enabled = False
                 if error.category == "content_filter" and not content_filter_guidance_added:
                     # Expert mode hands back "reissue it and continue"; the stock
                     # Atlas path keeps its original wording.
@@ -1573,10 +1639,14 @@ async def complete_stream(
                     if callable(close):
                         try:
                             await asyncio.to_thread(close)
-                        except Exception:
+                        except (OSError, ValueError, TypeError, RuntimeError, AttributeError):
                             pass
         if last_error and getattr(last_error, "fault", "") == FAULT_AUTH:
-            break
+            # Authentication/billing failures skip only this provider endpoint;
+            # another provider's fallback candidate may still work. The next
+            # iteration checks auth_failed_provider before issuing a request.
+            auth_failed_provider = _route_identity(route)
+            continue
         if last_error and last_error.status not in {429, 529} and candidate_index + 1 >= len(candidates):
             break
         if last_error and last_error.category == "consumer_callback":

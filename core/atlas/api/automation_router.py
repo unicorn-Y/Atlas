@@ -9,7 +9,9 @@ run-now / cancel / runs 返回 503。
 
 from __future__ import annotations
 
+import asyncio
 import json
+import sqlite3
 import time
 from typing import Any, Literal
 
@@ -52,7 +54,8 @@ async def _backfill_automation_inbox() -> None:
         try:
             for run in await engine.get_runs(str(record["id"]), limit=100):
                 import_run(record, run)
-        except Exception as exc:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+                ImportError) as exc:
             log.warning("automation.inbox_backfill_failed", automation_id=record.get("id"), error=str(exc))
 
 
@@ -205,7 +208,8 @@ async def _conversation_details(impact: dict[str, Any], memory: Any) -> dict[str
                 else:
                     row.update({"status": "available", "title": str(conversation.get("title") or row["id"]),
                                 "archived": bool(conversation.get("archived"))})
-            except Exception as exc:
+            except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, AttributeError,
+                    RuntimeError) as exc:
                 row.update({"status": "unavailable", "title": row["id"], "archived": None,
                             "error": type(exc).__name__})
         conversations.append(row)
@@ -217,6 +221,21 @@ MAX_WEBHOOK_BODY = 256 * 1024
 
 def _engine() -> AutomationEngine:
     return get_automation_engine()
+
+
+async def _sync_event_triggers(engine: AutomationEngine) -> None:
+    """Rebuild event-trigger watchers after a CRUD/pause/resume change.
+
+    ``EventTriggerManager.sync`` walks the store and (re)schedules watchdog
+    observers; it stops/starts a real OS observer, so run it off the loop.
+    Until this call existed, ``trigger.kind="event"`` automations were accepted
+    by the API and then never fired: nothing in production ever built the
+    manager or refreshed it.
+    """
+    manager = getattr(engine, "triggers", None)
+    if manager is None or not engine.started:
+        return
+    await asyncio.to_thread(manager.sync)
 
 
 def _require_started_engine() -> AutomationEngine:
@@ -270,20 +289,25 @@ async def global_pause_status() -> dict[str, Any]:
 @automation_router.post("/global-pause")
 async def global_pause(request: Request) -> dict[str, Any]:
     result = await _engine().emergency_pause()
+    await _sync_event_triggers(_engine())
     # 总刹车不只停自动化：正在跑的对话任务、子 agent、后台进程、浏览器会话也一并停下。
     services = getattr(request.app.state, "services", None)
     if services is not None:
         from atlas.api.diagnostics_router import stop_all_activity
         try:
             result["activity"] = await stop_all_activity(services)
-        except Exception as exc:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+                ImportError, AssertionError) as exc:
             result["activity"] = {"stopped": [], "failed": [{"id": "*", "kind": "全部活动", "reason": str(exc)}]}
     return result
 
 
 @automation_router.post("/global-resume")
 async def global_resume() -> dict[str, Any]:
-    return await _engine().emergency_resume()
+    engine = _engine()
+    result = await engine.emergency_resume()
+    await _sync_event_triggers(engine)
+    return result
 
 
 @automation_router.post("")
@@ -300,6 +324,7 @@ async def create_automation(body: AutomationCreate) -> dict[str, Any]:
     except AutomationValidationError as exc:
         raise _validation_error(exc) from exc
     await engine.sync_automation(saved)
+    await _sync_event_triggers(engine)
     return {"automation": _project(saved)}
 
 
@@ -329,6 +354,7 @@ async def patch_automation(automation_id: str, body: AutomationPatch) -> dict[st
     except AutomationValidationError as exc:
         raise _validation_error(exc) from exc
     await engine.sync_automation(saved)
+    await _sync_event_triggers(engine)
     return {"automation": _project(saved)}
 
 
@@ -360,7 +386,8 @@ async def delete_automation(
             try:
                 await memory.update_conversation(conversation_id, archived=True)
                 archived.append(conversation_id)
-            except Exception as exc:
+            except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, AttributeError,
+                    RuntimeError) as exc:
                 failed.append({"id": conversation_id, "reason": type(exc).__name__})
         if failed:
             raise HTTPException(status_code=409, detail={
@@ -369,6 +396,7 @@ async def delete_automation(
             })
     await engine.remove(automation_id)
     deleted = engine.store.delete(automation_id)
+    await _sync_event_triggers(engine)
     get_webhook_credentials().delete(automation_id)
     if policy == "keep":
         retained = [{"id": item["id"], "reason": "user_selected_keep", "runs": item.get("runs", [])}
@@ -430,20 +458,24 @@ async def list_automation_runs(
 async def pause_automation(automation_id: str) -> dict[str, Any]:
     engine = _engine()
     try:
-        return await engine.pause(automation_id)
+        result = await engine.pause(automation_id)
     except KeyError as exc:
         raise _not_found(automation_id) from exc
+    await _sync_event_triggers(engine)
+    return result
 
 
 @automation_router.post("/{automation_id}/resume")
 async def resume_automation(automation_id: str) -> dict[str, Any]:
     engine = _engine()
     try:
-        return await engine.resume(automation_id)
+        result = await engine.resume(automation_id)
     except KeyError as exc:
         raise _not_found(automation_id) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    await _sync_event_triggers(engine)
+    return result
 
 
 @automation_router.post("/{automation_id}/webhook/rotate-secret")
@@ -501,6 +533,7 @@ async def import_legacy(body: ImportLegacyRequest | None = None) -> dict[str, An
         pause_legacy=True,
     )
     await engine.reconcile_async()
+    await _sync_event_triggers(engine)
     return report.to_dict()
 
 

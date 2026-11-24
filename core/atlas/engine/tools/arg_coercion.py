@@ -9,7 +9,7 @@ conservative: originals are kept whenever a repair is not unambiguous.
 
 import json
 import logging
-from typing import Any, Dict
+from typing import Any
 
 from atlas.engine.tools.registry import registry
 
@@ -33,8 +33,8 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
     try:
         from atlas.engine.tools.schema_sanitizer import unrename_tool_args
         args = unrename_tool_args(schema.get("parameters"), args)
-    except Exception:  # pragma: no cover — never break dispatch
-        pass
+    except (ImportError, AttributeError, TypeError, ValueError, KeyError) as exc:  # pragma: no cover — never break dispatch
+        logger.debug("coerce_tool_args: argument un-renaming failed: %s", exc)
 
     for key, value in list(args.items()):
         prop_schema = properties.get(key)

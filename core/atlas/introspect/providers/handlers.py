@@ -20,22 +20,79 @@ included.
 
 from __future__ import annotations
 
+import sys
 from collections import Counter
 from typing import Any
 
 from atlas.introspect.registry import Context, Method, Provider, object_schema
 
 _HTTP_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
+_WEBSOCKET_KINDS = ("WebSocketRoute", "APIWebSocketRoute")
+
+
+def _object_kind(value: Any) -> str:
+    original = getattr(value, "original_route", None)
+    return type(original if original is not None else value).__name__
+
+
+def _route_row(value: Any) -> dict[str, Any]:
+    """Normalise one mounted route, plain or FastAPI's effective wrapper."""
+    original = getattr(value, "original_route", None)
+    source = original if original is not None else value
+    starlette_route = getattr(value, "starlette_route", None)
+    path = (
+        getattr(value, "path", None)
+        or getattr(source, "path", None)
+        or getattr(starlette_route, "path", None)
+    )
+    methods = (
+        getattr(value, "methods", None)
+        or getattr(source, "methods", None)
+        or getattr(starlette_route, "methods", None)
+        or ()
+    )
+    endpoint = (
+        getattr(value, "endpoint", None)
+        or getattr(source, "endpoint", None)
+        or getattr(starlette_route, "endpoint", None)
+    )
+    return {
+        "path": path,
+        "methods": set(methods),
+        "endpoint": endpoint,
+        "kind": _object_kind(value),
+    }
+
+
+def _walk_routes(routes: Any):
+    """Yield every effective route, flattening FastAPI's lazy include wrappers.
+
+    FastAPI 0.143 no longer copies a router's routes into ``app.routes`` at
+    ``include_router`` time: each include becomes one ``_IncludedRouter`` whose
+    ``effective_candidates()`` is the authority on paths after prefixing. The
+    previous provider read ``app.routes`` directly, so on the shipped FastAPI it
+    saw 83 opaque wrappers and reported ``routes: 0, websockets: 0`` — a green
+    answer for an endpoint surface that was never measured. Walk the effective
+    candidates instead, falling back to a plain route for Starlette apps and
+    older FastAPI releases.
+    """
+    for route in routes or ():
+        candidates = getattr(route, "effective_candidates", None)
+        if not callable(candidates):
+            yield _route_row(route)
+            continue
+        for candidate in candidates() or ():
+            if callable(getattr(candidate, "effective_candidates", None)):
+                yield from _walk_routes((candidate,))
+            else:
+                yield _route_row(candidate)
 
 
 def _route_rows(ctx: Context) -> list[dict[str, Any]]:
     """One row per (path, method) actually mounted on the app."""
-    app = ctx.app
     rows: list[dict[str, Any]] = []
-    for route in getattr(app, "routes", ()) or ():
-        path = getattr(route, "path", None)
-        methods = getattr(route, "methods", None)
-        endpoint = getattr(route, "endpoint", None)
+    for route in _walk_routes(getattr(ctx.app, "routes", ())):
+        path, methods, endpoint = route["path"], route["methods"], route["endpoint"]
         if path is None or not methods or endpoint is None:
             # Mounts and websocket routes carry no HTTP method set; skip them
             # here and report them separately by count.
@@ -55,13 +112,13 @@ def _route_rows(ctx: Context) -> list[dict[str, Any]]:
 def _summary(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     rows = _route_rows(ctx)
     modules = Counter(row["module"] for row in rows)
-    all_routes = list(getattr(ctx.app, "routes", ()) or ())
+    walked = list(_walk_routes(getattr(ctx.app, "routes", ())))
     return {
         "routes": len(rows),
         "paths": len({row["path"] for row in rows}),
         "modules": len(modules),
-        "mounts": sum(1 for r in all_routes if type(r).__name__ == "Mount"),
-        "websockets": sum(1 for r in all_routes if type(r).__name__ == "WebSocketRoute"),
+        "mounts": sum(1 for r in walked if r["kind"] == "Mount"),
+        "websockets": sum(1 for r in walked if r["kind"] in _WEBSOCKET_KINDS),
         "top_modules": [
             {"module": module, "routes": count}
             for module, count in modules.most_common(int(args.get("top") or 15))
@@ -115,6 +172,91 @@ def _shadowed(ctx: Context, args: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _mounted_router_ids(app: Any) -> set[int]:
+    """Identity set of every router object reachable from the mounted app."""
+    mounted: set[int] = set()
+
+    def walk(routes: Any) -> None:
+        for route in routes or ():
+            original = getattr(route, "original_router", None)
+            if original is None:
+                continue
+            mounted.add(id(original))
+            walk(getattr(original, "routes", ()))
+
+    walk(getattr(app, "routes", ()))
+    return mounted
+
+
+def _looks_like_router(value: Any) -> bool:
+    return (
+        value is not None
+        and callable(getattr(value, "include_router", None))
+        and hasattr(value, "routes")
+        and hasattr(value, "prefix")
+    )
+
+
+def _orphaned(ctx: Context, _args: dict[str, Any]) -> dict[str, Any]:
+    """Routers that define routes but were never passed to ``include_router``.
+
+    Detection is deliberately runtime, not filesystem-wide: only modules already
+    imported by this process are inspected, because importing a router module
+    solely to decide whether it is dead would execute it (and could register
+    side effects). On the shipped app every router is imported at startup, so
+    the answer covers the whole surface.
+    """
+    app = ctx.app
+    if app is None:
+        return {
+            "status": "unavailable",
+            "count": 0,
+            "routers": [],
+            "error": "没有应用对象，无法判断 router 是否挂载。",
+        }
+    mounted = _mounted_router_ids(app)
+    if not mounted:
+        # Older Starlette/FastAPI flattened includes into routes and discarded
+        # the router identity. Without that identity every imported router
+        # would look unmounted, so the honest answer is "cannot tell".
+        return {
+            "status": "unavailable",
+            "count": 0,
+            "routers": [],
+            "error": "这个应用对象不保留 router 挂载身份，无法区分孤儿 router。",
+        }
+    orphans: dict[int, dict[str, Any]] = {}
+    for module_name in sorted(sys.modules):
+        tail = module_name.rsplit(".", 1)[-1]
+        if not module_name.startswith("atlas.api.") or not tail.endswith("_router"):
+            continue
+        module = sys.modules.get(module_name)
+        if module is None:
+            continue
+        for attribute, candidate in sorted(vars(module).items()):
+            if not _looks_like_router(candidate):
+                continue
+            identity = id(candidate)
+            if identity in mounted or identity in orphans:
+                continue
+            routes = list(getattr(candidate, "routes", ()) or ())
+            if not routes:
+                continue
+            orphans[identity] = {
+                "module": module_name,
+                "attribute": attribute,
+                "prefix": getattr(candidate, "prefix", ""),
+                "routes": len(routes),
+            }
+    rows = sorted(orphans.values(), key=lambda item: (item["module"], item["attribute"]))
+    return {
+        "status": "ok",
+        "count": len(rows),
+        "routers": rows,
+        "note": "只检查本进程已导入的 atlas.api.*_router 模块；未导入的模块不在结论范围内。",
+    }
+
+
 PROVIDER = Provider(
     id="routes",
     title="接口面",
@@ -146,6 +288,12 @@ PROVIDER = Provider(
             summary="找出被重复注册、因而永远走不到的路由。",
             input_schema=object_schema(),
             run=_shadowed,
+        ),
+        Method(
+            name="orphaned",
+            summary="找出定义了路由却从未被 include_router 挂载的 router 模块。",
+            input_schema=object_schema(),
+            run=_orphaned,
         ),
     ),
 )

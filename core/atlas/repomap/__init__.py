@@ -106,7 +106,7 @@ def build_repo_map(
     for rel, path in all_files:
         try:
             lang = filename_to_lang(str(path))
-        except Exception:
+        except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
             continue
         if not lang or lang not in TAG_QUERIES:
             continue
@@ -388,7 +388,7 @@ def _extract_tags(root: Path, path: Path, rel_fname: str, lang: str) -> list[_Ta
         captures = _run_captures(query, tree.root_node)
     except (OSError, UnicodeError):
         return []
-    except Exception:
+    except (OSError, ValueError, TypeError, KeyError, LookupError, AttributeError, RuntimeError):
         return []
 
     tags: list[_Tag] = []
@@ -419,7 +419,7 @@ def _extract_tags(root: Path, path: Path, rel_fname: str, lang: str) -> list[_Ta
         for token_type, token_text in lexer.get_tokens(code):
             if token_type in Token.Name:
                 tags.append(_Tag(rel_fname, str(path), -1, token_text, "ref"))
-    except Exception:
+    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
         pass
     return tags
 

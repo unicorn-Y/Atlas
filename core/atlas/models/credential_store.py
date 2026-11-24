@@ -93,8 +93,10 @@ log = structlog.get_logger()
 
 try:  # optional: comment-preserving YAML round-trip for edits
     from ruamel.yaml import YAML
+    from ruamel.yaml.error import YAMLError as _RuamelYAMLError
 except ImportError:  # pragma: no cover - only on installs without ruamel
     YAML = None  # type: ignore[assignment,misc]
+    _RuamelYAMLError = yaml.YAMLError
 
 __all__ = [
     "ApiKeyRecord",
@@ -322,7 +324,7 @@ def default_credentials_path() -> Path:
         from atlas.config import DATA_ROOT
 
         return Path(DATA_ROOT) / "engine" / CREDENTIALS_FILENAME
-    except Exception:  # noqa: BLE001 - a config import is optional at this layer
+    except (ImportError, AttributeError, OSError, ValueError, RuntimeError):  # noqa: BLE001 - a config import is optional at this layer
         return Path.home() / ".atlas" / CREDENTIALS_FILENAME
 
 
@@ -650,8 +652,8 @@ def _assert_windows_owner_only_via_icacls(path: str) -> None:
         completed = subprocess.run(
             ["icacls", path],
             capture_output=True,
-            text=True,
-            errors="replace",  # icacls speaks the ANSI code page, not UTF-8
+            text=True, encoding="utf-8",
+            errors="replace",  # never inherit the host code page; invalid bytes are replaced
             timeout=_ICACLS_TIMEOUT_SECONDS,
             check=False,
         )
@@ -1343,7 +1345,7 @@ def _render_change(
     if YAML is not None:
         try:
             rendered = _render_with_ruamel(text, section, key, value)
-        except Exception:  # noqa: BLE001 - any ruamel failure falls back to PyYAML
+        except (_RuamelYAMLError, yaml.YAMLError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):  # noqa: BLE001 - any ruamel failure falls back to PyYAML
             log.debug("credential_store.ruamel_render_failed", section=section)
             rendered = None
         if rendered is not None:
@@ -1494,7 +1496,7 @@ class LocalCredentialStore:
                 changed_refs, changed_records = self._reconcile_locked()
             except CredentialPermissionError:
                 raise
-            except Exception as error:  # noqa: BLE001 - keep the last good snapshot
+            except (CredentialStoreError, yaml.YAMLError, OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as error:  # noqa: BLE001 - keep the last good snapshot
                 log.warning(
                     "credential_store.reload_failed",
                     path=self.filename,
@@ -1743,7 +1745,7 @@ class LocalCredentialStore:
                 return False
             try:
                 changed_refs, changed_records = self._reconcile_locked()
-            except Exception as error:  # noqa: BLE001 - a live reload must not crash
+            except (CredentialStoreError, yaml.YAMLError, OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as error:  # noqa: BLE001 - a live reload must not crash
                 log.warning(
                     "credential_store.reload_failed",
                     path=self.filename,
@@ -1840,7 +1842,7 @@ class LocalCredentialStore:
         for subject in dict.fromkeys(subjects):
             try:
                 callback(subject)
-            except Exception:  # noqa: BLE001 - a broken observer never fails the write
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, ImportError, AssertionError):  # noqa: BLE001 - a broken observer never fails the write
                 log.warning(
                     "credential_store.listener_failed",
                     kind=kind,

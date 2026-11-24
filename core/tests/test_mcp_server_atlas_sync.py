@@ -67,11 +67,10 @@ async def test_api_added_mcp_server_is_saved_to_the_atlas_config(tmp_path, monke
 async def test_api_added_mcp_is_searchable_callable_and_removed_from_atlas(
     tmp_path, monkeypatch,
 ):
-    from tools.mcp_tool_lifecycle import shutdown_mcp_servers
-
     from atlas import server
     from atlas.agent import AgentOrchestrator, AgentRunContext
     from atlas.engine.atlas_runtime import AtlasRuntime
+    from atlas.engine.tools.registry import registry
     from atlas.tools.local_execution import LocalExecutionRuntime
     from atlas.tools.mcp_client import MCPClient
     from tests.fakes.fake_llm_provider import FakeLLMServer, Text, ToolCall, write_atlas_home
@@ -108,7 +107,7 @@ async def test_api_added_mcp_is_searchable_callable_and_removed_from_atlas(
         current = response_number
         response_number += 1
         if current in {0, 5}:
-            return ToolCall("tool_search", {"queries": [f"{name} read_file", f"{name} write_file"]})
+            return ToolCall("tool_search", {"query": f"{name} read_file write_file"})
         if current == 1:
             search_message = next(
                 message["content"] for message in reversed(record["body"]["messages"])
@@ -116,7 +115,11 @@ async def test_api_added_mcp_is_searchable_callable_and_removed_from_atlas(
             )
             search = json.loads(search_message)
             search_results.append(search)
-            matches = set(search.get("tools", {}))
+            matches = {
+                str(item.get("name"))
+                for item in search.get("loaded", [])
+                if isinstance(item, dict)
+            }
             discovered_read_name = next(
                 (item for item in matches if item.endswith("__read_file")), None,
             )
@@ -125,9 +128,7 @@ async def test_api_added_mcp_is_searchable_callable_and_removed_from_atlas(
             )
             if not discovered_read_name or not discovered_write_name:
                 return Text("FILESYSTEM_TOOLS_NOT_FOUND_IN_SEARCH_RESULTS")
-            return ToolCall("tool_call", {"calls": [{
-                "name": discovered_read_name, "arguments": {"path": str(source_file)},
-            }]})
+            return ToolCall(discovered_read_name, {"path": str(source_file)})
         if current == 2:
             read_result = next(
                 str(message.get("content", ""))
@@ -137,14 +138,13 @@ async def test_api_added_mcp_is_searchable_callable_and_removed_from_atlas(
             provider_read_results.append(read_result)
             if source_text not in read_result:
                 return Text("SOURCE_CONTENT_NOT_RETURNED_BY_MCP")
-            return ToolCall("tool_call", {"calls": [{
-                "name": discovered_write_name,
-                "arguments": {"path": str(target_file), "content": written_text},
-            }]})
+            assert discovered_write_name is not None
+            return ToolCall(discovered_write_name, {
+                "path": str(target_file), "content": written_text,
+            })
         if current == 3:
-            return ToolCall("tool_call", {"calls": [{
-                "name": discovered_read_name, "arguments": {"path": str(target_file)},
-            }]})
+            assert discovered_read_name is not None
+            return ToolCall(discovered_read_name, {"path": str(target_file)})
         if current == 4:
             readback = next(
                 str(message.get("content", ""))
@@ -173,6 +173,19 @@ async def test_api_added_mcp_is_searchable_callable_and_removed_from_atlas(
             gateway_base_url=fake.base_url, _api_key="sk-fake-e2e",
             list_models=lambda: [{"id": "fake-model", "max_output_tokens": 256}],
         )
+        # AtlasKernel resolves the active model through the manager's lookup
+        # seam; the SimpleNamespace double must provide it (the legacy backend
+        # only needed gateway_base_url/_api_key).
+        models._find_model = lambda _model: {
+            "id": "fake-model", "provider": "atlas-fixture",
+            "atlas_provider": "atlas-fixture", "litellm_model": "openai/fake-model",
+            "native_model": "fake-model", "max_output_tokens": 256,
+        }
+        models.provider_config = lambda _pid: {"base_url": fake.base_url}
+        models.resolve_api_key = lambda _pid: "sk-fake-e2e"
+        models.credential_pool = lambda _pid: None
+        models.get_api_mode_override = lambda _pid: None
+        models.get_api_mode_probe = lambda _pid: None
         agent = AgentOrchestrator(
             models, object(), mcp_client=client, local_execution=LocalExecutionRuntime(),
         )
@@ -200,15 +213,23 @@ async def test_api_added_mcp_is_searchable_callable_and_removed_from_atlas(
                 conversation_id="mcp-config-session", workspace=str(tmp_path), history=[],
                 atlas_agent=agent, atlas_context=context,
             )]
-            assert added_turn[-1]["result"]["final_response"] == "Filesystem round-trip verified", (
-                search_results
+            added_result = next(
+                event for event in reversed(added_turn)
+                if event.get("type") == "atlas.result"
+            )
+            assert added_result["result"]["final_response"] == "Filesystem round-trip verified", (
+                search_results, [(item.get("type"), item.get("name")) for item in added_turn]
             )
             assert target_file.read_text(encoding="utf-8") == written_text
             assert len(provider_read_results) == 2
             assert source_text in provider_read_results[0]
             assert written_text in provider_read_results[1]
-            assert discovered_read_name in search_results[0]["tools"]
-            assert discovered_write_name in search_results[0]["tools"]
+            loaded_names = {
+                item.get("name") for item in search_results[0].get("loaded", [])
+                if isinstance(item, dict)
+            }
+            assert discovered_read_name in loaded_names
+            assert discovered_write_name in loaded_names
 
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=server.app), base_url="http://test"
@@ -219,14 +240,11 @@ async def test_api_added_mcp_is_searchable_callable_and_removed_from_atlas(
             reloaded = config_module.load_config(config_path)
             assert name not in reloaded.get("tools.servers", {})
             assert name not in reloaded.get("tools.auto_start", [])
-            from tools.mcp_tool_common import _core
-            from tools.registry import registry
-
-            with _core._lock:
-                live_keys = [key for key in _core._servers
-                             if (key[1] if isinstance(key, tuple) else key) == name]
+            # The DELETE route already runs AtlasRuntime.unregister_atlas_mcp_server;
+            # assert the Atlas registry copy is gone (the legacy top-level
+            # ``tools.mcp_tool_common._core`` registry was removed with it).
             remaining_tools = registry.get_tool_names_for_toolset(f"mcp-{name}")
-            assert not live_keys and not remaining_tools, (live_keys, remaining_tools)
+            assert not remaining_tools, remaining_tools
             assert registry.get_entry(f"{name}__read_file") is None
             assert registry.get_entry(f"{name}__write_file") is None
             remaining_client_tools = [tool["function"]["name"]
@@ -245,13 +263,24 @@ async def test_api_added_mcp_is_searchable_callable_and_removed_from_atlas(
                 conversation_id="mcp-config-removed-session", workspace=str(tmp_path), history=[],
                 atlas_agent=agent, atlas_context=removed_context,
             )]
-            assert removed_turn[-1]["result"]["final_response"] == "MCP server has been removed"
-            assert all(discovered_read_name not in result.get("tools", {})
-                       and discovered_write_name not in result.get("tools", {})
-                       for result in search_results[1:])
+            removed_result = next(
+                event for event in reversed(removed_turn)
+                if event.get("type") == "atlas.result"
+            )
+            assert removed_result["result"]["final_response"] == "MCP server has been removed"
+            assert all(
+                discovered_read_name not in {
+                    item.get("name") for item in result.get("loaded", [])
+                    if isinstance(item, dict)
+                }
+                and discovered_write_name not in {
+                    item.get("name") for item in result.get("loaded", [])
+                    if isinstance(item, dict)
+                }
+                for result in search_results[1:]
+            )
         finally:
             await client.disconnect_server(name)
-            shutdown_mcp_servers(names={name})
 
 
 @pytest.mark.asyncio
@@ -364,8 +393,8 @@ def test_plan_binding_does_not_prune_active_atlas_mcp_copy(tmp_path, monkeypatch
     import asyncio
     from types import SimpleNamespace
 
-    from tools.registry import registry
-    from toolsets import TOOLSETS
+    from atlas.engine.tools.registry import registry
+    from atlas.engine.tool_registry import _TOOLSETS
 
     from atlas.engine.tool_registry import bind_atlas_tools, unregister_atlas_mcp_tools
 
@@ -388,7 +417,7 @@ def test_plan_binding_does_not_prune_active_atlas_mcp_copy(tmp_path, monkeypatch
 
         bind_atlas_tools(agent, SimpleNamespace(mode="plan"), loop)
         assert registry.get_entry(name, scope=scope).toolset == "atlas"
-        assert name not in TOOLSETS["atlas-plan"]["tools"]
+        assert name not in _TOOLSETS["atlas-plan"]["tools"]
     finally:
         unregister_atlas_mcp_tools({name}, {scope})
         loop.close()

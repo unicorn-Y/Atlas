@@ -740,6 +740,31 @@ def test_failed_second_install_rename_restores_previous_target_bytes(tmp_path: P
     asyncio.run(scenario())
 
 
+def _resolve_pnpm_entry() -> Path | None:
+    """ATLAS_PNPM_ENTRY when set, else the installed global pnpm JS entry.
+
+    Mirrors ``PluginRuntime._pnpm_entry``: a global Windows npm install keeps the
+    runnable entry in ``%APPDATA%\\npm\\node_modules\\pnpm\\bin`` (``pnpm.mjs`` on
+    current releases, ``pnpm.cjs`` on older ones). ``shutil.which("pnpm")`` only
+    points at a shim, so its package directory is inspected as the last resort.
+    """
+    configured = os.environ.get("ATLAS_PNPM_ENTRY")
+    if configured:
+        return Path(configured)
+    import shutil
+
+    candidates: list[Path] = []
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        bin_dir = Path(appdata) / "npm" / "node_modules" / "pnpm" / "bin"
+        candidates.extend((bin_dir / "pnpm.mjs", bin_dir / "pnpm.cjs"))
+    shim = shutil.which("pnpm")
+    if shim:
+        package_dir = Path(shim).resolve().parent / "node_modules" / "pnpm" / "bin"
+        candidates.extend((package_dir / "pnpm.mjs", package_dir / "pnpm.cjs"))
+    return next((candidate for candidate in candidates if candidate.is_file()), None)
+
+
 def test_real_pnpm_blocks_transitive_script_until_scoped_approval(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from urllib.parse import unquote, urlsplit
@@ -748,8 +773,16 @@ def test_real_pnpm_blocks_transitive_script_until_scoped_approval(tmp_path: Path
     import threading
 
     async def scenario() -> None:
-        pnpm_entry = os.environ.get("ATLAS_PNPM_ENTRY")
-        assert pnpm_entry and Path(pnpm_entry).is_file(), "real pnpm entry must be supplied for this local integration test"
+        pnpm_entry = _resolve_pnpm_entry()
+        assert pnpm_entry and pnpm_entry.is_file(), {
+            "ATLAS_PNPM_ENTRY": os.environ.get("ATLAS_PNPM_ENTRY"),
+            "which_pnpm": __import__("shutil").which("pnpm"),
+            "appdata": os.environ.get("APPDATA"),
+        }
+        # The pytest home fixture isolates APPDATA/HOME, so the runtime's own
+        # global-install fallback cannot see this host's pnpm; pin the detected
+        # entry explicitly for the real package-manager runs below.
+        monkeypatch.setenv("ATLAS_PNPM_ENTRY", str(pnpm_entry))
         postinstall_marker = tmp_path / "postinstall-ran.marker"
         pnpmfile_marker = tmp_path / "pnpmfile-ran.marker"
         source = _local_package(tmp_path, dependencies={"direct-dep": "1.0.0"})

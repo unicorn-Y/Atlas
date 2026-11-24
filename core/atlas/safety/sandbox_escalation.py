@@ -977,13 +977,16 @@ def probe_windows_acl(
         sandbox.init()
         child = sandbox.spawn("cmd.exe", ["/d", "/s", "/c", "exit 0"])
         return child.wait(timeout).exit_code == 0
-    except Exception:  # noqa: BLE001 - a probe answers yes/no, never raises
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError,
+            AssertionError):
+        # a probe answers yes/no, never raises
         return False
     finally:
         if sandbox is not None:
             try:
                 sandbox.dispose()
-            except Exception:  # noqa: BLE001, S110 - a probe never raises on cleanup
+            except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
+                # a probe never raises on cleanup
                 pass
 
 

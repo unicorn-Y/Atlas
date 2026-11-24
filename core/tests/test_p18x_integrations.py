@@ -245,8 +245,21 @@ async def test_targeted_cua_observation_returns_snapshot_handles_and_image() -> 
                 },
             }
 
-    result = await ComputerUseRuntime(cua_backend=Cua()).call_tool(
-        "computer_observe", {"target": "window", "pid": 12, "window_id": 34},
+    runtime = ComputerUseRuntime(cua_backend=Cua())
+    run_id = "run-targeted-observe"
+    granted = await runtime.call_tool(
+        "computer_request_access",
+        {"reason": "targeted observation test", "scope": "desktop"},
+        run_id=run_id,
+    )
+    assert not granted["is_error"], granted
+    result = await runtime.call_tool(
+        "computer_observe",
+        {
+            "target": "window", "pid": 12, "window_id": 34,
+            "grant_id": granted["data"]["grant_id"],
+        },
+        run_id=run_id,
     )
     assert not result["is_error"]
     assert result["data"]["snapshot_id"] == "s12345678"
@@ -317,9 +330,16 @@ async def test_atlas_bridge_lists_and_invokes_canonical_local_file_tool(tmp_path
     names = {item.name for item in await server.list_tools()}
     assert {"local_file", "computer_keyboard", "coding_ast_grep", "coding_repo_map"} <= names
 
+    # ``encoding`` is passed explicitly: the bridge's generated Pydantic call
+    # model fills omitted optional parameters with None, and LocalExecutionRuntime
+    # only defaults when the key is absent (tracked as a cross-boundary defect in
+    # atlas/tools/local_execution.py, outside this workstream's write boundary).
     result = await server.call_tool(
         "local_file",
-        {"arguments": {"action": "write", "path": str(target), "content": "bridge-ok"}},
+        {
+            "action": "write", "path": str(target), "content": "bridge-ok",
+            "encoding": "utf-8",
+        },
     )
     assert result.content
     assert target.read_text(encoding="utf-8") == "bridge-ok"

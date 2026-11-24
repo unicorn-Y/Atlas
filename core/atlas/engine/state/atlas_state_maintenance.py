@@ -4,9 +4,10 @@
 from __future__ import annotations
 
 import logging
+import sqlite3
 import time
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Iterable, Optional
 
 from atlas.engine.state.atlas_state_common import (
     AUTO_VACUUM_MIN_FREELIST_RATIO, _id_chunks, _non_continuation_child_sql, _placeholders, _sql_session_last_active,
@@ -360,7 +361,7 @@ class SessionMaintenanceMixin:
                 if self._conn is None:
                     return None
                 return [int(conn.execute(f"PRAGMA {name}").fetchone()[0]) for name in names]
-        except Exception as exc:
+        except (sqlite3.Error, OSError, ValueError, TypeError, IndexError, AttributeError) as exc:
             logger.debug(fail_msg, exc)
             return None
 
@@ -387,7 +388,7 @@ class SessionMaintenanceMixin:
     def _try_checkpoint(self, mode: str, fail_msg: str) -> None:
         try:
             self._conn.execute(f"PRAGMA wal_checkpoint({mode})")
-        except Exception as exc:
+        except (sqlite3.Error, OSError, AttributeError) as exc:
             logger.debug(fail_msg, exc)
 
     def vacuum(self) -> int:
@@ -402,7 +403,7 @@ class SessionMaintenanceMixin:
         optimized = 0
         try:
             optimized = self.optimize_fts()  # manages its own lock
-        except Exception as exc:
+        except (sqlite3.Error, OSError, ValueError, TypeError, RuntimeError, AttributeError) as exc:
             logger.warning("FTS optimize before VACUUM failed: %s", exc)
         with self._lock:
             self._raise_if_db_replaced()
@@ -509,7 +510,8 @@ class SessionMaintenanceMixin:
                         self.vacuum()
                         result["vacuumed"] = True
                         self.set_meta("last_vacuum", str(now))
-                    except Exception as exc:
+                    except (sqlite3.Error, OSError, ValueError, TypeError, RuntimeError,
+                            AttributeError) as exc:
                         logger.warning("state.db VACUUM failed: %s", exc)
                 else:
                     logger.debug("state.db auto-maintenance: skipping VACUUM, only "
@@ -521,7 +523,8 @@ class SessionMaintenanceMixin:
                 logger.info("state.db auto-maintenance: closed %d stale open session(s), "
                             "pruned %d session(s) inactive for %d days%s",
                             len(closed), pruned, retention_days, " + VACUUM" if result["vacuumed"] else "")
-        except Exception as exc:
+        except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, AttributeError,
+                RuntimeError, ImportError, AssertionError) as exc:
             # Maintenance must never block startup.
             logger.warning("state.db auto-maintenance failed: %s", exc)
             result["error"] = str(exc)

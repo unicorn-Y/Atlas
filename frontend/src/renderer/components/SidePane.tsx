@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { ArrowLeftRight, X } from 'lucide-react';
 import type { ConversationMessage as Message, ConversationSummary } from '@atlas/backend-adapter';
 import { backend, useAtlasStore } from '../store/useAtlasStore';
@@ -14,12 +15,23 @@ const TERMINAL = ['completed', 'failed', 'cancelled'];
 export default function SidePane({ conversation, username, onClose, onSwitch }: {
   conversation: ConversationSummary; username: string; onClose: () => void; onSwitch: () => void;
 }) {
-  const store = useAtlasStore();
+  // 窄订阅：只关心旁栏要读的字段；运行本身单独订阅，只有该会话的事件流会推它。
+  const storeData = useAtlasStore(useShallow((state) => ({
+    apiBaseUrl: state.apiBaseUrl, answers: state.answers, profiles: state.profiles,
+    activeConversationId: state.activeConversationId, conversations: state.conversations,
+    runPrompts: state.runPrompts, busy: state.busy, paused: state.paused,
+  })));
+  const store = useMemo(() => ({ ...useAtlasStore.getState(), ...storeData }), [storeData]);
   const [messages, setMessages] = useState<Message[] | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   /** 跟随滚动的开关：换会话重置为跟随；用户往上翻离底部超过 160px 就停，翻回来再恢复。 */
   const followRef = useRef(true);
-  const run = [...store.runs].reverse().find((item) => item.conversationId === conversation.id);
+  const run = useAtlasStore((state) => {
+    for (let index = state.runs.length - 1; index >= 0; index--) {
+      if (state.runs[index].conversationId === conversation.id) return state.runs[index];
+    }
+    return undefined;
+  });
   const live = run && !TERMINAL.includes(run.status) ? run : null;
 
   // Saved history; reloaded when this conversation's run finishes so its reply shows up.
@@ -49,7 +61,7 @@ export default function SidePane({ conversation, username, onClose, onSwitch }: 
       <button onClick={onSwitch} title="切到这个对话" className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-2 text-[12.5px] text-fg-3 hover:bg-hover hover:text-fg"><ArrowLeftRight size={13} />切过去</button>
       <button aria-label="关闭旁边的对话" onClick={onClose} className="grid size-7 shrink-0 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg"><X size={15} /></button>
     </header>
-    <div ref={scrollRef} onScroll={() => { const el = scrollRef.current; if (el) followRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 160; }} className="min-h-0 flex-1 overflow-auto px-6 pt-1 pb-8">
+    <div data-no-i18n ref={scrollRef} onScroll={() => { const el = scrollRef.current; if (el) followRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 160; }} className="min-h-0 flex-1 overflow-auto px-6 pt-1 pb-8">
       {shown === null ? <p className="py-6 text-center text-[13px] text-fg-3">正在载入…</p>
         : !shown.length && !live ? <p className="py-6 text-center text-[13px] text-fg-3">这个对话还是空的。</p>
         : shown.map((message) => <ConversationMessage key={message.id} role={message.role === 'user' ? 'user' : 'assistant'} content={message.content} username={username} />)}

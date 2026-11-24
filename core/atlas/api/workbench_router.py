@@ -32,6 +32,19 @@ def _host(app: Any) -> WorkbenchHost:
     return host
 
 
+def _workbench_session_errors() -> tuple[type[Exception], ...]:
+    """A workbench session surfaces ACP request errors plus transport failures."""
+    base: tuple[type[Exception], ...] = (
+        OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError,
+        ImportError, TimeoutError, ExceptionGroup,
+    )
+    try:
+        from acp.exceptions import RequestError
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError):
+        return base
+    return (RequestError, *base)
+
+
 class ManifestBody(BaseModel):
     manifest: dict[str, Any]
     confirm: bool = False
@@ -282,7 +295,7 @@ async def authenticate_session(request: Request, session_id: str, body: AuthBody
     session = _session(request, session_id)
     try:
         await session.authenticate(body.method_id)
-    except Exception as exc:  # noqa: BLE001
+    except _workbench_session_errors() as exc:
         raise HTTPException(status_code=502, detail=f"登录没成功：{exc}") from None
     return session.snapshot()
 
@@ -292,7 +305,7 @@ async def set_session_mode(request: Request, session_id: str, body: ModeBody) ->
     session = _session(request, session_id)
     try:
         await session.set_mode(body.mode_id)
-    except Exception as exc:  # noqa: BLE001
+    except _workbench_session_errors() as exc:
         raise HTTPException(status_code=502, detail=f"切换模式失败：{exc}") from None
     return session.snapshot()
 
@@ -302,7 +315,7 @@ async def set_session_option(request: Request, session_id: str, body: OptionBody
     session = _session(request, session_id)
     try:
         await session.set_option(body.config_id, body.value)
-    except Exception as exc:  # noqa: BLE001
+    except _workbench_session_errors() as exc:
         raise HTTPException(status_code=502, detail=f"修改失败：{exc}") from None
     return session.snapshot()
 
@@ -350,7 +363,7 @@ async def agent_terminal(ws: WebSocket, agent_id: str, shell: bool = Query(defau
     store: WorkbenchStore = _host(ws.app).store
     try:
         manifest = store.get(agent_id)
-        from winpty import PtyProcess
+        from winpty import PtyProcess, WinptyError
     except KeyError:
         await ws.send_json({"type": "error", "error": "没有这个挂件"})
         await ws.close(code=1008)
@@ -362,7 +375,7 @@ async def agent_terminal(ws: WebSocket, agent_id: str, shell: bool = Query(defau
     try:
         argv = ["powershell.exe", "-NoLogo", "-NoProfile"] if shell else store.argv(manifest)
         pty = PtyProcess.spawn(argv, cwd=str(store.workspace(manifest)), env=store.environment(manifest))
-    except Exception as exc:  # noqa: BLE001
+    except (WinptyError, OSError, ValueError, TypeError, KeyError, RuntimeError) as exc:
         log.warning("workbench.terminal_spawn_failed", agent=agent_id, error=str(exc))
         await ws.send_json({"type": "error", "error": f"启动失败：{exc}"})
         await ws.close(code=1011)

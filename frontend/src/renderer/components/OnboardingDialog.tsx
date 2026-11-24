@@ -1,4 +1,5 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { Check, FolderOpen, LoaderCircle, Radio, Sparkles } from 'lucide-react';
 import { useAtlasStore } from '../store/useAtlasStore';
 import { Button } from '../ui/Button';
@@ -23,7 +24,12 @@ export default function OnboardingDialog({ open, onClose, username, onUsername, 
   open: boolean; onClose: () => void; username: string; onUsername: (name: string) => void;
   defaultWorkspace: string; onDefaultWorkspace: (path: string) => void; onTry: (text: string) => void;
 }) {
-  const store = useAtlasStore();
+  // 只订阅本对话框用到的字段；其余动作从 getState 合入，避免整店每次变更都重渲染。
+  const storeData = useAtlasStore(useShallow((state) => ({
+    apiKeyConfigured: state.apiKeyConfigured, connectionTest: state.connectionTest, error: state.error,
+    models: state.models, model: state.model, settingsBusy: state.settingsBusy,
+  })));
+  const store = useMemo(() => ({ ...useAtlasStore.getState(), ...storeData }), [storeData]);
   const [step, setStep] = useState(0);
   const [name, setName] = useState(username === 'User' ? '' : username);
   const [baseUrl, setBaseUrl] = useState('');

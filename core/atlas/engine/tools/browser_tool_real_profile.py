@@ -89,7 +89,7 @@ def snapshot_real_profile(browser: str | None = None, src: str | None = None) ->
     try:
         from atlas.engine.atlas_constants import get_atlas_home
         dest = get_atlas_home() / "browser-profile" / browser
-    except Exception:
+    except (ImportError, OSError, RuntimeError, TypeError, ValueError):
         dest = Path.home() / ".atlas" / "browser-profile" / browser
     with _COPY_LOCK:
         dest.mkdir(parents=True, exist_ok=True)
@@ -112,10 +112,10 @@ def _terminate_real_profile_chrome() -> None:
         try:
             proc.terminate()
             proc.wait(timeout=3)
-        except Exception:
+        except (OSError, subprocess.SubprocessError):
             try:
                 proc.kill()
-            except Exception:
+            except OSError:
                 pass
 
 
@@ -243,7 +243,7 @@ def _cdp_ready(url: str) -> bool:
         from urllib.request import urlopen
         with urlopen(url.rstrip("/") + "/json/version", timeout=1.5) as response:
             return response.status == 200
-    except Exception:
+    except (OSError, ValueError, TypeError, AttributeError):
         return False
 
 
@@ -261,7 +261,7 @@ def _devtools_endpoint(data_dir: Path) -> Optional[str]:
             version = json.loads(response.read().decode("utf-8"))
         if str(version.get("webSocketDebuggerUrl") or "").endswith(browser_path):
             return root
-    except Exception:
+    except (OSError, ValueError, TypeError, IndexError, AttributeError):
         return None
     return None
 

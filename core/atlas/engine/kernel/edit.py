@@ -642,7 +642,7 @@ class EditManager:
                         "diff": "\n".join(c["diff"] for c in changes), "outcome": "completed"}
                 return {"data": data, "content": [{"type": "text", "text": data["diff"] or "No text changes."}],
                         "is_error": False, "outcome": "completed"}
-            except Exception as exc:
+            except (OSError, ValueError, LookupError, TypeError, RuntimeError, AttributeError) as exc:
                 rollback_errors: list[str] = []
                 if mutation_started and not committed:
                     for path, previous in reversed(transaction_before):
@@ -666,7 +666,7 @@ class EditManager:
                                     if os.path.exists(temporary):
                                         os.unlink(temporary)
                                 self.reads[self._key(path)] = self._snapshot(path, previous.encoding)
-                        except Exception as rollback_exc:
+                        except (OSError, ValueError, LookupError, TypeError, RuntimeError, AttributeError) as rollback_exc:
                             rollback_errors.append(f"{path}: {rollback_exc}")
                 outcome = "unknown" if mutation_started else "not_started"
                 message = f"{type(exc).__name__}: {exc}"

@@ -131,7 +131,7 @@ def _egress_enforce_on_docker(default: bool = True) -> bool:
         return bool((load_config().get("proxy") or {}).get("enforce_on_docker", default))
     except (ImportError, OSError):
         return default
-    except Exception as exc:  # malformed config.yaml etc.
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:  # malformed config.yaml etc.
         logger.warning("Could not read proxy config for egress collision check: %s", exc)
         return default
 
@@ -241,7 +241,7 @@ def check_docker_env_collisions(user_env: dict[str, str], egress_env: dict[str, 
     try:
         from atlas.engine.agent.proxy_sources import iron_proxy as ip
         provider_keys = {m.real_env_name for m in ip.load_mappings()}
-    except Exception:  # best-effort
+    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError):  # best-effort
         pass
 
     def _collides(k: str) -> bool:

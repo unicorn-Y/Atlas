@@ -11,6 +11,11 @@ from urllib.parse import urlsplit
 
 import structlog
 
+try:  # keyring is optional at runtime; a missing backend surfaces as a credential error
+    from keyring.errors import KeyringError
+except ImportError:  # pragma: no cover - keyring is a declared dependency
+    KeyringError = OSError
+
 from atlas.config import get_config, load_user_settings, save_user_settings
 from atlas.models.credential_grammar import normalize_api_key
 from atlas.models import catalog as _catalog
@@ -694,7 +699,7 @@ class ModelManager:
             return None
         try:
             return self._credential_store().get(self._model_keyring_account(model_id))
-        except Exception as exc:
+        except (KeyringError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as exc:
             log.warning("model_manager.model_keyring_read_failed", model_id=model_id, error=str(exc))
             return None
 
@@ -776,7 +781,7 @@ class ModelManager:
         if target.get("custom"):
             try:
                 self._credential_store().delete(self._model_keyring_account(model_id))
-            except Exception as exc:
+            except (KeyringError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as exc:
                 log.warning("model_manager.model_keyring_delete_failed", model_id=model_id, error=str(exc))
         if builtin:
             settings = load_user_settings()

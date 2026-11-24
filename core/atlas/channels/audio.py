@@ -38,7 +38,8 @@ async def enrich_audio_event(event: MessageEvent, transcribe, download=None) -> 
             raise ValueError("本地识别器没有识别出语音文本")
         _append_note(event, f"语音转写（本地）：\n{transcript}")
         event.raw["_atlas_audio_transcription"] = {"status": "complete"}
-    except Exception as exc:  # noqa: BLE001 - adapter/network/decoder errors become message annotations
+    except (httpx.HTTPError, OSError, ValueError, TypeError, KeyError, AttributeError,
+            RuntimeError, ImportError) as exc:  # adapter/network/decoder errors become message annotations
         reason = " ".join(str(exc).split())[:400] or type(exc).__name__
         _append_note(event, f"语音转写失败：{reason}。原始音频附件已保留。")
         event.raw["_atlas_audio_transcription"] = {"status": "failed", "reason": reason}

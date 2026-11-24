@@ -8,8 +8,9 @@ import hashlib
 import json
 import logging
 import re
+import sqlite3
 import time
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Optional
 
 from atlas.engine.agent.context_compressor import (
     _DB_PERSISTED_MARKER as _DB_PERSISTED_MARKER_KEY, MODEL_ONLY_DISPLAY_METADATA_KEY, _is_checkpoint_item,
@@ -920,7 +921,7 @@ class SessionMessagesMixin:
                 queue = donors.get(key)
                 if queue:
                     msg["timestamp"] = queue.pop(0)
-        except Exception:
+        except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, IndexError, AttributeError):
             return  # Best-effort: a failed carry falls back to the publish-time stamp, never breaks publish.
 
     def _insert_message_rows(self, conn, session_id: str, messages: list[dict[str, Any]], *,
@@ -1693,8 +1694,10 @@ class SessionMessagesMixin:
             return session_id
         try:
             session_id = self.get_compression_tip(session_id) or session_id
-        except Exception:
-            pass
+        except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, IndexError,
+                RuntimeError, AttributeError) as exc:
+            logger.debug("resolve_resume_session_id: compression tip lookup failed for %s: %s",
+                         session_id, exc)
         with self._read_ctx() as conn:
             current = session_id
             seen = {current}
@@ -1711,7 +1714,8 @@ class SessionMessagesMixin:
                         f"  AND NOT {_legacy_reset_child_sql('child', _RESET_END_REASONS_SQL)} "
                         "  AND COALESCE(child.source, '') != 'tool' "
                         "ORDER BY child.started_at DESC, child.id DESC LIMIT 1", (current,)).fetchone()
-                except Exception:
+                except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, IndexError,
+                        AttributeError):
                     return session_id
                 if child_row is None or not child_row["id"] or child_row["id"] in seen:
                     break

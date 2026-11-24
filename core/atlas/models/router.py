@@ -542,7 +542,7 @@ class ModelRouter:
             try:
                 route = await self.resolve(candidate, purpose)
                 return await self.complete(route, messages, **kwargs)
-            except Exception as exc:
+            except (httpx.HTTPError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, ImportError, AssertionError) as exc:
                 attempted.append(candidate)
                 last_error = exc
                 continue
@@ -928,7 +928,10 @@ def _shared_client(route: RouteSpec, network: ModelNetworkSettings) -> tuple[htt
             else:
                 from atlas.engine.agent.proxy_bypass import loopback_request_kwargs
                 client_kwargs = loopback_request_kwargs(str(route.base_url or ""))
-                if network.trust_env is not None:
+                # loopback_request_kwargs already pins trust_env=False for a
+                # loopback endpoint; a host/system proxy cannot reach 127.0.0.1,
+                # so network.trust_env must not re-enable env proxies there.
+                if network.trust_env is not None and "trust_env" not in client_kwargs:
                     client_kwargs["trust_env"] = network.trust_env
                 client = httpx.Client(limits=limits, **client_kwargs)
             _POOLS[key] = client
@@ -957,7 +960,7 @@ class _PooledClient:
                 _POOLS.pop(self._key, None)
                 try:
                     stale.close()
-                except Exception:
+                except (httpx.HTTPError, OSError, RuntimeError, ValueError):
                     pass
         self._client, self._key = _shared_client(self._route, self._network)
 
@@ -1100,7 +1103,7 @@ def prewarm(route: RouteSpec) -> None:
         client, key = _shared_client(route, network)
         client.head(str(route.base_url), timeout=httpx.Timeout(10.0))
         _POOL_LAST_USE[key] = time.monotonic()
-    except Exception:
+    except (httpx.HTTPError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
         pass
 
 
@@ -1240,7 +1243,7 @@ def _dump_payload(payload: dict[str, Any]) -> None:
         name = f"{time.strftime('%Y%m%d-%H%M%S')}-{int(time.time() * 1000) % 1000:03d}.json"
         (folder / name).write_text(json.dumps(payload, ensure_ascii=False, indent=1, default=str),
                                    encoding="utf-8")
-    except Exception:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
         pass
 
 

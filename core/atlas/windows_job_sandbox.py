@@ -353,6 +353,12 @@ async def run_in_job(
     ``acl_sandbox=True``; it exists because a quoted redirect cannot survive
     argv re-quoting. The result's ``diagnosis`` carries the structured denial
     report for a settled ACL child.
+
+    ``env=None`` is not "inherit the host verbatim": the child is started with
+    :func:`atlas.engine.tools.child_process_env.child_process_env` (the same
+    policy the command tools use), so the gateway/model API keys do not leak
+    into a sandboxed command. Pass an explicit mapping to override individual
+    variables.
     """
     if mode not in MODES:
         raise ValueError(f"unknown sandbox mode: {mode!r}")
@@ -372,6 +378,16 @@ async def run_in_job(
             )
 
     started = time.monotonic()
+
+    env_was_none = env is None
+    if env_was_none:
+        # The sandbox is often the last boundary between model-driven code and
+        # the host's credentials. Default to the scrubbed child environment
+        # rather than handing the child every ATLAS_API_KEY/OPENAI_API_KEY the
+        # backend process happens to hold.
+        from atlas.engine.tools.child_process_env import child_process_env
+
+        env = child_process_env(None)
 
     if acl_sandbox and mode in ("read-only", "workspace-write"):
         # Ordering: the ambient cwd check above still runs first, and the ACL
@@ -395,7 +411,7 @@ async def run_in_job(
         # apart from a sandboxed run.
         proc = subprocess.Popen(
             argv, cwd=str(cwd) if cwd else None,
-            env={**os.environ, **(env or {})},
+            env=dict(env or {}) if env_was_none else {**os.environ, **(env or {})},
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
         try:
@@ -419,6 +435,7 @@ async def run_in_job(
     if sys.platform != "win32":
         raise JobSandboxUnavailable("Job Objects are Windows-only")
     try:
+        import pywintypes
         import win32api
         import win32con
         import win32job
@@ -434,7 +451,7 @@ async def run_in_job(
     # and stderr readable, which CreateProcess alone cannot provide.
     proc = subprocess.Popen(
         argv, cwd=str(cwd) if cwd else None,
-        env={**os.environ, **(env or {})},
+        env=dict(env or {}) if env_was_none else {**os.environ, **(env or {})},
         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         creationflags=win32con.CREATE_NEW_PROCESS_GROUP,
     )
@@ -446,14 +463,14 @@ async def run_in_job(
                 win32con.PROCESS_SET_QUOTA | win32con.PROCESS_TERMINATE,
                 False, proc.pid,
             )
-        except Exception as exc:  # noqa: BLE001 - report, never pretend
+        except (pywintypes.error, OSError, AttributeError, TypeError, ValueError) as exc:  # report, never pretend
             detail = f"could not open the child to assign a job: {exc}"
         else:
             try:
                 win32job.AssignProcessToJobObject(job, handle)
                 enforced = True
                 detail = "job object containment applied to the process tree"
-            except Exception as exc:  # noqa: BLE001
+            except (pywintypes.error, OSError, AttributeError, TypeError, ValueError) as exc:
                 detail = f"job assignment failed: {exc}"
             finally:
                 win32api.CloseHandle(handle)
@@ -473,7 +490,7 @@ async def run_in_job(
             out, err = await asyncio.wait_for(
                 asyncio.to_thread(proc.communicate), timeout=5,
             )
-        except (TimeoutError, Exception):  # noqa: BLE001
+        except (TimeoutError, OSError, RuntimeError, ValueError, subprocess.SubprocessError):
             out, err = b"", b""
         return JobSandboxResult(
             None, out.decode("utf-8", "replace"), err.decode("utf-8", "replace"),
@@ -484,7 +501,7 @@ async def run_in_job(
     finally:
         try:
             win32api.CloseHandle(job)
-        except Exception:
+        except (pywintypes.error, OSError, TypeError, ValueError):
             pass
 
     return JobSandboxResult(

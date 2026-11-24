@@ -40,7 +40,8 @@ def route_browser_tool(
     try:
         from atlas.engine.tools.browser_tool_snapshot import _redact_browser_output
         result = _redact_browser_output(result)
-    except Exception:
+    except (ImportError, AttributeError, TypeError, ValueError, RuntimeError):
+        # best-effort redaction: return the (already structured) result unchanged
         pass
     return json.dumps(result, ensure_ascii=False)
 

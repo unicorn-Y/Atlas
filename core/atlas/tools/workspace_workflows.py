@@ -292,7 +292,7 @@ def _svg_donut(rows: list[tuple[str, float]]) -> str:
     if any(value < 0 for _, value in rows) or sum(value for _, value in rows) <= 0:
         raise ValueError("Donut charts require non-negative values with a positive total.")
     total = sum(value for _, value in rows)
-    radius, center, stroke = 125, 180, 52
+    radius, stroke = 125, 52
     circumference = 2 * math.pi * radius
     offset = 0.0
     pieces = ['<svg viewBox="0 0 900 420" role="img" aria-label="Donut chart"><g transform="rotate(-90 180 180)">']
@@ -481,7 +481,10 @@ async def _workflow_manage(args: dict[str, Any], agent: Any, runtime: Any) -> di
 
         result = await execute_workflow_tool(agent, runtime, {"resume_workflow_id": workflow_id})
         return _result(result)
-    except Exception as exc:  # runtime/policy errors become a structured tool result
+    except (
+        OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+        ImportError, sqlite3.Error,
+    ) as exc:  # runtime/policy errors become a structured tool result
         return _result({}, error=f"Workflow resume failed: {exc}")
 
 
@@ -534,7 +537,8 @@ async def _session_manage(args: dict[str, Any], agent: Any, runtime: Any) -> dic
                     "applies_from_next_run": True,
                     "active_run_workspace": active_run_workspace,
                 })
-            except Exception as exc:
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+                    ImportError, sqlite3.Error) as exc:
                 event_error = str(exc)
             payload = {"conversation_id": conversation_id, "workspace": str(target),
                        "applies_from_next_run": True,
@@ -555,7 +559,8 @@ async def _session_manage(args: dict[str, Any], agent: Any, runtime: Any) -> dic
             from atlas.engine.session_titles import set_user_title
 
             mirrored = await asyncio.to_thread(set_user_title, DATA_ROOT / "engine", conversation_id, title)
-        except Exception as exc:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+                ImportError, sqlite3.Error) as exc:
             return _result({"conversation_id": conversation_id, "title": title,
                             "partial": True, "mirror_error": str(exc)},
                            error="The Atlas conversation title changed, but its SessionDB mirror failed.")
@@ -565,7 +570,10 @@ async def _session_manage(args: dict[str, Any], agent: Any, runtime: Any) -> dic
                            error="The Atlas conversation title changed, but no matching SessionDB row was updated.")
         return _result({"conversation_id": conversation_id, "title": title,
                         "sessiondb_mirrored": True})
-    except Exception as exc:
+    except (
+        OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+        ImportError, sqlite3.Error,
+    ) as exc:
         return _result({}, error=f"Session {action or 'action'} failed: {exc}")
 
 
@@ -701,7 +709,10 @@ async def _worktree_manage(args: dict[str, Any], agent: Any, runtime: Any) -> di
         except (ImportError, OSError, RuntimeError):
             pass
         return _result({"removed": True, "path": str(path), "branch_kept": True})
-    except Exception as exc:
+    except (
+        OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+        ImportError, sqlite3.Error,
+    ) as exc:
         return _result({}, error=f"Worktree action failed: {exc}")
 
 
@@ -799,7 +810,9 @@ async def _app_manage(args: dict[str, Any], runtime: Any) -> dict[str, Any]:
         except OSError:
             pass
         return _result({"deleted": True, "app_id": app_id, "path": str(entry)})
-    except Exception as exc:
+    except (
+        OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, ImportError,
+    ) as exc:
         return _result({}, error=f"Workspace app action failed: {exc}")
 
 
@@ -825,7 +838,9 @@ async def _visualization(args: dict[str, Any], runtime: Any) -> dict[str, Any]:
         await asyncio.to_thread(_atomic_write, target, content)
         return _result({"kind": kind, "path": str(target), "openable": True,
                         "renderer": "inline SVG", "rows": len(rows)})
-    except Exception as exc:
+    except (
+        OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, ImportError,
+    ) as exc:
         return _result({}, error=f"Visualization creation failed: {exc}")
 
 
@@ -902,6 +917,8 @@ async def _call_hierarchy_async(service: Any, server: Any, root: Path, source: P
 
 
 async def _focused_call_graph(args: dict[str, Any], runtime: Any) -> dict[str, Any]:
+    from atlas.lsp.protocol import LSPProtocolError, LSPRequestError
+
     try:
         root = _local_workspace(runtime)
         from atlas.tools.workspace_lsp import _service_for, _workspace_file
@@ -924,7 +941,8 @@ async def _focused_call_graph(args: dict[str, Any], runtime: Any) -> dict[str, A
         return _result({"path": source.relative_to(root).as_posix(), **result})
     except NotImplementedError:
         return _unsupported("Atlas LSP has no call-hierarchy operation registered for this language server.")
-    except Exception as exc:
+    except (LSPProtocolError, LSPRequestError, OSError, ValueError, TypeError,
+            KeyError, AttributeError, RuntimeError, ImportError) as exc:
         text = str(exc)
         if "Method not found" in text or "method not found" in text or "Unsupported" in text:
             return _result({"available": False,
@@ -1034,7 +1052,9 @@ async def _workspace_summarize(args: dict[str, Any], agent: Any, runtime: Any) -
         return _result({"summary": result.text, "paths": included, "files": len(included),
                         "input_bytes": total,
                         "truncated_by_limits": too_many_files or len(included) < len(paths)})
-    except Exception as exc:
+    except (
+        OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, ImportError,
+    ) as exc:
         return _result({}, error=f"Workspace summary failed: {exc}")
 
 
@@ -1068,7 +1088,9 @@ async def _recording_skill(args: dict[str, Any], runtime: Any) -> dict[str, Any]
         )
         return _result({"saved": True, "recording_id": recording_id,
                         "name": bundle["name"], "skill": saved})
-    except Exception as exc:
+    except (
+        OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, ImportError,
+    ) as exc:
         return _result({}, error=f"Recording skill action failed: {exc}")
 
 
@@ -1101,7 +1123,10 @@ async def workspace_workflow_dispatch(
         if name == "recording_skill":
             return await _recording_skill(args, runtime)
         return _result({}, error=f"Unknown workspace workflow tool: {name}")
-    except Exception as exc:
+    except (
+        OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+        ImportError, AssertionError, sqlite3.Error,
+    ) as exc:
         return _result({}, error=f"{name} failed: {type(exc).__name__}: {exc}")
 
 

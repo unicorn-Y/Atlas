@@ -74,7 +74,9 @@ def test_live_backend_waits_for_ready_health_body(tmp_path, monkeypatch):
     finally:
         backend.stop()
     process.terminate.assert_called_once()
-    process.wait.assert_called_once_with(timeout=30)
+    # R4: teardown uses the bounded tree-kill helper (3s graceful window, then
+    # taskkill /F /T) so a hung backend cannot outlive the test process.
+    process.wait.assert_called_once_with(timeout=3.0)
 
 
 def test_steer_observes_tool_after_run_id_was_already_received():

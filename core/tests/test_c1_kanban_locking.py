@@ -61,10 +61,10 @@ async def test_kanban_tool_keeps_event_loop_live_while_shared_database_is_locked
     release = asyncio.create_task(release_database_lock())
     try:
         events, requests, _ = await run_script(tmp_path, monkeypatch, [
-            ToolCall("tool_call", {"calls": [{
-                "name": "kanban_create_board",
-                "arguments": {"name": "Async board", "board_id": "async-board"},
-            }]}),
+            # The kernel advertises kanban_create_board directly; the deferred
+            # ``tool_call`` bridge belongs to the Hermes registry path.
+            ToolCall("kanban_create_board",
+                     {"name": "Async board", "board_id": "async-board"}),
             Text("board created"),
         ])
         await release

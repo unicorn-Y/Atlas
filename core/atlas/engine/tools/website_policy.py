@@ -12,7 +12,7 @@ import logging
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Optional
 from urllib.parse import urlparse
 
 import yaml
@@ -166,7 +166,7 @@ def check_website_access(url: str, config_path: Optional[Path] = None) -> Option
             raise
         logger.warning("Website policy config error (failing open): %s", exc)
         return None
-    except Exception as exc:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as exc:
         logger.warning("Unexpected error loading website policy (failing open): %s", exc)
         return None
     if not policy.get("enabled"):

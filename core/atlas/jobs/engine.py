@@ -560,7 +560,7 @@ class JobEngine:
         self._jobs = {}
         try:
             records = await asyncio.to_thread(self.ledger.load)
-        except Exception as exc:  # noqa: BLE001 - a lock timeout must not block startup
+        except (OSError, ValueError, RuntimeError) as exc:
             log.warning(
                 "jobs.ledger_lock_unavailable", path=str(self.ledger.path), error=str(exc),
             )
@@ -573,7 +573,7 @@ class JobEngine:
                     self.ledger.mutate,
                     lambda items: self._mark_interrupted(items, decisions),
                 )
-            except Exception as exc:  # noqa: BLE001 - recovery must not block startup
+            except (OSError, ValueError, RuntimeError) as exc:
                 log.warning(
                     "jobs.orphan_recovery_persist_failed",
                     path=str(self.ledger.path), error=str(exc),
@@ -675,7 +675,7 @@ class JobEngine:
                 )
         try:
             await self._persist()
-        except Exception as exc:  # noqa: BLE001 - shutdown must finish (children are dead)
+        except (OSError, ValueError, RuntimeError) as exc:
             log.warning("jobs.persist_failed", path=str(self.ledger.path), error=str(exc))
         # Stays closed: a shutdown engine must not accept or resurrect work.
 
@@ -776,7 +776,16 @@ class JobEngine:
                 else:
                     await self._settle(job, JobState.CANCELLED)
                 return
-            except Exception as exc:  # noqa: BLE001 - the record carries the failure
+            except (
+                OSError,
+                ValueError,
+                TypeError,
+                KeyError,
+                AttributeError,
+                RuntimeError,
+                ImportError,
+                AssertionError,
+            ) as exc:
                 await self._kill_process(job)
                 await self._settle(
                     job, JobState.FAILED, error=f"{type(exc).__name__}: {exc}",
@@ -873,7 +882,7 @@ class JobEngine:
             await self._persist()
         except asyncio.CancelledError:
             return
-        except Exception as exc:  # noqa: BLE001 - a lost snapshot must not kill the background task
+        except (OSError, ValueError, RuntimeError) as exc:
             log.warning("jobs.persist_failed", error=str(exc))
 
     # --- output + controls -------------------------------------------------
@@ -958,7 +967,7 @@ class JobEngine:
             return
         try:
             await asyncio.to_thread(self._kill_tree, int(pid))
-        except Exception as exc:  # noqa: BLE001 - a failed kill must not hide the job record
+        except (OSError, ValueError, TypeError, AttributeError, RuntimeError) as exc:
             log.warning("jobs.kill_tree_failed", job_id=job.id, pid=pid, error=str(exc))
 
     async def _settle(self, job: _TrackedJob, state: JobState, *,
@@ -973,7 +982,7 @@ class JobEngine:
         job.finished_at = self._clock()
         try:
             await self._persist()
-        except Exception as exc:  # noqa: BLE001 - settlement must complete even if disk is full
+        except (OSError, ValueError, RuntimeError) as exc:
             log.warning("jobs.persist_failed", job_id=job.id, error=str(exc))
         finally:
             job.done.set()

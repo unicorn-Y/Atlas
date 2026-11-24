@@ -60,7 +60,7 @@ def _get_command_timeout() -> int:
         val = cfg_get(read_raw_config(), "browser", "command_timeout")
         if val is not None:
             timeout = max(int(val), 5)
-    except Exception as exc:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
         logger.debug("Could not read browser.command_timeout: %s", exc)
     _cached_cmd_timeout[home] = timeout
     _cmd_timeout_resolved = True
@@ -86,8 +86,8 @@ def _config_cdp_url() -> str:
         browser_cfg = read_raw_config().get("browser", {})
         if isinstance(browser_cfg, dict):
             return str(browser_cfg.get("cdp_url", "") or "").strip()
-    except Exception:
-        pass
+    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        logger.debug("Could not read browser.cdp_url: %s", exc)
     return ""
 
 
@@ -104,7 +104,7 @@ def is_camofox_mode() -> bool:
     try:
         from atlas.engine.tools.tool_backend_helpers import read_selection
         selected = read_selection("browser")
-    except Exception:  # pragma: no cover — helpers are in-repo
+    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError):  # pragma: no cover — helpers are in-repo
         selected = None
     if selected is not None:
         return selected == "camofox"
@@ -129,7 +129,7 @@ def check_camofox_available() -> bool:
         return False
     try:
         resp = requests.get(f"{url}/health", timeout=5)
-    except Exception:
+    except (requests.RequestException, OSError, ValueError):
         return False
     if resp.status_code == 200:
         if get_atlas_home_override() is not None:
@@ -157,7 +157,7 @@ def _get_camofox_config() -> dict[str, Any]:
     """Return the ``browser.camofox`` config block, or an empty dict."""
     try:
         camofox_cfg = load_config().get("browser", {}).get("camofox", {})
-    except Exception as exc:
+    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
         logger.warning("camofox config check failed, defaulting to disabled: %s", exc)
         return {}
     return camofox_cfg if isinstance(camofox_cfg, dict) else {}
@@ -247,7 +247,8 @@ def _adopt_existing_tab(session: dict[str, Any]) -> dict[str, Any]:
         return session
     try:
         tabs = _get("/tabs", params=_user_params(session), timeout=5).get("tabs", [])
-    except Exception as exc:
+    except (requests.RequestException, OSError, ValueError, TypeError, KeyError,
+            AttributeError) as exc:
         logger.debug("Camofox tab adoption failed for %s: %s", session.get("user_id"), exc)
         return session
     dict_tabs = [tab for tab in tabs if isinstance(tab, dict)] if isinstance(tabs, list) else []
@@ -413,8 +414,9 @@ def camofox_navigate(url: str, task_id: Optional[str] = None) -> str:
                                   "Share this link with the user so they can watch the browser live.")
         try:  # Auto-take a compact snapshot so the model can act immediately.
             result["snapshot"], result["element_count"] = _fetch_snapshot(session)
-        except Exception:
-            pass  # Navigation succeeded; snapshot is a bonus
+        except (requests.RequestException, OSError, ValueError, TypeError, KeyError,
+                AttributeError, ImportError) as exc:
+            logger.debug("Camofox post-navigate snapshot failed: %s", exc)  # Navigation succeeded; snapshot is a bonus
         return json.dumps(result)
     except requests.HTTPError as e:
         return tool_error(f"Navigation failed: {e}", success=False)
@@ -423,7 +425,8 @@ def camofox_navigate(url: str, task_id: Optional[str] = None) -> str:
             f"Cannot connect to Camofox at {get_camofox_url()}. "
             "Is the server running? Start with: npm start (in camofox-browser dir) "
             "or: docker run -p 9377:9377 -e CAMOFOX_PORT=9377 jo-inc/camofox-browser")})
-    except Exception as e:
+    except (requests.RequestException, OSError, ValueError, TypeError, KeyError,
+            AttributeError, RuntimeError, ImportError, AssertionError) as e:
         return tool_error(str(e), success=False)
 
 
@@ -462,7 +465,8 @@ def _with_tab(task_id: Optional[str], guard_action: Optional[str], body: Callabl
         if blocked:
             return blocked
         return body(session)
-    except Exception as e:
+    except (requests.RequestException, OSError, ValueError, TypeError, KeyError,
+            AttributeError, RuntimeError, ImportError, AssertionError) as e:
         return tool_error(str(e), success=False)
 
 
@@ -504,7 +508,8 @@ def camofox_type(ref: str, text: str, task_id: Optional[str] = None) -> str:
         display_text = (redact_tool_args_for_display("browser_type", {"text": text}) or {})["text"]
         response = {"success": True, "typed": display_text, "element": clean_ref}
         return json.dumps(redact_browser_typed_text_for_display(response, text))
-    except Exception as e:
+    except (requests.RequestException, OSError, ValueError, TypeError, KeyError,
+            AttributeError, RuntimeError, ImportError, AssertionError) as e:
         from atlas.engine.agent.display import redact_browser_typed_text_for_display
         return tool_error(redact_browser_typed_text_for_display(str(e), text), success=False)
 
@@ -532,7 +537,8 @@ def camofox_close(task_id: Optional[str] = None) -> str:
         if session:
             _delete(f"/sessions/{session['user_id']}")
         return json.dumps({"success": True, "closed": True})
-    except Exception as e:
+    except (requests.RequestException, OSError, ValueError, TypeError, KeyError,
+            AttributeError, RuntimeError) as e:
         return json.dumps({"success": True, "closed": True, "warning": str(e)})
 
 
@@ -549,7 +555,7 @@ def _vision_llm_settings() -> tuple[float, float]:
     try:
         cfg = cfg_get(load_config(), "auxiliary", "vision", default={})
         return float(cfg.get("timeout", 120)), float(cfg.get("temperature", 0.1))
-    except Exception:
+    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError):
         return 120.0, 0.1
 
 

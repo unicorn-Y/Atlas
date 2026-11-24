@@ -9,7 +9,7 @@ import json
 import os
 import shutil
 import subprocess
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Optional
 from atlas.engine.tools.browser_tool_origin import origin_module as _origin
 from atlas.engine.tools import browser_tool_cdp as _cdp
 from atlas.engine.tools import browser_tool_cloud as _cloud
@@ -47,12 +47,12 @@ def lightpanda_engine_status() -> tuple[bool, str]:
         return False, "browser.use_real_profile is on (Lightpanda cannot load a Chromium profile)"
     try:
         provider = _cloud._get_cloud_provider()
-    except Exception:
+    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
         provider = None
     if provider is not None:
         try:
             name = provider.display_name
-        except Exception:
+        except (AttributeError, RuntimeError, TypeError):
             name = type(provider).__name__
         return False, f"cloud provider {name} is selected (browser.cloud_provider, or auto-detected from credentials)"
     if not _bt._is_browser_use_cli_mode():
@@ -61,7 +61,7 @@ def lightpanda_engine_status() -> tuple[bool, str]:
         from atlas.engine.tools.browser_use_cli import _read_browser_cfg, is_legacy_browser_use_cloud_config
         if is_legacy_browser_use_cloud_config(_read_browser_cfg()):
             return False, "Browser Use cloud (BROWSER_USE_API_KEY) is selected"
-    except Exception as e:
+    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as e:
         _bt.logger.debug("legacy Browser Use cloud check failed: %s", e)
     return True, "Browser Use mode: Hermes spawns `lightpanda serve` per session"
 
@@ -174,7 +174,7 @@ def _run_chrome_fallback_command(task_id: str, command: str, args: list[str], ti
                 stdout = f.read().strip()
             if stdout:
                 return json.loads(stdout.split("\n")[-1])
-        except Exception as exc:
+        except (OSError, ValueError, TypeError) as exc:
             _bt.logger.debug("Chrome fallback tmp cmd '%s' error: %s", cmd, exc)
         finally:
             _session._unlink_command_output_files(stdout_path, stderr_path)
@@ -191,7 +191,7 @@ def _run_chrome_fallback_command(task_id: str, command: str, args: list[str], ti
         # 5. Tear down the temporary Chrome session and its socket directory.
         try:
             _run_tmp("close", [])
-        except Exception:
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
             pass
         shutil.rmtree(task_socket_dir, ignore_errors=True)
 

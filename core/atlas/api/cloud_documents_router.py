@@ -93,7 +93,7 @@ async def _callback(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, 
         payload = body.encode("utf-8")
         writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\nContent-Length: " + str(len(payload)).encode() + b"\r\n\r\n" + payload)
         await writer.drain()
-    except Exception:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
         pass
     finally:
         writer.close()
@@ -162,7 +162,8 @@ async def google_authorize() -> dict[str, str]:
             await _write_tokens({"access_token": token_data["access_token"],
                                  "refresh_token": token_data.get("refresh_token") or _read_tokens().get("refresh_token", ""),
                                  "expires_at": time.time() + int(token_data.get("expires_in", 3600)), "email": email})
-        except Exception:
+        except (httpx.HTTPError, HTTPException, OSError, ValueError, TypeError, KeyError,
+                RuntimeError):
             _auth_progress["error"] = "Google OAuth 登录失败；请检查网络、Client ID 和 Google API 配置后重试。"
         finally:
             _auth_progress["authorizing"] = False

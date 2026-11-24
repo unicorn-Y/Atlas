@@ -30,6 +30,7 @@ import contextlib
 import json
 import logging
 import random
+import sqlite3
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -594,7 +595,8 @@ class ChannelManager:
                                     if created:
                                         await self.send(event.channel, event.sender_id,
                                                         "配对请求已发送给 Atlas 管理员，批准后可继续私信。")
-                                except Exception as exc:
+                                except (ChannelAdapterError, sqlite3.Error, OSError, ValueError, TypeError,
+                                        KeyError, AttributeError, RuntimeError, TimeoutError) as exc:
                                     logger.warning("无法创建 DM 配对请求 %s/%s: %s", event.channel, event.sender_id, exc)
                             self.ingress.ack(record.id)
                             logger.info("入站事件被门控拒绝 %s/%s", event.channel, event.event_id)

@@ -204,7 +204,8 @@ class WhatsAppAdapter(ChannelAdapter):
                 await self._handle_record(record)
         except asyncio.CancelledError:
             raise
-        except Exception as exc:
+        except (ChannelAdapterError, OSError, ValueError, TypeError, KeyError,
+                AttributeError, RuntimeError) as exc:
             self.last_error = f"{type(exc).__name__}: {exc}"
             logger.warning("whatsapp.bridge_read_failed: %s", type(exc).__name__)
         finally:

@@ -23,7 +23,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Optional
 
 from atlas.engine.state.atlas_state_holders import canonical_sqlite_path, read_only_db_uri
 from atlas.engine.state.atlas_state_common import (
@@ -332,7 +332,8 @@ def _iter_darwin_sidecar_holders(db_path) -> list[tuple[int, str]]:
                 literal = watched.get(target.casefold())
                 if literal is not None and _identity_is_truly_unlinked(identity, literal):
                     holders.append((pid, target))
-        except BaseException as exc:
+        except (OSError, ValueError, TypeError, RuntimeError, AttributeError,
+                struct.error) as exc:
             errors.append(exc)
 
     # ponytail: abandoned daemon thread per timed-out scan; a kernel-blocked
@@ -378,7 +379,7 @@ def iter_deleted_sqlite_sidecar_holders(db_path) -> list[tuple[int, str]]:
                 if (" (deleted)" in target and canonical in watched
                         and _fd_is_truly_unlinked(fd_path, watched[canonical])):
                     holders.append((pid, target))
-    except Exception as exc:
+    except (OSError, ValueError, TypeError, RuntimeError, AttributeError) as exc:
         logger.debug("deleted-WAL holder scan failed for %s: %s", db_path, exc)
     return holders
 
@@ -630,7 +631,7 @@ def _preopen_header(path: Path, probe_bytes: int, force: bool) -> Optional[bytes
         if not force and has_live_connection(path):
             return None
         return read_header_bytes_preopen(path, length=max(16, probe_bytes), force=force)
-    except Exception:
+    except (OSError, ValueError, TypeError, RuntimeError, ImportError, AttributeError):
         return None
 
 
@@ -709,7 +710,7 @@ def quarantine_invalid_state_db(path: Path, *, already_locked: bool = False) -> 
         kind = "zeroed" if is_zeroed_state_db(path) else "notadb"
         try:
             ts = time.strftime("%Y%m%d-%H%M%S")
-        except Exception:
+        except (OSError, ValueError, OverflowError):
             ts = "unknown"
         stem = f"{path.name}.{kind}-{ts}-{os.getpid()}"
         dest = path.with_name(f"{stem}.bak")
@@ -764,14 +765,14 @@ def collect_state_db_stats(db_path: Path) -> dict[str, Any]:
         # lets byte-probe helpers see this connection and refuse raw opens that would cancel locks.
         conn = _connect_tracked_db(read_only_db_uri(db_path), tracking_path=Path(db_path),
                                    uri=True, timeout=2.0)
-    except Exception as exc:
+    except (sqlite3.Error, OSError, ValueError, TypeError, RuntimeError) as exc:
         logger.debug("collect_state_db_stats: cannot open %s read-only: %s", db_path, exc)
         return stats
     def _scalar(sql: str, params=()) -> Any:
         try:
             row = conn.execute(sql, params).fetchone()
             return row[0] if row else None
-        except Exception:
+        except (sqlite3.Error, ValueError, TypeError):
             return None
     def _int(sql: str, params=()) -> Optional[int]:
         value = _scalar(sql, params)
@@ -779,7 +780,7 @@ def collect_state_db_stats(db_path: Path) -> dict[str, Any]:
     def _meta_int(key: str) -> Optional[int]:
         try:  # a non-numeric meta value must yield None, not fail the snapshot
             return _int("SELECT value FROM state_meta WHERE key = ?", (key,))
-        except Exception:
+        except (ValueError, TypeError, OverflowError):
             return None
 
     try:
@@ -831,7 +832,7 @@ def count_db_holders(db_path: Path) -> Optional[int]:
         if not sys.platform.startswith("linux"):
             return None
         return len({pid for pid, link, _fd_path in _iter_proc_fd_targets() if link == target})
-    except Exception:
+    except (OSError, ValueError, TypeError, RuntimeError, AttributeError, struct.error):
         return None
 
 

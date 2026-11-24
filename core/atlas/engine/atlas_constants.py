@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import logging
 import os
-import shutil
 import subprocess
 import sys
 from contextvars import ContextVar, Token
@@ -246,8 +245,8 @@ def get_real_home(env: MutableMapping[str, str] | None = None) -> str:
         import pwd
 
         candidates.append(pwd.getpwuid(os.getuid()).pw_dir)
-    except Exception:
-        pass
+    except (ImportError, AttributeError, KeyError, OSError) as exc:
+        logger.debug("pwd home lookup unavailable: %s", exc)
     candidates.append(env.get("USERPROFILE") or os.environ.get("USERPROFILE"))
     drive = env.get("HOMEDRIVE") or os.environ.get("HOMEDRIVE", "")
     path = env.get("HOMEPATH") or os.environ.get("HOMEPATH", "")

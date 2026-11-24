@@ -32,7 +32,7 @@ def _image_exceeds_dimension(path: Path, max_dimension: int) -> bool:
         from PIL import Image
         with Image.open(path) as image:
             return max(image.size) > max_dimension
-    except Exception:
+    except (ImportError, OSError, ValueError, TypeError):
         return False
 
 
@@ -60,7 +60,7 @@ def _resize_image_for_vision(image_path: Path, mime_type: Optional[str] = None,
         return raw()
     try:
         image = Image.open(image_path)
-    except Exception:
+    except (OSError, ValueError):
         return raw()
     is_png = (mime_type or _determine_mime_type(image_path)) == "image/png" and not force_jpeg
     fmt, out_mime = ("PNG", "image/png") if is_png else ("JPEG", "image/jpeg")

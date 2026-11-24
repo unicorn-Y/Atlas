@@ -761,7 +761,13 @@ class McpManager:
                 credential_resolver = resolver
         self._credential_resolver = credential_resolver
         self._servers: dict[str, _ServerRecord] = {}
-        self._lock = asyncio.Lock()
+        # One lock per server, not one manager-wide lock: start_all() connects
+        # independent servers concurrently, and a slow/absent third-party server
+        # must not serialize every healthy one behind it. Operations that touch
+        # a single record (start/stop/restart/reload/refresh/account) only need
+        # that record's lock; the shared registry mutations they perform are
+        # synchronous, so the event loop interleaves them atomically.
+        self._server_locks: dict[str, asyncio.Lock] = {}
         self.resources = McpResourceHub(context=self._context.key)
         self._registry: Any | None = None
         self._registry_scope: str | None = None
@@ -1021,19 +1027,60 @@ class McpManager:
 
     # ---- lifecycle ---------------------------------------------------------
 
+    def _lock_for(self, name: str) -> asyncio.Lock:
+        """Return the lifecycle lock for one server (created on first use)."""
+        lock = self._server_locks.get(name)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._server_locks[name] = lock
+        return lock
+
     async def start_server(self, name: str) -> dict[str, Any]:
         """Connect, discover, filter, and register one server.
 
         Idempotent for a running server; a disabled server reports ``disabled``
         without connecting.
         """
-        async with self._lock:
+        async with self._lock_for(name):
             return await self._start_locked(self._require(name))
 
-    async def start_all(self) -> dict[str, dict[str, Any]]:
+    async def start_all(self, *, max_concurrency: int = 8) -> dict[str, dict[str, Any]]:
+        """Start every configured server concurrently, bounded by *max_concurrency*.
+
+        A failing server no longer prevents the servers after it from starting;
+        the first failure is re-raised after every attempt has settled, which
+        keeps the previous fail-loud contract without the serial head-of-line
+        blocking.
+        """
+        names = list(self._servers)
+        if not names:
+            return {}
+        try:
+            limit = int(max_concurrency)
+        except (TypeError, ValueError):
+            limit = 8
+        limit = max(1, min(32, limit))
+        semaphore = asyncio.Semaphore(limit)
+
+        async def start_one(name: str) -> dict[str, Any]:
+            async with semaphore:
+                return await self.start_server(name)
+
+        gates = await asyncio.gather(
+            *(start_one(name) for name in names), return_exceptions=True,
+        )
         result: dict[str, dict[str, Any]] = {}
-        for name in list(self._servers):
-            result[name] = await self.start_server(name)
+        first_error: BaseException | None = None
+        for name, gate in zip(names, gates):
+            if isinstance(gate, BaseException):
+                if isinstance(gate, asyncio.CancelledError):
+                    raise gate
+                if first_error is None:
+                    first_error = gate
+                continue
+            result[name] = gate
+        if first_error is not None:
+            raise first_error
         return result
 
     async def start(self, name: str) -> dict[str, Any]:
@@ -1142,7 +1189,7 @@ class McpManager:
 
     async def stop_server(self, name: str) -> dict[str, Any]:
         """Disconnect one server and remove its tools/providers; idempotent."""
-        async with self._lock:
+        async with self._lock_for(name):
             return await self._stop_locked(self._require(name))
 
     async def _stop_locked(self, record: _ServerRecord) -> dict[str, Any]:
@@ -1185,7 +1232,7 @@ class McpManager:
                 raise RuntimeError("client has no close()/stop() method")
             await _await(method())
             return None
-        except Exception as exc:  # noqa: BLE001 - third-party cleanup boundary
+        except (McpError, OSError, RuntimeError, ValueError, TypeError, AttributeError) as exc:  # third-party cleanup boundary
             return self._safe_error(record, exc)
         finally:
             record.client = None
@@ -1194,7 +1241,7 @@ class McpManager:
 
     async def restart_server(self, name: str) -> dict[str, Any]:
         """Stop (if live) and start one server from its current spec."""
-        async with self._lock:
+        async with self._lock_for(name):
             record = self._require(name)
             await self._stop_locked(record)
             return await self._start_locked(record)
@@ -1205,7 +1252,7 @@ class McpManager:
         spec: McpServerSpec | None = None,
     ) -> dict[str, Any]:
         """Hot-reload one server: replace the spec, then reconnect if it was live."""
-        async with self._lock:
+        async with self._lock_for(name):
             record = self._require(name)
             next_spec = record.spec if spec is None else spec
             if not isinstance(next_spec, McpServerSpec):
@@ -1230,7 +1277,7 @@ class McpManager:
 
     async def remove_server(self, name: str) -> McpServerSpec:
         """Stop and forget a server; its tools and resources are unregistered."""
-        async with self._lock:
+        async with self._lock_for(name):
             record = self._require(name)
             await self._stop_locked(record)
             self._servers.pop(name, None)
@@ -1249,7 +1296,7 @@ class McpManager:
 
     async def refresh_tools(self, name: str) -> dict[str, Any]:
         """Re-discover one running server's tools and rebuild its registrations."""
-        async with self._lock:
+        async with self._lock_for(name):
             record = self._require_running(name)
             tools, invalid = await self._discover_tools(name, record.client)
             visible: dict[str, McpToolDescriptor] = {}
@@ -1403,7 +1450,7 @@ class McpManager:
         try:
             await _await(setter(changed))
             record.resource_handler_bound = True
-        except Exception:  # noqa: BLE001 - optional notification hook
+        except (AttributeError, TypeError, RuntimeError, ValueError, OSError, ImportError):  # optional notification hook
             record.resource_handler_bound = False
 
     # ---- filtering and registration ---------------------------------------
@@ -1868,7 +1915,7 @@ class McpManager:
                         reason="registration_refused",
                     )
                 entries[chosen] = entry
-        except Exception as exc:  # noqa: BLE001 - shared tools are auxiliary
+        except (McpError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, ImportError) as exc:  # shared tools are auxiliary
             self._restore_entries(registry, scope, entries)
             self._shared_entries = {}
             wrapped = (
@@ -2078,7 +2125,7 @@ class McpManager:
             change = McpResourceChange(server=server, uri=uri)
             try:
                 result = handler(change)
-            except Exception:  # noqa: BLE001 - sink ownership boundary
+            except (McpError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, ImportError, AssertionError):  # sink ownership boundary
                 log.warning(
                     "mcp.resource_change_handler_failed",
                     server=server,
@@ -2132,7 +2179,7 @@ class McpManager:
                 "no account registry is attached to this manager",
                 server=server,
             )
-        async with self._lock:
+        async with self._lock_for(server):
             record = self._require(server)
             if record.spec.account is not None and record.spec.account != account:
                 raise McpAccountError(
@@ -2177,14 +2224,14 @@ class McpManager:
                 "no account registry is attached to this manager",
                 server=server,
             )
-        async with self._lock:
+        async with self._lock_for(server):
             record = self._require(server)
             binding = self._accounts.revoke(server, account=account)
             if record.state == "running" and binding is not None:
                 await self._stop_locked(record)
                 try:
                     await self._start_locked(record)
-                except Exception:  # noqa: BLE001, S110 - status retains the refusal
+                except (McpError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, ImportError):  # status retains the refusal
                     pass
             return binding
 
@@ -2199,7 +2246,7 @@ class McpManager:
         if self._accounts is not None:
             try:
                 account = self._accounts.describe(spec.name)
-            except Exception as exc:  # noqa: BLE001 - status must stay renderable
+            except (McpError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as exc:  # status must stay renderable
                 account = {
                     "server": spec.name,
                     "bound": False,
@@ -2255,7 +2302,7 @@ class McpManager:
         if self._accounts is not None:
             try:
                 accounts = self._accounts.describe_all()
-            except Exception:  # noqa: BLE001 - status must stay serializable
+            except (McpError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):  # status must stay serializable
                 accounts = []
         return {
             "context": self._context.as_dict(),

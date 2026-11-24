@@ -12,7 +12,7 @@ import os
 import re
 import sqlite3
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Optional
 
 from atlas.engine.state.atlas_state_common import (
     _BOUNDARY_END_REASONS, _COMPRESSION_LOCK_ROW_SQL as _LOCK_ROW_SQL, _ENDED_ROW_SQL, _ended_by_compression,
@@ -69,7 +69,7 @@ def lease_holder_is_stale(holder: str, expires_at: float, now: float) -> bool:
         if psutil is not None:
             try:
                 return not psutil.pid_exists(pid)
-            except Exception:
+            except (psutil.Error, OSError, ValueError):
                 return False
         return _compression_lock_holder_process_is_dead(holder)
     return float(expires_at) <= now
@@ -528,7 +528,6 @@ class SessionCompressionMixin:
         """Try to atomically acquire the compression lock for ``session_id``. ``False``: another holder owns
         a live lock and the caller MUST NOT compress (its rotation would split the lineage). Expired
         locks and structured holders whose local ``pid=`` is dead are reclaimed transparently."""
-        from atlas.engine.state.atlas_state import _compression_lock_holder_process_is_dead
         if not session_id:
             return False
         now = time.time()
@@ -598,7 +597,6 @@ class SessionCompressionMixin:
         """Atomically acquire the cross-process turn lease for a conversation (keyed by the
         lineage root). The walk, the INSERT, and reclaim of expired or dead-local-PID leases
         share one write transaction."""
-        from atlas.engine.state.atlas_state import _compression_lock_holder_process_is_dead
         if not session_id or not holder:
             return False
         now = time.time()

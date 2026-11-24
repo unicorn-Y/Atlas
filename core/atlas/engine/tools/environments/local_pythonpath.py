@@ -95,8 +95,8 @@ def _get_legacy_site_packages(env: dict) -> list[Path]:
             try:
                 import site
                 result.extend(Path(sp) for sp in site.getsitepackages())
-            except Exception:
-                pass
+            except (ImportError, OSError, TypeError, ValueError) as exc:
+                logger.debug("site.getsitepackages() unavailable: %s", exc)
             if not result:
                 pyver = f"python{sys.version_info[0]}.{sys.version_info[1]}"
                 result.append(Path(sys.prefix) / "Lib" / "site-packages" if _IS_WINDOWS

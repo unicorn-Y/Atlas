@@ -48,6 +48,7 @@ def test_node_release_manifest_pins_official_binary_and_sha256():
     assert manifest["archive"] == f"node-v{version}-win-x64.zip"
     assert manifest["source"].startswith(f"https://nodejs.org/dist/v{version}/")
     assert manifest["sha256"] == NODE_ARCHIVE_SHA256
+    assert manifest["sha256"] == "158f7685b44de51f6c0df1d153526cbcd3e1bc739a8dfc607721cef75de9e541"
 
 
 def test_npx_uses_bundled_node_when_system_node_is_unavailable(tmp_path, monkeypatch):
@@ -127,10 +128,13 @@ async def test_failed_configured_server_blocks_mcp_runtime_without_echoing_argum
         patch("atlas.tools.mcp_client._parse_server_configs", return_value=[
             MCPServerConfig(name="broken", command="node", args=[secret_argument]),
         ]),
-        patch.object(client, "_connect_server", side_effect=RuntimeError(secret_argument)),
+        # Patch the transport, not the supervisor: ``_connect_server`` owns the
+        # failed-state/blocking-reason bookkeeping (start() only launches it).
+        patch.object(client, "_connect_stdio", side_effect=RuntimeError(secret_argument)),
         patch("atlas.tools.mcp_client.get_node_runtime_status", return_value={"available": True}),
     ):
         await client.start()
+        await asyncio.gather(*list(client._startup_tasks), return_exceptions=True)
 
         # The start attempt runs as a background task; let it settle while the
         # patches are still active so the failure is the patched one, then the

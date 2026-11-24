@@ -89,6 +89,9 @@ def test_explain_endpoint_reads_sessiondb_without_mutating_messages(tmp_path, mo
     assert result["causality"]["compression"]["shadowed"] is False
     with SessionDB(db_path=db_path) as db:
         assert db.message_count("explain-session") == 2
-        event = db.list_session_events("explain-session")[0]
-        assert event["event_type"] == "session.rewind"
+        # Message appends also emit session events now, so locate the rewind
+        # event instead of assuming it is the first row in the stream.
+        events = db.list_session_events("explain-session")
+        event = next(item for item in events if item["event_type"] == "session.rewind")
         assert event["payload"]["rewind_id"] == "rewind-test"
+        assert [item["event_type"] for item in events].count("session.rewind") == 1

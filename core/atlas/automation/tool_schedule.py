@@ -197,7 +197,9 @@ class ScheduleTool:
             return _error("state_error", exc)
         except ScheduleError as exc:
             return _error("schedule_error", exc)
-        except Exception as exc:  # noqa: BLE001 - tool boundary must not crash the turn
+        except (OSError, ValueError, TypeError, KeyError, AttributeError,
+                RuntimeError, ImportError, AssertionError, ExceptionGroup) as exc:
+            # tool boundary must not crash the turn
             return _error("internal_error", f"{type(exc).__name__}: {exc}")
 
         return _error("invalid_argument", f"unknown schedule action: {action!r}")

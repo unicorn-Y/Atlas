@@ -26,7 +26,7 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from atlas.engine.atlas_constants import get_atlas_home, mkdir_under_atlas_home
-from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple, TypeVar, cast
+from typing import Any, Callable, Iterator, Optional, TypeVar, cast
 
 from atlas.engine.state.atlas_state_common import (
     TITLE_SOURCE_DERIVED as _TITLE_SOURCE_DERIVED, TITLE_SOURCE_LLM as _TITLE_SOURCE_LLM,
@@ -63,7 +63,7 @@ from atlas.engine.state.atlas_state_lockowners import log_write_lock_holders
 from atlas.engine.state.atlas_state_dbfile import (
     _connect_tracked_db, _fd_is_truly_unlinked, _prepare_connection_retirement,
     _read_sqlite_application_id, _stat_sqlite_sidecar_identity,
-    _watched_sqlite_sidecar_paths, has_invalid_sqlite_header_preopen, is_zeroed_state_db, quarantine_cross_process_lock,
+    _watched_sqlite_sidecar_paths, has_invalid_sqlite_header_preopen, quarantine_cross_process_lock,
     quarantine_invalid_state_db,
     RetiredGenerationCaptureError, capture_retired_wal_generation, refuse_deleted_wal_generation,
 )
@@ -103,7 +103,8 @@ def _configured_transcript_limit(key: str, fallback: int = _MAX_SAFE_MESSAGES) -
             return fallback
         limit = int(value)
         return limit if limit >= 0 else fallback
-    except Exception:
+    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as exc:
+        logger.debug("legacy transcript limit unavailable: %s", exc)
         return fallback
 
 
@@ -155,7 +156,7 @@ def _compression_lock_holder_process_is_dead(holder: str) -> bool:
     if psutil is not None:
         try:
             return not psutil.pid_exists(pid)  # recycled PIDs read as alive (conservative)
-        except Exception:
+        except (psutil.Error, OSError, ValueError):
             return False
     # psutil-less fallback is POSIX-only: on Windows os.kill(pid, 0) maps sig=0 to
     # CTRL_C_EVENT and can kill the target's console group.
@@ -223,13 +224,13 @@ def _ensure_test_isolation(db_path: Path) -> None:
         return
     try:
         resolved = Path(db_path).expanduser().resolve()
-    except Exception:
+    except (OSError, RuntimeError, ValueError):
         return
     roots = [r for r in (_real_platform_state_root(),) if r is not None]
     for extra in _STATE_DB_GUARD_EXTRA_DENY_ROOTS:
         try:
             roots.append(Path(extra).expanduser().resolve())
-        except Exception:
+        except (OSError, RuntimeError, ValueError):
             continue
     for root in roots:
         if _is_production_state_db(resolved, root):
@@ -579,7 +580,7 @@ class SessionDB(
         """Close *conn*; a failing close leaks a tracked fd: logged at WARNING, never swallowed."""
         try:
             conn.close()
-        except Exception as exc:
+        except (sqlite3.Error, OSError, RuntimeError, ValueError) as exc:
             logger.warning("%s close failed for %s: %s", label, self.db_path, exc)
 
     def __init__(self, db_path: Path | None = None, read_only: bool = False):
@@ -594,7 +595,7 @@ class SessionDB(
             self._creation_site = (
                 f"{caller.f_globals.get('__name__', '?')}.{caller.f_code.co_name}:{caller.f_lineno}"
             )
-        except Exception:
+        except (ValueError, OSError, AttributeError, RuntimeError):
             pass  # Diagnostic metadata must not prevent opening the database.
         finally:
             del caller
@@ -1049,7 +1050,7 @@ class SessionDB(
                     except BaseException:
                         try:
                             self._conn.rollback()
-                        except Exception:
+                        except (sqlite3.Error, OSError, RuntimeError):
                             pass
                         raise
                 # Success — periodic best-effort checkpoint + FTS merge.
@@ -1193,11 +1194,19 @@ class SessionDB(
         try:
             key_generation = cache.generation(conn)
         finally:
+            # Mirror _read_ctx: close() may have drained the pool while this read
+            # was in flight. Returning the connection to a closed pool leaks both
+            # the descriptor and its read permit forever.
+            returned = False
             with self._read_conns_lock:
-                try:
-                    self._read_pool.put_nowait(conn)
-                except queue.Full:
-                    self._close_read_conn(conn)
+                if not self._read_conns_closed:
+                    try:
+                        self._read_pool.put_nowait(conn)
+                        returned = True
+                    except queue.Full:
+                        pass
+            if not returned:
+                self._close_read_conn(conn)
         return cache.get_or_compute(name, args, None, compute, generation=key_generation)
 
     def _read_retrying_ioerr(self, fn: Callable[[sqlite3.Connection], T]) -> T:
@@ -1257,7 +1266,13 @@ class SessionDB(
                 pragma_row = self._conn.execute("PRAGMA application_id").fetchone()
                 current = int(pragma_row[0] or 0) if pragma_row else 0
                 if current == 0:
-                    current = (int(token[:8], 16) & 0x7FFFFFFF) or 1
+                    try:
+                        stamp = int(token[:8], 16)
+                    except ValueError:
+                        # Legacy state.db files carry a non-hex generation stamp (e.g. "sid...");
+                        # derive a stable 31-bit value from its digest instead of crashing.
+                        stamp = int(hashlib.sha256(token.encode("utf-8")).hexdigest()[:8], 16)
+                    current = (stamp & 0x7FFFFFFF) or 1
                     self._conn.execute(f"PRAGMA application_id={current}")
                 self._db_file_application_id = current
                 try:
@@ -1548,7 +1563,7 @@ class SessionDB(
                 result = self._conn.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
                 if result and result[1] > 0:
                     logger.debug("WAL checkpoint: %d/%d pages checkpointed", result[2], result[1])
-        except Exception as exc:
+        except (sqlite3.Error, OSError, RuntimeError, ValueError) as exc:
             logger.warning("WAL checkpoint (PASSIVE) failed: %s", exc)
 
     def __enter__(self) -> "SessionDB":
@@ -1619,7 +1634,7 @@ class SessionDB(
                         # own periodic checkpoint was already made PASSIVE to avoid. TRUNCATE belongs only
                         # on a sole-opener/quiescent connection.
                         self._conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
-                    except Exception as exc:
+                    except (sqlite3.Error, OSError, RuntimeError, ValueError) as exc:
                         logger.debug("WAL checkpoint (PASSIVE) at close failed: %s", exc)
                 _lockguard.release(self._wal_lock_guard)  # before the close: see release()
                 if retire_without_close:
@@ -1639,7 +1654,7 @@ class SessionDB(
         if self.__dict__.get("_conn") is not None:
             try:
                 self.close()
-            except Exception:
+            except (sqlite3.Error, OSError, RuntimeError, ValueError, TypeError, AttributeError):
                 pass
 
     # ── Async token accounting (SessionUsageMixin) ──
@@ -1695,7 +1710,12 @@ class SessionDB(
         """Read state_meta[key] on self._lock (not _read_ctx): fts_rebuild_step reads progress before its
         write transaction and a WAL reader would not see it."""
         with self._lock:
-            row = self._conn.execute("SELECT value FROM state_meta WHERE key = ?", (key,)).fetchone()
+            conn = self._conn
+            if conn is None:
+                # close() raced the caller (registry teardown / final release).
+                # There is no value to read; callers must not see AttributeError.
+                return None
+            row = conn.execute("SELECT value FROM state_meta WHERE key = ?", (key,)).fetchone()
         return None if row is None else row[0]
 
     def set_meta(self, key: str, value: str, *, cursor: Optional[sqlite3.Cursor] = None) -> None:

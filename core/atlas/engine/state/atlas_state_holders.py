@@ -15,7 +15,7 @@ import os
 import sqlite3
 import sys
 from pathlib import Path
-from typing import Callable, List, Optional, Sequence, Set, Tuple
+from typing import Callable, Optional, Sequence
 
 from atlas.engine.state.atlas_state_errors import is_sqlite_lock_error
 
@@ -64,7 +64,7 @@ def describe_holder_pid(pid: int) -> str:
     if argv is None and psutil is not None:
         try:
             argv = psutil.Process(pid).cmdline() or None
-        except Exception:
+        except (psutil.Error, OSError):
             argv = None
     who = " ".join(" ".join([os.path.basename(argv[0]), *argv[1:]]).split())[:80] if argv else "command line unavailable"
     return f"PID {pid} ({who})"
@@ -433,7 +433,8 @@ def foreign_state_db_holders(db_path: Path) -> list[tuple[int, str]]:
     if _IS_WINDOWS:
         try:
             return _windows_restart_manager_holders(db_path)
-        except Exception as exc:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+                ImportError) as exc:
             logger.warning(
                 "Could not prove state.db has no Windows holders; deferring structural maintenance: %s",
                 exc,
@@ -534,7 +535,8 @@ def foreign_state_db_holders(db_path: Path) -> list[tuple[int, str]]:
                         and fd_stat.st_dev == db_dev
                     ):
                         holders.append((pid, target))
-        except Exception as exc:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError,
+                RuntimeError) as exc:
             logger.warning(
                 "Could not prove state.db has no foreign holders; "
                 "deferring structural maintenance: %s",
@@ -555,7 +557,8 @@ def foreign_state_db_holders(db_path: Path) -> list[tuple[int, str]]:
                 path = getattr(opened, "path", "")
                 if path and canonical_sqlite_path(os.path.realpath(path)) in watched:
                     holders.append((pid, path))
-    except Exception as exc:
+    except (psutil.Error, OSError, ValueError, TypeError, KeyError,
+            AttributeError) as exc:
         logger.warning(
             "Could not prove state.db has no foreign holders; "
             "deferring structural maintenance: %s",
@@ -651,10 +654,10 @@ def live_writer_holds_db(
         if probe is not None:
             try:
                 probe.execute("PRAGMA locking_mode=NORMAL")
-            except Exception:
+            except (sqlite3.Error, OSError):
                 pass
             try:
                 probe.close()
-            except Exception:
+            except (sqlite3.Error, OSError):
                 pass
 

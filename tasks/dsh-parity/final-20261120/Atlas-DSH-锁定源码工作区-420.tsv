@@ -1,0 +1,421 @@
+DSH 工作区清单路径	rc.5 9c2670d3	开发快照 2e39e704	旧覆盖台账	Wave 8 定性
+apps/cli/package.json	1	1	有引用行	已吸收
+apps/desktop/package.json	1	1	有引用行	设计差异（Atlas 原生替代）
+apps/desktop-host/package.json	1	1	有引用行	设计差异（Atlas 原生替代）
+apps/desktop-publisher/package.json	0	1	有引用行	设计差异（Atlas 原生替代）
+apps/plugin-market-generator/package.json	1	1	有专项行	明确待后续
+apps/web/package.json	1	1	有引用行	未列
+benchmarks/package.json	1	1	未列	未列
+native/system/package.json	1	1	未列	未列
+native/system/packages/darwin-arm64/package.json	1	1	未列	未列
+native/system/packages/darwin-x64/package.json	1	1	未列	未列
+native/system/packages/entry/package.json	1	1	未列	未列
+native/system/packages/linux-arm64/package.json	1	1	未列	未列
+native/system/packages/linux-x64/package.json	1	1	未列	未列
+packages/account/deepseek-account/package.json	0	1	有专项行	明确待后续
+packages/account/deepseek-auth/package.json	0	1	有专项行	明确待后续
+packages/acp/acp/package.json	1	1	有引用行	明确待后续
+packages/api/gateway/package.json	1	1	有引用行	设计差异（Atlas 原生替代）
+packages/api/job-controller/package.json	1	1	有引用行	明确待后续
+packages/api/remote-access/package.json	1	1	有引用行	明确待后续
+packages/api/remotes/package.json	1	1	有专项行	设计差异（Atlas 原生替代）
+packages/api/session-controller/package.json	1	1	有引用行	设计差异（Atlas 原生替代）
+packages/api/settings-controller/package.json	1	1	有引用行	明确待后续
+packages/api/terminal-controller/package.json	1	1	有引用行	设计差异（Atlas 原生替代）
+packages/api/workspace-controller/package.json	1	1	有引用行	明确待后续
+packages/api/workspace-files/package.json	1	1	有引用行	明确待后续
+packages/attachment/attachment/package.json	1	1	有专项行	明确待后续
+packages/attachment/attachment-local/package.json	1	1	有专项行	明确待后续
+packages/boot/app-boot/package.json	1	1	有引用行	设计差异（Atlas 原生替代）
+packages/boot/cmdline/package.json	1	1	有引用行	设计差异（Atlas 原生替代）
+packages/boot/config-editor/package.json	1	1	有引用行	设计差异（Atlas 原生替代）
+packages/boot/hmr/package.json	1	1	有专项行	设计差异（Atlas 原生替代）
+packages/boot/plugin-manager/package.json	1	1	有引用行	明确待后续
+packages/boot/plugin-market/package.json	1	1	有引用行	明确待后续
+packages/browser-use/browser-use/package.json	1	1	有引用行	明确待后续
+packages/bundle/acp-app/package.json	1	1	有引用行	设计差异（Atlas 原生替代）
+packages/bundle/base/package.json	1	1	有专项行	未列
+packages/bundle/headless/package.json	1	1	有引用行	设计差异（Atlas 原生替代）
+packages/bundle/sdk-app/package.json	1	1	有引用行	设计差异（Atlas 原生替代）
+packages/bundle/sdk-minimal/package.json	1	1	有引用行	未列
+packages/bundle/web-app/package.json	1	1	有引用行	设计差异（Atlas 原生替代）
+packages/client/config/package.json	0	1	有引用行	明确待后续
+packages/client/connection/package.json	1	1	有引用行	明确待后续
+packages/client/file-upload/package.json	1	1	有引用行	明确待后续
+packages/client/hmr/package.json	1	1	有引用行	明确待后续
+packages/client/locale/package.json	1	1	有引用行	明确待后续
+packages/client/modules/package.json	1	1	有引用行	明确待后续
+packages/client/product-analytics/package.json	1	1	有引用行	明确待后续
+packages/client/resources/package.json	1	1	有引用行	明确待后续
+packages/client/script-realm/package.json	0	1	有引用行	明确待后续
+packages/client/script-realm-iframe/package.json	0	1	有引用行	明确待后续
+packages/client/shortcuts/package.json	1	1	有引用行	已吸收
+packages/client/store/package.json	1	1	有引用行	明确待后续
+packages/client/ui-account-notifications/package.json	1	1	有引用行	明确待后续
+packages/client/ui-agent-preset/package.json	1	1	有引用行	明确待后续
+packages/client/ui-agent-team/package.json	1	1	有引用行	明确待后续
+packages/client/ui-approval/package.json	1	1	有引用行	已吸收
+packages/client/ui-attachment/package.json	1	1	有引用行	明确待后续
+packages/client/ui-brand-official/package.json	1	1	有引用行	明确待后续
+packages/client/ui-chat/package.json	1	1	有引用行	明确待后续
+packages/client/ui-commands/package.json	1	1	有引用行	明确待后续
+packages/client/ui-connector-account/package.json	0	1	有引用行	明确待后续
+packages/client/ui-context-menu/package.json	1	1	有引用行	明确待后续
+packages/client/ui-conversation/package.json	1	1	有引用行	明确待后续
+packages/client/ui-deliverables/package.json	1	1	有引用行	明确待后续
+packages/client/ui-directory-picker-browse/package.json	1	1	有引用行	明确待后续
+packages/client/ui-directory-picker-native/package.json	1	1	有引用行	明确待后续
+packages/client/ui-dockkit/package.json	1	1	有引用行	明确待后续
+packages/client/ui-entry-customization/package.json	1	1	有引用行	明确待后续
+packages/client/ui-file-actions/package.json	1	1	有引用行	明确待后续
+packages/client/ui-file-drag/package.json	1	1	有引用行	明确待后续
+packages/client/ui-goal/package.json	1	1	有引用行	明确待后续
+packages/client/ui-input-trigger/package.json	1	1	有引用行	明确待后续
+packages/client/ui-jobs/package.json	1	1	有引用行	已吸收
+packages/client/ui-layout/package.json	1	1	有引用行	已吸收
+packages/client/ui-message-feedback/package.json	1	1	有引用行	已超越对齐
+packages/client/ui-model-selection/package.json	1	1	有引用行	明确待后续
+packages/client/ui-open-in-app/package.json	1	1	有引用行	明确待后续
+packages/client/ui-permission-presets/package.json	1	1	有引用行	明确待后续
+packages/client/ui-plan/package.json	1	1	有引用行	明确待后续
+packages/client/ui-plugin-manager/package.json	1	1	有引用行	明确待后续
+packages/client/ui-plugin-market/package.json	1	1	有引用行	明确待后续
+packages/client/ui-primitives/package.json	1	1	有引用行	已吸收
+packages/client/ui-reference/package.json	1	1	有引用行	明确待后续
+packages/client/ui-renderer/package.json	1	1	有引用行	已吸收
+packages/client/ui-schedule/package.json	1	1	有引用行	已吸收
+packages/client/ui-secret-mask/package.json	1	1	有引用行	明确待后续
+packages/client/ui-session/package.json	1	1	有引用行	已吸收
+packages/client/ui-session-panel/package.json	0	1	有引用行	明确待后续
+packages/client/ui-session-status/package.json	0	1	有引用行	明确待后续
+packages/client/ui-settings/package.json	1	1	有引用行	明确待后续
+packages/client/ui-settings-account/package.json	1	1	有引用行	明确待后续
+packages/client/ui-settings-agent-loop/package.json	1	1	有引用行	明确待后续
+packages/client/ui-settings-general/package.json	1	1	有引用行	明确待后续
+packages/client/ui-settings-models/package.json	1	1	有引用行	明确待后续
+packages/client/ui-settings-plugin-inventory/package.json	1	0	未列	未列
+packages/client/ui-settings-plugins/package.json	1	0	未列	未列
+packages/client/ui-settings-session-log/package.json	1	1	有引用行	明确待后续
+packages/client/ui-settings-shell/package.json	1	1	有引用行	明确待后续
+packages/client/ui-settings-subagent/package.json	1	1	有引用行	明确待后续
+packages/client/ui-settings-web-search/package.json	1	1	有引用行	明确待后续
+packages/client/ui-shortcuts/package.json	1	1	有引用行	明确待后续
+packages/client/ui-sidebar/package.json	1	1	有引用行	明确待后续
+packages/client/ui-sidebar-browser/package.json	1	1	有引用行	明确待后续
+packages/client/ui-sidebar-documentpreview/package.json	1	1	有引用行	明确待后续
+packages/client/ui-sidebar-files/package.json	1	1	有引用行	明确待后续
+packages/client/ui-sidebar-right/package.json	1	1	有引用行	明确待后续
+packages/client/ui-sidebar-terminal/package.json	1	1	有引用行	已吸收
+packages/client/ui-skill/package.json	1	1	有引用行	明确待后续
+packages/client/ui-slots/package.json	1	1	有引用行	已吸收
+packages/client/ui-subagent/package.json	1	1	有引用行	明确待后续
+packages/client/ui-theme/package.json	1	1	有引用行	已吸收
+packages/client/ui-tool/package.json	1	1	有引用行	明确待后续
+packages/client/ui-trajectory/package.json	1	1	有引用行	明确待后续
+packages/client/ui-user-questions/package.json	1	1	有引用行	已吸收
+packages/client/ui-workflow-run/package.json	1	1	有引用行	明确待后续
+packages/client/ui-workspace/package.json	1	1	有引用行	明确待后续
+packages/client/web/package.json	1	1	有引用行	明确待后续
+packages/compaction/command-compact/package.json	1	1	有引用行	明确待后续
+packages/compaction/compaction/package.json	1	1	有引用行	明确待后续
+packages/compaction/compaction-basic/package.json	1	1	有引用行	明确待后续
+packages/compaction/compaction-image-offload/package.json	1	1	有引用行	明确待后续
+packages/compaction/compaction-tool-result-pruner/package.json	1	1	有引用行	明确待后续
+packages/computer-use/computer-use/package.json	1	1	有专项行	明确待后续
+packages/connector/cli-account/package.json	0	1	有专项行	明确待后续
+packages/connector/linear/package.json	0	1	有专项行	明确待后续
+packages/connector/notion/package.json	0	1	有专项行	明确待后续
+packages/connector/upstream-skills/package.json	0	1	有专项行	明确待后续
+packages/context/agent-instructions/package.json	1	1	有引用行	明确待后续
+packages/context/file-reference/package.json	1	1	有专项行	明确待后续
+packages/context/file-reference-local/package.json	1	1	有专项行	明确待后续
+packages/context/harness-dev-context/package.json	1	1	有专项行	明确待后续
+packages/context/session-reference/package.json	1	1	有引用行	明确待后续
+packages/context/time-context/package.json	1	1	有引用行	明确待后续
+packages/context/tmux-context/package.json	1	1	有引用行	明确待后续
+packages/core/agent/package.json	1	1	有专项行	明确待后续
+packages/core/agent-default-model/package.json	1	1	有引用行	明确待后续
+packages/core/agent-loop/package.json	1	1	有引用行	明确待后续
+packages/core/agent-tool-presentation/package.json	1	1	有专项行	明确待后续
+packages/core/scope/package.json	1	1	有专项行	设计差异（Atlas 原生替代）
+packages/core/session/package.json	1	1	有引用行	明确待后续
+packages/core/system-prompt/package.json	1	1	有引用行	明确待后续
+packages/core/tool-executor-native/package.json	1	1	有引用行	明确待后续
+packages/core/tool-executor-ptc/package.json	1	1	有引用行	明确待后续
+packages/core/tools/package.json	1	1	有引用行	明确待后续
+packages/credentials/authorization/package.json	1	1	有专项行	已吸收
+packages/credentials/credentials/package.json	1	1	有引用行	已吸收
+packages/credentials/credentials-local/package.json	1	1	有引用行	已超越对齐
+packages/credentials/deepseek-account/package.json	1	0	未列	未列
+packages/deliverables/deliverable-file-references/package.json	1	1	有引用行	明确待后续
+packages/deliverables/tool-present/package.json	1	1	有引用行	明确待后续
+packages/deliverables/workspace-changes/package.json	1	1	有引用行	明确待后续
+packages/document/office-kit/package.json	1	1	有引用行	明确待后续
+packages/document/tool-office/package.json	1	1	有专项行	明确待后续
+packages/experimental/action-cards/package.json	1	1	有专项行	有意裁剪
+packages/experimental/api-speech-to-text/package.json	1	1	有引用行	有意裁剪
+packages/experimental/auto-review/package.json	1	1	有引用行	有意裁剪
+packages/experimental/badge-skill-bundle/package.json	1	1	有专项行	未列
+packages/experimental/browser-use-chrome-devtools-mcp/package.json	1	1	有专项行	设计差异（Atlas 原生替代）
+packages/experimental/browser-use-playwright-mcp/package.json	1	1	有专项行	设计差异（Atlas 原生替代）
+packages/experimental/browser-use-runtime/package.json	1	1	有引用行	有意裁剪
+packages/experimental/browser-use-stagehand-native/package.json	1	1	有专项行	有意裁剪
+packages/experimental/claude-code-mods/package.json	1	1	有引用行	有意裁剪
+packages/experimental/client-ui-action-cards/package.json	1	1	有专项行	有意裁剪
+packages/experimental/client-ui-claude-code-mods/package.json	1	1	有专项行	有意裁剪
+packages/experimental/client-ui-cot-translation/package.json	1	1	有专项行	有意裁剪
+packages/experimental/client-ui-creation-recommendations/package.json	1	1	有专项行	有意裁剪
+packages/experimental/client-ui-forge/package.json	1	1	有引用行	已吸收
+packages/experimental/client-ui-plugin-recommendations/package.json	1	1	有专项行	有意裁剪
+packages/experimental/client-ui-stats/package.json	1	1	有专项行	有意裁剪
+packages/experimental/client-ui-voice-input/package.json	1	1	有引用行	有意裁剪
+packages/experimental/computer-use-cua-driver-mcp/package.json	1	1	有专项行	设计差异（Atlas 原生替代）
+packages/experimental/computer-use-cua-driver-native/package.json	1	1	有专项行	有意裁剪
+packages/experimental/cot-translation-bundle/package.json	1	1	有专项行	未列
+packages/experimental/creation-recommendations/package.json	1	1	有专项行	有意裁剪
+packages/experimental/cua/package.json	1	1	有专项行	有意裁剪
+packages/experimental/cua-bundle/package.json	1	1	有专项行	未列
+packages/experimental/cua-macos/package.json	1	1	有引用行	有意裁剪
+packages/experimental/cua-mcp/package.json	0	1	有引用行	设计差异（Atlas 原生替代）
+packages/experimental/cua-windows/package.json	0	1	有专项行	有意裁剪
+packages/experimental/deepseek-chat-import/package.json	1	1	有引用行	有意裁剪
+packages/experimental/forge/package.json	1	1	有专项行	有意裁剪
+packages/experimental/forge-bundle/package.json	1	1	有专项行	未列
+packages/experimental/forge-github/package.json	1	1	有引用行	有意裁剪
+packages/experimental/forge-gitlab/package.json	0	1	有引用行	有意裁剪
+packages/experimental/forge-session/package.json	1	1	有专项行	有意裁剪
+packages/experimental/hook-protocol/package.json	1	1	有引用行	设计差异（Atlas 原生替代）
+packages/experimental/hooks-claude-code/package.json	1	1	有引用行	有意裁剪
+packages/experimental/hooks-codex/package.json	1	1	有引用行	有意裁剪
+packages/experimental/inspector/package.json	1	1	有专项行	设计差异（Atlas 原生替代）
+packages/experimental/inspector-profile/package.json	1	1	有专项行	未列
+packages/experimental/liveshare/package.json	1	1	有引用行	有意裁剪
+packages/experimental/liveshare-protocol/package.json	1	1	有引用行	设计差异（Atlas 原生替代）
+packages/experimental/personalized-recommendations/package.json	1	1	有专项行	未列
+packages/experimental/plugin-market-bundle/package.json	1	1	有专项行	未列
+packages/experimental/plugin-recommendations/package.json	1	1	有专项行	有意裁剪
+packages/experimental/ptc-runtime-python/package.json	1	0	未列	未列
+packages/experimental/ralph-bundle/package.json	1	1	有专项行	未列
+packages/experimental/session-inspector/package.json	1	1	有引用行	有意裁剪
+packages/experimental/session-search/package.json	1	1	有引用行	未列
+packages/experimental/session-title-all-prompts-llm/package.json	1	1	有引用行	有意裁剪
+packages/experimental/session-titles-bundle/package.json	1	1	有专项行	未列
+packages/experimental/skill-badge/package.json	1	1	有专项行	有意裁剪
+packages/experimental/speech-to-text/package.json	1	1	有专项行	有意裁剪
+packages/experimental/speech-to-text-sensevoice/package.json	1	1	有专项行	有意裁剪
+packages/experimental/subagent-oar/package.json	1	1	有专项行	有意裁剪
+packages/experimental/terminal-bundle/package.json	1	1	有专项行	未列
+packages/experimental/terminal-panel/package.json	1	1	有专项行	有意裁剪
+packages/experimental/timeline/package.json	0	1	有专项行	有意裁剪
+packages/experimental/tool-ralph/package.json	1	1	有引用行	有意裁剪
+packages/experimental/tool-session-query/package.json	1	1	有引用行	有意裁剪
+packages/experimental/tool-subagent-oar/package.json	1	1	有引用行	有意裁剪
+packages/experimental/tool-terminal/package.json	1	1	有引用行	有意裁剪
+packages/experimental/tool-worktree/package.json	1	1	有引用行	有意裁剪
+packages/experimental/translator/package.json	1	1	有专项行	有意裁剪
+packages/experimental/voice-input-bundle/package.json	1	1	有专项行	未列
+packages/experimental/webhook/package.json	1	1	有引用行	有意裁剪
+packages/experimental/webhook-github/package.json	1	1	有引用行	有意裁剪
+packages/experimental/webworker-packer/package.json	1	1	有专项行	设计差异（Atlas 原生替代）
+packages/experimental/webworker-runtime/package.json	1	1	有引用行	设计差异（Atlas 原生替代）
+packages/experimental/worktree/package.json	1	1	有引用行	有意裁剪
+packages/extensions/cordis-client-runner/package.json	1	1	有引用行	设计差异（Atlas 原生替代）
+packages/extensions/cordis-host-runner/package.json	1	1	有引用行	设计差异（Atlas 原生替代）
+packages/extensions/tool-cordis/package.json	1	1	有引用行	设计差异（Atlas 原生替代）
+packages/extensions/ui-cordis/package.json	1	1	有专项行	设计差异（Atlas 原生替代）
+packages/feedback/command-feedback/package.json	1	1	有引用行	已吸收
+packages/feedback/message-feedback/package.json	1	1	有专项行	已吸收
+packages/fs/fs/package.json	1	1	有专项行	明确待后续
+packages/fs/fs-local/package.json	1	1	有专项行	明确待后续
+packages/fs/fs-observation-policy/package.json	1	1	有专项行	明确待后续
+packages/fs/fs-patch/package.json	1	1	有专项行	明确待后续
+packages/fs/fs-sandbox/package.json	1	1	有专项行	明确待后续
+packages/fs/tool-fs/package.json	1	1	有引用行	明确待后续
+packages/fs/tool-fs-search/package.json	1	1	有引用行	明确待后续
+packages/fs/tool-str-replace-editor/package.json	1	1	有引用行	明确待后续
+packages/goal/command-goal/package.json	1	1	有专项行	明确待后续
+packages/goal/goal/package.json	1	1	有专项行	明确待后续
+packages/goal/goal-round-driver/package.json	1	1	有专项行	明确待后续
+packages/goal/tool-goal/package.json	1	1	有引用行	明确待后续
+packages/guard/repeat-tool-reminder/package.json	1	1	有专项行	明确待后续
+packages/guard/timeout-policy/package.json	1	1	有专项行	明确待后续
+packages/host/authentication-desktop/package.json	0	1	有专项行	明确待后续
+packages/host/authentication-token/package.json	0	1	有引用行	明确待后续
+packages/host/directory-picker/package.json	1	1	有专项行	明确待后续
+packages/host/directory-picker-auto/package.json	1	1	有专项行	明确待后续
+packages/host/directory-picker-browse/package.json	1	1	有专项行	明确待后续
+packages/host/directory-picker-native/package.json	1	1	有专项行	明确待后续
+packages/host/frontend-static/package.json	1	1	有专项行	明确待后续
+packages/host/open-in-app/package.json	1	1	有专项行	明确待后续
+packages/host/plugin-inventory/package.json	1	1	有专项行	明确待后续
+packages/host/product-telemetry-otel/package.json	1	1	有专项行	明确待后续
+packages/host/webserver/package.json	1	1	有专项行	明确待后续
+packages/identity/anonymous-user-id/package.json	1	1	有专项行	明确待后续
+packages/interaction/commands/package.json	1	1	有专项行	明确待后续
+packages/interaction/permission-presets/package.json	1	1	有引用行	明确待后续
+packages/interaction/tool-ask-user/package.json	1	1	有引用行	已吸收
+packages/interaction/user-approval/package.json	1	1	有专项行	已吸收
+packages/interaction/user-questions/package.json	1	1	有专项行	已吸收
+packages/jobs/jobs/package.json	1	1	有专项行	已吸收
+packages/jobs/jobs-local/package.json	1	1	有专项行	已吸收
+packages/jobs/tool-jobs/package.json	1	1	有引用行	已吸收
+packages/llm/deepseek-llm-api-extensions/package.json	1	1	有专项行	明确待后续
+packages/llm/llm/package.json	1	1	有专项行	明确待后续
+packages/llm/llm-deepseek/package.json	1	1	有专项行	明确待后续
+packages/llm/llm-deepseek-account/package.json	1	1	有引用行	明确待后续
+packages/llm/llm-deepseek-api-key/package.json	1	1	有专项行	明确待后续
+packages/llm/llm-pi-ai/package.json	1	1	有引用行	明确待后续
+packages/llm/llm-retry/package.json	1	1	有引用行	明确待后续
+packages/llm/plugin-package-inventory-deepseek/package.json	1	1	有引用行	明确待后续
+packages/llm/token-meter/package.json	1	1	有引用行	明确待后续
+packages/lsp/lsp/package.json	1	1	有引用行	明确待后续
+packages/lsp/lsp-stdio/package.json	1	1	有引用行	明确待后续
+packages/lsp/tool-lsp/package.json	1	1	有引用行	明确待后续
+packages/mcp/mcp-account/package.json	0	1	有专项行	已吸收
+packages/mcp/mcp-client/package.json	1	1	有引用行	已吸收
+packages/mcp/mcp-manager/package.json	1	1	有专项行	已吸收
+packages/mcp/mcp-resources/package.json	1	1	有引用行	已吸收
+packages/plan/plan-mode/package.json	1	1	有专项行	明确待后续
+packages/preset/agent-preset/package.json	1	1	有引用行	明确待后续
+packages/preset/agent-preset-registry/package.json	1	1	有引用行	明确待后续
+packages/preset/persona/package.json	1	1	有专项行	明确待后续
+packages/ptc-runtime/ptc-runtime/package.json	1	1	有引用行	设计差异（Atlas 原生替代）
+packages/ptc-runtime/ptc-runtime-node/package.json	1	1	有引用行	设计差异（Atlas 原生替代）
+packages/sandbox/sandbox/package.json	1	1	有专项行	已吸收
+packages/sandbox/sandbox-local/package.json	1	1	有专项行	明确待后续
+packages/sandbox/sandbox-policy/package.json	1	1	有引用行	明确待后续
+packages/sandbox/sandbox-windows-acl/package.json	1	1	有专项行	已超越对齐
+packages/schedule/schedule/package.json	1	1	有引用行	已吸收
+packages/schedule/tool-schedule/package.json	1	1	有引用行	已吸收
+packages/sdk/client/package.json	1	1	有引用行	设计差异（Atlas 原生替代）
+packages/sdk/protocol/package.json	1	1	有引用行	设计差异（Atlas 原生替代）
+packages/sdk/server/package.json	1	1	有引用行	设计差异（Atlas 原生替代）
+packages/session/message-quotes/package.json	1	1	有专项行	明确待后续
+packages/session/session-checkpoint-policy/package.json	1	1	有引用行	明确待后续
+packages/session/session-format/package.json	1	1	有专项行	设计差异（Atlas 原生替代）
+packages/session/session-format-catalog/package.json	1	1	有引用行	设计差异（Atlas 原生替代）
+packages/session/session-format-v0-to-v1/package.json	1	1	有专项行	设计差异（Atlas 原生替代）
+packages/session/session-format-v1-to-v2/package.json	1	1	有专项行	设计差异（Atlas 原生替代）
+packages/session/session-format-v2-to-v3/package.json	1	1	有专项行	设计差异（Atlas 原生替代）
+packages/session/session-format-v3-to-v4/package.json	1	1	有引用行	设计差异（Atlas 原生替代）
+packages/session/session-log-deepseek/package.json	1	1	有引用行	明确待后续
+packages/session/session-persistence/package.json	1	1	有引用行	明确待后续
+packages/session/session-persistence-jsonl/package.json	1	1	有引用行	设计差异（Atlas 原生替代）
+packages/session/session-persistence-sqlite/package.json	0	1	有引用行	已吸收
+packages/session/session-projection/package.json	1	1	有专项行	明确待后续
+packages/session/session-projection-cache/package.json	1	1	有专项行	明确待后续
+packages/session/session-stats/package.json	1	1	有引用行	明确待后续
+packages/session/session-telemetry/package.json	1	1	有专项行	明确待后续
+packages/session/session-telemetry-otel/package.json	1	1	有专项行	明确待后续
+packages/session/session-title/package.json	1	1	有引用行	明确待后续
+packages/session/session-title-first-prompt-llm/package.json	1	1	有引用行	明确待后续
+packages/session/session-title-llm/package.json	1	1	有引用行	明确待后续
+packages/session/session-turn-outline/package.json	1	1	有专项行	明确待后续
+packages/session/tool-working-directory/package.json	1	0	未列	未列
+packages/session/working-directory/package.json	1	1	有引用行	明确待后续
+packages/session-query/session-log-export/package.json	1	1	有引用行	明确待后续
+packages/session-query/session-query/package.json	1	1	有专项行	明确待后续
+packages/session-query/session-query-sqlite/package.json	1	1	有专项行	明确待后续
+packages/session-query/tool-session-list/package.json	0	1	有专项行	明确待后续
+packages/settings/settings/package.json	1	1	有专项行	明确待后续
+packages/shell/bash-local/package.json	1	1	有专项行	明确待后续
+packages/shell/bash-sandbox/package.json	1	1	有引用行	明确待后续
+packages/shell/pwsh-local/package.json	1	1	有专项行	明确待后续
+packages/shell/pwsh-sandbox/package.json	1	1	有专项行	明确待后续
+packages/shell/shell/package.json	1	1	有专项行	明确待后续
+packages/shell/shell-env/package.json	1	1	有专项行	明确待后续
+packages/shell/tool-bash/package.json	1	1	有专项行	明确待后续
+packages/shell/tool-bash-persistent/package.json	1	1	有专项行	明确待后续
+packages/shell/tool-pwsh/package.json	1	1	有专项行	明确待后续
+packages/shell/tool-pwsh-persistent/package.json	1	1	有专项行	明确待后续
+packages/skill/skill/package.json	1	1	有专项行	明确待后续
+packages/skill/skill-filesystem/package.json	1	1	有引用行	明确待后续
+packages/skill/skill-office/package.json	1	1	有专项行	明确待后续
+packages/skill/tool-skill/package.json	1	1	有引用行	明确待后续
+packages/skill/tool-workspace-dependencies/package.json	1	1	有专项行	明确待后续
+packages/spill/spill/package.json	1	1	有专项行	明确待后续
+packages/spill/spill-local/package.json	1	1	有专项行	明确待后续
+packages/spill/spill-policy/package.json	1	1	有专项行	明确待后续
+packages/ssh/fs-ssh/package.json	1	1	有专项行	明确待后续
+packages/ssh/sandbox-ssh/package.json	1	1	有专项行	已吸收
+packages/ssh/ssh/package.json	1	1	有专项行	明确待后续
+packages/ssh/ssh-helper-runtime/package.json	1	1	有专项行	明确待后续
+packages/ssh/subprocess-ssh/package.json	1	1	有专项行	明确待后续
+packages/storage/storage/package.json	1	1	有专项行	明确待后续
+packages/storage/storage-domain/package.json	1	1	有专项行	明确待后续
+packages/storage/storage-json/package.json	1	1	有引用行	明确待后续
+packages/storage/storage-sqlite/package.json	1	1	有引用行	明确待后续
+packages/subagent/subagent/package.json	1	1	有专项行	明确待后续
+packages/subagent/subagent-acp/package.json	1	1	有引用行	明确待后续
+packages/subagent/subagent-claude-code/package.json	1	1	有专项行	明确待后续
+packages/subagent/subagent-codex/package.json	1	1	有专项行	明确待后续
+packages/subagent/subagent-dsh-sdk/package.json	1	1	有专项行	明确待后续
+packages/subagent/subagent-fork-in-process/package.json	1	1	有专项行	明确待后续
+packages/subagent/subagent-spawn-in-process/package.json	1	1	有专项行	明确待后续
+packages/subagent/tool-subagent/package.json	1	1	有专项行	明确待后续
+packages/subagent/tool-subagent-control/package.json	1	1	有专项行	明确待后续
+packages/subprocess/subprocess/package.json	1	1	有引用行	明确待后续
+packages/subprocess/subprocess-local/package.json	1	1	有引用行	设计差异（Atlas 原生替代）
+packages/subprocess/win32-process/package.json	1	1	有专项行	明确待后续
+packages/team/agent-team/package.json	1	1	有引用行	明确待后续
+packages/team/tool-agent-team/package.json	1	1	有专项行	明确待后续
+packages/telemetry/otel/package.json	1	1	有引用行	设计差异（Atlas 原生替代）
+packages/terminal/terminal/package.json	1	1	有专项行	已超越对齐
+packages/terminal/terminal-bash/package.json	1	1	有专项行	已吸收
+packages/test-support/agent-loop-testkit/package.json	1	1	有专项行	未列
+packages/test-support/client-runtime/package.json	1	1	有专项行	未列
+packages/test-support/llm-mock-server/package.json	1	1	有专项行	未列
+packages/test-support/llm-replay/package.json	1	1	有专项行	未列
+packages/test-support/loader-smoke/package.json	1	1	有专项行	未列
+packages/test-support/remote-mock/package.json	1	1	有专项行	未列
+packages/test-support/session-snapshot/package.json	1	1	有专项行	未列
+packages/test-support/tool-testkit/package.json	1	1	有专项行	未列
+packages/todo/tool-todo/package.json	1	1	有专项行	明确待后续
+packages/typert/generator/package.json	1	1	有专项行	设计差异（Atlas 原生替代）
+packages/typert/loader/package.json	1	1	有专项行	设计差异（Atlas 原生替代）
+packages/typert/protocol/package.json	1	1	有专项行	设计差异（Atlas 原生替代）
+packages/typert/registry/package.json	1	1	有专项行	设计差异（Atlas 原生替代）
+packages/util/atomic-write/package.json	1	1	有专项行	设计差异（Atlas 原生替代）
+packages/util/brand/package.json	1	1	有专项行	设计差异（Atlas 原生替代）
+packages/util/chunked-list/package.json	1	1	有专项行	设计差异（Atlas 原生替代）
+packages/util/code-language/package.json	1	1	有专项行	设计差异（Atlas 原生替代）
+packages/util/crypto/package.json	1	1	有专项行	设计差异（Atlas 原生替代）
+packages/util/deque/package.json	1	1	有专项行	设计差异（Atlas 原生替代）
+packages/util/error/package.json	1	1	有专项行	设计差异（Atlas 原生替代）
+packages/util/file-drag/package.json	1	1	有专项行	设计差异（Atlas 原生替代）
+packages/util/home-paths/package.json	1	1	有专项行	设计差异（Atlas 原生替代）
+packages/util/http-proxy/package.json	1	1	有专项行	设计差异（Atlas 原生替代）
+packages/util/launch-environment/package.json	1	1	有专项行	设计差异（Atlas 原生替代）
+packages/util/lazy-require/package.json	1	1	有专项行	设计差异（Atlas 原生替代）
+packages/util/native-command/package.json	1	1	有专项行	设计差异（Atlas 原生替代）
+packages/util/official-bundles/package.json	1	1	有引用行	未列
+packages/util/output-retention/package.json	1	1	有专项行	设计差异（Atlas 原生替代）
+packages/util/package-manifest/package.json	1	1	有专项行	未列
+packages/util/plugin-detail/package.json	1	1	有专项行	设计差异（Atlas 原生替代）
+packages/util/plugin-market-index/package.json	1	1	有专项行	设计差异（Atlas 原生替代）
+packages/util/ripgrep/package.json	1	1	有引用行	设计差异（Atlas 原生替代）
+packages/util/text-search/package.json	0	1	有专项行	设计差异（Atlas 原生替代）
+packages/util/time/package.json	1	1	有专项行	设计差异（Atlas 原生替代）
+packages/util/timeout/package.json	1	1	有专项行	设计差异（Atlas 原生替代）
+packages/util/values/package.json	1	1	有专项行	设计差异（Atlas 原生替代）
+packages/util/workspace-path/package.json	1	1	有专项行	设计差异（Atlas 原生替代）
+packages/web/tool-web/package.json	1	1	有引用行	明确待后续
+packages/web/web/package.json	1	1	有专项行	明确待后续
+packages/web/web-deepseek-api/package.json	1	1	有专项行	明确待后续
+packages/web/web-fetch-http/package.json	1	1	有引用行	明确待后续
+packages/web/web-search-deepseek/package.json	1	1	有专项行	明确待后续
+packages/workflow/tool-workflow/package.json	1	1	有专项行	明确待后续
+packages/workflow/workflow/package.json	1	1	有引用行	明确待后续
+packages/workflow/workflow-ptc/package.json	1	1	有引用行	明确待后续
+packages/workspace/workspace/package.json	1	1	有引用行	明确待后续
+python/sdk-runtime/package.json	1	1	未列	未列
+vendor/cordis/package.json	1	1	未列	未列
+vendor/cosmokit/package.json	1	1	未列	未列
+vendor/group/package.json	1	1	未列	未列
+vendor/hmr/package.json	1	1	未列	未列
+vendor/include/package.json	1	1	未列	未列
+vendor/loader/package.json	1	1	未列	未列
+vendor/logger-console/package.json	1	1	未列	未列
+vendor/schemastery/package.json	1	1	未列	未列
+vendor/timer/package.json	1	1	未列	未列
+website/package.json	1	1	未列	未列

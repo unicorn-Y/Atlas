@@ -489,7 +489,8 @@ async def run_curator_maintenance() -> dict[str, Any]:
     try:
         installed_suggestions = _installed_skill_audit()
         audit_error = None
-    except Exception as exc:  # The local candidate maintenance remains useful if marketplace state is unavailable.
+    except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, AttributeError,
+            RuntimeError, ImportError) as exc:  # The local candidate maintenance remains useful if marketplace state is unavailable.
         installed_suggestions = []
         audit_error = f"已安装技能分析暂不可用：{type(exc).__name__}"
     return {"ok": True, "counts": counts, **settings,

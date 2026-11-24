@@ -113,7 +113,8 @@ def scrub_record(record: dict[str, Any]) -> dict[str, Any]:
             else:
                 cleaned[key] = scrub(value, str(key))
         return cleaned
-    except Exception:  # noqa: BLE001 - a scrubber failure must not lose the trail
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
+        # a scrubber failure must not lose the trail
         cleaned = {}
         for key, value in record.items():
             if any(marker in str(key).lower() for marker in (

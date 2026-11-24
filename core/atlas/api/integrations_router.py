@@ -42,7 +42,8 @@ async def list_connectors() -> dict[str, Any]:
     try:
         from atlas import secrets_store
         linear_configured = secrets_store.resolve_secret("ATLAS_LINEAR_API_KEY") is not None
-    except Exception:
+    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError,
+            RuntimeError):
         linear_configured = False
     connectors = [
         {"id": "google-workspace", "name": "Google Drive 与 Gmail", "version": "1",

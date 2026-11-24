@@ -41,7 +41,7 @@ def _trace_context(
         from atlas.telemetry import current_ids
 
         ids = current_ids()
-    except Exception:  # noqa: BLE001 - logging must never fail on telemetry
+    except (ImportError, AttributeError, OSError, ValueError, TypeError, RuntimeError):
         return event_dict
     if ids:
         event_dict.update(ids)

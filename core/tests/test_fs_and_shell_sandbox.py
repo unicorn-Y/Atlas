@@ -78,7 +78,7 @@ def _make_junction(link: str, target: str) -> bool:
         completed = subprocess.run(
             ["cmd", "/c", "mklink", "/J", link, target],
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8",
             errors="replace",
         )
     except OSError:

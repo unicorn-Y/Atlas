@@ -36,7 +36,7 @@ def _real_platform_state_root() -> Optional[Path]:
         else:
             root = home / ".hermes"
         return root.resolve()
-    except Exception:
+    except (OSError, ValueError, RuntimeError):
         return None
 
 
@@ -74,13 +74,13 @@ def _process_looks_like_pytest(proc: Any) -> bool:
     => not pytest: guessing the other way would refuse production opens."""
     try:
         cmdline = proc.cmdline() or []
-    except Exception:
+    except (psutil.Error, OSError):
         return False
     for arg in cmdline:
         try:
             # Split on both separators on every host so the answer is platform-independent.
             name = str(arg).strip('"').strip("'").replace("\\", "/").rsplit("/", 1)[-1].lower()
-        except Exception:
+        except (AttributeError, TypeError, ValueError):
             continue
         if name in _PYTEST_LAUNCHER_NAMES:
             return True
@@ -104,7 +104,7 @@ def _has_pytest_ancestor() -> bool:
     if psutil is not None:
         try:
             found = any(_process_looks_like_pytest(p) for p in psutil.Process().parents())
-        except Exception:
+        except (psutil.Error, OSError):
             found = False
     _PYTEST_ANCESTOR = found
     return found
@@ -147,7 +147,7 @@ def _register_test_instance(db: Any) -> None:
     if os.environ.get(_TEST_ISOLATION_MARKER_ENV):
         try:
             _test_instance_registry.add(db)
-        except Exception:  # pragma: no cover — registry must never break init
+        except TypeError:  # pragma: no cover — registry must never break init
             pass
 
 

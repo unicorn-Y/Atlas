@@ -136,7 +136,8 @@ def _child_env() -> dict[str, str]:
         from atlas.engine.tools.child_process_env import child_process_env
 
         return child_process_env()
-    except Exception:  # noqa: BLE001 - environment building must not block a shell
+    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
+        # Environment building must never block a shell.
         return dict(os.environ)
 
 
@@ -159,7 +160,7 @@ def _snapshot_tree(pid: int | None) -> list[int]:
 
         process = psutil.Process(int(pid))
         pids.extend(child.pid for child in process.children(recursive=True))
-    except Exception:  # noqa: BLE001, S110 - psutil is best-effort discovery
+    except (ImportError, OSError, psutil.Error):  # psutil discovery is best-effort
         pass
     return pids
 
@@ -374,7 +375,9 @@ class TerminalPtySession:
 
             self._job = WindowsJob(name=f"atlas-terminal-{self.session_id}")
             self._job.assign(self.pid)
-        except Exception as exc:  # noqa: BLE001 - containment is best effort here
+        except (
+            ImportError, AttributeError, TypeError, ValueError, RuntimeError, OSError,
+        ) as exc:  # containment is best effort here
             self._job = None
             log.debug("terminal_pty.job_assign_skipped", session=self.session_id, error=str(exc))
 
@@ -393,12 +396,12 @@ class TerminalPtySession:
             if self._proc is not None:
                 try:
                     self.exit_code = self._proc.wait(timeout=1.0)
-                except Exception:  # noqa: BLE001, S110 - exit code is informative only
+                except (subprocess.SubprocessError, OSError, ValueError):  # exit code is informative only
                     pass
             elif self._pty is not None and hasattr(self._pty, "exitstatus"):
                 try:
                     self.exit_code = self._pty.exitstatus
-                except Exception:  # noqa: BLE001, S110
+                except (AttributeError, OSError, RuntimeError, ValueError):
                     pass
             if not self._terminated:
                 self.state = "exited"
@@ -488,7 +491,8 @@ class TerminalPtySession:
             return {**self.summary(), "resize_applied": False}
         try:
             await asyncio.to_thread(self._resize_blocking, cols, rows)
-        except Exception as exc:  # noqa: BLE001 - a resize must not kill the session
+        except (OSError, AttributeError, RuntimeError, TypeError, ValueError) as exc:
+            # A resize must not kill the session.
             log.debug("terminal_pty.resize_failed", session=self.session_id, error=str(exc))
             return {**self.summary(), "resize_applied": False}
         return {**self.summary(), "resize_applied": True}
@@ -554,13 +558,14 @@ class TerminalPtySession:
         if self._job is not None:
             try:
                 await asyncio.to_thread(self._job.terminate)
-            except Exception:  # noqa: BLE001, S110
+            except (OSError, RuntimeError, TypeError, ValueError):
                 pass
         killed = False
         if self.pid:
             try:
                 killed = await asyncio.to_thread(kill_process_tree, self.pid)
-            except Exception:  # noqa: BLE001 - the verification below is authoritative
+            except (OSError, subprocess.SubprocessError, RuntimeError, ValueError, TypeError, ImportError):
+                # The verification below is authoritative.
                 killed = False
         # Close the PTY/provider handle so the reader thread cannot stay blocked.
         try:
@@ -569,15 +574,15 @@ class TerminalPtySession:
             elif self.mode == "pty" and self._pty is not None and os.name != "nt":
                 os.close(int(self._pty))
                 self._pty = None
-        except Exception:  # noqa: BLE001, S110
+        except (OSError, AttributeError, RuntimeError, ValueError):
             pass
         if self._proc is not None:
             try:
                 await asyncio.to_thread(self._proc.wait, 2.0)
-            except Exception:  # noqa: BLE001
+            except (subprocess.SubprocessError, OSError, ValueError):
                 try:
                     self._proc.kill()
-                except Exception:  # noqa: BLE001, S110
+                except (OSError, subprocess.SubprocessError):
                     pass
         deadline = time.monotonic() + TERMINATION_GRACE_SECONDS
         alive = await asyncio.to_thread(_alive_pids, pids)
@@ -590,14 +595,14 @@ class TerminalPtySession:
             for pid in alive:
                 try:
                     await asyncio.to_thread(kill_process_tree, pid)
-                except Exception:  # noqa: BLE001, S112
+                except (OSError, subprocess.SubprocessError, RuntimeError, ValueError, TypeError, ImportError):
                     continue
             await asyncio.sleep(0.2)
             alive = await asyncio.to_thread(_alive_pids, alive)
         if self._job is not None:
             try:
                 await asyncio.to_thread(self._job.close)
-            except Exception:  # noqa: BLE001, S110
+            except (OSError, RuntimeError, TypeError, ValueError):
                 pass
             self._job = None
         self.state = "closed"
@@ -721,7 +726,10 @@ class TerminalPtyManager:
         for session in sessions:
             try:
                 results.append(await session.terminate())
-            except Exception as exc:  # noqa: BLE001 - shutdown continues
+            except (
+                OSError, RuntimeError, ValueError, TypeError, AttributeError,
+                ImportError, subprocess.SubprocessError,
+            ) as exc:  # shutdown continues
                 log.warning(
                     "terminal_pty.shutdown_failed", session=session.session_id, error=str(exc)
                 )
@@ -742,12 +750,12 @@ class TerminalPtyManager:
             try:
                 if session._job is not None:
                     session._job.terminate()
-            except Exception:  # noqa: BLE001, S110
+            except (OSError, RuntimeError, TypeError, ValueError):
                 pass
             if session.pid:
                 try:
                     kill_process_tree(session.pid)
-                except Exception:  # noqa: BLE001, S110
+                except (OSError, subprocess.SubprocessError, RuntimeError, ValueError, TypeError, ImportError):
                     pass
             try:
                 if os.name == "nt" and session.mode == "pty" and session._pty is not None:
@@ -755,18 +763,18 @@ class TerminalPtyManager:
                 elif session.mode == "pty" and session._pty is not None and os.name != "nt":
                     os.close(int(session._pty))
                     session._pty = None
-            except Exception:  # noqa: BLE001, S110
+            except (OSError, AttributeError, RuntimeError, ValueError):
                 pass
             if session._proc is not None:
                 try:
                     session._proc.kill()
-                except Exception:  # noqa: BLE001, S110
+                except (OSError, subprocess.SubprocessError):
                     pass
             survivors.extend(_alive_pids(pids))
             try:
                 if session._job is not None:
                     session._job.close()
-            except Exception:  # noqa: BLE001, S110
+            except (OSError, RuntimeError, TypeError, ValueError):
                 pass
             session.state = "closed"
         if survivors:

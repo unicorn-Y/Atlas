@@ -19,8 +19,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import subprocess
+import tempfile
 import threading
 import uuid
 from dataclasses import asdict, dataclass, field
@@ -38,6 +40,11 @@ TOMBSTONES = ".tombstones.jsonl"
 SRC_SAID, SRC_EDITED, SRC_GUESS, SRC_SELF = "你说的", "你改的", "推测", "它自己"
 SRC_EPISODE = "经历"
 SRC_DREAM = "整理"
+
+#: Raised when a page changed after a long-running writer read it. The write is
+#: refused instead of overwriting the user's edit with stale model output.
+class MemoryWriteConflict(RuntimeError):
+    """Optimistic-concurrency failure for one Markdown page."""
 
 _PAGE_HEADER = {
     ME: "关于你。每行一条，可以直接改；你改过的行会标成「你改的」。",
@@ -75,6 +82,10 @@ class Entry:
     commands: list[str] = field(default_factory=list)
     facts: list[str] = field(default_factory=list)
     open_items: list[str] = field(default_factory=list)
+    # Non-standard Markdown section this line belongs to (dream project pages use
+    # 现在状态/定下的决定/没做完/来龙去脉). Persisted in the line metadata so a
+    # read→write round trip through Page cannot flatten the project layout.
+    section: str = ""
 
     def meta(self) -> dict[str, Any]:
         data = {k: v for k, v in asdict(self).items() if k != "text" and v not in ("", [], None)}
@@ -136,8 +147,22 @@ class Page:
             lines.append(f"<!-- {header} -->")
         if self.aliases:
             lines.append(f"别名：{'、'.join(self.aliases)}")
-        lines.extend(["", "## 现在"])
-        lines.extend(entry.line() for entry in self.current)
+        # Entries keep their original non-standard section name (dream project
+        # pages). Grouping by first appearance reproduces 现在状态 / 定下的决定 /
+        # 没做完 / 来龙去脉 instead of collapsing everything into 现在.
+        groups: dict[str, list[Entry]] = {}
+        order: list[str] = []
+        for entry in self.current:
+            name = entry.section or "现在"
+            if name not in groups:
+                groups[name] = []
+                order.append(name)
+            groups[name].append(entry)
+        if not order:
+            lines.extend(["", "## 现在"])
+        for name in order:
+            lines.extend(["", f"## {name}"])
+            lines.extend(entry.line() for entry in groups[name])
         if self.notes:
             lines.append("")
             lines.extend(self.notes)
@@ -156,7 +181,8 @@ class Page:
                 page.title = stripped[2:].strip() or page.title
                 continue
             if stripped.startswith("## "):
-                section = "历史" if "历史" in stripped else "现在"
+                heading = stripped[3:].strip()
+                section = "历史" if "历史" in heading else heading or "现在"
                 continue
             if stripped.startswith("<!--") and stripped.endswith("-->") and "{" not in stripped:
                 continue
@@ -166,7 +192,15 @@ class Page:
                 continue
             entry = Entry.parse(raw)
             if entry is not None:
-                (page.history if section == "历史" else page.current).append(entry)
+                if section == "历史":
+                    entry.section = ""
+                    page.history.append(entry)
+                elif section in ("现在", "现状"):
+                    entry.section = ""
+                    page.current.append(entry)
+                else:
+                    entry.section = entry.section or section
+                    page.current.append(entry)
             elif stripped:
                 page.notes.append(raw.rstrip())
         return page
@@ -302,12 +336,45 @@ class MemoryStore:
             return Page(path=rel, title=Path(rel).stem)
         return Page.parse(rel, path.read_text(encoding="utf-8"))
 
-    def write(self, page: Page) -> None:
+    def content_sha(self, rel: str) -> str:
+        """SHA-256 of a page's current bytes, or ``""`` when it does not exist."""
+        try:
+            raw = (self.root / rel).read_bytes()
+        except FileNotFoundError:
+            return ""
+        return hashlib.sha256(raw).hexdigest()
+
+    def write(self, page: Page, *, expected_sha256: str | None = None) -> None:
+        """Atomically replace a page, refusing to clobber a concurrent edit.
+
+        ``expected_sha256`` is the version the caller read before doing slow work
+        (for example the 90s dream inference). When the file changed in the
+        meantime the write raises :class:`MemoryWriteConflict` and the caller
+        retries on the next run rather than overwriting the user's edit.
+        """
         path = self.root / page.path
+        if expected_sha256 is not None and self.content_sha(page.path) != expected_sha256:
+            raise MemoryWriteConflict(
+                f"{page.path} changed while it was being generated; refusing to overwrite it"
+            )
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(page.render(), encoding="utf-8")
-        tmp.replace(path)
+        data = page.render().encode("utf-8")
+        handle, temporary = tempfile.mkstemp(
+            prefix=f".{path.stem}.", suffix=".tmp", dir=path.parent,
+        )
+        temporary_path = Path(temporary)
+        try:
+            with os.fdopen(handle, "wb") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary_path, path)
+        except OSError:
+            try:
+                temporary_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
 
     def pages(self) -> list[str]:
         found = [name for name in RESIDENT_PAGES if (self.root / name).exists()]

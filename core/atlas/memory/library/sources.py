@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -131,7 +132,7 @@ def open_ref(
                 )
     try:
         title = list_session_previews(engine_root, limit=10000).get(session, "")
-    except Exception:  # noqa: BLE001 - title is optional; transcript availability is authoritative.
+    except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):  # noqa: BLE001 - title is optional; transcript availability is authoritative.
         title = ""
     return {
         "ok": True,

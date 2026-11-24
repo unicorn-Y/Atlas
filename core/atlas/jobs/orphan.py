@@ -256,7 +256,7 @@ def terminate_verified_orphan(
     assert verdict.pid is not None
     try:
         killer(int(verdict.pid))
-    except Exception as exc:  # noqa: BLE001 - a failed kill is reported, never raised
+    except (OSError, ValueError, TypeError, AttributeError, RuntimeError) as exc:
         return OrphanVerdict(
             KILL_FAILED, f"kill_process_tree raised {type(exc).__name__}: {exc}",
             pid=verdict.pid,

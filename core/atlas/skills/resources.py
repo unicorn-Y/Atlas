@@ -555,7 +555,9 @@ async def authorize_bundled_script(
                 "reasons": list(reasons),
             },
         )
-    except Exception as exc:  # noqa: BLE001 - approval failure must fail closed
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError,
+            AttributeError, AssertionError) as exc:
+        # approval failure must fail closed
         log.warning(
             "skills.script_approval_failed", skill=skill, path=relative_path,
             error=str(exc),

@@ -239,7 +239,10 @@ async def f1_d_dispatch(
         if name == "security_scan":
             return await security_scan(args, agent, runtime, model_mgr)
         return _error(f"Unknown media/search tool: {name}")
-    except Exception as exc:
+    except (
+        httpx.HTTPError, OSError, ValueError, TypeError, KeyError,
+        AttributeError, RuntimeError, ImportError, AssertionError,
+    ) as exc:
         # Provider exception messages may contain request URLs or echoed input.
         return _error(f"{name} failed ({type(exc).__name__}); provider details were withheld.")
 
@@ -805,7 +808,10 @@ async def _model_security_review(
             },
             {"role": "user", "content": code_payload},
         ], temperature=0.1, timeout=90)
-    except Exception as exc:
+    except (
+        httpx.HTTPError, OSError, ValueError, TypeError, KeyError, AttributeError,
+        RuntimeError, ImportError, AssertionError,
+    ) as exc:
         return {"status": "unavailable", "reason": f"Configured model review failed ({type(exc).__name__})."}
     if not result.text.strip():
         return {"status": "unavailable", "reason": "Configured model returned no review text."}
@@ -871,7 +877,7 @@ def _image_api_credentials(model_mgr: Any) -> tuple[str, str]:
         try:
             resolved = config("openai")
             provider_config = resolved if isinstance(resolved, dict) else {}
-        except Exception:
+        except (AttributeError, KeyError, OSError, TypeError, ValueError):
             provider_config = {}
     base_url = str(provider_config.get("base_url") or "").strip()
     if not base_url:
@@ -880,7 +886,7 @@ def _image_api_credentials(model_mgr: Any) -> tuple[str, str]:
 
             provider = get_provider("openai") or {}
             base_url = str(provider.get("default_base_url") or "").strip()
-        except Exception:
+        except (ImportError, AttributeError, KeyError, OSError, TypeError, ValueError, RuntimeError):
             base_url = ""
     return base_url, provider_key
 
@@ -896,7 +902,7 @@ def _provider_api_key(model_mgr: Any, provider: str, env_names: tuple[str, ...])
             key = resolver(provider)
             if key:
                 return str(key).strip()
-        except Exception:
+        except (AttributeError, KeyError, OSError, RuntimeError, TypeError, ValueError):
             pass
     return next((os.environ[name].strip() for name in env_names if os.environ.get(name, "").strip()), "")
 

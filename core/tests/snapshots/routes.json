@@ -1,7 +1,7 @@
 {
   "build": {
     "server_source": "atlas\\server.py",
-    "fastapi_version": "0.133.1"
+    "fastapi_version": "0.165.0"
   },
   "routes": [
     {
@@ -23836,61 +23836,7 @@
           ],
           "request_body": null,
           "responses": {
-            "200": {
-              "content": {
-                "application/json": {
-                  "schema": {
-                    "additionalProperties": true,
-                    "title": "Response Delete Custom Model Api Models Custom  Model Id  Delete",
-                    "type": "object"
-                  }
-                }
-              },
-              "description": "Successful Response"
-            },
-            "422": {
-              "content": {
-                "application/json": {
-                  "schema": {
-                    "$ref": "#/components/schemas/HTTPValidationError"
-                  }
-                }
-              },
-              "description": "Validation Error"
-            }
-          }
-        }
-      ]
-    },
-    {
-      "path": "/api/models/custom/{model_id}",
-      "operations": [
-        {
-          "method": "DELETE",
-          "operation_id": "delete_custom_model_api_models_custom__model_id__delete",
-          "parameters": [
-            {
-              "in": "path",
-              "name": "model_id",
-              "required": true,
-              "schema": {
-                "title": "Model Id",
-                "type": "string"
-              }
-            }
-          ],
-          "request_body": null,
-          "responses": {
-            "200": {
-              "content": {
-                "application/json": {
-                  "schema": {
-                    "additionalProperties": true,
-                    "title": "Response Delete Custom Model Api Models Custom  Model Id  Delete",
-                    "type": "object"
-                  }
-                }
-              },
+            "204": {
               "description": "Successful Response"
             },
             "422": {
@@ -23928,65 +23874,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Patch",
-                  "type": "object"
-                }
-              }
-            },
-            "required": true
-          },
-          "responses": {
-            "200": {
-              "content": {
-                "application/json": {
-                  "schema": {
-                    "additionalProperties": true,
-                    "title": "Response Update Custom Model Api Models Custom  Model Id  Put",
-                    "type": "object"
-                  }
-                }
-              },
-              "description": "Successful Response"
-            },
-            "422": {
-              "content": {
-                "application/json": {
-                  "schema": {
-                    "$ref": "#/components/schemas/HTTPValidationError"
-                  }
-                }
-              },
-              "description": "Validation Error"
-            }
-          }
-        }
-      ]
-    },
-    {
-      "path": "/api/models/custom/{model_id}",
-      "operations": [
-        {
-          "method": "PUT",
-          "operation_id": "update_custom_model_api_models_custom__model_id__put",
-          "parameters": [
-            {
-              "in": "path",
-              "name": "model_id",
-              "required": true,
-              "schema": {
-                "title": "Model Id",
-                "type": "string"
-              }
-            }
-          ],
-          "request_body": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "title": "Patch",
-                  "type": "object"
+                  "$ref": "#/components/schemas/CustomModelUpdateRequest"
                 }
               }
             },
@@ -41328,6 +41216,7 @@
             "run_status",
             "run_steered",
             "run_usage",
+            "run_verify_nudge",
             "safety.reviewed",
             "session",
             "session.title",
@@ -42730,6 +42619,29 @@
       },
       "CustomModelRequest": {
         "properties": {
+          "atlas_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Atlas Provider"
+          },
+          "capabilities": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Capabilities"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -42752,6 +42664,17 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "native_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Native Model"
           },
           "price": {
             "anyOf": [

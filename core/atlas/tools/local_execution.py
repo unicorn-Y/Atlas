@@ -26,6 +26,7 @@ import re
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -129,6 +130,17 @@ def _git_child_env_overrides() -> dict[str, object]:
     }
 
 
+def _normalized_encoding(value: Any) -> str:
+    """Return an explicit text codec, defaulting unset/None/blank to UTF-8.
+
+    MCP clients and optional tool arguments send ``null`` for keywords they do
+    not set; ``str(None)`` would become the literal codec name ``"None"`` and
+    every read/write would fail with ``unknown encoding: None``.
+    """
+    normalized = str(value or "").strip()
+    return normalized or "utf-8"
+
+
 def _file_search_timeout_seconds() -> float:
     """Use the larger search budget needed by the WSL filesystem boundary."""
     return 60.0 if os.environ.get("WSL_DISTRO_NAME") else 20.0
@@ -223,6 +235,20 @@ def command_exit_is_error(command: str, exit_code: int | None) -> bool:
     if exit_code == 1 and names & _NO_MATCH_COMMANDS:
         return False
     return True
+
+
+def record_exit_is_error(record: Any, exit_code: int | None) -> bool:
+    """Whether a settled process record's exit code is a tool-level failure.
+
+    A direct executable invocation (``local_exec``/``local_process`` with
+    ``executable`` + ``args``) reports its own return code: exit 7 is the
+    program's answer, not a broken tool, so it stays data for the model. Shell
+    invocations keep the command-specific contracts (``grep`` 1 = no match,
+    ``robocopy`` 0-7 = success, everything else nonzero = failure).
+    """
+    if record.direct_exec:
+        return False
+    return command_exit_is_error(record.exit_code_command or record.command, exit_code)
 
 
 def git_command_timeout(action: str, requested: Any = None) -> float:
@@ -809,6 +835,10 @@ class LocalProcess:
     pty: bool = False
     last_output_monotonic: float = 0.0
     exit_code_command: str = ""
+    #: True when the record was started from an explicit executable + argv
+    #: (``local_exec``): a nonzero exit is the program's own return code, not
+    #: a failure of the tool, so it must surface as data rather than is_error.
+    direct_exec: bool = False
     shell_name: str = "none (direct argv)"
     shell_path: str = ""
     state: str = "running"
@@ -1179,7 +1209,18 @@ class LocalExecutionRuntime:
             raise
         except SearchCancelledError:
             raise asyncio.CancelledError
-        except Exception as exc:
+        except (
+            subprocess.SubprocessError,
+            sqlite3.Error,
+            OSError,
+            RuntimeError,
+            ValueError,
+            TypeError,
+            KeyError,
+            AttributeError,
+            ImportError,
+            AssertionError,
+        ) as exc:
             structured = self._structured_sandbox_failure(exc, args)
             if structured is not None:
                 return structured
@@ -1242,7 +1283,15 @@ class LocalExecutionRuntime:
                             return
                         try:
                             late_record = task.result()
-                        except Exception:
+                        except (
+                            subprocess.SubprocessError,
+                            OSError,
+                            RuntimeError,
+                            ValueError,
+                            TypeError,
+                            KeyError,
+                            AttributeError,
+                        ):
                             return
                         asyncio.create_task(self._cancel_process(late_record))
                     spawn.add_done_callback(reap_late)
@@ -1436,7 +1485,15 @@ class LocalExecutionRuntime:
                 result = record.notification_callback(event)
                 if asyncio.iscoroutine(result):
                     await result
-            except Exception:
+            except (
+                OSError,
+                RuntimeError,
+                ValueError,
+                TypeError,
+                KeyError,
+                AttributeError,
+                AssertionError,
+            ):
                 callback_failed = True
                 log.warning(
                     "local_execution.notification_callback_failed",
@@ -1452,7 +1509,15 @@ class LocalExecutionRuntime:
                     content=json.dumps(event["data"], ensure_ascii=False),
                     source_id=source_id,
                 )
-            except Exception:
+            except (
+                ImportError,
+                sqlite3.Error,
+                OSError,
+                RuntimeError,
+                ValueError,
+                TypeError,
+                KeyError,
+            ):
                 log.warning(
                     "local_execution.notification_persist_failed",
                     execution_id=record.execution_id,
@@ -1584,7 +1649,15 @@ class LocalExecutionRuntime:
                 outcome = await approval(
                     "precheck", name, dict(args), reason, severity, "sandbox_precheck",
                 )
-            except Exception as exc:  # noqa: BLE001 - approval failure is a denial
+            except (
+                OSError,
+                RuntimeError,
+                ValueError,
+                TypeError,
+                KeyError,
+                AttributeError,
+                AssertionError,
+            ) as exc:  # approval failure is a denial
                 log.warning("local_execution.precheck_approval_failed",
                             error=f"{type(exc).__name__}: {exc}")
                 outcome = "unavailable"
@@ -1726,7 +1799,7 @@ class LocalExecutionRuntime:
         if not old_string:
             raise ValueError("old_string is required (use local_file write for new files)")
         expected = self._require_current_observation(path, args)
-        content = path.read_text(encoding=str(args.get("encoding", "utf-8")))
+        content = path.read_text(encoding=_normalized_encoding(args.get("encoding")))
         count = content.count(old_string)
         if count == 0:
             raise ValueError("old_string not found in file (file may have changed)")
@@ -1741,7 +1814,7 @@ class LocalExecutionRuntime:
             raise RuntimeError(f"File changed while preparing edit: {path}")
         fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".atlas-tmp", dir=path.parent)
         try:
-            with os.fdopen(fd, "w", encoding=str(args.get("encoding", "utf-8")), newline="") as stream:
+            with os.fdopen(fd, "w", encoding=_normalized_encoding(args.get("encoding")), newline="") as stream:
                 stream.write(updated)
                 stream.flush()
                 os.fsync(stream.fileno())
@@ -1757,7 +1830,7 @@ class LocalExecutionRuntime:
         return {
             "path": str(path),
             "replacements": replacements,
-            "size": len(updated.encode(str(args.get("encoding", "utf-8")))),
+            "size": len(updated.encode(_normalized_encoding(args.get("encoding")))),
         }
 
     def _edit_batch_operation(self, args: dict[str, Any]) -> dict[str, Any]:
@@ -1780,7 +1853,7 @@ class LocalExecutionRuntime:
                 raise ValueError(f"Duplicate edit target: {path}")
             seen.add(path)
             expected = self._require_current_observation(path, args)
-            encoding = str(edit.get("encoding", "utf-8"))
+            encoding = _normalized_encoding(edit.get("encoding"))
             old = str(edit.get("old_string", ""))
             if not old:
                 raise ValueError("old_string must not be empty")
@@ -1927,7 +2000,14 @@ class LocalExecutionRuntime:
             single["path"] = raw
             try:
                 files.append(self._file_operation(single))
-            except Exception as exc:  # noqa: BLE001 — reported per file
+            except (
+                OSError,
+                RuntimeError,
+                ValueError,
+                TypeError,
+                KeyError,
+                AttributeError,
+            ) as exc:  # reported per file
                 files.append({"path": raw, "error": f"{type(exc).__name__}: {exc}"})
         return {"files": files}
 
@@ -1938,7 +2018,7 @@ class LocalExecutionRuntime:
         if not str(args.get("path") or "").strip():
             raise ValueError("local_file requires path (or paths for a multi-file read)")
         raw_path = self._path(args.get("path"), args.get("cwd"))
-        encoding = str(args.get("encoding", "utf-8"))
+        encoding = _normalized_encoding(args.get("encoding"))
         workspace = self._workspace_root(args)
         fenced = self._filesystem(args)
         # Reads are unfenced by policy but still canonicalized, so the path the
@@ -2416,6 +2496,7 @@ class LocalExecutionRuntime:
             bool(args.get("pty")) and not confined,
         )
         record.exit_code_command = " ".join([executable, *command_args])
+        record.direct_exec = True
         if policy.mode != "danger-full-access":
             record.sandbox_mode = policy.mode
             record.sandbox_confined = confined
@@ -2538,13 +2619,13 @@ class LocalExecutionRuntime:
                 try:
                     proc.stdin.write(stdin.encode("utf-8"))
                     await proc.stdin.drain()
-                except Exception:
+                except (OSError, RuntimeError, ValueError):
                     pass
             if proc.stdin and not keep_stdin:
                 try:
                     proc.stdin.close()
                     await proc.stdin.wait_closed()
-                except Exception:
+                except (OSError, RuntimeError, ValueError):
                     pass
         if stdin is not None or (proc.stdin and not keep_stdin):
             asyncio.create_task(_feed_stdin())
@@ -2577,7 +2658,14 @@ class LocalExecutionRuntime:
                 job.close()
                 raise
             return job
-        except Exception as exc:  # noqa: BLE001 - fallback is the taskkill path
+        except (
+            ImportError,
+            OSError,
+            RuntimeError,
+            ValueError,
+            TypeError,
+            AttributeError,
+        ) as exc:  # fallback is the taskkill path
             log.debug(
                 "local_execution.job_assignment_unavailable",
                 execution_id=record.execution_id,
@@ -2594,7 +2682,13 @@ class LocalExecutionRuntime:
             from atlas.windows_job_sandbox import close_job
 
             close_job(job)
-        except Exception:  # noqa: BLE001 - cleanup must not mask the result
+        except (
+            ImportError,
+            OSError,
+            RuntimeError,
+            TypeError,
+            AttributeError,
+        ):  # cleanup must not mask the result
             log.debug("local_execution.job_close_failed", execution_id=record.execution_id)
 
     async def _pump(
@@ -2652,7 +2746,15 @@ class LocalExecutionRuntime:
                     result = callback(record.execution_id, name, text)
                     if asyncio.iscoroutine(result):
                         await result
-                except Exception:
+                except (
+                    OSError,
+                    RuntimeError,
+                    ValueError,
+                    TypeError,
+                    KeyError,
+                    AttributeError,
+                    AssertionError,
+                ):
                     log.debug(
                         "local_execution.output_callback_failed", execution_id=record.execution_id
                     )
@@ -2671,7 +2773,15 @@ class LocalExecutionRuntime:
                     result = callback(record.execution_id, name, remainder)
                     if asyncio.iscoroutine(result):
                         await result
-                except Exception:
+                except (
+                    OSError,
+                    RuntimeError,
+                    ValueError,
+                    TypeError,
+                    KeyError,
+                    AttributeError,
+                    AssertionError,
+                ):
                     log.debug(
                         "local_execution.output_callback_failed", execution_id=record.execution_id
                     )
@@ -2806,8 +2916,8 @@ class LocalExecutionRuntime:
                 "output_truncated": record.output_truncated,
                 "outcome": (
                     "cancelled" if record.cancelled else
-                    "failed" if command_exit_is_error(
-                        record.exit_code_command or record.command, record.exit_code,
+                    "failed" if record_exit_is_error(
+                        record, record.exit_code,
                     ) else "completed"
                 ),
             }
@@ -2836,9 +2946,7 @@ class LocalExecutionRuntime:
             data["sandbox_enforced"] = False
             if record.sandbox_note:
                 data["sandbox_note"] = record.sandbox_note
-        failed = record.cancelled or command_exit_is_error(
-            record.exit_code_command or record.command, record.exit_code,
-        )
+        failed = record.cancelled or record_exit_is_error(record, record.exit_code)
         return {"data": data, "content": [{"type": "text", "text": str(data)}], "is_error": failed}
 
     @staticmethod

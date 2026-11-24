@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import ipaddress
 import json
 import logging
 import re
@@ -20,6 +21,7 @@ from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Any
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
@@ -50,6 +52,36 @@ def _server() -> Any:
     import atlas.server
 
     return atlas.server
+
+
+async def _validate_gateway_base_url(value: str) -> str:
+    """Reject gateway URLs that resolve to metadata/private networks (SSRF).
+
+    The gateway base URL is later dialled with prompts and a stored API key, so a
+    user/agent-supplied value must not be able to reach cloud metadata or the
+    LAN. A loopback gateway (Ollama / LM Studio / a local router) stays usable:
+    that is the same host the backend already runs on.
+    """
+    from atlas.engine.tools.url_safety import async_is_safe_url, is_always_blocked_url
+
+    url = value.strip().rstrip("/")
+    hostname = ""
+    try:
+        hostname = str(urlparse(url).hostname or "")
+    except ValueError:
+        raise HTTPException(status_code=422, detail="gateway_base_url is not a valid URL") from None
+    if is_always_blocked_url(url):
+        raise HTTPException(status_code=422, detail="gateway_base_url targets a blocked metadata address")
+    try:
+        loopback = hostname.casefold() == "localhost" or ipaddress.ip_address(hostname).is_loopback
+    except ValueError:
+        loopback = False
+    if not loopback and not await async_is_safe_url(url):
+        raise HTTPException(
+            status_code=422,
+            detail="gateway_base_url resolves to a private, local, or otherwise unsafe address",
+        )
+    return url
 
 
 def _service(name: str, services: AppServices) -> Any:
@@ -350,14 +382,19 @@ def _write_ui_metadata(metadata: dict[str, Any]) -> None:
                    (json.dumps(metadata, ensure_ascii=False),))
         existing = {str(row[0]) for row in db.execute("SELECT conversation_id FROM conversation_ui_metadata")}
         ids = existing | set(str(key) for key in labels) | set(str(value) for value in unread)
+        rows = []
         for conversation_id in ids:
             raw_labels = labels.get(conversation_id, [])
             if isinstance(raw_labels, str): raw_labels = [raw_labels]
             if not isinstance(raw_labels, list): raw_labels = []
-            db.execute("""INSERT INTO conversation_ui_metadata(conversation_id,labels_json,unread,updated_at)
-                VALUES(?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(conversation_id) DO UPDATE SET
-                labels_json=excluded.labels_json, unread=excluded.unread, updated_at=CURRENT_TIMESTAMP""",
-                (conversation_id, json.dumps([str(item) for item in raw_labels]), int(conversation_id in unread)))
+            rows.append((conversation_id, json.dumps([str(item) for item in raw_labels]),
+                         int(conversation_id in unread)))
+        # One executemany instead of one INSERT per conversation (N+1 writes on
+        # every sidebar metadata save).
+        db.executemany("""INSERT INTO conversation_ui_metadata(conversation_id,labels_json,unread,updated_at)
+            VALUES(?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(conversation_id) DO UPDATE SET
+            labels_json=excluded.labels_json, unread=excluded.unread, updated_at=CURRENT_TIMESTAMP""",
+            rows)
 
 
 @router.get("/api/conversations/metadata")
@@ -410,32 +447,42 @@ async def list_conversations(
 
         memory = _atlas_server.memory
     assert memory is not None
-    conversations = await memory.list_conversations(limit=None)
     from atlas.config import DATA_ROOT
     from atlas.engine.session_sync import list_session_previews
 
-    previews = await asyncio.to_thread(list_session_previews, DATA_ROOT / "engine")
-    summaries = [
-        {**item, "preview": previews.get(str(item["id"]), "")}
-        for item in conversations
-    ]
-    if archived is not None:
-        summaries = [item for item in summaries if item.get("archived") is archived]
-    if pinned is not None:
-        summaries = [item for item in summaries if item.get("pinned") is pinned]
-    if workspace is not None:
-        summaries = [item for item in summaries if item.get("workspace") == workspace]
     needle = (q or "").strip().casefold()
     if needle:
+        # Transcript search spans title/workspace/preview, and previews live in a
+        # separate store, so this path still needs the candidate set. It is an
+        # explicit search, not the sidebar's normal listing.
+        conversations = await memory.list_conversations(
+            limit=None, archived=archived, pinned=pinned, workspace=workspace,
+        )
+        previews = await asyncio.to_thread(list_session_previews, DATA_ROOT / "engine")
+        summaries = [
+            {**item, "preview": previews.get(str(item["id"]), "")}
+            for item in conversations
+        ]
         summaries = [
             item for item in summaries
             if any(needle in str(item.get(field) or "").casefold()
                    for field in ("id", "title", "workspace", "preview"))
         ]
-    summaries = summaries[offset:]
-    if limit is not None:
-        summaries = summaries[:limit]
-    return summaries
+        summaries = summaries[offset:]
+        if limit is not None:
+            summaries = summaries[:limit]
+        return summaries
+    # Filters and paging run in SQL: reading the whole table and post-filtering
+    # every row in Python made each sidebar poll O(total conversations), and the
+    # per-conversation preview lookup below is a single bulk query, not N+1.
+    conversations = await memory.list_conversations(
+        limit=limit, offset=offset, archived=archived, pinned=pinned, workspace=workspace,
+    )
+    previews = await asyncio.to_thread(list_session_previews, DATA_ROOT / "engine")
+    return [
+        {**item, "preview": previews.get(str(item["id"]), "")}
+        for item in conversations
+    ]
 
 
 @router.post("/api/conversations")
@@ -789,7 +836,7 @@ async def put_conversation_scoped_settings(
             raise HTTPException(status_code=422, detail="gateway_base_url must use http:// or https://")
         gateway = models.setdefault("gateway", {})
         if value.strip():
-            gateway["base_url"] = value.strip().rstrip("/")
+            gateway["base_url"] = await _validate_gateway_base_url(value)
         else:
             gateway.pop("base_url", None)
         if not gateway:
@@ -937,15 +984,25 @@ async def get_conversation_pr(
         return {"pr": None}
     loop = asyncio.get_running_loop()
 
+    def _schedule_from_worker(coro: Any) -> None:
+        # poll_once runs in a worker thread: creating a task on the loop directly
+        # from there is illegal. call_soon_threadsafe hops to the loop thread
+        # first, preserving the coroutine object.
+        try:
+            loop.call_soon_threadsafe(loop.create_task, coro)
+        except RuntimeError:  # loop shut down between the poll and the callback
+            if hasattr(coro, "close"):
+                coro.close()
+
     def run_fix(conversation: str, prompt: str) -> None:
         async def start() -> None:
             from atlas.api.run_drive import _handle_run_start
             await _handle_run_start("pr-autofix", {"conversation_id": conversation, "content": prompt,
                 "workspace": link["root"], "source": "pr-autofix"}, _server().runtime_mgr)
-        loop.create_task(start())
+        _schedule_from_worker(start())
 
     def archive(conversation: str) -> None:
-        loop.create_task(memory.update_conversation(conversation, archived=True))
+        _schedule_from_worker(memory.update_conversation(conversation, archived=True))
 
     try:
         # Status refresh is read-only; only the lifespan monitor performs auto-fix,
@@ -2347,6 +2404,7 @@ async def delete_archived_conversations(
             }, cwd=conv.get("workspace"))
             hook_store.stop_file_watcher(conversation_id)
             results.append({"conversation_id": conversation_id, "status": "deleted", "reason": ""})
-        except Exception as exc:
+        except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, AttributeError,
+                RuntimeError, ImportError) as exc:
             results.append({"conversation_id": conversation_id, "status": "failed", "reason": str(exc) or type(exc).__name__})
     return {"results": results}

@@ -145,7 +145,16 @@ def setup_telemetry(
         )
         log.info("telemetry.enabled", endpoint=resolved, session_log_endpoint=session_resolved)
         return {"enabled": True, "endpoint": resolved, "session_log_endpoint": session_resolved}
-    except Exception as exc:  # noqa: BLE001 - telemetry must not break startup
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        RuntimeError,
+        ImportError,
+        AssertionError,
+    ) as exc:  # telemetry must not break startup
         log.warning("telemetry.setup_failed", error=str(exc))
         return {"enabled": False, "reason": str(exc)}
 
@@ -161,7 +170,7 @@ def shutdown() -> None:
                 continue
             try:
                 provider.shutdown()
-            except Exception as exc:  # noqa: BLE001
+            except (RuntimeError, OSError, ValueError, TypeError, AttributeError, KeyError, AssertionError) as exc:
                 log.warning("telemetry.shutdown_failed", error=str(exc))
     finally:
         _state.update(
@@ -175,7 +184,7 @@ def _version() -> str:
         from atlas import __version__
 
         return str(__version__)
-    except Exception:  # noqa: BLE001
+    except (ImportError, AttributeError):
         return "unknown"
 
 
@@ -197,7 +206,7 @@ def _scrub_attributes(attributes: dict[str, Any]) -> dict[str, Any]:
     """
     try:
         from atlas import secrets_store
-    except Exception:  # noqa: BLE001
+    except (ImportError, AttributeError, TypeError, ValueError, RuntimeError, OSError):
         secrets_store = None  # type: ignore[assignment]
 
     safe: dict[str, Any] = {}
@@ -241,7 +250,7 @@ def span(name: str, attributes: dict[str, Any] | None = None) -> Iterator[Any]:
     try:
         span_context = tracer.start_as_current_span(name)
         current = span_context.__enter__()
-    except Exception as exc:  # noqa: BLE001 - a span must never abort the caller
+    except (RuntimeError, ValueError, TypeError, AttributeError) as exc:  # a span must never abort the caller
         log.debug("telemetry.span_failed", span=name, error=str(exc))
         yield None
         return
@@ -250,7 +259,7 @@ def span(name: str, attributes: dict[str, Any] | None = None) -> Iterator[Any]:
         try:
             for key, value in _scrub_attributes(attributes).items():
                 current.set_attribute(key, value)
-        except Exception as exc:  # noqa: BLE001 - telemetry cannot abort the caller
+        except (RuntimeError, ValueError, TypeError, AttributeError) as exc:  # telemetry cannot abort the caller
             log.debug("telemetry.span_attributes_failed", span=name, error=str(exc))
 
     try:
@@ -260,13 +269,13 @@ def span(name: str, attributes: dict[str, Any] | None = None) -> Iterator[Any]:
         # broken span processor must not replace it with its own failure.
         try:
             span_context.__exit__(type(exc), exc, exc.__traceback__)
-        except Exception as span_exc:  # noqa: BLE001
+        except (RuntimeError, ValueError, TypeError, AttributeError) as span_exc:
             log.debug("telemetry.span_failed", span=name, error=str(span_exc))
         raise
     else:
         try:
             span_context.__exit__(None, None, None)
-        except Exception as exc:  # noqa: BLE001 - telemetry cannot abort the caller
+        except (RuntimeError, ValueError, TypeError, AttributeError) as exc:  # telemetry cannot abort the caller
             log.debug("telemetry.span_failed", span=name, error=str(exc))
 
 
@@ -276,7 +285,7 @@ def current_ids() -> dict[str, str]:
         from opentelemetry import trace
 
         context = trace.get_current_span().get_span_context()
-    except Exception:  # noqa: BLE001
+    except (ImportError, AttributeError, TypeError, ValueError, RuntimeError):
         return {}
     if not context or not context.is_valid:
         return {}
@@ -299,7 +308,7 @@ def product_event(name: str, attributes: dict[str, Any] | None = None) -> bool:
             return False
         try:
             current.add_event(name, attributes=_scrub_attributes(attributes or {}))
-        except Exception as exc:  # noqa: BLE001 - product analytics is best-effort
+        except (RuntimeError, ValueError, TypeError, AttributeError, OSError) as exc:  # product analytics is best-effort
             log.debug("telemetry.product_event_failed", error=str(exc))
             return False
     return True

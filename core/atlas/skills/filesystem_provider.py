@@ -344,7 +344,9 @@ class FileSystemSkillProvider:
                         document.frontmatter, skill_md,
                         skills_dir=category_root, errors=errors,
                     )
-                except Exception as exc:  # noqa: BLE001 - isolate one damaged file
+                except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError,
+                        RuntimeError, AssertionError) as exc:
+                    # isolate one damaged file
                     complete = False
                     invalid.append({
                         "path": str(skill_md), "source": root.name, "name": None,

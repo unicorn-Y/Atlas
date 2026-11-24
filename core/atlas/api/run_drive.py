@@ -428,7 +428,8 @@ async def _run_scheduled_goal(task_id: str, message: str = "") -> None:
         try:
             facade = ScheduleFacade.from_services(services)
             await facade.ensure_engine_row(task_id)
-        except Exception:  # noqa: BLE001 - the engine call reports an unknown id
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+                ImportError):  # the engine call reports an unknown id
             log.warning("schedule.goal_row_import_failed", task_id=task_id)
         try:
             await engine.run_goal_cycle(task_id, trigger="durable")
@@ -1254,7 +1255,8 @@ async def _transcribe_audio_attachments(
             block = media_context_block(item, transcript)
             if block:
                 blocks.append(block)
-        except Exception as exc:
+        except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError,
+                RuntimeError, AssertionError) as exc:
             item.update({"extractor": "SenseVoice local ASR", "status": f"failed:{type(exc).__name__}"})
     return "\n\n".join(blocks), audio_audits
 
@@ -3133,7 +3135,8 @@ async def _execute_run(
     try:
         from atlas.logs import append_run_event
         append_run_event(run.run_id, "api_timing", stage="execute_run_entered", elapsed_ms=0)
-    except Exception:
+    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError,
+            RuntimeError):
         append_run_event = None
 
     def record_api_timing(stage: str, **fields: Any) -> None:
@@ -3207,7 +3210,8 @@ async def _execute_run(
                     model=str(getattr(run, "model", "") or "") or None,
                     run_id=run.run_id,
                 )
-            except Exception:  # noqa: BLE001 - reporting a failure must not fail
+            except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, AttributeError,
+                RuntimeError, ImportError):  # reporting a failure must not fail
                 log.warning("run.failed_attempt_not_recorded", run_id=run.run_id)
         if not run.ephemeral and event in {"subtask.started", "subtask.progress", "subtask.output", "subtask.completed",
                      "subtask.group_completed", "subtask.background_completed"}:
@@ -3238,7 +3242,8 @@ async def _execute_run(
                 _telemetry.product_event(
                     f"atlas.run.{event.removeprefix('run.')}", {"run_id": run.run_id},
                 )
-            except Exception:
+            except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError,
+                    RuntimeError):
                 log.debug("run.product_event_failed", event=event, run_id=run.run_id)
         if not run.ephemeral and event in {"component.push", "canvas.update"}:
             # Runtime events live in memory only. Keep interactive components and
@@ -3410,7 +3415,7 @@ async def _execute_run(
                             "connecting", "initializing", "discovering_tools", "ready", "failed",
                         }:
                             await emit("mcp.startup.progress", item)
-                except Exception as exc:
+                except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as exc:
                     log.warning("mcp.startup_progress_unavailable", reason=type(exc).__name__)
 
         # Keep only Atlas metadata; the engine SessionDB owns the transcript.
@@ -3996,7 +4001,7 @@ async def _execute_run(
                 else:
                     try:
                         await checkpoint_task
-                    except Exception as exc:
+                    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as exc:
                         # A failed optional rewind snapshot must never turn every
                         # tool invocation into a tool error. The background
                         # completion callback records the traceback and timing.
@@ -4501,7 +4506,8 @@ async def _execute_run(
                                 "expiring": goal_decision.get("plan_gate_expiring", False),
                             }, getattr(run, "run_id", None),
                         )
-                    except Exception:
+                    except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, AttributeError,
+                        RuntimeError, ImportError):
                         log.warning("conversation.goal_planning_event_failed",
                                     conversation_id=run.conversation_id)
                 continuation_prompt = goal_decision.get("continuation_prompt")

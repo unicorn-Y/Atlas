@@ -59,7 +59,10 @@ def test_query_tools_workspace_gate_exact_event_and_turn_trace(tmp_path):
         assert {row["id"] for row in lineage["sessions"]} == {"root", "child"}
         with pytest.raises(PermissionError):
             execute_query(db, "session_event_read", {"session_id": "root", "seq": seq}, workspace=str(tmp_path / "other"))
-    assert len(query_tools()) == 4  # plus the pre-existing session_search
+    assert {item["function"]["name"] for item in query_tools()} == {
+        "session_event_search", "session_trace", "session_event_trace",
+        "session_event_read", "session_context_search", "session_context_read",
+    }  # plus the pre-existing session_search, which has its own schema path
 
 
 def test_reference_cannot_escape_untrusted_wrapper():

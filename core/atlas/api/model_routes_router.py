@@ -67,7 +67,8 @@ async def get_model_routes(
                 row = _route_row(spec)
                 row["label"] = label
                 row["resolved"] = True
-            except Exception as exc:  # noqa: BLE001 - a broken purpose must not hide the others
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+                    ImportError) as exc:  # a broken purpose must not hide the others
                 row = {
                     "purpose": purpose,
                     "label": label,

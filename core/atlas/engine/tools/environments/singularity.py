@@ -129,7 +129,7 @@ def _get_or_build_sif(image: str, executable: str = "apptainer") -> str:
             if sif_path.exists():
                 sif_path.unlink()
             return image
-        except Exception as e:
+        except (OSError, subprocess.SubprocessError, ValueError) as e:
             logger.warning("SIF build error: %s, falling back to docker:// URL", e)
             return image
 
@@ -178,7 +178,7 @@ class SingularityEnvironment(BaseEnvironment):
             from atlas.engine.tools.credential_files import get_credential_file_mounts, get_skills_directory_mount
             for entry in (*get_credential_file_mounts(), *get_skills_directory_mount()):
                 cmd.extend(["--bind", f"{entry['host_path']}:{entry['container_path']}:ro"])
-        except Exception as e:
+        except (ImportError, KeyError, TypeError, AttributeError, ValueError) as e:
             logger.debug("Singularity: could not load credential/skills mounts: %s", e)
 
         if self._memory > 0:
@@ -210,7 +210,7 @@ class SingularityEnvironment(BaseEnvironment):
             try:
                 run_capture([self.executable, "instance", "stop", self.instance_id], timeout=30)
                 logger.info("Singularity instance %s stopped", self.instance_id)
-            except Exception as e:
+            except (OSError, subprocess.SubprocessError) as e:
                 logger.warning("Failed to stop Singularity instance %s: %s", self.instance_id, e)
             self._instance_started = False
 

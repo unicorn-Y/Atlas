@@ -31,7 +31,7 @@ def memory_root() -> Path:
 
     try:
         configured = str(get_config().get("memory.library.root", "") or "").strip()
-    except Exception:  # noqa: BLE001 - a broken config must not hide the data root
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):  # noqa: BLE001 - a broken config must not hide the data root
         configured = ""
     chosen = os.environ.get("ATLAS_TEST_MEMORY_ROOT", "").strip() or configured
     return Path(chosen) if chosen else Path(DATA_ROOT) / "data" / "memory"
@@ -42,7 +42,7 @@ def memory_enabled() -> bool:
 
     try:
         return bool(get_config().get("memory.library.enabled", True))
-    except Exception:  # noqa: BLE001
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):  # noqa: BLE001
         return True
 
 
@@ -227,7 +227,7 @@ def memory_health() -> dict[str, Any]:
         root = memory_root()
         result["root"] = str(root)
         result["enabled"] = memory_enabled()
-    except Exception as exc:  # noqa: BLE001 - health must always answer
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as exc:  # noqa: BLE001 - health must always answer
         result["ok"] = False
         result["error"] = f"{type(exc).__name__}: {exc}"
         return result
@@ -236,7 +236,7 @@ def memory_health() -> dict[str, Any]:
     for name, probe in probes:
         try:
             part = probe(root, now)
-        except Exception as exc:  # noqa: BLE001 - one broken probe must not hide the other
+        except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError) as exc:  # noqa: BLE001 - one broken probe must not hide the other
             result["problems"].append({"probe": name, "error": f"{type(exc).__name__}: {exc}"})
             result["ok"] = False
             continue
@@ -267,7 +267,7 @@ def memory_health() -> dict[str, Any]:
                 "error": f"整理检查点已落后 {int(float(lag))} 秒",
             })
             result["ok"] = False
-    except Exception as exc:  # noqa: BLE001 - thresholds must not raise either
+    except (ValueError, TypeError, KeyError, OverflowError) as exc:  # noqa: BLE001 - thresholds must not raise either
         result["problems"].append({"probe": "summary", "error": f"{type(exc).__name__}: {exc}"})
         result["ok"] = False
     return result

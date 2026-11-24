@@ -155,7 +155,15 @@ def _workspace_from_context(args: dict[str, Any], kwargs: dict[str, Any]) -> Pat
             workspace = _resolved_path(getattr(runtime, "workspace", None))
             if workspace is not None:
                 return workspace
-        except Exception:  # noqa: BLE001 - a missing runtime must not widen the fence
+        except (
+            ImportError,
+            AttributeError,
+            IndexError,
+            KeyError,
+            TypeError,
+            RuntimeError,
+            ValueError,
+        ):
             pass
     return None
 

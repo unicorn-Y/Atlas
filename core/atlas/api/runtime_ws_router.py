@@ -372,7 +372,7 @@ async def ws_chat(
                             service_request.id, decision, actor="user", source="ws",
                             reason=reason or None,
                         )
-                    except Exception:  # noqa: BLE001
+                    except (KeyError, ValueError, TypeError, RuntimeError, OSError, AttributeError):
                         # A concurrent timeout/cancel may have settled the ask
                         # between lookup and decision. The audit trail already
                         # records the first settlement; the legacy future below

@@ -14,7 +14,7 @@
 import { cronDescription, parseCronExpression } from './cron.ts';
 import type { AtlasScheduleRecord } from './task-record.ts';
 import { taskNextRunAt, taskName } from './task-record.ts';
-import { systemTimeZone, zoneOffsetLabel, zoneOffsetMs } from './time-zone.ts';
+import { isValidTimeZone, systemTimeZone, zoneOffsetLabel, zoneOffsetMs } from './time-zone.ts';
 
 export { recordTimeZone, taskName } from './task-record.ts';
 
@@ -89,14 +89,20 @@ export function formatScheduleFrequency(
  * 避免一个可能排在一年后的目标悄悄丢掉年份。无法解析时原样返回。
  * @param scheduledAt 后端返回的 ISO 时间。
  * @param locale BCP-47 区域标签。
+ * @param timeZone 展示时区（IANA）；默认设备时区，显式传入可做到与宿主机时区无关。
  */
-export function formatScheduleAbsolute(scheduledAt: string, locale = 'zh-CN'): string {
+export function formatScheduleAbsolute(
+  scheduledAt: string,
+  locale = 'zh-CN',
+  timeZone: string = systemTimeZone(),
+): string {
   const at = Date.parse(scheduledAt);
   if (Number.isNaN(at)) return scheduledAt;
   const language = locale.toLowerCase().replace(/-.*$/, '');
   const withYear = language !== 'zh';
   return new Intl.DateTimeFormat(locale, {
     ...(withYear ? { year: 'numeric' as const } : {}),
+    ...(isValidTimeZone(timeZone) ? { timeZone } : {}),
     month: 'short',
     day: 'numeric',
     hour: '2-digit',
@@ -130,14 +136,16 @@ export function formatScheduleRelative(scheduledAt: string, now: number): string
  * @param scheduledAt 后端返回的 ISO 时间。
  * @param now 当前 epoch 毫秒。
  * @param locale 区域标签。
+ * @param timeZone 展示时区（IANA）；默认设备时区。
  */
 export function nextRunParts(
   scheduledAt: string,
   now: number,
   locale = 'zh-CN',
+  timeZone: string = systemTimeZone(),
 ): { readonly absolute: string; readonly relative: string } {
   return {
-    absolute: formatScheduleAbsolute(scheduledAt, locale),
+    absolute: formatScheduleAbsolute(scheduledAt, locale, timeZone),
     relative: `(${formatScheduleRelative(scheduledAt, now)})`,
   };
 }

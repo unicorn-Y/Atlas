@@ -174,7 +174,7 @@ def connect_tracked(
                 # Close via sqlite3 directly: the tracking entry was either never made or is
                 # being unwound here.
                 sqlite3.Connection.close(conn)
-            except Exception:
+            except (sqlite3.Error, OSError, TypeError):
                 pass
             raise
 

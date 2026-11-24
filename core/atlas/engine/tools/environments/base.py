@@ -370,7 +370,7 @@ class BaseEnvironment(ABC):
             self._snapshot_ready = True
             self._update_cwd(result)
             logger.info("Session snapshot created (session=%s, cwd=%s)", self._session_id, self.cwd)
-        except Exception as exc:
+        except (OSError, RuntimeError, subprocess.SubprocessError, TimeoutError) as exc:
             self._snapshot_ready = False
             self._prefer_nonlogin, detail = self._probe_nonlogin_fallback(str(exc))
             if self._prefer_nonlogin:
@@ -393,7 +393,7 @@ class BaseEnvironment(ABC):
             if not prefer_nonlogin:
                 detail = (probe_result.get("stdout") or detail).strip() or detail
             return prefer_nonlogin, detail
-        except Exception as probe_exc:
+        except (OSError, RuntimeError, subprocess.SubprocessError, TimeoutError) as probe_exc:
             return False, f"{detail}; non-login probe: {probe_exc}"
 
     # --- Command wrapping ---
@@ -525,7 +525,7 @@ class BaseEnvironment(ABC):
             trace.exception_exit()
             try:
                 _kill_and_join()
-            except Exception:
+            except (OSError, RuntimeError, subprocess.SubprocessError):
                 pass  # cleanup is best-effort
             raise
 
@@ -534,7 +534,7 @@ class BaseEnvironment(ABC):
         drain_thread.join(timeout=2)
         try:
             proc.stdout.close()
-        except Exception:
+        except (OSError, ValueError):
             pass
         trace.natural_exit(proc.returncode)
 
@@ -735,7 +735,8 @@ class BaseEnvironment(ABC):
     def __del__(self):
         try:
             self.cleanup()
-        except Exception:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, ImportError,
+                AssertionError):
             pass
 
     def _prepare_command(self, command: str) -> tuple[str, str | None]:
@@ -762,5 +763,5 @@ class BaseEnvironment(ABC):
         try:
             proc = self._run_bash("sudo -n true", timeout=self._SUDO_PROBE_TIMEOUT_S)
             return self._wait_for_process(proc, timeout=self._SUDO_PROBE_TIMEOUT_S).get("returncode") == 0
-        except Exception:
+        except (OSError, RuntimeError, subprocess.SubprocessError, TimeoutError):
             return False

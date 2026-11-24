@@ -14,7 +14,7 @@ import sqlite3
 import sys
 import threading
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Optional
 
 def _is_sqlite_wal_reset_vulnerable(version_info: Optional[tuple] = None) -> bool:
     version = sqlite3.sqlite_version_info if version_info is None else version_info
@@ -168,7 +168,7 @@ def resolve_journal_mode() -> str:
         from atlas.engine.config import load_legacy_home_config
         database = (load_legacy_home_config() or {}).get("database", {})
         raw = database.get("journal_mode", "wal") if isinstance(database, dict) else "wal"
-    except Exception:
+    except (OSError, ValueError, TypeError, KeyError, ImportError, AttributeError):
         return "wal"
     mode = raw.strip().lower() if isinstance(raw, str) else ""
     return mode if mode in ("wal", "delete") else "wal"
@@ -629,7 +629,7 @@ def apply_database_pragmas(conn: sqlite3.Connection, *, db_label: str = "state.d
     try:
         from atlas.engine.config import cfg_get, load_legacy_home_config  # local: avoids a circular import
         cfg = load_legacy_home_config()
-    except Exception:
+    except (OSError, ValueError, TypeError, KeyError, ImportError, AttributeError):
         return
     for pragma_name in ("cache_size", "mmap_size", "temp_store", "wal_autocheckpoint", "journal_size_limit"):
         if (raw_value := cfg_get(cfg, "database", pragma_name, default=None)) is None:

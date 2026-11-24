@@ -854,6 +854,26 @@ def _normalize_compaction_policy(policy: dict[str, Any]) -> dict[str, Any]:
     return normalized
 
 
+def _utf8_prefix(text: str, max_bytes: int) -> str:
+    """Longest prefix of *text* whose UTF-8 encoding fits *max_bytes* (O(N), no char split)."""
+    if max_bytes <= 0 or not text:
+        return ""
+    encoded = text.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return text
+    return encoded[:max_bytes].decode("utf-8", errors="ignore")
+
+
+def _utf8_suffix(text: str, max_bytes: int) -> str:
+    """Longest suffix of *text* whose UTF-8 encoding fits *max_bytes* (O(N), no char split)."""
+    if max_bytes <= 0 or not text:
+        return ""
+    encoded = text.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return text
+    return encoded[-max_bytes:].decode("utf-8", errors="ignore")
+
+
 @dataclass(slots=True, frozen=True)
 class ToolOutputClip:
     content: str
@@ -1074,17 +1094,22 @@ class ContextManager:
         if preview_budget <= 256:
             preview_budget = 256
         notice = f"\n[Tool output truncated; source is {original_bytes} UTF-8 bytes; full output saved at {ref}]\n"
-        available = max(0, preview_budget - len(notice))
-        head = min(available * 3 // 4, len(raw))
-        tail = min(available - head, len(raw) - head)
-        while head + tail > 0 and len((raw[:head] + notice + (raw[-tail:] if tail else "")).encode("utf-8")) > max_bytes:
-            if head * 3 >= tail:
-                head -= 1
-            else:
-                tail -= 1
-        preview = raw[:head] + notice + (raw[-tail:] if tail else "")
-        if tool_name:
-            preview = f"[Tool: {tool_name}]\n" + preview
+        tool_prefix = f"[Tool: {tool_name}]\n" if tool_name else ""
+        # Both caps are honoured at once: a character budget (so a preview never
+        # exceeds max_chars) and a UTF-8 byte budget (multibyte CJK text would
+        # otherwise blow the token estimate). Slicing happens once per side and
+        # the byte cut decodes with errors="ignore", so this is O(N) instead of
+        # the previous encode-per-character O(N^2) shrink loop that froze the
+        # event loop on very large results.
+        char_budget = max(0, preview_budget - len(tool_prefix) - len(notice))
+        head_chars = min(char_budget * 3 // 4, len(raw))
+        tail_chars = min(char_budget - head_chars, max(0, len(raw) - head_chars))
+        byte_budget = max(0, max_bytes - len(tool_prefix.encode("utf-8")) - len(notice.encode("utf-8")))
+        head_byte_budget = byte_budget * 3 // 4
+        tail_byte_budget = byte_budget - head_byte_budget
+        head_text = _utf8_prefix(raw[:head_chars], head_byte_budget)
+        tail_text = _utf8_suffix(raw[-tail_chars:] if tail_chars else "", tail_byte_budget)
+        preview = tool_prefix + head_text + notice + tail_text
         return ToolOutputClip(preview, ref, original_bytes, len(preview.encode("utf-8")))
 
     def mask_persisted_tool_result(self, content: str, *, tool_name: str = "") -> ToolOutputClip:
@@ -1488,7 +1513,8 @@ class ContextManager:
                                      for index in indices]
         except asyncio.CancelledError:
             raise
-        except Exception as exc:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
+                ImportError, AssertionError, TimeoutError) as exc:
             self.consecutive_failures += 1
             return recover_by_trimming(f"summary failed: {exc}")
         self.consecutive_failures = 0

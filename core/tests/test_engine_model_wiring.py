@@ -1,16 +1,16 @@
 """Engine-side wiring of the shared model router (H1 taskbook §6, H4 specs 1-6).
 
 Every auxiliary model path in the engine/safety layer must go through
-``atlas.models.router.ModelRouter.complete_for`` instead of hand-rolled
-litellm calls with gateway-only credentials. These tests pin the wiring:
+``atlas.models.router.ModelRouter`` instead of hand-rolled litellm calls with
+gateway-only credentials. These tests pin the wiring on the current AtlasKernel
+contract:
 
 - MoA reference consult (purpose ``moa``) works with provider credentials and
   NO gateway configured — the native-only bug the router fixes;
-- the context-handoff summary (purpose ``handoff_summary``) rides the router;
-- the main AIAgent factory builds its route via ``resolve()`` +
-  ``hermes_agent_kwargs()`` (native routes engage for real conversations) and
-  the per-session agent-cache fingerprint stays stable while a credential pool
-  object is re-created per resolve call;
+- the kernel's context-handoff summary (purpose ``handoff_summary``) reaches the
+  provider through the router, with provider credentials and the bare wire id;
+- the conversation route keeps the constructor kwargs contract
+  (``ModelRouter.atlas_agent_kwargs``) and its stable credential-pool fingerprint;
 - compaction transcript sizes use the real tokenizer estimate, not chars/4;
 - branch summaries (purpose ``compression``) and the smart safety review
   (purpose ``safety_review``) resolve through the router too.
@@ -24,7 +24,7 @@ import pytest
 
 from atlas.engine.atlas_runtime import AtlasRuntime, _history_tokens
 from atlas.models.router import ModelRouter
-from tests.fakes.fake_llm_provider import FakeLLMServer, Text
+from tests.fakes.fake_llm_provider import FakeLLMServer, Text, ToolCall
 
 
 class _RecordingPool:
@@ -45,7 +45,9 @@ class _ProviderKeyManager:
     handoff) crashed for provider-credential setups.
     """
 
-    def __init__(self, base_url: str, current: str = "main-model") -> None:
+    def __init__(
+        self, base_url: str, current: str = "main-model", rows: list[dict] | None = None,
+    ) -> None:
         self.current_model = current
         self.current_litellm_model = f"openai/{current}"
         self.gateway_base_url = ""
@@ -53,7 +55,7 @@ class _ProviderKeyManager:
         self._api_key = None
         self._base_url = base_url
         self.model_router = ModelRouter(self)
-        self._models = [
+        self._models = rows if rows is not None else [
             {
                 "id": "main-model", "provider": "atlas-fixture", "atlas_provider": "atlas-fixture",
                 "litellm_model": "openai/main-model", "native_model": "main-model",
@@ -66,6 +68,15 @@ class _ProviderKeyManager:
 
     def list_models(self):
         return list(self._models)
+
+    def _find_model(self, model_id: str):
+        return next((item for item in self._models if item.get("id") == model_id), None)
+
+    def output_tokens_for_model(self, model, requested, default=None):
+        return (
+            requested or default
+            or (self._find_model(model) or {}).get("max_output_tokens") or 256
+        )
 
     def provider_config(self, _provider_id: str) -> dict:
         return {"base_url": self._base_url, "keys": [{"id": "fixture-key-1"}]}
@@ -172,22 +183,21 @@ async def test_moa_reference_consult_routes_through_router_without_gateway(
     tmp_path, monkeypatch,
 ):
     """MoA works with provider credentials only (was gateway-hardcoded)."""
-    monkeypatch.setattr("atlas.config.get_config", lambda: {
-        "moa.reference_models": ["ref-model"], "moa.max_references": 2,
-    })
+    from atlas.config import AtlasConfig
+
+    monkeypatch.setattr("atlas.config.get_config", lambda: AtlasConfig({
+        "moa": {"reference_models": ["ref-model"], "max_references": 2},
+    }))
     with FakeLLMServer(aux=lambda _req: Text("reference opinion")) as fake:
         manager = _ProviderKeyManager(fake.base_url)
-        runtime = AtlasRuntime(
-            data_dir=tmp_path / "data", model_manager=manager, agent_factory=_FakeAtlasAgent,
-        )
-        events = [event async for event in runtime.run_turn(
-            message="review this migration", conversation_id="moa-router",
-            workspace=None, history=[], moa_enabled=True,
-        )]
+        runtime = AtlasRuntime(data_dir=tmp_path / "data", model_manager=manager)
 
-        moa = next(event for event in events if event["type"] == "moa_references")
-        assert moa["models"] == ["ref-model"]
-        assert moa["references"][0]["text"] == "reference opinion"
+        references = await runtime._collect_moa_references(
+            "review this migration", [], "Atlas rules",
+        )
+
+        assert [item["model"] for item in references] == ["ref-model"]
+        assert references[0]["text"] == "reference opinion"
         aux_requests = [r for r in fake.requests if r["kind"] == "aux"]
         assert len(aux_requests) == 1
         # provider credentials and the routed model reached the wire — the BARE
@@ -195,46 +205,82 @@ async def test_moa_reference_consult_routes_through_router_without_gateway(
         # (H10.2-DEFECT-1: real relays 404 the prefixed form).
         assert aux_requests[0]["auth"] == "Bearer sk-provider-secret"
         assert aux_requests[0]["body"]["model"] == "ref-model"
-        assert "参考模型调用失败" not in moa["references"][0]["text"]
+        assert "review this migration" in str(aux_requests[0]["body"]["messages"])
 
 
 # --------------------------------------------------- spec 2: context handoff
 
 
+class _KernelAgent:
+    """Production-shaped kernel collaborator with only the tool body replaced."""
+
+    APPROVAL_REQUIRED_TOOLS: set[str] = set()
+
+    def __init__(self, manager: _ProviderKeyManager) -> None:
+        self._model_mgr = manager
+        self._model_router = manager.model_router
+        self._mcp = None
+        self._skills = None
+        self._web = None
+        self._delegation = None
+        self._local_execution = None
+
+    def _model_facing_tools(self) -> list[dict]:
+        return []
+
+    async def _emit_hook(self, _ctx, _point, **_payload) -> None:
+        return None
+
+    def set_context_handoff_summary(self, _summary: str) -> None:
+        return None
+
+    async def _execute_tools_node(self, _state):
+        return {"pending_events": [], "messages": []}
+
+
+def _kernel_runtime(model: str = "main-model") -> SimpleNamespace:
+    return SimpleNamespace(
+        tool_mode="native", run_id="handoff-router-run", model=model,
+        conversation_id="handoff-router", workspace=None,
+        cancel_event=None, pause_event=None, inbox=None,
+        mode="act", permission_mode="full_access",
+        approval_callback=None, plan_approval_callback=None,
+        plan_state=None, plan_update_callback=None,
+        tool_allow=None, tool_deny=[], allowed_paths=[],
+        fallback_models=[], read_only=False,
+        agent_role="general", agent_depth=0,
+        changed_paths=set(), verification_passed=True,
+        todo_store=SimpleNamespace(snapshot=lambda: {"todos": []}),
+    )
+
+
 @pytest.mark.asyncio
 async def test_context_handoff_summary_routes_through_router(tmp_path, monkeypatch):
-    import atlas.engine.atlas_policy as atlas_policy
-    import atlas.engine.tool_registry as tool_registry
+    """The kernel's new-context handoff rides ModelRouter with provider credentials."""
+    from atlas.engine.kernel.loop import AtlasKernel, KernelRequest
 
-    monkeypatch.setattr(atlas_policy, "install_atlas_policy_plugin", lambda: None)
-    monkeypatch.setattr(tool_registry, "bind_atlas_tools", lambda *_args: None)
-    monkeypatch.setattr(tool_registry, "activate_atlas_tool_context", lambda *_args: None)
-    monkeypatch.setattr(tool_registry, "clear_atlas_tool_context", lambda: None)
-    with FakeLLMServer(aux=lambda _req: Text("handoff summary text")) as fake:
+    with FakeLLMServer(
+        [ToolCall("new_context_window", {})],
+        default_text="done after handoff",
+        aux=lambda _req: Text("handoff summary text"),
+    ) as fake:
         manager = _ProviderKeyManager(fake.base_url)
-        runtime = AtlasRuntime(
-            data_dir=tmp_path / "data", model_manager=manager, agent_factory=_FakeAtlasAgent,
-        )
-        atlas_context = SimpleNamespace(
-            mode="act",
-            todo_store=SimpleNamespace(snapshot=lambda: {"todos": [{"content": "ship it"}]}),
-        )
-        events = [event async for event in runtime.run_turn(
-            message="hello", conversation_id="handoff-router",
-            workspace=None, history=[], atlas_agent=SimpleNamespace(),
-            atlas_context=atlas_context,
-        )]
-        assert events[-1]["type"] == "atlas.result"
+        agent = _KernelAgent(manager)
+        kernel = AtlasKernel(data_dir=tmp_path)
+        events = [event async for event in kernel.run(KernelRequest(
+            agent=agent, runtime=_kernel_runtime(), message="hello",
+            conversation_id="handoff-router", ephemeral=True,
+        ))]
 
-        summary = await atlas_context.new_context_window_callback()
-        assert summary == "handoff summary text"
+        switched = [event for event in events if event["type"] == "context.window.switched"]
+        assert switched, [event.get("type") for event in events]
+        assert switched[-1]["data"]["summary"] == "handoff summary text"
         aux_requests = [r for r in fake.requests if r["kind"] == "aux"]
         assert len(aux_requests) == 1
         request = aux_requests[0]
         assert request["auth"] == "Bearer sk-provider-secret"
         assert request["body"]["model"] == "main-model"  # bare wire id (H10.2-DEFECT-1)
-        assert "交接摘要" in request["body"]["messages"][0]["content"]
-        assert "ship it" in request["body"]["messages"][1]["content"]
+        assert "handoff summary" in request["body"]["messages"][-1]["content"]
 
 
 # ----------------------------------------------- spec 4: main agent factory
@@ -242,24 +288,13 @@ async def test_context_handoff_summary_routes_through_router(tmp_path, monkeypat
 
 @pytest.mark.asyncio
 async def test_main_agent_factory_uses_router_route_and_stable_pool_fingerprint(tmp_path):
-    """Native route kwargs reach the constructor; the pool object never busts the cache."""
+    """The conversation route keeps its constructor kwargs and a stable pool fingerprint."""
     manager = _NativeAnthropicManager("https://api.anthropic.example")
-    agents: list[_FakeAtlasAgent] = []
-    runtime = AtlasRuntime(
-        data_dir=tmp_path / "data", model_manager=manager,
-        agent_factory=lambda **kwargs: _FakeAtlasAgent(registry=agents, **kwargs),
-    )
-    for index in range(2):
-        events = [event async for event in runtime.run_turn(
-            message=f"turn {index}", conversation_id="native-route",
-            workspace=None, history=[],
-        )]
-        assert events[-1]["type"] == "atlas.result"
+    runtime = AtlasRuntime(data_dir=tmp_path / "data", model_manager=manager)
+    model_config = manager.list_models()[0]
 
-    # Two consecutive turns, one constructor call: the credential pool object is
-    # re-created per resolve(), but the fingerprint must stay stable (H3 cache).
-    assert len(agents) == 1
-    kwargs = agents[0].kwargs
+    kwargs = await runtime._resolve_conversation_route("main-model", model_config)
+
     assert kwargs["provider"] == "anthropic"
     assert kwargs["api_mode"] == "anthropic_messages"
     assert kwargs["model"] == "claude-main"  # native model name engaged
@@ -267,17 +302,25 @@ async def test_main_agent_factory_uses_router_route_and_stable_pool_fingerprint(
     assert kwargs["api_key"] == "sk-native-secret"
     assert kwargs["credential_pool"] is manager.pool
 
-    # A model switch changes the route -> rebuild + close the replaced agent.
-    events = [event async for event in runtime.run_turn(
-        message="after switch", conversation_id="native-route",
-        workspace=None, history=[], model_id="other-model",
-    )]
-    assert events[-1]["type"] == "atlas.result"
-    assert len(agents) == 2
-    assert agents[0].closed is True
-    assert agents[1].kwargs["model"] == "claude-other"
-    await runtime.aclose()
-    assert all(agent.closed for agent in agents)
+    # Two consecutive resolves re-create the credential pool object; the
+    # constructor fingerprint must stay stable (H3 cache / H4 pool identity).
+    original_pool = manager.credential_pool
+    manager.credential_pool = lambda _pid: _RecordingPool("anthropic")
+    try:
+        first = await runtime._resolve_conversation_route("main-model", model_config)
+        second = await runtime._resolve_conversation_route("main-model", model_config)
+    finally:
+        manager.credential_pool = original_pool
+    assert first["credential_pool"] is not second["credential_pool"]
+    fingerprint_kwargs = (None, ["file"], None, 256)
+    assert (
+        AtlasRuntime._agent_cache_fingerprint(
+            AtlasRuntime._fingerprint_route(first), *fingerprint_kwargs,
+        )
+        == AtlasRuntime._agent_cache_fingerprint(
+            AtlasRuntime._fingerprint_route(second), *fingerprint_kwargs,
+        )
+    )
 
 
 @pytest.mark.asyncio
@@ -289,17 +332,10 @@ async def test_unknown_model_falls_back_to_gateway_route_kwargs(tmp_path):
         list_models=lambda: [],
     )
     manager.model_router = ModelRouter(manager)
-    agents: list[_FakeAtlasAgent] = []
-    runtime = AtlasRuntime(
-        data_dir=tmp_path / "data", model_manager=manager,
-        agent_factory=lambda **kwargs: _FakeAtlasAgent(registry=agents, **kwargs),
-    )
-    events = [event async for event in runtime.run_turn(
-        message="x", conversation_id="fallback-route", workspace=None, history=[],
-    )]
+    runtime = AtlasRuntime(data_dir=tmp_path / "data", model_manager=manager)
 
-    assert events[-1]["type"] == "atlas.result"
-    kwargs = agents[0].kwargs
+    kwargs = await runtime._resolve_conversation_route("m", {})
+
     # legacy shape: unknown ids fall back to the raw current id, gateway creds
     assert kwargs["model"] == "m"
     assert kwargs["provider"] == "openai"
@@ -344,7 +380,9 @@ async def _seed_fork(tmp_path, name: str):
     await memory.update_conversation(child, parent_conversation_id=parent,
                                      fork_message_id=fork_point)
     await save_memory_fixture_message(memory, child, "user", "switch to sqlite for the branch")
-    await save_memory_fixture_message(memory, child, "assistant", "branch done: sqlite migration landed")
+    await save_memory_fixture_message(
+        memory, child, "assistant", "branch done: sqlite migration landed",
+    )
     return memory, parent, child, fork_point
 
 

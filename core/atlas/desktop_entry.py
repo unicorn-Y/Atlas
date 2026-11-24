@@ -156,7 +156,7 @@ def _guard_loopback_socketpair() -> None:
                         f"{time.monotonic() - started:.1f}s of retries"
                     )
                 return ssock, csock
-            except Exception as exc:
+            except (OSError, ValueError, RuntimeError) as exc:
                 _boot_note(
                     f"attempt {attempt}/{_SOCKETPAIR_ATTEMPTS} failed: "
                     f"{exc.__class__.__name__}: {exc}; retrying on a fresh port"

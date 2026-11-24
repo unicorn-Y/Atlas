@@ -17,6 +17,7 @@ import hashlib
 import json
 import math
 import re
+import sqlite3
 from collections import OrderedDict
 from collections.abc import Iterable, Sequence
 from pathlib import Path
@@ -162,7 +163,7 @@ def _pick_model(model_mgr: Any) -> str | None:
 
     try:
         settings = load_user_settings() or {}
-    except Exception:  # noqa: BLE001
+    except (OSError, ValueError, TypeError, KeyError):
         settings = {}
     models = model_mgr.list_models() if model_mgr is not None else []
     ids = {str(m.get("id") or "") for m in models} | {str(m.get("litellm_model") or "") for m in models}
@@ -232,7 +233,7 @@ async def organize_library(skill_mgr: Any, agent: Any, mcp_client: Any, model_mg
 def _configured_servers(mcp_client: Any) -> list[str]:
     try:
         return list(mcp_client.get_configured_server_names()) if mcp_client is not None else []
-    except Exception:  # noqa: BLE001
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, ImportError):
         return []
 
 
@@ -263,7 +264,7 @@ def _skill_usage_counts() -> dict[str, int]:
                 "SELECT skill_name, SUM(use_count) FROM skill_usage GROUP BY skill_name"
             ).fetchall()
         return {str(name): int(count or 0) for name, count in rows}
-    except Exception:  # noqa: BLE001 - ranking falls back to retrieval order
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, ImportError, sqlite3.Error):
         return {}
 
 
@@ -316,7 +317,16 @@ def _sync_discovery_catalog(skill_mgr: Any, infos: list[Any]) -> dict[str, list[
             _DISCOVERY_REGISTRY = SkillRegistry(path)
             _DISCOVERY_REGISTRY_PATH = key
         return _DISCOVERY_REGISTRY.reconcile_discovery_catalog(infos)
-    except Exception as exc:  # noqa: BLE001 - prompt retrieval can use live scan on DB failure
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        RuntimeError,
+        ImportError,
+        sqlite3.Error,
+    ) as exc:
         log.warning("library.skill_catalog_sync_failed", error_type=type(exc).__name__)
         return {"added": [], "updated": [], "retired": [], "unchanged": []}
 
@@ -458,7 +468,7 @@ async def fetch_skill(entry: dict[str, Any], target: Path) -> None:
         if "has-files" in (entry.get("tags") or []) and repo and path:
             try:
                 files = await _github_dir(client, repo, path, str(entry.get("commit") or ""))
-            except Exception as exc:  # noqa: BLE001 — fall back to SKILL.md only
+            except (httpx.HTTPError, OSError, ValueError, TypeError, KeyError) as exc:
                 log.info("library.skill_dir_fetch_failed", repo=repo, error=str(exc))
                 files = {}
         if "SKILL.md" not in files:

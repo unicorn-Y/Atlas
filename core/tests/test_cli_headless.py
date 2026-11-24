@@ -45,12 +45,6 @@ CLI_TIMEOUT = 240.0
 # ---------------------------------------------------------------------------
 
 
-def _atlas_root() -> Path:
-    import hermes_state
-
-    return Path(hermes_state.__file__).resolve().parent
-
-
 def _clean_child_env(root: Path, fake_url: str, **extra: str) -> dict[str, str]:
     """Isolated env for a CLI subprocess: one fresh data root, fake gateway."""
     data = root / "atlas"
@@ -87,7 +81,7 @@ def _clean_child_env(root: Path, fake_url: str, **extra: str) -> dict[str, str]:
             env.pop(key, None)
     for key in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"):
         env[key] = str(home)
-    paths = [str(CORE_ROOT), str(_hermes_root())]
+    paths = [str(CORE_ROOT)]
     if env.get("PYTHONPATH"):
         paths.append(env["PYTHONPATH"])
     env["PYTHONPATH"] = os.pathsep.join(paths)
@@ -670,8 +664,9 @@ def external_backend(cli_backend):
                 last = type(exc).__name__
             time.sleep(0.25)
         else:
-            proc.terminate()
-            proc.wait(timeout=30)
+            from tests.support.process_cleanup import terminate_process_tree
+
+            terminate_process_tree(proc, timeout=3.0)
             raise AssertionError(f"backend not healthy in 90s: {last}")
         try:
             yield SimpleNamespace(
@@ -679,13 +674,9 @@ def external_backend(cli_backend):
                 base_url=base_url, proc=proc,
             )
         finally:
-            if proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=30)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait(timeout=10)
+            from tests.support.process_cleanup import terminate_process_tree
+
+            terminate_process_tree(proc, timeout=3.0)
 
 
 def _assert_prompt_exit(observed: SimpleNamespace, expected_code: int) -> dict[str, Any]:

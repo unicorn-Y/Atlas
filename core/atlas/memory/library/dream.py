@@ -12,7 +12,7 @@ from typing import Any
 import structlog
 
 from .consolidate import run_consolidation
-from .store import NOW, SRC_DREAM, SRC_EDITED, SRC_SAID, THINGS, Entry, new_id, safe_name
+from .store import NOW, SRC_DREAM, SRC_EDITED, SRC_SAID, THINGS, Entry, Page, new_id, safe_name
 
 log = structlog.get_logger(__name__)
 _SECTIONS = ("现在状态", "定下的决定", "没做完", "来龙去脉")
@@ -63,11 +63,17 @@ async def _write_project(
         raise RuntimeError("没有可用的记忆整理模型")
     model_id = library._model_id(model_mgr)
     path = f"{THINGS}/{safe_name(name)}.md"
-    existing = (
-        (library.store.root / path).read_text(encoding="utf-8")
-        if (library.store.root / path).exists()
-        else ""
-    )
+
+    def _read_existing() -> str:
+        try:
+            return (library.store.root / path).read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return ""
+        except OSError as exc:
+            log.warning("memory.library.dream_read_failed", path=path, error=str(exc))
+            return ""
+
+    existing = await asyncio.to_thread(_read_existing)
     records = []
     for e in entries:
         records.append(
@@ -132,14 +138,15 @@ async def _write_project(
     return sections, existing
 
 
-def _old_owner_lines(text: str) -> dict[str, list[str]]:
-    result = {section: [] for section in _SECTIONS}
+def _old_owner_entries(text: str) -> dict[str, list[Entry]]:
+    """Parse the user-owned lines of an existing project page, keeping their section."""
+    result: dict[str, list[Entry]] = {section: [] for section in _SECTIONS}
     current = None
     for line in text.splitlines():
         heading = re.match(r"^#{1,3}\s*(.+?)\s*$", line)
         if heading:
             current = heading.group(1).strip()
-            if current == "现在":
+            if current in ("现在", "现状"):
                 current = "现在状态"
             elif current == "历史":
                 current = "来龙去脉"
@@ -148,7 +155,10 @@ def _old_owner_lines(text: str) -> dict[str, list[str]]:
             and line.strip().startswith(("-", "*"))
             and (SRC_SAID in line or SRC_EDITED in line)
         ):
-            result[current].append(line.rstrip())
+            entry = Entry.parse(line)
+            if entry is not None:
+                entry.section = current
+                result[current].append(entry)
     return result
 
 
@@ -158,43 +168,48 @@ async def run_dream(library: Any, model_mgr: Any = None) -> dict[str, Any]:
     checkpoint = _checkpoint(state_path)
     now = datetime.now().astimezone()
     groups = _episode_groups(library, checkpoint)
-    prepared: dict[str, tuple[dict[str, list[str]], str, list[Entry]]] = {}
+    prepared: dict[str, tuple[dict[str, list[str]], str, list[Entry], str | None]] = {}
+    content_sha = getattr(library.store, "content_sha", None)
     try:
         for name, entries in groups.items():
+            # Capture the version the model reads BEFORE the 90s inference: a
+            # user edit during that window must win, never be overwritten.
+            rel = f"{THINGS}/{safe_name(name)}.md"
+            version = content_sha(rel) if callable(content_sha) else None
             sections, existing = await _write_project(library, model_mgr, name, entries)
-            prepared[name] = (sections, existing, entries)
+            prepared[name] = (sections, existing, entries, version)
         written: list[str] = []
         added = changed = 0
         with library.store.lock:
-            for name, (sections, existing, entries) in prepared.items():
-                source_lines = _old_owner_lines(existing)
+            for name, (sections, existing, entries, version) in prepared.items():
+                source_entries = _old_owner_entries(existing)
                 refs = ",".join(dict.fromkeys(e.id for e in entries))
-                output = [f"# {name}"]
+                page = Page(path=f"{THINGS}/{safe_name(name)}.md", title=name)
                 for heading in _SECTIONS:
-                    output.extend(["", f"## {heading}"])
-                    for old in source_lines[heading]:
-                        output.append(old)
+                    page.current.extend(source_entries[heading])
                     for text in sections[heading]:
-                        line = Entry(
+                        entry = Entry(
                             text=text,
                             id=new_id(),
                             src=SRC_DREAM,
                             at=now.isoformat(timespec="seconds"),
                             ref=refs,
-                        ).line()
-                        output.append(line)
+                            section=heading,
+                        )
+                        page.current.append(entry)
                         added += 1
                     changed += len(sections[heading]) > 0
-                path = library.store.root / THINGS / f"{safe_name(name)}.md"
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text("\n".join(output).rstrip() + "\n", encoding="utf-8")
+                if version is not None:
+                    library.store.write(page, expected_sha256=version)
+                else:
+                    library.store.write(page)
                 written.append(name)
                 for item in sections["没做完"]:
                     deadline = _DEADLINE.search(item)
                     if deadline:
-                        page = library.store.read(NOW)
-                        if not any(e.text == item for e in page.current):
-                            page.current.append(
+                        page_now = library.store.read(NOW)
+                        if not any(e.text == item for e in page_now.current):
+                            page_now.current.append(
                                 Entry(
                                     text=item,
                                     id=new_id(),
@@ -204,13 +219,16 @@ async def run_dream(library: Any, model_mgr: Any = None) -> dict[str, Any]:
                                     ref=refs,
                                 )
                             )
-                            library.store.write(page)
-            library.store.commit("整理：" + "、".join(written))
+                            library.store.write(page_now)
+        # git commit + index rebuild are blocking subprocess/file work; keep
+        # them off the event loop that is also serving streaming runs.
+        if written:
+            await asyncio.to_thread(library.store.commit, "整理：" + "、".join(written))
         state_path.write_text(
             json.dumps({"checkpoint": now.isoformat(timespec="seconds")}, ensure_ascii=False),
             encoding="utf-8",
         )
-        library.index.sync()
+        await asyncio.to_thread(library.index.sync)
         # 项目整理完之后，再把它顺手消化成语义候选：先提，再应用。
         #
         # 这两步以前只做了「提」。提议写进 语义候选.md 就没人再动它了——应用

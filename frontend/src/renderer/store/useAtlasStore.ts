@@ -212,6 +212,59 @@ interface AtlasState extends PersistentSlice {
 
 const terminal = new Set<AgentRunStatus>(['completed', 'failed', 'cancelled']);
 
+// -- 有界内存：run / artifact / answer / prompt 的保留上限 --
+/** 常驻的运行记录上限；活跃运行与当前选中的运行永不淘汰。 */
+export const MAX_RETAINED_RUNS = 40;
+/** 产物列表上限；超出后淘汰最旧的产物。 */
+export const MAX_RETAINED_ARTIFACTS = 500;
+/** 已回答问题（input/approval/plan）的保留上限，防止长会话里答案表无限增长。 */
+export const MAX_RETAINED_ANSWERS = 1_000;
+/** 可重试提示词的保留上限。 */
+export const MAX_RETAINED_RUN_PROMPTS = 60;
+
+/** 终端运行的 LRU 淘汰：活跃运行与当前运行始终保留，多余的最旧运行被移除。 */
+function pruneRuns(runs: AgentRun[], activeRunId: string | null): AgentRun[] {
+  if (runs.length <= MAX_RETAINED_RUNS) return runs;
+  const protectedIds = new Set<string>();
+  for (const run of runs) if (!terminal.has(run.status)) protectedIds.add(run.id);
+  if (activeRunId) protectedIds.add(activeRunId);
+  const excess = runs.length - MAX_RETAINED_RUNS;
+  const removable = runs.filter((run) => !protectedIds.has(run.id)).slice(0, excess);
+  if (removable.length === 0) return runs;
+  const dropped = new Set(removable.map((run) => run.id));
+  return runs.filter((run) => !dropped.has(run.id));
+}
+
+function pruneArtifacts(artifacts: Artifact[]): Artifact[] {
+  return artifacts.length > MAX_RETAINED_ARTIFACTS ? artifacts.slice(artifacts.length - MAX_RETAINED_ARTIFACTS) : artifacts;
+}
+
+/** 答案表按写入顺序保留最近 N 条；被淘汰的通常是早已离开视线的历史审批。 */
+function capAnswers(answers: Record<string, string>): Record<string, string> {
+  const keys = Object.keys(answers);
+  if (keys.length <= MAX_RETAINED_ANSWERS) return answers;
+  const next = { ...answers };
+  for (const key of keys.slice(0, keys.length - MAX_RETAINED_ANSWERS)) delete next[key];
+  return next;
+}
+
+/** 提示词只保留可重试的元信息：Base64 原图/附件在运行开始后立即释放。 */
+function slimPrompt(prompt: Outgoing): Outgoing {
+  return {
+    ...prompt,
+    attachments: [],
+    files: prompt.files.map((file) => ({ name: file.name, mime: file.mime, data_base64: '' })),
+  };
+}
+
+function capRunPrompts(prompts: Record<string, Outgoing>, keepRunId?: string): Record<string, Outgoing> {
+  const ids = Object.keys(prompts);
+  if (ids.length <= MAX_RETAINED_RUN_PROMPTS) return prompts;
+  const next = { ...prompts };
+  for (const id of ids.slice(0, ids.length - MAX_RETAINED_RUN_PROMPTS)) if (id !== keepRunId) delete next[id];
+  return next;
+}
+
 // -- 长会话有界化：消息分页 + 会话正文的 LRU 缓存 --
 const MESSAGE_PAGE_SIZE = 100;
 /**
@@ -694,9 +747,12 @@ export const useAtlasStore = create<AtlasState>((set, get) => {
       const timestamp = new Date().toISOString();
       const run: AgentRun = { id: crypto.randomUUID(), conversationId, title, status: 'planning', phase: 'planning', startedAt: timestamp, updatedAt: timestamp, lastEventSequence: 0, events: [] };
       // A queued message can start in a conversation the user is not looking at; don't pull the view over to it.
-      set((state) => state.activeConversationId === conversationId
-        ? { runs: [...state.runs, run], activeRunId: run.id, busy: true, paused: false, error: null, errorDetail: null }
-        : { runs: [...state.runs, run], busy: true });
+      set((state) => {
+        const runs = pruneRuns([...state.runs, run], run.id);
+        return state.activeConversationId === conversationId
+          ? { runs, activeRunId: run.id, busy: true, paused: false, error: null, errorDetail: null }
+          : { runs, busy: true };
+      });
       return run;
     },
 
@@ -721,9 +777,23 @@ export const useAtlasStore = create<AtlasState>((set, get) => {
         if (event.type === 'run.steered') {
           pendingSteers = { ...pendingSteers, [event.runId]: (pendingSteers[event.runId] ?? []).filter((item) => item.id !== event.data.event_id) };
         }
-        const runs = state.runs.map((run) => run.id === event.runId ? updated : run);
+        const mappedRuns = state.runs.map((run) => run.id === event.runId ? updated : run);
+        const runs = pruneRuns(mappedRuns, state.activeRunId);
+        let runPrompts = state.runPrompts;
+        if (runs.length !== mappedRuns.length) {
+          const keptRunIds = new Set(runs.map((run) => run.id));
+          const droppedRuns = new Set(mappedRuns.filter((run) => !keptRunIds.has(run.id)).map((run) => run.id));
+          artifacts = artifacts.filter((artifact) => !artifact.runId || !droppedRuns.has(artifact.runId));
+          runPrompts = { ...runPrompts };
+          for (const id of droppedRuns) delete runPrompts[id];
+        }
+        artifacts = pruneArtifacts(artifacts);
+        if (terminal.has(updated.status) && runPrompts[event.runId]) {
+          // 运行结束后释放大载荷：提示词只留可重试的文本与元信息。
+          runPrompts = { ...runPrompts, [event.runId]: slimPrompt(runPrompts[event.runId]) };
+        }
         const active = runs.find((run) => run.id === state.activeRunId);
-        return { runs, artifacts, pendingSteers, busy: runs.some((run) => !terminal.has(run.status)), paused: active?.status === 'paused' };
+        return { runs, artifacts, pendingSteers, runPrompts, busy: runs.some((run) => !terminal.has(run.status)), paused: active?.status === 'paused' };
       });
       const run = get().getRun(event.runId);
       if (!run) return;
@@ -787,7 +857,7 @@ export const useAtlasStore = create<AtlasState>((set, get) => {
     },
 
     getRun: (runId) => get().runs.find((run) => run.id === runId),
-    addArtifact: (artifact) => set((state) => ({ artifacts: [...state.artifacts.filter((item) => item.id !== artifact.id), artifact] })),
+    addArtifact: (artifact) => set((state) => ({ artifacts: pruneArtifacts([...state.artifacts.filter((item) => item.id !== artifact.id), artifact]) })),
     setActiveRun: (runId) => {
       const run = get().runs.find((item) => item.id === runId);
       if (run && !terminal.has(run.status)) {
@@ -811,7 +881,9 @@ export const useAtlasStore = create<AtlasState>((set, get) => {
       const runs = state.runs.filter((run) => run.id !== runId);
       const activeRunId = state.activeRunId === runId ? null : state.activeRunId;
       const active = runs.find((run) => run.id === activeRunId);
-      return { runs, artifacts: state.artifacts.filter((artifact) => artifact.runId !== runId), activeRunId, busy: runs.some((run) => !terminal.has(run.status)), paused: active?.status === 'paused' };
+      const { [runId]: _prompt, ...runPrompts } = state.runPrompts;
+      const { [runId]: _steers, ...pendingSteers } = state.pendingSteers;
+      return { runs, artifacts: state.artifacts.filter((artifact) => artifact.runId !== runId), activeRunId, runPrompts, pendingSteers, busy: runs.some((run) => !terminal.has(run.status)), paused: active?.status === 'paused' };
     }),
 
     sendMessage: async (content, attachments = [], files = [], refs, profileId, agentId, messageSkills) => {
@@ -840,13 +912,13 @@ export const useAtlasStore = create<AtlasState>((set, get) => {
     answerInput: (runId, eventId, text) => {
       try {
         backend.respondToInput(runId, eventId, text);
-        set((state) => ({ answers: { ...state.answers, [eventId]: text } }));
+        set((state) => ({ answers: capAnswers({ ...state.answers, [eventId]: text }) }));
       } catch (error) { set(errorPatch(error, '回答没有送达')); }
     },
     trustRules: (runId, eventId, trust) => {
       try {
         backend.trustRules(runId, eventId, trust);
-        set((state) => ({ answers: { ...state.answers, [eventId]: trust ? 'trusted' : 'declined' } }));
+        set((state) => ({ answers: capAnswers({ ...state.answers, [eventId]: trust ? 'trusted' : 'declined' }) }));
       } catch (error) { set(errorPatch(error, '没能回复')); }
     },
     setPermissionMode: (conversationId, mode) => get().setConversationSettings(conversationId, { permission_mode: mode }),
@@ -857,7 +929,7 @@ export const useAtlasStore = create<AtlasState>((set, get) => {
     approvePlan: (runId, eventId, edits = '') => {
       try {
         backend.approvePlan(runId, eventId, edits.trim());
-        set((state) => ({ answers: { ...state.answers, [eventId]: edits.trim() || 'approved' } }));
+        set((state) => ({ answers: capAnswers({ ...state.answers, [eventId]: edits.trim() || 'approved' }) }));
       } catch (error) { set(errorPatch(error, '没能批准计划')); }
     },
 
@@ -953,7 +1025,9 @@ export const useAtlasStore = create<AtlasState>((set, get) => {
       const run = get().getRun(runId);
       const prompt = get().runPrompts[runId];
       if (!run || !prompt || !terminal.has(run.status)) return;
-      void startRun(run.conversationId, { id: crypto.randomUUID(), ...prompt });
+      // 大附件在运行开始后已释放（runPrompts 只留元信息）；重试只带仍可用的文件载荷。
+      const retryable: Outgoing = { ...prompt, files: prompt.files.filter((file) => Boolean(file.data_base64)) };
+      void startRun(run.conversationId, { id: crypto.randomUUID(), ...retryable });
     },
 
     renameConversation: async (id, title) => {
@@ -1278,7 +1352,7 @@ async function startRun(conversationId: string, item: QueuedMessage) {
   const interrupted = [...get().runs].reverse().find((candidate) =>
     candidate.conversationId === conversationId && candidate.status === 'failed',
   );
-  set((current) => ({ runPrompts: { ...current.runPrompts, [run.id]: { content, attachments, files, refs: item.refs, ...(item.agentId ? { agentId: item.agentId } : {}) } }, nextRunMode: 'act', pendingRunOverrides: null }));
+  set((current) => ({ runPrompts: capRunPrompts({ ...current.runPrompts, [run.id]: slimPrompt({ content, attachments, files, refs: item.refs, ...(item.agentId ? { agentId: item.agentId } : {}) }) }, run.id), nextRunMode: 'act', pendingRunOverrides: null }));
   // 流式 delta 按 ~12.5Hz 合并进 store；其余事件先冲出攒着的 delta 再立即透传，顺序不变。
   const buffer = createEventBuffer((events) => { for (const event of events) get().appendEvent(event); });
   const handleEvent = (envelope: RuntimeEventEnvelope) => {
@@ -1379,8 +1453,8 @@ async function reattachActiveRun(conversationId: string) {
       const timestamp = new Date().toISOString();
       const run: AgentRun = { id: item.run_id, conversationId, title: conversation?.title ?? '运行中的任务', status: 'running', phase: 'execution', startedAt: timestamp, updatedAt: timestamp, lastEventSequence: 0, events: [], background: get().activeConversationId !== conversationId };
       set((state) => state.activeConversationId === conversationId
-        ? { runs: [...state.runs, run], activeRunId: run.id, busy: true }
-        : { runs: [...state.runs, run] });
+        ? { runs: pruneRuns([...state.runs, run], run.id), activeRunId: run.id, busy: true }
+        : { runs: pruneRuns([...state.runs, run], state.activeRunId), busy: true });
       const buffer = createEventBuffer((events) => { for (const event of events) get().appendEvent(event); });
       const handleEvent = (envelope: RuntimeEventEnvelope) => {
         // attachRun now forwards protocol.error frames; surface them like a fresh run does

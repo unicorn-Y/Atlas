@@ -135,7 +135,7 @@ class BrowserOAuthCallback:
             writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\nContent-Length: "
                          + str(len(body)).encode() + b"\r\n\r\n" + body)
             await writer.drain()
-        except Exception:
+        except (OSError, TimeoutError, asyncio.IncompleteReadError, ValueError, RuntimeError):
             pass
         finally:
             writer.close()

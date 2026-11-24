@@ -175,7 +175,8 @@ def extract_document(name: str, mime: str, payload: bytes) -> tuple[str, dict[st
         return "", _audit(name, mime, payload, "none", "not_supported")
     try:
         text = {".pdf": _pdf_text, ".docx": _docx_text, ".xlsx": _xlsx_text}[suffix](payload)
-    except Exception as exc:
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError,
+            zipfile.BadZipFile, ET.ParseError) as exc:
         return "", _audit(name, mime, payload, extractor, f"failed:{type(exc).__name__}")
     status = "complete" if text.strip() else "no_text"
     return text, _audit(name, mime, payload, extractor, status, len(text))
@@ -197,7 +198,8 @@ def ocr_image_data_url(data_url: str, index: int) -> tuple[str, dict[str, Any]]:
         text = "\n".join(result.txts or ()).strip()[:MAX_EXTRACTED_CHARS]
         if text:
             _OCR_PROGRESS.update(state="ready", progress=1.0, detail="本地中英文 RapidOCR 模型已就绪")
-    except Exception as exc:
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError,
+            AssertionError) as exc:
         detail = str(exc).strip()
         _OCR_PROGRESS.update(state="failed", detail=f"本地 OCR 准备/识别失败：{type(exc).__name__}: {detail[:300]}")
         status = f"failed:{type(exc).__name__}" + (f": {detail[:300]}" if detail else "")

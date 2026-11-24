@@ -11,6 +11,11 @@ from pathlib import Path
 import sqlite3
 from typing import Any
 
+try:
+    from keyring.errors import KeyringError
+except (ImportError, OSError, RuntimeError, ValueError, TypeError):  # optional dependency
+    KeyringError = OSError
+
 
 def in_idle_window(now: datetime, start: str = "01:00", end: str = "07:00") -> bool:
     begin = dt_time.fromisoformat(start); finish = dt_time.fromisoformat(end)
@@ -187,7 +192,7 @@ def save_mail_trigger_config(value: dict[str, Any], password: str | None = None)
         keyring.set_password("Atlas IMAP trigger", safe["username"], password)
     elif previous.get("username") and previous.get("username") != safe["username"]:
         try: keyring.delete_password("Atlas IMAP trigger", str(previous["username"]))
-        except Exception: pass
+        except (KeyringError, OSError, RuntimeError, ValueError, TypeError, AttributeError): pass
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(safe, ensure_ascii=False), encoding="utf-8")
     return safe
@@ -197,5 +202,5 @@ def get_mail_password(username: str) -> str | None:
     try:
         import keyring
         return keyring.get_password("Atlas IMAP trigger", username)
-    except Exception:
+    except (ImportError, KeyringError, OSError, RuntimeError, ValueError, TypeError, AttributeError):
         return None

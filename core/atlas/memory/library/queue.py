@@ -19,6 +19,10 @@ from typing import Any
 BASE_DELAY_SECONDS = 30.0
 #: Backoff ceiling (6 hours) so a long outage settles into a slow probe.
 MAX_DELAY_SECONDS = 6 * 60 * 60.0
+#: Default in-flight lease. A drained turn is one model extraction (bounded by
+#: ``writer_timeout_seconds``, 90s by default); the lease is refreshed before
+#: every row so a second process cannot consume the same pending turn.
+DEFAULT_LEASE_SECONDS = 600.0
 
 
 def backoff_delay_seconds(attempts: int) -> float:
@@ -64,8 +68,17 @@ class TurnQueue:
             db.execute("ALTER TABLE pending ADD COLUMN next_attempt_at TEXT")
         if "last_error_at" not in columns:
             db.execute("ALTER TABLE pending ADD COLUMN last_error_at TEXT")
+        # Cross-process lease: two Atlas processes (desktop + CLI, or a
+        # restarted service whose predecessor has not exited) both saw the same
+        # pending row and both ran the memory model on it. A row claimed by one
+        # owner is invisible to the other until the lease expires.
+        if "in_flight_owner" not in columns:
+            db.execute("ALTER TABLE pending ADD COLUMN in_flight_owner TEXT")
+        if "in_flight_until" not in columns:
+            db.execute("ALTER TABLE pending ADD COLUMN in_flight_until TEXT")
         db.execute("CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT)")
         db.execute("CREATE INDEX IF NOT EXISTS pending_due ON pending(next_attempt_at)")
+        db.execute("CREATE INDEX IF NOT EXISTS pending_lease ON pending(in_flight_until)")
         db.commit()
         return db
 
@@ -91,16 +104,60 @@ class TurnQueue:
             )
             return int(cursor.lastrowid)
 
+    def _lease_until(self, lease_seconds: float) -> str:
+        return (datetime.now(UTC) + timedelta(seconds=max(1.0, lease_seconds))).isoformat(
+            timespec="seconds")
+
     def pending(self) -> list[dict[str, Any]]:
-        """Rows that are due now, oldest first; attempts never exclude a row."""
+        """Rows that are due now and not leased by another process, oldest first."""
         now = _now_iso()
         with self._connection() as db:
             rows = db.execute(
                 "SELECT * FROM pending "
-                "WHERE next_attempt_at IS NULL OR next_attempt_at <= ? ORDER BY id",
-                (now,),
+                "WHERE (next_attempt_at IS NULL OR next_attempt_at <= ?) "
+                "AND (in_flight_owner IS NULL OR in_flight_until IS NULL OR in_flight_until <= ?) "
+                "ORDER BY id",
+                (now, now),
             ).fetchall()
             return [dict(row) for row in rows]
+
+    def claim(self, owner: str, *, lease_seconds: float = DEFAULT_LEASE_SECONDS) -> list[dict[str, Any]]:
+        """Atomically lease every due, unleased row to *owner*.
+
+        ``BEGIN IMMEDIATE`` serialises competing processes; only one of them sees
+        a row as claimable and writes the lease. Call :meth:`refresh` before a
+        long operation and :meth:`remove` / :meth:`fail` to release it.
+        """
+        owner = str(owner or "").strip()
+        if not owner:
+            raise ValueError("queue lease owner is required")
+        now = _now_iso()
+        until = self._lease_until(lease_seconds)
+        with self._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            rows = db.execute(
+                "SELECT * FROM pending "
+                "WHERE (next_attempt_at IS NULL OR next_attempt_at <= ?) "
+                "AND (in_flight_owner IS NULL OR in_flight_until IS NULL "
+                "     OR in_flight_until <= ? OR in_flight_owner = ?) "
+                "ORDER BY id",
+                (now, now, owner),
+            ).fetchall()
+            db.executemany(
+                "UPDATE pending SET in_flight_owner=?, in_flight_until=? WHERE id=?",
+                [(owner, until, int(row["id"])) for row in rows],
+            )
+            return [dict(row) for row in rows]
+
+    def refresh(self, row_id: int, owner: str, *,
+                lease_seconds: float = DEFAULT_LEASE_SECONDS) -> bool:
+        """Extend a live lease. False means another owner took the row over."""
+        with self._connection() as db:
+            cursor = db.execute(
+                "UPDATE pending SET in_flight_until=? WHERE id=? AND in_flight_owner=?",
+                (self._lease_until(lease_seconds), int(row_id), str(owner)),
+            )
+            return bool(cursor.rowcount)
 
     def due_count(self) -> int:
         now = _now_iso()
@@ -148,18 +205,34 @@ class TurnQueue:
                 timespec="seconds")
             db.execute(
                 "UPDATE pending SET attempts=attempts+1,last_error=?,last_error_at=?,"
-                "next_attempt_at=? WHERE id=?",
+                "next_attempt_at=?,in_flight_owner=NULL,in_flight_until=NULL WHERE id=?",
                 (str(error)[:1000], _now_iso(), next_at, row_id),
             )
             return attempts + 1
+
+    def defer(self, row_id: int, *, reason: str = "") -> None:
+        """Release a claimed row without counting an attempt.
+
+        Used when the turn is as far as it can go right now (no writer model yet)
+        but has not failed: the row keeps its stage, stays due immediately, and is
+        returned to the pool so a later drain — in this process or another one —
+        can finish it once the model is ready.
+        """
+        with self._connection() as db:
+            db.execute(
+                "UPDATE pending SET last_error=?,in_flight_owner=NULL,in_flight_until=NULL "
+                "WHERE id=?",
+                (str(reason)[:1000] or None, row_id),
+            )
 
     def reset_attempts(self) -> int:
         """Make every failed row due again, keeping its content and stage."""
         with self._connection() as db:
             cursor = db.execute(
                 "UPDATE pending SET attempts=0,last_error=NULL,last_error_at=NULL,"
-                "next_attempt_at=NULL "
-                "WHERE attempts > 0 OR last_error IS NOT NULL OR next_attempt_at IS NOT NULL"
+                "next_attempt_at=NULL,in_flight_owner=NULL,in_flight_until=NULL "
+                "WHERE attempts > 0 OR last_error IS NOT NULL OR next_attempt_at IS NOT NULL "
+                "OR in_flight_owner IS NOT NULL"
             )
             return int(cursor.rowcount or 0)
 
