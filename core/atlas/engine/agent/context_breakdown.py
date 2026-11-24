@@ -178,6 +178,19 @@ def _join(*parts: str) -> str:
     return "\n\n".join(part for part in parts if part).strip()
 
 
+def _as_int(value: Any) -> int:
+    """Renderer-safe integer: a malformed payload row must never raise."""
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _rows(value: Any) -> list[dict[str, Any]]:
+    """Only mapping rows are renderable; a stray string/None is dropped."""
+    return [row for row in value if isinstance(row, dict)] if isinstance(value, (list, tuple)) else []
+
+
 def _glyph(cat: dict[str, Any]) -> str:
     return _CATEGORIES.get(str(cat.get("id") or ""), (None, "▪"))[1]
 
@@ -287,12 +300,13 @@ def compute_context_details(agent: Any) -> dict[str, Any]:
 def render_context_grid(payload: dict[str, Any]) -> list[str]:
     """Glyph grid: 100 cells, one per percent of the context window; categories
     fill in declaration order, the remainder is free space."""
-    context_max = int(payload.get("context_max") or 0)
+    payload = payload if isinstance(payload, dict) else {}
+    context_max = _as_int(payload.get("context_max"))
     total_cells = _GRID_COLUMNS * _GRID_ROWS
     cells: list[str] = []
     if context_max > 0:
-        for cat in payload.get("categories") or []:
-            tokens = int(cat.get("tokens") or 0)
+        for cat in _rows(payload.get("categories")):
+            tokens = _as_int(cat.get("tokens"))
             # never render a nonzero category as invisible
             n = round(tokens / context_max * total_cells) or (1 if tokens > 0 else 0)
             cells.extend([_glyph(cat)] * n)
@@ -303,18 +317,19 @@ def render_context_grid(payload: dict[str, Any]) -> list[str]:
 
 def render_context_category_lines(payload: dict[str, Any]) -> list[str]:
     """Render the 'Estimated usage by category' table as plain-text lines."""
-    categories = payload.get("categories") or []
-    context_max = int(payload.get("context_max") or 0)
-    estimated_total = int(payload.get("estimated_total") or 0)
+    payload = payload if isinstance(payload, dict) else {}
+    categories = _rows(payload.get("categories"))
+    context_max = _as_int(payload.get("context_max"))
+    estimated_total = _as_int(payload.get("estimated_total"))
     denom = context_max or estimated_total
 
     lines = [t("gateway.context.category_header")]
     if not categories:
         return [*lines, t("gateway.context.no_data_yet")]
     free_label = t("gateway.context.free_space")
-    width = max(len(free_label), *(len(str(cat.get("label") or "")) for cat in categories))
+    width = max(len(free_label), *(len(str(cat.get("label") or cat.get("id") or "")) for cat in categories))
     for cat in categories:
-        tokens, label = int(cat.get("tokens") or 0), str(cat.get("label") or cat.get("id") or "")
+        tokens, label = _as_int(cat.get("tokens")), str(cat.get("label") or cat.get("id") or "")
         lines.append(t("gateway.context.category_row", glyph=_glyph(cat), label=f"{label:<{width}}",
                        tokens=f"{tokens:>9,}", pct=f"{tokens / denom * 100 if denom else 0.0:>5.1f}"))
     if context_max > 0:
@@ -325,8 +340,9 @@ def render_context_category_lines(payload: dict[str, Any]) -> list[str]:
 
 
 def _toolset_row(group: dict[str, Any]) -> str:
-    return t("gateway.context.toolset_row", toolset=f"{group['toolset']:<24}", count=f"{group['tool_count']:>3}",
-             tokens=f"{group['schema_tokens']:>8,}")
+    return t("gateway.context.toolset_row", toolset=f"{str(group.get('toolset') or ''):<24}",
+             count=f"{_as_int(group.get('tool_count')):>3}",
+             tokens=f"{_as_int(group.get('schema_tokens')):>8,}")
 
 
 def _skill_row(entry: dict[str, Any]) -> str:
@@ -334,12 +350,14 @@ def _skill_row(entry: dict[str, Any]) -> str:
     if len(name) > 28:
         name = name[:27] + "…"
     md = entry.get("skill_md_tokens")
-    md_str = f"~{md:>8,}" if md is not None else f"{t('gateway.context.not_available'):>8}"
-    return t("gateway.context.skill_row", name=f"{name:<28}", index_tokens=f"{entry['index_tokens']:>6,}", md_tokens=md_str)
+    md_str = f"~{_as_int(md):>8,}" if md is not None else f"{t('gateway.context.not_available'):>8}"
+    return t("gateway.context.skill_row", name=f"{name:<28}",
+             index_tokens=f"{_as_int(entry.get('index_tokens')):>6,}", md_tokens=md_str)
 
 
 def _table(lines: list[str], title: str, rows: list[dict[str, Any]], fmt) -> None:
     """Append a titled, display-capped table (blank-separated from a preceding one)."""
+    rows = [row for row in rows if isinstance(row, dict)]
     if not rows:
         return
     if lines:
@@ -352,9 +370,10 @@ def _table(lines: list[str], title: str, rows: list[dict[str, Any]], fmt) -> Non
 
 def render_context_details_lines(details: dict[str, Any]) -> list[str]:
     """Render the expanded ``/context all`` per-skill / per-toolset tables."""
+    details = details if isinstance(details, dict) else {}
     lines: list[str] = []
-    _table(lines, t("gateway.context.toolsets_title"), details.get("toolsets") or [], _toolset_row)
-    _table(lines, t("gateway.context.skills_title"), details.get("skills") or [], _skill_row)
+    _table(lines, t("gateway.context.toolsets_title"), _rows(details.get("toolsets")), _toolset_row)
+    _table(lines, t("gateway.context.skills_title"), _rows(details.get("skills")), _skill_row)
     return lines
 
 
@@ -366,17 +385,22 @@ def render_context_breakdown_lines(
 ) -> list[str]:
     """Full /context view. ``grid`` prepends the glyph grid (CLI; the gateway
     keeps its own gauge); ``details`` appends the expanded listings."""
+    payload = payload if isinstance(payload, dict) else {}
     lines: list[str] = [*render_context_grid(payload), ""] if grid else []
     lines.extend(render_context_category_lines(payload))
 
-    context_max = int(payload.get("context_max") or 0)
+    context_max = _as_int(payload.get("context_max"))
     if context_max > 0:
-        used, pct = int(payload.get("context_used") or 0), int(payload.get("context_percent") or 0)
+        used, pct = _as_int(payload.get("context_used")), _as_int(payload.get("context_percent"))
         mark = "~" if payload.get("context_estimated") else ""
         lines.extend(["", t("gateway.context.window_line", mark=mark, used=f"{used:,}", max=f"{context_max:,}", pct=pct)])
         source = payload.get("context_source")
         if source:
-            source_label = t(f"gateway.context.source.{source}") if source in _CONTEXT_SOURCES else source
+            source_key = str(source)
+            # Known keys get a translated label; an unknown source is shown
+            # verbatim instead of being turned into a missing catalogue key.
+            source_label = (t(f"gateway.context.source.{source_key}")
+                            if source_key in _CONTEXT_SOURCES else source_key)
             lines.append(t("gateway.context.source_line", source=source_label))
 
     if details is None:

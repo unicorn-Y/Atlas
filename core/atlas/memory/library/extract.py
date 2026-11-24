@@ -133,6 +133,9 @@ class ApplyResult:
     ended: list[str] = field(default_factory=list)
     forgotten: list[str] = field(default_factory=list)
     forgotten_texts: list[str] = field(default_factory=list)
+    #: Pages the forgotten entries lived on, so the derived index can purge them
+    #: explicitly instead of waiting for a hash-diff sync.
+    forgotten_paths: list[str] = field(default_factory=list)
     rejected: int = 0
 
     @property
@@ -367,6 +370,7 @@ def apply(store: MemoryStore, proposals: list[Proposal], *, user_text: str, sess
                 store.redact_diary([old.quote, old.text, old.value])
                 result.forgotten.append(old.id)
                 result.forgotten_texts.extend([old.text, old.quote, old.value])
+                result.forgotten_paths.append(page.path)
             else:
                 old.ended, old.why = today, "你说不再成立"
                 page.history.insert(0, old)

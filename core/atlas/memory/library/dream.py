@@ -12,7 +12,18 @@ from typing import Any
 import structlog
 
 from .consolidate import run_consolidation
-from .store import NOW, SRC_DREAM, SRC_EDITED, SRC_SAID, THINGS, Entry, Page, new_id, safe_name
+from .store import (
+    NOW,
+    SRC_DREAM,
+    SRC_EDITED,
+    SRC_SAID,
+    THINGS,
+    Entry,
+    MemoryWriteConflict,
+    Page,
+    new_id,
+    safe_name,
+)
 
 log = structlog.get_logger(__name__)
 _SECTIONS = ("现在状态", "定下的决定", "没做完", "来龙去脉")
@@ -163,6 +174,13 @@ def _old_owner_entries(text: str) -> dict[str, list[Entry]]:
 
 
 async def run_dream(library: Any, model_mgr: Any = None) -> dict[str, Any]:
+    """Consolidate new episodes into project pages.
+
+    A project page the user edited while the model was generating fails its
+    compare-and-swap write and is reported under ``skipped``; every other
+    project still commits. The checkpoint is only advanced when nothing was
+    skipped, so the next run retries the same window.
+    """
     library.ready()
     state_path = library.store.root / ".dream-state.json"
     checkpoint = _checkpoint(state_path)
@@ -179,12 +197,14 @@ async def run_dream(library: Any, model_mgr: Any = None) -> dict[str, Any]:
             sections, existing = await _write_project(library, model_mgr, name, entries)
             prepared[name] = (sections, existing, entries, version)
         written: list[str] = []
+        conflicts: list[dict[str, str]] = []
         added = changed = 0
         with library.store.lock:
             for name, (sections, existing, entries, version) in prepared.items():
                 source_entries = _old_owner_entries(existing)
                 refs = ",".join(dict.fromkeys(e.id for e in entries))
                 page = Page(path=f"{THINGS}/{safe_name(name)}.md", title=name)
+                project_added = project_changed = 0
                 for heading in _SECTIONS:
                     page.current.extend(source_entries[heading])
                     for text in sections[heading]:
@@ -197,12 +217,24 @@ async def run_dream(library: Any, model_mgr: Any = None) -> dict[str, Any]:
                             section=heading,
                         )
                         page.current.append(entry)
-                        added += 1
-                    changed += len(sections[heading]) > 0
-                if version is not None:
-                    library.store.write(page, expected_sha256=version)
-                else:
-                    library.store.write(page)
+                        project_added += 1
+                    project_changed += len(sections[heading]) > 0
+                try:
+                    if version is not None:
+                        library.store.write(page, expected_sha256=version)
+                    else:
+                        library.store.write(page)
+                except MemoryWriteConflict as exc:
+                    # One project's page changed while its model output was being
+                    # generated. Skip that project only: its page keeps the user's
+                    # edit, and every other project still gets written. The
+                    # checkpoint below is held so the next run retries this same
+                    # episode window (a skipped project must never be dreamt past).
+                    conflicts.append({"project": name, "reason": "user_edit", "error": str(exc)})
+                    log.info("memory.library.dream_conflict", project=name, error=str(exc))
+                    continue
+                added += project_added
+                changed += project_changed
                 written.append(name)
                 for item in sections["没做完"]:
                     deadline = _DEADLINE.search(item)
@@ -224,10 +256,19 @@ async def run_dream(library: Any, model_mgr: Any = None) -> dict[str, Any]:
         # them off the event loop that is also serving streaming runs.
         if written:
             await asyncio.to_thread(library.store.commit, "整理：" + "、".join(written))
-        state_path.write_text(
-            json.dumps({"checkpoint": now.isoformat(timespec="seconds")}, ensure_ascii=False),
-            encoding="utf-8",
-        )
+        # Checkpoint policy: advance only when every project in the window was
+        # written. A conflict leaves it untouched so the retry includes the
+        # skipped project; re-dreaming the already written ones is safe because
+        # their user-owned lines are preserved and dream lines are regenerated.
+        checkpoint_advanced = not conflicts
+        if checkpoint_advanced:
+            state_path.write_text(
+                json.dumps({"checkpoint": now.isoformat(timespec="seconds")}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+        else:
+            log.warning("memory.library.dream_checkpoint_held", checkpoint=checkpoint,
+                        skipped=[item["project"] for item in conflicts])
         await asyncio.to_thread(library.index.sync)
         # 项目整理完之后，再把它顺手消化成语义候选：先提，再应用。
         #
@@ -245,6 +286,8 @@ async def run_dream(library: Any, model_mgr: Any = None) -> dict[str, Any]:
         return {
             "ok": True,
             "projects": written,
+            "skipped": conflicts,
+            "checkpoint_advanced": checkpoint_advanced,
             "added": added,
             "changed": changed,
             "error": None,

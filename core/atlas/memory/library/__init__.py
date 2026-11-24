@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import tempfile
 from datetime import datetime
@@ -131,6 +132,26 @@ class MemoryLibrary:
             self.index.sync()
             self._ready = True
 
+    def start_services(self) -> None:
+        """Open the library and allow background work; idempotent.
+
+        Called once from the router's ``start_memory_services``. ``resume()``
+        first so a library that was stopped (and closed) earlier in the same
+        process can be used again.
+        """
+        self.index.resume()
+        self.ready()
+        self.index.schedule_embeddings()
+
+    async def stop_services(self, timeout: float = 5.0) -> dict[str, Any]:
+        """Stop the vector worker (bounded) and close/checkpoint the index.
+
+        Safe to call before any ``start_services`` or after a partially failed
+        start: every step tolerates an unopened store, a missing thread and an
+        already closed connection.
+        """
+        return await self.index.aclose(timeout)
+
     def _cfg(self, key: str, default: Any) -> Any:
         try:
             return self.config.get(f"memory.library.{key}", default) if self.config else default
@@ -140,24 +161,26 @@ class MemoryLibrary:
     def _skip_reason(self, workspace: str, user_text: str) -> str:
         return _skip_reason(workspace, user_text, self.config)
 
+    def _resident_sources(self, resident: str) -> list[str]:
+        """Sources actually rendered in a resident block (one implementation)."""
+        sources = [rel for rel, title in ((ME, "关于你"), (NOW, "现状 / 进行中"), (SELF, "Atlas 自己"))
+                   if f"## {title}\n" in resident]
+        if "## 最近在聊 / 在做\n" in resident:
+            sources.append("recent-episodes (last 7 days)")
+        return sources
+
     # ---------- recall (before the model call) ----------
     def recall(self, message: str) -> dict[str, Any]:
         self.ready()
         self.index.sync()
         resident = self._resident_block()
         relevant, refs, source_paths = self._relevant_block(message or "")
-        resident_sources = []
-        for rel, title in ((ME, "关于你"), (NOW, "现状 / 进行中"), (SELF, "Atlas 自己")):
-            if f"## {title}\n" in resident:
-                resident_sources.append(rel)
-        if "## 最近在聊 / 在做\n" in resident:
-            resident_sources.append("recent-episodes (last 7 days)")
         return {
             "resident": resident,
             "relevant": relevant,
             "refs": refs,
             "source_paths": source_paths,
-            "resident_sources": resident_sources,
+            "resident_sources": self._resident_sources(resident),
             "system_block": f"{INSTRUCTION}\n\n{resident}" if resident else "",
         }
 
@@ -174,18 +197,12 @@ class MemoryLibrary:
         """
         self.store.ensure()
         resident = self._resident_block()
-        resident_sources = []
-        for rel, title in ((ME, "关于你"), (NOW, "现状 / 进行中"), (SELF, "Atlas 自己")):
-            if f"## {title}\n" in resident:
-                resident_sources.append(rel)
-        if "## 最近在聊 / 在做\n" in resident:
-            resident_sources.append("recent-episodes (last 7 days)")
         return {
             "resident": resident,
             "relevant": "",
             "refs": [],
             "source_paths": [],
-            "resident_sources": resident_sources,
+            "resident_sources": self._resident_sources(resident),
             "system_block": f"{INSTRUCTION}\n\n{resident}" if resident else "",
             "degraded": True,
         }
@@ -337,7 +354,6 @@ class MemoryLibrary:
             source_paths.extend(RESIDENT_PAGES)
         if not parts:
             return "", [], []
-        detailed = bool(_RECALL_INTENT.search(message))
         refs = list(dict.fromkeys(refs))
         if detailed and refs:
             parts.append('需要细节可用 memory_search(open="<ref>") 打开原对话：' + "、".join(refs[:3]))
@@ -605,6 +621,15 @@ class MemoryLibrary:
             self.store.commit(message)
             if result.forgotten_texts:
                 self._purge(result.forgotten_texts)
+        if result.forgotten:
+            # The extraction model can forget an entry too; purge its derived rows
+            # with the same explicit path the user-facing forget uses instead of
+            # trusting the hash-diff sync that follows.
+            try:
+                self.index.forget(result.forgotten, result.forgotten_paths)
+            except (OSError, sqlite3.Error, RuntimeError, ValueError, TypeError) as exc:
+                log.warning("memory.library.extract_forget_index_failed", error=str(exc),
+                            error_type=type(exc).__name__)
         self.index.sync()
         return result
 
@@ -754,13 +779,6 @@ class MemoryLibrary:
         return {"ledger": self.supersedes.path.name, "count": len(self.supersedes.active()),
                 "entries": self.supersedes.audit(limit=limit)}
 
-    def supersession_marks(self, entry_ids: list[str]) -> dict[str, str]:
-        """``entry id -> newer id`` for the given ids, for recall marking."""
-        if not entry_ids:
-            return {}
-        pairs = self.supersedes.superseded_map()
-        return {entry_id: pairs[entry_id] for entry_id in entry_ids if entry_id in pairs}
-
     def supersede_notes(self) -> dict[str, str]:
         """``entry id -> one-line note`` for entries a newer statement has replaced.
 
@@ -834,15 +852,40 @@ class MemoryLibrary:
             needles = [entry.quote, entry.text, entry.value, entry.outcome]
             if entry.src == SRC_EPISODE and "：" in entry.text:
                 needles.extend(part for part in entry.text.split("：", 1) if len(part.strip()) >= 6)
-            diary_pages = self.store.redact_diary(needles)
+            redacted = self.store.redact_diary_paths(needles)
             # The supersede ledger quotes the user's words a second time (snapshot), so a
             # forgotten entry must be blanked there too or the purge below could not finish.
             ledger_lines = self.supersedes.redact(needles)
+            # Pending turns hold a durable second copy of the same words; blank the
+            # matching rows (never delete unrelated ones) or a later drain would
+            # simply re-extract the memory that was just forgotten. Best-effort: a
+            # locked secondary queue database must not abort the primary forget.
+            try:
+                queue_rows = self.queue.redact_texts(needles)
+            except (sqlite3.Error, OSError) as exc:
+                log.warning("memory.library.forget_queue_redact_failed", error=str(exc),
+                            error_type=type(exc).__name__)
+                queue_rows = 0
             self.store.commit("按你的要求忘掉了一条记忆")
             history = self._purge([entry.text, entry.quote, entry.value])
-        self.index.sync()
-        return {"ok": True, "pages": [page.path], "diary_pages": diary_pages,
-                "ledger_lines": ledger_lines, "history": history,
+        # Derived index cleanup is explicit and idempotent: sync() alone only
+        # reindexes a page whose hash changed, and it is skipped when the index
+        # is closed. The authoritative pages are already clean at this point, so
+        # a broken index must not make the caller think the forget failed.
+        try:
+            purged: dict[str, Any] = self.index.forget([entry.id], [page.path, *redacted])
+        except (OSError, sqlite3.Error, RuntimeError, ValueError, TypeError) as exc:
+            log.warning("memory.library.forget_index_failed", error=str(exc),
+                        error_type=type(exc).__name__)
+            purged = {"error": str(exc)}
+        try:
+            self.index.sync()
+        except (OSError, sqlite3.Error, RuntimeError, ValueError) as exc:
+            log.warning("memory.library.forget_sync_failed", error=str(exc),
+                        error_type=type(exc).__name__)
+        return {"ok": True, "pages": [page.path], "diary_pages": len(redacted),
+                "ledger_lines": ledger_lines, "queue_rows": queue_rows, "index": purged,
+                "history": history,
                 "not_covered": ["Atlas 的原始聊天记录（engine 会话库）", "你自己做的备份或同步副本"]}
 
     def _purge(self, needles: list[str]) -> dict[str, Any]:
