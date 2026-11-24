@@ -132,13 +132,9 @@ def resolve_shell(shell: str | None) -> tuple[str, list[str]]:
 
 
 def _child_env() -> dict[str, str]:
-    try:
-        from atlas.engine.tools.child_process_env import child_process_env
+    from atlas.engine.tools.child_process_env import child_process_env
 
-        return child_process_env()
-    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
-        # Environment building must never block a shell.
-        return dict(os.environ)
+    return child_process_env(strict_inheritance=True)
 
 
 def _valid_cwd(cwd: str) -> Path:

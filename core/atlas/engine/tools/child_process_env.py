@@ -112,16 +112,26 @@ def _apply_overrides(env: dict[str, str], explicit: Mapping[str, object] | None)
             env[existing] = str(value)
 
 
-def child_process_env(explicit: Mapping[str, object] | None = None) -> dict[str, str]:
+def child_process_env(
+    explicit: Mapping[str, object] | None = None,
+    *,
+    strict_inheritance: bool = False,
+) -> dict[str, str]:
     """Build a command-tool environment, optionally removing model credentials.
 
     Caller-provided values are applied last and are preserved even when their
     names are in the model credential list. A ``None`` value removes one
     inherited variable without serializing the string ``"None"`` to the child.
+    Local shell and terminal launches also scrub generic credential names when
+    the configured scrubbing policy is enabled.
     """
     policy = _policy()
     env = _inherit_env(policy.get("inherit", "all"))
     if _scrub_enabled():
+        if strict_inheritance:
+            from atlas.execution_lifecycle import dsh_compatible_child_env
+
+            env = dsh_compatible_child_env(env)
         sensitive = {name.casefold() for name in _MODEL_CREDENTIALS}
         for name in tuple(env):
             if name.casefold() in sensitive or _matches(name, _DEFAULT_SENSITIVE_PATTERNS):

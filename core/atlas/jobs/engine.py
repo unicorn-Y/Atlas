@@ -835,7 +835,7 @@ class JobEngine:
         # child_process_env applies the configured inherit/scrub policy and
         # removes model-provider credentials, while caller overrides survive.
         argv = job.spec.command or ()
-        env = child_process_env(job.spec.env)
+        env = child_process_env(job.spec.env, strict_inheritance=True)
         policy = job.spec.sandbox_policy
         if policy is not None and policy.mode != "danger-full-access":
             from atlas.safety.sandbox_provider import core_pythonpath, resolve_sandbox_provider

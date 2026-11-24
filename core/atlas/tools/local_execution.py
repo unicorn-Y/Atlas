@@ -2562,7 +2562,7 @@ class LocalExecutionRuntime:
             raise NotADirectoryError(f"Process working directory does not exist: {cwd}")
         from atlas.engine.tools.child_process_env import child_process_env
 
-        process_env = child_process_env(env)
+        process_env = child_process_env(env, strict_inheritance=True)
         prefixes = tuple(item.casefold() for item in clear_env_prefixes)
         for key in tuple(process_env):
             if key.casefold().startswith(prefixes):
