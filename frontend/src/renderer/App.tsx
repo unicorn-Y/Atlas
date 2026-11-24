@@ -180,7 +180,7 @@ const SETTINGS_NAV: Array<[SheetPane, string, typeof Bell, string]> = [
   ['localModels', '本地模型', Cpu, 'local 本地模型'],
   ['advanced', '高级', Settings, 'compression 压缩 高级'],
   ['u4', '会话与顾问', UserCog, '顾问 advisor 顾问模型 默认顾问模型 会话预设 preset 预设 工作目录 模型 推理强度 技能 环境变量 ChatGPT 导入 历史 手机推送 mobile push channel chat id completion approval failure'],
-  ['usage', '用量', Gauge, 'usage token cost 费用 预算 个人资料 profile'],
+  ['usage', '账户与用量', Gauge, 'usage token cost account quota balance 费用 预算 账户 配额 余额 个人资料 profile'],
   ['limits', '运行限制', Gauge, 'run limits max turns 轮数 token budget cost limit 费用上限'],
   ['profiles', '角色', UserCog, 'profile 角色 agent'],
   ['hooks', 'Hooks', Webhook, 'hook 事件'],
@@ -3645,6 +3645,7 @@ function AppContent() {
           setToast(`${rateRetrySeconds} 秒后重试当前任务`); window.setTimeout(() => { if (useAtlasStore.getState().runPrompts[activeRun.id]) void useAtlasStore.getState().retryRun(activeRun.id); }, rateRetrySeconds * 1000);
         }}>等待 {rateRetrySeconds} 秒后重试</button>
         <button type="button" className="rounded-md border border-danger/30 px-2 py-1 text-[11.5px] hover:bg-danger/10" onClick={() => setSheet('models')}>换模型</button>
+        <button type="button" className="rounded-md border border-danger/30 px-2 py-1 text-[11.5px] hover:bg-danger/10" onClick={() => setSheet('usage')}>查看账户用量</button>
         {usagePage && <a className="rounded-md border border-danger/30 px-2 py-1 text-[11.5px] underline hover:bg-danger/10" href={usagePage.url} target="_blank" rel="noopener noreferrer">打开 {usagePage.label}</a>}
         {rateRetrySeconds > 0 && <span className="text-[11.5px]">{typeof rateFailure?.retry_after_seconds === 'number' ? '等待时间来自提供方响应' : '提供方未返回等待时间，按 30 秒建议重试'}</span>}
       </div>}
@@ -4230,7 +4231,7 @@ function AppContent() {
           try { localStorage.setItem('atlas.preference.session-env-next', JSON.stringify(preset.env ?? {})); } catch { /* local-only */ }
           setSheet(null); go('chat'); notify(`已应用会话预设「${preset.label}」`);
         }} /></section>}
-        {sheet === 'usage' && <section><header className="settings-pane-heading"><h1>用量</h1><p>每次任务用了多少 token、缓存帮你省了多少、大概花了多少钱。</p></header><UsagePanel username={username} onSaveUsername={saveUsername} apiBaseUrl={store.apiBaseUrl} conversationId={activeConversation?.id ?? null} onOpenModels={() => setSheet('models')} /></section>}
+        {sheet === 'usage' && <section><header className="settings-pane-heading"><h1>账户与用量</h1><p>服务商账户余额（能只读查询时）、每次任务的 token、缓存节省和费用估算。Atlas 不估算订阅配额。</p></header><UsagePanel username={username} onSaveUsername={saveUsername} apiBaseUrl={store.apiBaseUrl} conversationId={activeConversation?.id ?? null} onOpenModels={() => setSheet('models')} /></section>}
         {sheet === 'pets' && <section><header className="settings-pane-heading"><h1>桌宠与宠物市场</h1><p>管理 Atlas 桌面伙伴、孵化宠物并导入本地宠物包。</p></header><PetsPanel apiBaseUrl={store.apiBaseUrl} onToast={notify} hatchOnOpen={petHatchOnOpen} /></section>}
         {sheet === 'plugins' && <section>
           <header className="settings-pane-heading"><h1>插件与扩展</h1><p>给 Atlas 增加新的工具和能力，也可以把 Claude Code / Codex 里已有的配置搬进来。</p></header>
