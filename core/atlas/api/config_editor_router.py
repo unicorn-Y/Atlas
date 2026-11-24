@@ -90,6 +90,34 @@ def _toml_assignment(line: str) -> tuple[str, str, str] | None:
     return indent, key.strip('"'), raw
 
 
+def _toml_value(value: Any) -> str:
+    """Render a parsed value as a TOML *value* on one line.
+
+    ``json.dumps`` happens to be valid TOML for strings, numbers and arrays of
+    those, which is why it was used here — but an inline table needs
+    ``{ key = value }``, not ``{"key": "value"}``. Rendering the JSON form made
+    the document unparseable, so a masked credential sitting inside an inline
+    table could not be masked on read (the comment-preserving pass bailed out)
+    or restored on save (the whole save returned 422). This renders the real
+    inline syntax instead.
+    """
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return repr(value)
+    if isinstance(value, str):
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, dict):
+        inner = ", ".join(
+            f"{json.dumps(str(key), ensure_ascii=False)} = {_toml_value(item)}"
+            for key, item in value.items()
+        )
+        return "{ " + inner + " }" if inner else "{}"
+    if isinstance(value, (list, tuple)):
+        return "[" + ", ".join(_toml_value(item) for item in value) + "]"
+    return json.dumps(str(value), ensure_ascii=False)
+
+
 def _mask_config_text(text: str) -> str:
     """Mask credential values in raw TOML while keeping comments and formatting.
 
@@ -104,7 +132,13 @@ def _mask_config_text(text: str) -> str:
     try:
         parsed = tomllib.loads(text)
     except tomllib.TOMLDecodeError:
-        return secrets_store.scrub_bare_tokens(text)
+        # A file that does not parse cannot be masked structurally. Still run
+        # both content passes: registered secrets (``redact``) and
+        # self-identifying token shapes (``sk-…``, ``Bearer …``) are hidden,
+        # and the remaining text is shown only so the user can fix the syntax.
+        # Saving re-validates the whole document, so a broken file can never be
+        # written back with a mask standing in for a real value.
+        return secrets_store.scrub_bare_tokens(secrets_store.redact(text))
     output: list[str] = []
     section = ""
     section_counts: dict[str, int] = {}
@@ -135,7 +169,7 @@ def _mask_config_text(text: str) -> str:
         _core, comment = _split_comment(raw)
         ending = "\n" if line.endswith("\n") else ""
         trailing = f" {comment.strip()}" if comment.strip() else ""
-        rendered = json.dumps(masked_value, ensure_ascii=False)
+        rendered = _toml_value(masked_value)
         output.append(f"{indent}{key} = {rendered}{trailing}{ending}")
     masked = "".join(output)
     if _sensitive_values_are_masked(masked):
@@ -167,8 +201,16 @@ def _sensitive_values_are_masked(text: str) -> bool:
 
 
 def _contains_masked(value: Any) -> bool:
-    if secrets_store.is_masked(value):
-        return True
+    """True when a value carries a mask, including a mask embedded in a sentence.
+
+    ``is_masked`` recognises the *whole-value* placeholders this module emits.
+    Content masking (a ``sk-…`` token inside ``notes = "call with sk-…"``) only
+    replaces a fragment, so the string as a whole does not match. That case has
+    to be recognised too: if it was not, saving the untouched editor would write
+    the fragment mask to disk and destroy the real token.
+    """
+    if isinstance(value, str):
+        return "***" in value
     if isinstance(value, dict):
         return any(_contains_masked(item) for item in value.values())
     if isinstance(value, (list, tuple)):
@@ -207,11 +249,11 @@ def _restore_masked_config(text: str, current_text: str) -> str:
         if original is None:
             output.append(line)
             continue
-        restored = _restore_masked_tree(value, original)
+        restored = _restore_masked_tree(value, original, full_key)
         _core, comment = _split_comment(raw)
         ending = "\n" if line.endswith("\n") else ""
         trailing = f" {comment.strip()}" if comment.strip() else ""
-        rendered = json.dumps(restored, ensure_ascii=False)
+        rendered = _toml_value(restored)
         output.append(f"{indent}{key} = {rendered}{trailing}{ending}")
     restored_text = "".join(output)
     # A masked value inside a multi-line array/table cannot be rewritten by the
@@ -232,24 +274,42 @@ def _mask_settings_text(text: str) -> str:
     try:
         data = json.loads(text)
     except json.JSONDecodeError:
-        return secrets_store.scrub_bare_tokens(text)
+        return secrets_store.scrub_bare_tokens(secrets_store.redact(text))
     return json.dumps(secrets_store.scrub(data), ensure_ascii=False, indent=2)
 
 
-def _restore_masked_tree(incoming: Any, current: Any) -> Any:
+def _restore_masked_tree(incoming: Any, current: Any, key: str = "") -> Any:
+    """Replace every echo of our own mask with the value already on disk.
+
+    The comparison is "is this string exactly what ``scrub`` would have produced
+    from the current value?", which covers full-value placeholders, fingerprints
+    embedded in a sentence, and a numeric value that came back as a string. It
+    is deliberately not "does it look masked": a value the user really typed is
+    kept unless it was provably produced by this module.
+    """
     if isinstance(incoming, dict):
         current_map = current if isinstance(current, dict) else {}
         return {
-            key: _restore_masked_tree(value, current_map.get(key))
-            for key, value in incoming.items()
+            name: _restore_masked_tree(
+                value, current_map.get(name), f"{key}.{name}" if key else str(name)
+            )
+            for name, value in incoming.items()
         }
     if isinstance(incoming, list):
         current_list = current if isinstance(current, list) else []
         return [
-            _restore_masked_tree(value, current_list[index] if index < len(current_list) else None)
+            _restore_masked_tree(
+                value, current_list[index] if index < len(current_list) else None, key
+            )
             for index, value in enumerate(incoming)
         ]
-    if secrets_store.is_masked(incoming) and current is not None and not secrets_store.is_masked(current):
+    if current is None or isinstance(current, (dict, list)):
+        return incoming
+    if isinstance(incoming, str):
+        original_text = "" if current is None else str(current)
+        if incoming != original_text and secrets_store.scrub(original_text, key) == incoming:
+            return current
+    if secrets_store.is_masked(incoming) and not secrets_store.is_masked(current):
         return current
     return incoming
 

@@ -14,6 +14,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from atlas import expert_mode
+from atlas.api import config_editor_router
 from atlas.workflow import WorkflowJournal
 from atlas.workflow.graph import graph_to_dict
 
@@ -44,9 +45,25 @@ class WorkflowLifecycleBody(BaseModel):
     conversation_id: str
 
 
+def _masked_status() -> dict[str, Any]:
+    """Expert-mode state with the overlay config masked.
+
+    The overlay is a real ``atlas.toml``-shaped document merged into the running
+    config, so it can carry provider keys just like the main one. Echoing it
+    verbatim turned this status route into a plaintext credential surface; the
+    same masking/restore pair the config editor uses closes it, without
+    changing what the overlay means to the merge.
+    """
+    state = expert_mode.status()
+    if isinstance(state, dict):
+        state["config_text"] = config_editor_router._mask_config_text(
+            str(state.get("config_text") or ""))
+    return state
+
+
 async def _changed() -> dict[str, Any]:
     await expert_mode.apply_runtime()
-    return await asyncio.to_thread(expert_mode.status)
+    return await asyncio.to_thread(_masked_status)
 
 
 def _guard(work: Any) -> Any:
@@ -64,7 +81,7 @@ def _guard(work: Any) -> Any:
 
 @router.get("/api/expert-mode")
 async def get_expert_mode() -> dict[str, Any]:
-    return await asyncio.to_thread(expert_mode.status)
+    return await asyncio.to_thread(_masked_status)
 
 
 @router.post("/api/expert-mode/toggle")
@@ -75,7 +92,12 @@ async def toggle_expert_mode(body: ToggleBody) -> dict[str, Any]:
 
 @router.put("/api/expert-mode/overlay")
 async def save_overlay(body: OverlayBody) -> dict[str, Any]:
-    _guard(lambda: expert_mode.save_overlay(body.config_text))
+    # The browser echoes back the masked overlay it was shown. Restore the
+    # on-disk credential behind every mask before validating and writing, so a
+    # save never replaces a real key with a fingerprint placeholder.
+    current = await asyncio.to_thread(lambda: str(expert_mode.status().get("config_text") or ""))
+    restored = config_editor_router._restore_masked_config(body.config_text, current)
+    _guard(lambda: expert_mode.save_overlay(restored))
     return await _changed()
 
 

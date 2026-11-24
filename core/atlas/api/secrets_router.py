@@ -38,6 +38,25 @@ def _reveal_is_local(request: Request) -> bool:
         return True
 
 
+# A probe origin/host that is never trusted and never loopback. ``is_trusted``
+# answers two questions at once — "is this token valid" *and* "is this Origin an
+# allowed local dev page" — and the reveal gate needs only the first: a page
+# served from the allowed dev origin would otherwise prove nothing. With a
+# non-allow-listed Origin, a cross-site fetch marker, and a non-loopback client
+# host, the token branch is the only way ``is_trusted`` can return True.
+_PROBE_ORIGIN = "https://token-probe.invalid"
+_PROBE_HOST = "203.0.113.1"  # TEST-NET-3, never a loopback address
+
+
+def _token_is_valid(token: str | None) -> bool:
+    """True only when *token* alone is accepted, independent of Origin rules."""
+    if not token:
+        return False
+    return is_trusted(
+        _PROBE_ORIGIN, token, fetch_site="cross-site", client_host=_PROBE_HOST,
+    )
+
+
 def _reveal_may_read(request: Request) -> bool:
     if not _reveal_is_local(request):
         return False
@@ -49,9 +68,14 @@ def _reveal_may_read(request: Request) -> bool:
     # per-launch token. The confirm marker is only a local-process signal and
     # must not be accepted just because the browser happens to be on loopback.
     if origin is not None or fetch_site is not None:
-        return bool(token and is_trusted(origin, token, fetch_site=fetch_site))
-    if token and is_trusted(origin, token, fetch_site=fetch_site):
+        return _token_is_valid(token)
+    if _token_is_valid(token):
         return True
+    if token:
+        # A token was offered and rejected. Falling through to the confirm
+        # marker here would let a guesser treat any non-empty header as a
+        # presence check; a wrong token must fail closed.
+        return False
     # Explicit operator confirmation from a loopback process with no browser
     # headers. Such a process can already read the encrypted store's key, so this
     # marker adds intent, not a new capability; it never authorizes a remote

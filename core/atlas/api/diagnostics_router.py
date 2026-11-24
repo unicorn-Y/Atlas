@@ -17,6 +17,7 @@ try:
 except ModuleNotFoundError:  # pragma: no cover - Python 3.10 compatibility
     import tomli as tomllib  # type: ignore[no-redef]
 
+import structlog
 from fastapi import APIRouter, Depends
 
 from atlas.api.app_services import AppServices
@@ -26,6 +27,7 @@ from atlas.config import CONFIG_PATH, DATA_ROOT, USER_SETTINGS_PATH
 from atlas.diagnostic_alerts import record_alert, _read as read_alerts
 
 router = APIRouter()
+log = structlog.get_logger(__name__)
 
 
 def _flatten(value: Any, prefix: str = "") -> dict[str, Any]:
@@ -38,15 +40,30 @@ def _flatten(value: Any, prefix: str = "") -> dict[str, Any]:
 
 
 def _safe_value(key: str, value: Any) -> Any:
-    if any(word in key.lower() for word in ("key", "token", "secret", "password", "credential")):
-        return "（已隐藏）"
+    """Redact one projected configuration value through the one authority.
+
+    The previous local hint tuple (``key``/``token``/``secret``/``password``/
+    ``credential``) missed ordinary credential names — ``authorization``,
+    ``cookie``, ``dsn``, ``webhook`` — and had no content rule at all, so a
+    token embedded in an innocently named value (``notes = "sk-…"``) was echoed
+    verbatim. ``secrets_store`` owns both rules and is already the authority the
+    config editor and introspection providers use; ``（已隐藏）`` stays the
+    visible placeholder for a name-based hit so the diagnostics UI is unchanged.
+    """
+    from atlas import secrets_store
+
     if isinstance(value, dict):
         return {str(name): _safe_value(f"{key}.{name}", item) for name, item in value.items()}
     if isinstance(value, (list, tuple)):
         return [_safe_value(key, item) for item in value]
+    if secrets_store.is_secret_key(key):
+        return "（已隐藏）"
     if isinstance(value, (str, int, float, bool)) or value is None:
-        return value
-    return json.dumps(value, ensure_ascii=False)[:500]
+        return secrets_store.scrub(value) if isinstance(value, str) else value
+    try:
+        return secrets_store.scrub(json.dumps(value, ensure_ascii=False)[:500])
+    except (TypeError, ValueError):
+        return "（已隐藏）"
 
 
 @router.get("/api/diagnostics/config-sources")

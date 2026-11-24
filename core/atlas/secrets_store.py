@@ -207,10 +207,11 @@ def is_secret_key(name: str) -> bool:
 # looks like one: ``max_output_tokens = 8192`` must stay readable.
 _NUMERIC = re.compile(r"^\s*[-+]?\d+(\.\d+)?\s*$")
 
-# Self-identifying credential shapes. :func:`redact` only catches ``key=value``
-# forms, so a bare token sitting in prose — a prompt, a span attribute, a log
-# line — used to survive untouched. These prefixed formats are unambiguous
-# enough to mask on sight without guessing.
+# Self-identifying credential shapes. :func:`redact` only replaces values this
+# store already knows, so a bare token sitting in prose — a prompt, a span
+# attribute, a log line, a config value under an innocent key name — used to
+# survive untouched. These formats are unambiguous enough to mask on sight
+# without guessing.
 _BARE_TOKEN = re.compile(
     r"(?:"
     r"sk-[A-Za-z0-9_\-]{16,}"          # OpenAI / relay style
@@ -222,16 +223,79 @@ _BARE_TOKEN = re.compile(
     r")"
 )
 
+# ``Authorization: Bearer <token>`` is the single most common way a credential
+# is written into a header dump, a curl command, or an error message. The token
+# itself carries no recognisable prefix, so ``_BARE_TOKEN`` misses it. The
+# scheme word survives (a reader can still tell *what kind* of credential it
+# was) while the secret is replaced by the usual fingerprint.
+_SCHEME_CREDENTIAL = re.compile(
+    r"(?i)\b(bearer|basic|digest)\s+([A-Za-z0-9._~+/=\-]{12,})"
+)
+
+# Header-shaped credentials without a scheme, e.g. ``Authorization: abc…`` or
+# ``X-Api-Key: abc…`` in a log line. Requires a header name so ordinary prose
+# ("the cookie: chocolate") is not rewritten.
+_HEADER_CREDENTIAL = re.compile(
+    r"(?i)\b(authorization|x-api-key|x-auth-token|api-key|cookie|set-cookie)"
+    r"\s*:\s*([A-Za-z0-9._~+/=\-]{8,})"
+)
+
+# ``api_key=…`` / ``password=…`` / ``access_token: …`` in free text. The value
+# charset excludes whitespace and quotes, so a sentence is not swallowed, and
+# a count keeps its name (``token_budget=8192`` does not match because the
+# underscore is part of the key word).
+_KEYED_CREDENTIAL = re.compile(
+    r"(?i)\b(api[_-]?key|access[_-]?token|auth[_-]?token|secret|password|passwd|token)"
+    r"\s*[=:]\s*([A-Za-z0-9._~+/=\-]{8,})"
+)
+
+
+# Placeholder used to carry ``{{secret:NAME}}`` handles past the content rules.
+_HANDLE_STASH = re.compile("\x00atlas-handle:(\\d+)\x00")
+
 
 def scrub_bare_tokens(text: str) -> str:
-    """Mask self-identifying credentials that appear without a ``key=`` prefix."""
+    """Mask self-identifying credentials that appear only as content.
+
+    This is the content half of the redaction contract: it runs after
+    :func:`redact` (which handles values registered in this store) and catches
+    credentials that were typed straight into config, a prompt, or a log line.
+
+    ``{{secret:NAME}}`` handles are removed before the rules run and put back
+    afterwards: a handle is already a redacted *reference*, and the keyed rule
+    would otherwise rewrite ``{{secret:MY_LONG_KEY}}`` into a masked fragment,
+    handing the user a broken, unusable placeholder.
+    """
     if not text:
         return text
+    handles: list[str] = []
+    if "{{secret:" in text:
+        def _stash(match: re.Match[str]) -> str:
+            handles.append(match.group(0))
+            return f"\x00atlas-handle:{len(handles) - 1}\x00"
+
+        text = _HANDLE.sub(_stash, text)
 
     def _mask(match: re.Match[str]) -> str:
         return mask(match.group(0))
 
-    return _BARE_TOKEN.sub(_mask, text)
+    text = _BARE_TOKEN.sub(_mask, text)
+    text = _SCHEME_CREDENTIAL.sub(
+        lambda match: f"{match.group(1)} {mask(match.group(2))}", text
+    )
+    text = _HEADER_CREDENTIAL.sub(
+        lambda match: f"{match.group(1)}: {mask(match.group(2))}", text
+    )
+    text = _KEYED_CREDENTIAL.sub(
+        lambda match: f"{match.group(1)}={mask(match.group(2))}", text
+    )
+    if handles:
+        def _restore(match: re.Match[str]) -> str:
+            index = int(match.group(1))
+            return handles[index] if index < len(handles) else match.group(0)
+
+        text = _HANDLE_STASH.sub(_restore, text)
+    return text
 
 
 def mask(value: Any) -> str:
