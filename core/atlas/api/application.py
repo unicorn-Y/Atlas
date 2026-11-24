@@ -35,8 +35,10 @@ from atlas.api.evolution_router import evolution_router
 from atlas.api.expert_mode_router import router as expert_mode_router
 from atlas.api.extension_packages_router import router as extension_packages_router
 from atlas.api.external_history_router import router as external_history_router
+from atlas.api.forge_router import router as forge_router
 from atlas.api.goal_loop_router import router as goal_loop_router
 from atlas.api.permissions_router import router as permissions_router
+from atlas.api.presets_router import router as presets_router
 from atlas.api.group_router import router as group_router
 from atlas.api.health_router import router as health_router
 from atlas.api.hook_trust_router import router as hook_trust_router
@@ -227,6 +229,7 @@ def create_app(
     model_routes_router,
     plan_simulate_router,
         external_history_router,
+        forge_router,
         deepseek_import_router,
         deepseek_account_router,
         workspace_trust_settings_router,
@@ -235,6 +238,7 @@ def create_app(
         websearch_settings_router,
         hook_trust_router,
         permissions_router,
+        presets_router,
         approval_router,
         linear_integration_router,
         notion_integration_router,
