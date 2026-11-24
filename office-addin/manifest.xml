@@ -8,7 +8,7 @@
   <ProviderName>Atlas</ProviderName>
   <DefaultLocale>zh-CN</DefaultLocale>
   <DisplayName DefaultValue="Atlas for Office"/>
-  <Description DefaultValue="将 Word 和 Excel 的活动选区交给 Atlas，并把修改结果写回文档。"/>
+  <Description DefaultValue="将 Word、Excel 和 PowerPoint 的活动选区交给 Atlas，并把修改结果写回文档。"/>
   <IconUrl DefaultValue="https://localhost:3000/icon-32.png"/>
   <HighResolutionIconUrl DefaultValue="https://localhost:3000/icon-80.png"/>
   <SupportUrl DefaultValue="https://localhost:3000/"/>
