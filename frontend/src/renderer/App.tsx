@@ -18,7 +18,7 @@ import { cancelRoutedSpeech, speakRouted } from './services/speechPlayback';
 import { getSelectedInputStream } from './services/audioDevices';
 import { hasFileDropPayload, isBlockedFileDropTarget, readDroppedItems } from './services/fileDrop';
 import { loadStagedAttachment, stageAttachment, type StagedAttachment } from './services/attachmentStaging';
-import { readComposerDraft, serializeMentionContext, writeComposerDraft } from './services/composerDraft';
+import { quotedMessageIds, readComposerDraft, serializeMentionContext, writeComposerDraft } from './services/composerDraft';
 import { appendCitation } from './shell/panels/document-preview/document/citation';
 import { PendingApprovalDock } from './components/ConversationActivity';
 import { registerSlashCommands, useSlashCommandSourcesVersion } from './services/slashCommands';
@@ -1757,7 +1757,8 @@ function AppContent() {
         store.beginConversationDraft(defaultWorkspace || null);
       }
     }
-    const refs = { files: mentions.filter((item) => item.kind === 'file').map((item) => item.id), conversations: [] };
+    const quoted = quotedMessageIds(mentions);
+    const refs = { files: mentions.filter((item) => item.kind === 'file').map((item) => item.id), conversations: [], ...(quoted.length ? { quotes: quoted } : {}) };
     setMentions([]);
     const messageSkills = resolveMessageSkillReferences(text, store.skills.map((skill) => skill.name));
     const existingOverrides = useAtlasStore.getState().pendingRunOverrides;
@@ -2219,8 +2220,22 @@ function AppContent() {
   });
   useEffect(() => {
     const onSelectionToDraft = (event: Event) => {
-      const text = (event as CustomEvent<{ text?: unknown }>).detail?.text;
+      const detail = (event as CustomEvent<{ text?: unknown; messageId?: unknown }>).detail;
+      const text = detail?.text;
       if (typeof text !== 'string' || !text.trim()) return;
+      const messageId = typeof detail?.messageId === 'string' ? detail.messageId : '';
+      // 有原文消息 id 时走引用芯片：后端按 id 重读原文，避免把同一段文字重复塞进提示词。
+      if (messageId && useAtlasStore.getState().activeConversationId) {
+        const label = text.trim().replace(/\s+/g, ' ').slice(0, 80);
+        setMentions((current) => [
+          ...current.filter((item) => !(item.kind === 'quote' && item.id === messageId)),
+          { kind: 'quote', id: messageId, label, hint: text.trim().slice(0, 300) },
+        ]);
+        go('chat');
+        setToast('已引用这段消息；发送时会附上原文');
+        requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="消息内容"]')?.focus());
+        return;
+      }
       const quote = text.trim().split(/\r?\n/).map((line) => `> ${line}`).join('\n');
       go('chat');
       setInput((current) => `${current.trim() ? `${current.trimEnd()}\n\n` : ''}${quote}\n\n`);

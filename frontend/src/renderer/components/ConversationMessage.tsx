@@ -389,7 +389,7 @@ const ConversationMessage = memo(function ConversationMessage({ id, role, conten
     style={{ left: selectionTooltip.x, top: selectionTooltip.y, transform: 'translate(-50%, -100%)' }}
     className="fixed z-[120] flex items-center gap-1 rounded-lg border border-line bg-panel p-1 shadow-xl">
     <button type="button" onClick={() => {
-      window.dispatchEvent(new CustomEvent('atlas:add-selection-to-draft', { detail: { text: selectionTooltip.text } }));
+      window.dispatchEvent(new CustomEvent('atlas:add-selection-to-draft', { detail: { text: selectionTooltip.text, messageId: id } }));
       setSelectionTooltip(null);
     }} className="rounded-md px-2 py-1 text-[12px] text-fg hover:bg-hover">引用这段继续问</button>
     <button type="button" onClick={() => {

@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
-import { Accessibility, ArrowLeft, ArrowRight, ArrowUp, AtSign, Camera, ChevronDown, CircleHelp, Code2, ExternalLink, File as FileIcon, Film, Hash, ImagePlus, Image as ImageIcon, Keyboard, MessageCircle, Mic, Paperclip, Repeat, Search, SlidersHorizontal, Sparkles, RotateCcw, Save, Trash2, X, type LucideIcon } from 'lucide-react';
+import { Accessibility, ArrowLeft, ArrowRight, ArrowUp, AtSign, Camera, ChevronDown, CircleHelp, Code2, ExternalLink, File as FileIcon, Film, Hash, ImagePlus, Image as ImageIcon, Keyboard, MessageCircle, Mic, Paperclip, Quote, Repeat, Search, SlidersHorizontal, Sparkles, RotateCcw, Save, Trash2, X, type LucideIcon } from 'lucide-react';
 import type { ModelInfo } from '@atlas/backend-adapter';
 import { fuzzyScore } from '../services/fuzzy';
 import { hasFileDropPayload, readDroppedItems } from '../services/fileDrop';
@@ -35,7 +35,7 @@ export function guessIntent(text: string): Intent | null {
 }
 
 /** Something an @ or # mention can refer to. */
-export interface MentionItem { kind: 'file' | 'conversation' | 'resource' | 'element'; id: string; label: string; hint?: string }
+export interface MentionItem { kind: 'file' | 'conversation' | 'resource' | 'element' | 'quote'; id: string; label: string; hint?: string }
 
 /** The @, #, or $ query being typed at the end of the draft, if any. */
 export function mentionAt(value: string): { trigger: '@' | '#' | '$'; query: string; start: number } | null {
@@ -281,7 +281,7 @@ export function ComposerDraftMentions({ mentions, onRemove }: { mentions: Mentio
   if (!mentions.length) return null;
   return <div className="mt-2.5 flex flex-wrap gap-2" aria-label="引用的上下文">
     {mentions.map((item) => <span key={`${item.kind}:${item.id}`} className="inline-flex max-w-[260px] items-center gap-1 rounded-lg bg-brand-soft py-1 pr-1 pl-2 text-[12.5px] text-fg">
-      {item.kind === 'conversation' ? <Hash size={12} className="shrink-0" /> : <AtSign size={12} className="shrink-0" />}<span className="min-w-0 truncate" title={item.hint ?? item.label}>{item.label}</span>
+      {item.kind === 'conversation' ? <Hash size={12} className="shrink-0" aria-hidden="true" /> : item.kind === 'quote' ? <Quote size={12} className="shrink-0" aria-hidden="true" /> : <AtSign size={12} className="shrink-0" aria-hidden="true" />}<span className="min-w-0 truncate" title={item.hint ?? item.label}>{item.label}</span>
       <button type="button" aria-label={`移除引用 ${item.label}`} onClick={() => onRemove?.(item)} className="grid size-5 place-items-center rounded-md hover:bg-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand"><X size={12} /></button>
     </span>)}
   </div>;

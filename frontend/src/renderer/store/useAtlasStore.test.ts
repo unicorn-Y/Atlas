@@ -324,6 +324,27 @@ describe('custom command run overrides', () => {
     expect('tool_deny' in second).toBe(false);
     vi.restoreAllMocks();
   });
+
+  it('carries quoted message ids into run.start without duplicating the text', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 503 } as Response));
+    useAtlasStore.setState({
+      activeConversationId: 'c-quote', conversations: [conversation], model: 'm1',
+      runs: [], queue: {}, queuePaused: {}, pendingSteers: {}, runPrompts: {}, worktreeRequests: {}, unread: [],
+      pendingRunOverrides: null,
+    });
+    const startRun = vi.spyOn(backend, 'startRun').mockImplementation(() => Promise.resolve());
+
+    // Quote-only sends still produce a message; the backend prepends the resolved source.
+    await useAtlasStore.getState().sendMessage('', [], [], { files: [], conversations: [], quotes: ['m-1'] });
+
+    // The adapter's RunStartRequest predates W9 quotes, so the extra field rides the same
+    // assertion as agent_id and is read back through a narrow shape here.
+    const request = startRun.mock.calls[0][0] as { quoted_message_ids?: string[]; content: string };
+    expect(request.quoted_message_ids).toEqual(['m-1']);
+    expect(request.content).toBe('请结合引用的消息回答。');
+    expect(request.content).not.toContain('引用消息');
+    vi.restoreAllMocks();
+  });
 });
 
 describe('message pagination and bounded cache', () => {

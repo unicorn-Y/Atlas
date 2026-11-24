@@ -13,8 +13,8 @@ type SetPersistent = (partial: Partial<PersistentSlice> | ((state: PersistentSli
 
 const desktopApiBaseUrl = typeof window === 'undefined' ? undefined : window.atlasDesktop?.apiBaseUrl;
 
-/** Extra context picked in the composer: @files from the workspace and #conversations. */
-export interface ContextRefs { files: string[]; conversations: string[] }
+/** Extra context picked in the composer: @files from the workspace, #conversations, and quoted messages. */
+export interface ContextRefs { files: string[]; conversations: string[]; quotes?: string[] }
 /** What the user sends: text, images (data URLs), other files, and referenced context. */
 export interface Outgoing { content: string; attachments: string[]; files: RunFile[]; refs?: ContextRefs; /** Explicit $skill references for this message only. */ messageSkills?: string[]; /** One-off role for this message only. */ profileId?: string; /** Persistent agent that owns this run (run.start carries agent_id). */ agentId?: string }
 export interface QueuedMessage extends Outgoing { id: string }
@@ -887,13 +887,13 @@ export const useAtlasStore = create<AtlasState>((set, get) => {
     }),
 
     sendMessage: async (content, attachments = [], files = [], refs, profileId, agentId, messageSkills) => {
-      const message = content.trim() || (attachments.length || files.length ? '请查看附件。' : '');
+      const message = content.trim() || (attachments.length || files.length ? '请查看附件。' : refs?.quotes?.length ? '请结合引用的消息回答。' : '');
       if (!message) return;
       if (typeof Notification !== 'undefined' && Notification.permission === 'default') void Notification.requestPermission().catch(() => undefined);
       if (!get().activeConversationId) await get().createConversation(message.slice(0, 40) || '新对话');
       const conversationId = get().activeConversationId;
       if (!conversationId) return;
-      const item: QueuedMessage = { id: crypto.randomUUID(), content: message, attachments, files, ...(refs && (refs.files.length || refs.conversations.length) ? { refs } : {}), ...(messageSkills?.length ? { messageSkills: [...new Set(messageSkills)] } : {}), ...(profileId ? { profileId } : {}), ...(agentId ? { agentId } : {}) };
+      const item: QueuedMessage = { id: crypto.randomUUID(), content: message, attachments, files, ...(refs && (refs.files.length || refs.conversations.length || refs.quotes?.length) ? { refs } : {}), ...(messageSkills?.length ? { messageSkills: [...new Set(messageSkills)] } : {}), ...(profileId ? { profileId } : {}), ...(agentId ? { agentId } : {}) };
       // Every nonterminal run (planning/running/paused/waiting/approval) follows the selected
       // steer/redirect/queue policy; approval and input cards still use their dedicated reply actions.
       const running = activeRunFor(conversationId);
@@ -991,12 +991,12 @@ export const useAtlasStore = create<AtlasState>((set, get) => {
       catch (error) { set({ ...errorPatch(error, '停止请求失败'), queuePaused: { ...get().queuePaused, [conversationId]: true } }); }
     },
     sendNow: async (content, attachments = [], files = [], refs) => {
-      const message = content.trim() || (attachments.length || files.length ? '请查看附件。' : '');
+      const message = content.trim() || (attachments.length || files.length ? '请查看附件。' : refs?.quotes?.length ? '请结合引用的消息回答。' : '');
       if (!message) return;
       const conversationId = get().activeConversationId;
       if (!conversationId || !activeRunFor(conversationId)) { await get().sendMessage(message, attachments, files, refs); return; }
       const item: QueuedMessage = { id: crypto.randomUUID(), content: message, attachments, files,
-        ...(refs && (refs.files.length || refs.conversations.length) ? { refs } : {}) };
+        ...(refs && (refs.files.length || refs.conversations.length || refs.quotes?.length) ? { refs } : {}) };
       set((state) => ({ queue: { ...state.queue, [conversationId]: [item, ...(state.queue[conversationId] ?? [])] },
         queuePaused: { ...state.queuePaused, [conversationId]: false } }));
       const running = activeRunFor(conversationId);
@@ -1424,6 +1424,7 @@ async function startRun(conversationId: string, item: QueuedMessage) {
     extra_roots: conversation?.extra_roots ?? [],
     ...(item.refs?.files.length ? { context_files: item.refs.files } : {}),
     ...(item.refs?.conversations.length ? { context_conversations: item.refs.conversations } : {}),
+    ...(item.refs?.quotes?.length ? { quoted_message_ids: item.refs.quotes } : {}),
   } as Parameters<typeof backend.startRun>[0];
   void backend.startRun(request, handleEvent, () => get().getRun(run.id)?.status === 'paused')
     .catch((error) => {
