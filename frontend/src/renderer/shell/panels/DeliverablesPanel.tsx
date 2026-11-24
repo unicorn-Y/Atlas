@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Eye, ExternalLink, File, FileArchive, FileCode2, FileImage, FileSpreadsheet, FileText, FolderOpen, LoaderCircle, RefreshCw, Trash2 } from 'lucide-react';
 import { Button } from '../../ui/Button';
 import { relativeTime } from '../../services/api';
@@ -61,6 +61,13 @@ export default function DeliverablesPanel({ conversationId, apiBaseUrl, connecte
   const [busy, setBusy] = useState('');
   const [confirmDelete, setConfirmDelete] = useState('');
   const [reload, setReload] = useState(0);
+  const openController = useRef<AbortController | null>(null);
+  const openCancelledByUser = useRef(false);
+
+  useEffect(() => () => {
+    openCancelledByUser.current = false;
+    openController.current?.abort();
+  }, [apiBaseUrl, conversationId]);
 
   const load = useCallback(async () => {
     if (!connected || !conversationId) { setItems([]); setError(''); return; }
@@ -76,31 +83,44 @@ export default function DeliverablesPanel({ conversationId, apiBaseUrl, connecte
 
   useEffect(() => {
     let stale = false;
+    const controller = new AbortController();
     if (!connected || !conversationId) { setItems([]); setError(''); return; }
     setItems(null);
     setError('');
-    void listDeliverables(apiBaseUrl, conversationId)
+    void listDeliverables(apiBaseUrl, conversationId, controller.signal)
       .then((result) => { if (!stale) setItems(sortDeliverables(result.deliverables)); })
-      .catch((cause) => { if (!stale) { setItems([]); setError(cause instanceof Error ? cause.message : String(cause)); } });
-    return () => { stale = true; };
+      .catch((cause) => { if (!stale && !controller.signal.aborted) { setItems([]); setError(cause instanceof Error ? cause.message : String(cause)); } });
+    return () => { stale = true; controller.abort(); };
   }, [apiBaseUrl, connected, conversationId, refreshKey, presentedSequence, reload]);
 
   const present = (item: DeliverableRecord) => isDeliverablePresent(item);
 
   const open = async (item: DeliverableRecord, mode: DeliverableOpenMode) => {
     if (busy) return;
+    const controller = new AbortController();
+    openController.current = controller;
+    openCancelledByUser.current = false;
     setBusy(`${mode}:${item.deliverable_id}`);
     setError('');
     try {
       const result = await openDeliverable(apiBaseUrl, {
         path: item.path, mode, conversation_id: conversationId, deliverable_id: item.deliverable_id,
-      });
+      }, controller.signal);
       if (!result.opened) onToast(`没能打开 ${item.title}：后端报告未执行打开动作。`);
       else if (result.downgraded) onToast(`出于安全考虑，改为在文件管理器中定位 ${item.title}。`);
       else onToast(mode === 'reveal' ? `已在文件夹中定位 ${item.title}。` : `已用本机程序打开 ${item.title}。`);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally { setBusy(''); }
+      if (controller.signal.aborted && openCancelledByUser.current) {
+        onToast('已停止等待交付物操作；如果系统已开始打开或定位，取消请求无法撤回该动作。');
+      } else if (!controller.signal.aborted) {
+        setError(cause instanceof Error ? cause.message : String(cause));
+      }
+    } finally {
+      if (openController.current === controller) {
+        openController.current = null;
+        setBusy('');
+      }
+    }
   };
 
   const remove = async (item: DeliverableRecord) => {
@@ -124,6 +144,7 @@ export default function DeliverablesPanel({ conversationId, apiBaseUrl, connecte
       return;
     }
     window.dispatchEvent(new CustomEvent('atlas:open-file-preview', { detail: { path: item.path } }));
+    onToast(`已在任务面板预览 ${item.title}。`);
   };
 
   const heading = useMemo(() => items === null ? '交付物' : `交付物 ${items.length}`, [items]);
@@ -140,7 +161,7 @@ export default function DeliverablesPanel({ conversationId, apiBaseUrl, connecte
     {!connected && <Empty title="后端未连接" body="连接 Atlas 后端后才能读取这次会话的交付物。" />}
     {connected && error && <div role="alert" className="rounded-lg bg-danger-soft px-3 py-2 text-[12.5px] text-danger">
       <span className="mr-2">读取或操作交付物失败：{error}</span>
-      <button type="button" onClick={() => void load()} className="underline underline-offset-2">重试</button>
+      <button type="button" onClick={() => void load()} className="underline underline-offset-2">重新读取列表</button>
     </div>}
     {connected && items === null && !error && <p role="status" className="m-0 py-6 text-center text-[13px] text-fg-3">正在读取交付物…</p>}
     {connected && items !== null && !error && !items.length && <Empty icon={<File size={20} />} title="这次会话还没有交付物"
@@ -176,13 +197,21 @@ export default function DeliverablesPanel({ conversationId, apiBaseUrl, connecte
               {busyOpen && busy === `default:${item.deliverable_id}` ? <LoaderCircle className="spin" aria-hidden /> : <ExternalLink aria-hidden />}打开
             </Button>}
             {exists && <Button variant="ghost" size="sm" disabled={Boolean(busy)} onClick={() => void open(item, 'reveal')}>
-              <FolderOpen aria-hidden />在文件夹中显示
+              {busy === `reveal:${item.deliverable_id}` ? <LoaderCircle className="spin" aria-hidden /> : <FolderOpen aria-hidden />}
+              {busy === `reveal:${item.deliverable_id}` ? '正在定位…' : '在文件夹中显示'}
             </Button>}
             <Button variant={confirmDelete === item.deliverable_id ? 'danger' : 'ghost'} size="sm" disabled={Boolean(busy)} onClick={() => void remove(item)}
               onBlur={() => setConfirmDelete((current) => current === item.deliverable_id ? '' : current)}>
               {busyDelete ? <LoaderCircle className="spin" aria-hidden /> : <Trash2 aria-hidden />}
               {confirmDelete === item.deliverable_id ? '再点一次从列表移除' : '从列表移除'}
             </Button>
+            {(busy === `default:${item.deliverable_id}` || busy === `reveal:${item.deliverable_id}`) &&
+              <Button variant="secondary" size="sm" onClick={() => {
+                openCancelledByUser.current = true;
+                openController.current?.abort();
+              }}>
+                取消等待
+              </Button>}
           </div>
         </li>;
       })}

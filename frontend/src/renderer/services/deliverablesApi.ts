@@ -47,8 +47,8 @@ export interface DeliverableOpenResult {
 
 export type DeliverableOpenMode = 'default' | 'reveal' | 'vscode';
 
-export function listDeliverables(baseUrl: string, conversationId: string): Promise<DeliverableListResponse> {
-  return api(baseUrl, `/api/conversations/${encodeURIComponent(conversationId)}/deliverables`);
+export function listDeliverables(baseUrl: string, conversationId: string, signal?: AbortSignal): Promise<DeliverableListResponse> {
+  return api(baseUrl, `/api/conversations/${encodeURIComponent(conversationId)}/deliverables`, { signal });
 }
 
 export function deleteDeliverable(baseUrl: string, conversationId: string, deliverableId: string): Promise<{ deleted: boolean; deliverable_id: string }> {
@@ -60,8 +60,8 @@ export function openDeliverable(baseUrl: string, body: {
   mode?: DeliverableOpenMode;
   conversation_id?: string;
   deliverable_id?: string;
-}): Promise<DeliverableOpenResult> {
-  return api(baseUrl, '/api/deliverables/open', { method: 'POST', json: body });
+}, signal?: AbortSignal): Promise<DeliverableOpenResult> {
+  return api(baseUrl, '/api/deliverables/open', { method: 'POST', json: body, signal });
 }
 
 export function isDeliverablePresent(record: DeliverableRecord): boolean {

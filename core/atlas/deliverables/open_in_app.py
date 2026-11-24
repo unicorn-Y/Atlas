@@ -14,6 +14,7 @@ which only asks Explorer to select the file and never executes it.
 
 from __future__ import annotations
 
+import ctypes
 import os
 import shutil
 import subprocess
@@ -207,6 +208,55 @@ def _launch_reveal_non_windows(target: Path) -> None:
     raise DeliverableOpenError("opener_unavailable", "no file manager was found")
 
 
+def _launch_reveal_windows(target: Path) -> None:
+    """Ask the Windows shell to select a file without interpreting Explorer's exit code.
+
+    Explorer commonly returns 1 after successfully handing off a `/select` request,
+    so treating its process status as the operation result produces false 502s.
+    The shell API reports the actual handoff result as an HRESULT instead.
+    """
+    shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+    ole32 = ctypes.WinDLL("ole32", use_last_error=True)
+    pidl = ctypes.c_void_p()
+    attributes = ctypes.c_ulong()
+    shell32.SHParseDisplayName.argtypes = [
+        ctypes.c_wchar_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong),
+    ]
+    shell32.SHParseDisplayName.restype = ctypes.c_long
+    shell32.SHOpenFolderAndSelectItems.argtypes = [
+        ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_ulong,
+    ]
+    shell32.SHOpenFolderAndSelectItems.restype = ctypes.c_long
+    ole32.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+    ole32.CoTaskMemFree.restype = None
+    ole32.CoInitializeEx.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+    ole32.CoInitializeEx.restype = ctypes.c_long
+    ole32.CoUninitialize.argtypes = []
+    ole32.CoUninitialize.restype = None
+    initialized = False
+    try:
+        result = ole32.CoInitializeEx(None, 2)  # COINIT_APARTMENTTHREADED
+        initialized = result >= 0
+        if result < 0 and result & 0xFFFFFFFF != 0x80010106:  # RPC_E_CHANGED_MODE
+            raise OSError(f"CoInitializeEx failed with HRESULT 0x{result & 0xFFFFFFFF:08X}")
+        result = shell32.SHParseDisplayName(
+            str(target), None, ctypes.byref(pidl), 0, ctypes.byref(attributes),
+        )
+        if result < 0 or not pidl:
+            raise OSError(f"SHParseDisplayName failed with HRESULT 0x{result & 0xFFFFFFFF:08X}")
+        result = shell32.SHOpenFolderAndSelectItems(pidl, 0, None, 0)
+        if result < 0:
+            raise OSError(f"SHOpenFolderAndSelectItems failed with HRESULT 0x{result & 0xFFFFFFFF:08X}")
+    except (OSError, AttributeError) as exc:
+        raise DeliverableOpenError("open_failed", f"could not reveal file: {exc}") from exc
+    finally:
+        if pidl:
+            ole32.CoTaskMemFree(pidl)
+        if initialized:
+            ole32.CoUninitialize()
+
+
 def _launch(mode: str, target: Path) -> None:
     if sys.platform == "win32":
         if mode == "default":
@@ -216,7 +266,7 @@ def _launch(mode: str, target: Path) -> None:
                 raise DeliverableOpenError("open_failed", str(exc)) from exc
             return
         if mode == "reveal":
-            _run(["explorer.exe", f"/select,{target}"])
+            _launch_reveal_windows(target)
             return
         _launch_vscode(target)
         return

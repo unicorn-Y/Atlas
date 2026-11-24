@@ -86,6 +86,53 @@ describe('DeliverablesPanel', () => {
     const openCall = calls.find((call) => call.url.endsWith('/api/deliverables/open'))!;
     expect(JSON.parse(String(openCall.init?.body))).toMatchObject({ path: RECORD.path, mode: 'default', conversation_id: 'c1', deliverable_id: 'd1' });
     expect(toast).toHaveBeenCalledWith('已用本机程序打开 检查报告。');
+    expect(openCall.init?.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it('confirms a successful reveal as a distinct action', async () => {
+    const toast = vi.fn();
+    stubFetch((url) => url.endsWith('/deliverables/open')
+      ? { ok: true, status: 200, body: { path: RECORD.path, mode: 'reveal', requested_mode: 'reveal', downgraded: false, downgraded_reason: '', opened: true, kind: 'document' } }
+      : { ok: true, status: 200, body: { conversation_id: 'c1', count: 1, deliverables: [RECORD] } });
+    const renderer = await renderPanel({ onToast: toast });
+    await act(async () => { buttonByText(renderer, '在文件夹中显示')!.props.onClick(); });
+    expect(toast).toHaveBeenCalledWith('已在文件夹中定位 检查报告。');
+  });
+
+  it('routes an in-workspace preview to the Inspector and confirms the action', async () => {
+    const toast = vi.fn();
+    const calls = stubFetch(() => ({ ok: true, status: 200, body: { conversation_id: 'c1', count: 1, deliverables: [RECORD] } }));
+    const previewEvent = vi.fn();
+    vi.stubGlobal('window', { dispatchEvent: previewEvent });
+    const renderer = await renderPanel({ onToast: toast });
+    await act(async () => { buttonByText(renderer, '预览')!.props.onClick(); });
+    expect(previewEvent).toHaveBeenCalledOnce();
+    expect(previewEvent.mock.calls[0][0]).toMatchObject({ type: 'atlas:open-file-preview', detail: { path: RECORD.path } });
+    expect(toast).toHaveBeenCalledWith('已在任务面板预览 检查报告。');
+    expect(calls).toHaveLength(1);
+  });
+
+  it('cancels a pending open wait without claiming the host action was undone', async () => {
+    const toast = vi.fn();
+    let openSignal: AbortSignal | undefined;
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/deliverables/open')) {
+        openSignal = init?.signal as AbortSignal | undefined;
+        return await new Promise<Response>((_resolve, reject) => {
+          openSignal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+        });
+      }
+      return { ok: true, status: 200, json: async () => ({ conversation_id: 'c1', count: 1, deliverables: [RECORD] }) } as Response;
+    }));
+    const renderer = await renderPanel({ onToast: toast });
+    await act(async () => { buttonByText(renderer, '打开')!.props.onClick(); await Promise.resolve(); });
+    expect(openSignal?.aborted).toBe(false);
+    expect(buttonByText(renderer, '取消等待')).toBeDefined();
+    await act(async () => { buttonByText(renderer, '取消等待')!.props.onClick(); await Promise.resolve(); });
+    expect(openSignal?.aborted).toBe(true);
+    expect(toast).toHaveBeenCalledWith('已停止等待交付物操作；如果系统已开始打开或定位，取消请求无法撤回该动作。');
+    expect(textOf(renderer)).not.toContain('读取或操作交付物失败');
+    await act(async () => { renderer.unmount(); });
   });
 
   it('reports a saved launch downgrade and a failed list with retry affordance', async () => {
@@ -102,7 +149,7 @@ describe('DeliverablesPanel', () => {
     let renderer = await renderPanel({ onToast: toast });
     expect(textOf(renderer)).toContain('读取或操作交付物失败');
     listFails = false;
-    await act(async () => { buttonByText(renderer, '重试')!.props.onClick(); });
+    await act(async () => { buttonByText(renderer, '重新读取列表')!.props.onClick(); });
     expect(textOf(renderer)).toContain('检查报告');
     expect(calls.some((call) => call.url.endsWith('/deliverables/open'))).toBe(false);
     await act(async () => { buttonByText(renderer, '打开')!.props.onClick(); });
