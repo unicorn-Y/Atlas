@@ -101,11 +101,24 @@ class TeamCoordinator:
         #: The database row is the durable board log; a running member receives
         #: the same payload through its ``member@team_id`` mailbox.
         self._mailbox = mailbox
+        #: Background executions started by ``dispatch_task``. ``run_task`` is
+        #: synchronous to its caller; a dispatch is the async surface a team
+        #: panel uses so the HTTP request does not hold a whole child run open.
+        self._background: dict[tuple[str, str], asyncio.Task[Any]] = {}
 
     @property
     def store(self) -> TeamStore:
         """Backing store, exposed for read-only integrations."""
         return self._store
+
+    @property
+    def has_runner(self) -> bool:
+        """Whether a real execution seam is installed."""
+        return self._runner is not None
+
+    def set_runner(self, runner: Runner | None) -> None:
+        """Install or replace the task execution seam."""
+        self._runner = runner
 
     def set_emitter(self, emitter: Emitter | None) -> None:
         """Install or replace the event sink used by every state change."""
@@ -372,9 +385,54 @@ class TeamCoordinator:
             "counts": counts,
             "blocked": [task["task_id"] for task in blocked_tasks],
             "blocked_tasks": blocked_tasks,
+            "dispatched": sorted(key[1] for key in self._background),
+            "runner_wired": self._runner is not None,
         }
 
     # -- execution --
+
+    def dispatch_task(self, team_id: str, task_id: str, owner: str) -> dict[str, Any]:
+        """Claim and run a task in the background; the board stays authoritative.
+
+        The returned mapping is the immediate acknowledgement. Progress,
+        completion and failure are announced as ``team.updated`` frames, and
+        ``status()`` reports the task ids still dispatched. Dispatch is refused
+        when no runner is installed so a board row never sits claimed forever
+        waiting for an executor that does not exist.
+        """
+        self._require_team(team_id)
+        self._require_task(team_id, task_id)
+        if self._runner is None:
+            raise TeamConflictError("team runner is not configured", code="runner_not_configured")
+        if not isinstance(owner, str) or not owner.strip():
+            raise TeamValidationError("owner is required", code="invalid_owner")
+        key = (team_id, task_id)
+        existing = self._background.get(key)
+        if existing is not None and not existing.done():
+            raise TeamConflictError(f"task is already dispatched: {task_id}", code="task_already_dispatched")
+        task = asyncio.create_task(
+            self.run_task(team_id, task_id, owner),
+            name=f"team-task:{team_id}:{task_id}",
+        )
+        self._background[key] = task
+
+        def settled(done: asyncio.Task[Any]) -> None:
+            self._background.pop(key, None)
+            if not done.cancelled():
+                done.exception()
+
+        task.add_done_callback(settled)
+        return {"status": "dispatched", "team_id": team_id, "task_id": task_id, "owner": owner}
+
+    async def cancel_background(self) -> int:
+        """Cancel and await every dispatched task; called on app shutdown."""
+        tasks = [task for task in self._background.values() if not task.done()]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self._background.clear()
+        return len(tasks)
 
     async def run_task(self, team_id: str, task_id: str, owner: str) -> dict[str, Any]:
         team = self._require_team(team_id)

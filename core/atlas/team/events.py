@@ -5,6 +5,12 @@ tests. Its emitter contract must therefore stay synchronous: queue a task on
 the application loop and return ``None``. Returning a coroutine/future would
 make the coordinator spin a helper thread and await it, which is both wasteful
 and unsafe for WebSocket objects owned by the main loop.
+
+This is also the team subsystem's single app-wiring seam: the server hands it
+``services`` and the coordinator it created, and the native runner plus the
+live member mailbox are installed here. Without that install,
+``/api/teams/{id}/tasks/{task}/run`` answers ``runner_not_configured`` no matter
+how many tasks the board holds.
 """
 
 from __future__ import annotations
@@ -51,6 +57,17 @@ def install_team_event_emitter(
         setter(emitter)
     else:
         coordinator.emitter = emitter
+    _install_runner(services, coordinator)
+
+
+def _install_runner(services: Any, coordinator: Any) -> None:
+    """Bind the native executor seam; a missing orchestrator resolves later."""
+    try:
+        from atlas.team.runner import install_team_runner
+
+        install_team_runner(services, coordinator)
+    except (ImportError, RuntimeError, OSError, ValueError, TypeError, AttributeError):
+        log.warning("team.runner_install_failed", exc_info=True)
 
 
 def _consume(task: asyncio.Task[Any]) -> None:

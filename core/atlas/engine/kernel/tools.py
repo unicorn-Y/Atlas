@@ -66,7 +66,7 @@ class ToolDecision:
 
 ToolStage = Callable[..., ToolDecision | Awaitable[ToolDecision]]
 READ_ONLY_TOOLS = frozenset({
-    "read_file", "search_files", "session_search", "web_search", "web_fetch", "deep_research",
+    "read_file", "search_files", "session_search", "session_list", "web_search", "web_fetch", "deep_research",
     "read", "glob", "grep", "list_directory", "lsp_diagnostics", "lsp_hover",
     "lsp_definition", "lsp_implementation", "lsp_references", "lsp_document_symbols", "build_repo_map",
     "read_office", "coding.repo_map", "coding.ast_grep.run",
@@ -83,7 +83,7 @@ READ_ONLY_TOOLS = frozenset({
     # Durable session reads (E31): fail-closed workspace gates live in the
     # handlers, so the kernel classifies them as reads like session_search.
     "session_event_search", "session_trace", "session_event_trace", "session_event_read",
-    "session_context_search", "session_context_read",
+    "session_context_search", "session_context_read", "session_list",
 })
 EDIT_TOOL_NAMES = frozenset({"apply_patch", "edit", "write", "notebook_edit"})
 
@@ -112,7 +112,7 @@ TOOL_TIMEOUT_FAMILIES: tuple[tuple[str, frozenset[str], float], ...] = (
         "read_terminal", "lsp_diagnostics", "lsp_hover", "lsp_definition",
         "lsp_implementation", "lsp_references", "lsp_document_symbols", "local_file", "local_git",
         "session_event_search", "session_trace", "session_event_trace", "session_event_read",
-        "session_context_search", "session_context_read",
+        "session_context_search", "session_context_read", "session_list",
     }), 60.0),
 )
 #: Fallback for tools that belong to no family (unknown/MCP/plugin tools).
