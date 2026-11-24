@@ -1067,6 +1067,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         from atlas.deliverables.tracker import WorkspaceChangeTracker
         from atlas.team.coordinator import TeamCoordinator, set_coordinator
         from atlas.team.events import install_team_event_emitter
+        from atlas.team.execution import wire_team_execution
 
         services.deliverables = DeliverableRegistry()
         services.deliverable_tracker = WorkspaceChangeTracker(services.deliverables)
@@ -1074,6 +1075,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         services.team_coordinator = TeamCoordinator()
         set_coordinator(services.team_coordinator)
         install_team_event_emitter(services, services.team_coordinator)
+        services.team_execution = wire_team_execution(services)
+        services.team_mailbox = getattr(services.team_coordinator, "_mailbox", None)
         # W9-1: stream degradation markers become a desktop frame instead of a
         # log-only signal, so the GUI can explain a stalled/retried reply.
         def _noop_disposer() -> None:

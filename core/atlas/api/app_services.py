@@ -93,6 +93,8 @@ class AppServices:
     deliverables: Any = None
     deliverable_tracker: Any = None
     team_coordinator: Any = None
+    team_execution: Any = None
+    team_mailbox: Any = None
     # H8 S1/S2: per-component startup state (starting/ready/failed) reported by
     # /api/health and used by S3's bounded wait_ready gates on request paths.
     startup: Any = None
