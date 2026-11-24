@@ -1,0 +1,187 @@
+﻿DSH工作区路径	rc.5 9c2670d3	开发快照 2e39e704	旧覆盖台账	Wave8定性	覆盖缺口标记	归属功能ID	负责工位	归属方式	状态
+apps/cli/package.json	1	1	有引用行	已吸收		B-F09-REGISTRY-01;SH-F01-CLI-DIAG-01;SH-F01-NPM-CLI-01;B-F04-CLI-ARGS-01;B-F04-CLI-ARGS-02;B-F04-CLI-ARGS-03	B	证据引用	已归属
+apps/plugin-market-generator/package.json	1	1	有专项行	明确待后续		PKG-APP-PLUGIN-MARKET-GENERATOR	B	证据引用	已归属
+packages/account/deepseek-account/package.json	0	1	有专项行	明确待后续		PKG-ACCOUNT-DEEPSEEK-ACCOUNT	B	证据引用	已归属
+packages/account/deepseek-auth/package.json	0	1	有专项行	明确待后续		PKG-ACCOUNT-DEEPSEEK-AUTH	B	证据引用	已归属
+packages/boot/app-boot/package.json	1	1	有引用行	设计差异（Atlas 原生替代）		B-F09-REGISTRY-01;SH-F01-ATLAS-CONFIG-MIGRATE-CONFLICT-01;SH-F01-ATLAS-HEALTH-PARTIAL-READY-01;B-F04-CLI-DIAG-03;B-F04-CLI-DUMP-01;B-F04-CLI-DUMP-02	B	证据引用	已归属
+packages/boot/hmr/package.json	1	1	有专项行	设计差异（Atlas 原生替代）		PKG-BOOT-HMR	B	证据引用	已归属
+packages/boot/plugin-manager/package.json	1	1	有引用行	明确待后续		B-F09-PLUGIN-TOOLS-01;B-F09-REGISTRY-01;EX-F08-REG-01;B-F04-CLI-PLUGIN-03;B-F04-CLI-PLUGIN-04;B-F04-CLI-PLUGIN-05	B	证据引用	已归属
+packages/boot/plugin-market/package.json	1	1	有引用行	明确待后续		C3-PLUG-02	B	证据引用	已归属
+packages/browser-use/browser-use/package.json	1	1	有引用行	明确待后续		EX-F08-BROWSER-01	B	证据引用	已归属
+packages/client/hmr/package.json	1	1	有引用行	明确待后续		EXP-DCL-HMR;EXP-DCL-PERF-01	B	证据引用	已归属
+packages/client/locale/package.json	1	1	有引用行	明确待后续		EXP-DCL-LOCALE;B-F03-I18N-01;B-F03-I18N-02;B-F03-I18N-03;B-F03-I18N-04;EXP-DCL-LOCALE-01	B	证据引用	已归属
+packages/client/product-analytics/package.json	1	1	有引用行	明确待后续		EXP-DCL-PRODUCT-ANALYTICS;SH-F10-WEB-COLLECTION-01	B	证据引用	已归属
+packages/client/resources/package.json	1	1	有引用行	明确待后续		EXP-DCL-RESOURCES	B	证据引用	已归属
+packages/client/ui-account-notifications/package.json	1	1	有引用行	明确待后续		EXP-DCL-UI-ACCOUNT-NOTIFICATIONS;NX-02;NX-01	B	证据引用	已归属
+packages/client/ui-approval/package.json	1	1	有引用行	已吸收		EX-F08-INTERACTION-01;EXP-DCL-UI-APPROVAL	B	证据引用	已归属
+packages/client/ui-attachment/package.json	1	1	有引用行	明确待后续		EXP-DCL-UI-ATTACHMENT	B	证据引用	已归属
+packages/client/ui-brand-official/package.json	1	1	有引用行	明确待后续		EXP-DCL-UI-BRAND-OFFICIAL	B	证据引用	已归属
+packages/client/ui-commands/package.json	1	1	有引用行	明确待后续		EXP-DCL-UI-COMMANDS;B-F03-COMMAND-01;B-F03-COMMAND-02;EXP-DCL-INPUT-01	B	证据引用	已归属
+packages/client/ui-directory-picker-browse/package.json	1	1	有引用行	明确待后续		EXP-DCL-UI-DIRECTORY-PICKER-BROWSE	B	证据引用	已归属
+packages/client/ui-directory-picker-native/package.json	1	1	有引用行	明确待后续		EXP-DCL-UI-DIRECTORY-PICKER-NATIVE	B	证据引用	已归属
+packages/client/ui-dockkit/package.json	1	1	有引用行	明确待后续		EXP-DCL-UI-DOCKKIT	B	证据引用	已归属
+packages/client/ui-entry-customization/package.json	1	1	有引用行	明确待后续		EXP-DCL-UI-ENTRY-CUSTOMIZATION	B	证据引用	已归属
+packages/client/ui-file-actions/package.json	1	1	有引用行	明确待后续		EXP-DCL-UI-FILE-ACTIONS	B	证据引用	已归属
+packages/client/ui-input-trigger/package.json	1	1	有引用行	明确待后续		EXP-DCL-UI-INPUT-TRIGGER;EXP-DCL-INPUT-01	B	证据引用	已归属
+packages/client/ui-jobs/package.json	1	1	有引用行	已吸收		EXP-DCL-UI-JOBS;UXCUR-SESSION-JOBS	B	证据引用	已归属
+packages/client/ui-message-feedback/package.json	1	1	有引用行	已超越对齐		EXP-DCL-UI-MESSAGE-FEEDBACK	B	证据引用	已归属
+packages/client/ui-model-selection/package.json	1	1	有引用行	明确待后续		EXP-DCL-UI-MODEL-SELECTION	B	证据引用	已归属
+packages/client/ui-open-in-app/package.json	1	1	有引用行	明确待后续		EXP-DCL-UI-OPEN-IN-APP;B-F03-PREVIEW-11;B-F03-SHORTCUT-04	B	证据引用	已归属
+packages/client/ui-permission-presets/package.json	1	1	有引用行	明确待后续		EXP-DCL-UI-PERMISSION-PRESETS	B	证据引用	已归属
+packages/client/ui-plan/package.json	1	1	有引用行	明确待后续		EXP-DCL-UI-PLAN;B-F03-PREVIEW-13	B	证据引用	已归属
+packages/client/ui-plugin-market/package.json	1	1	有引用行	明确待后续		EXP-DCL-UI-PLUGIN-MARKET	B	证据引用	已归属
+packages/client/ui-reference/package.json	1	1	有引用行	明确待后续		EXP-DCL-UI-REFERENCE;EXP-DCL-INPUT-01	B	证据引用	已归属
+packages/client/ui-secret-mask/package.json	1	1	有引用行	明确待后续		EXP-DCL-UI-SECRET-MASK	B	证据引用	已归属
+packages/client/ui-settings-models/package.json	1	1	有引用行	明确待后续		EXP-DCL-UI-SETTINGS-MODELS;B-F03-CONN-02;B-F03-SETTINGS-04	B	证据引用	已归属
+packages/client/ui-settings-plugin-inventory/package.json	1	0	未列	未列	旧台账漏列;W8未定性	EXP-DCL-UI-SETTINGS-PLUGIN-INVENTORY;B-F03-SETTINGS-05	B	证据引用	已归属
+packages/client/ui-settings-plugins/package.json	1	0	未列	未列	旧台账漏列;W8未定性	EXP-DCL-UI-SETTINGS-PLUGINS;B-F03-SETTINGS-05	B	证据引用	已归属
+packages/client/ui-settings-shell/package.json	1	1	有引用行	明确待后续		EXP-DCL-UI-SETTINGS-SHELL	B	证据引用	已归属
+packages/client/ui-settings-web-search/package.json	1	1	有引用行	明确待后续		EXP-DCL-UI-SETTINGS-WEB-SEARCH;B-F03-SETTINGS-05;SH-F10-SEARCH-01;SH-F10-WEB-SEARCH-CONFIG-01	B	证据引用	已归属
+packages/client/ui-sidebar-browser/package.json	1	1	有引用行	明确待后续		EXP-DCL-UI-SIDEBAR-BROWSER;B-F03-PREVIEW-14;B-F03-SHORTCUT-04;EXP-ATLAS-PAGES-04;EXP-ATLAS-REMOTE-02	B	证据引用	已归属
+packages/client/ui-sidebar-files/package.json	1	1	有引用行	明确待后续		EXP-ATLAS-FILES-01;EXP-DCL-UI-SIDEBAR-FILES;B-F03-PREVIEW-16	B	证据引用	已归属
+packages/client/ui-sidebar-terminal/package.json	1	1	有引用行	已吸收		EXP-DCL-UI-SIDEBAR-TERMINAL;B-F03-PREVIEW-15	B	证据引用	已归属
+packages/client/ui-skill/package.json	1	1	有引用行	明确待后续		EXP-DCL-UI-SKILL;EXP-ATLAS-PAGES-05;F2-030	B	证据引用	已归属
+packages/client/ui-slots/package.json	1	1	有引用行	已吸收		EXP-DCL-UI-SLOTS;EXP-DCL-ACCESS-01	B	证据引用	已归属
+packages/client/ui-tool/package.json	1	1	有引用行	明确待后续		EXP-DCL-UI-TOOL	B	证据引用	已归属
+packages/client/ui-trajectory/package.json	1	1	有引用行	明确待后续		EXP-DCL-UI-TRAJECTORY	B	证据引用	已归属
+packages/client/ui-user-questions/package.json	1	1	有引用行	已吸收		EXP-DCL-UI-USER-QUESTIONS	B	证据引用	已归属
+packages/client/ui-workflow-run/package.json	1	1	有引用行	明确待后续		EXP-DCL-UI-WORKFLOW-RUN	B	证据引用	已归属
+packages/compaction/compaction/package.json	1	1	有引用行	明确待后续		XR-045;C2-004;MIC-CMP-03;RT-008;RT-009;RT-010	B	证据引用	已归属
+packages/compaction/compaction-basic/package.json	1	1	有引用行	明确待后续		XR-045;C2-004;RT-008;RT-009;RT-010;MIC-CMP-01	B	证据引用	已归属
+packages/compaction/compaction-image-offload/package.json	1	1	有引用行	明确待后续		XR-026;MIC-CMP-04	B	证据引用	已归属
+packages/compaction/compaction-tool-result-pruner/package.json	1	1	有引用行	明确待后续		MIC-CMP-03;XR-025;XR-043	B	证据引用	已归属
+packages/connector/cli-account/package.json	0	1	有专项行	明确待后续		PKG-CONNECTOR-CLI-ACCOUNT	B	证据引用	已归属
+packages/connector/linear/package.json	0	1	有专项行	明确待后续		PKG-CONNECTOR-LINEAR	B	证据引用	已归属
+packages/connector/notion/package.json	0	1	有专项行	明确待后续		PKG-CONNECTOR-NOTION	B	证据引用	已归属
+packages/connector/upstream-skills/package.json	0	1	有专项行	明确待后续		PKG-CONNECTOR-UPSTREAM-SKILLS	B	证据引用	已归属
+packages/context/file-reference/package.json	1	1	有专项行	明确待后续		PKG-CONTEXT-FILE-REFERENCE;PKG-CONTEXT-FILE-REFERENCE-LOCAL	B	证据引用	已归属
+packages/context/file-reference-local/package.json	1	1	有专项行	明确待后续		PKG-CONTEXT-FILE-REFERENCE-LOCAL	B	证据引用	已归属
+packages/context/harness-dev-context/package.json	1	1	有专项行	明确待后续		PKG-CONTEXT-HARNESS-DEV-CONTEXT	B	证据引用	已归属
+packages/context/session-reference/package.json	1	1	有引用行	明确待后续		C2-010;XR-008;XR-014;XR-030;XR-035;XR-047	B	证据引用	已归属
+packages/context/time-context/package.json	1	1	有引用行	明确待后续		XR-051	B	证据引用	已归属
+packages/context/tmux-context/package.json	1	1	有引用行	明确待后续		XR-051	B	证据引用	已归属
+packages/core/agent-default-model/package.json	1	1	有引用行	明确待后续		C2-005	B	证据引用	已归属
+packages/core/agent-tool-presentation/package.json	1	1	有专项行	明确待后续		PKG-CORE-AGENT-TOOL-PRESENTATION	B	证据引用	已归属
+packages/core/system-prompt/package.json	1	1	有引用行	明确待后续		XR-050	B	证据引用	已归属
+packages/core/tool-executor-native/package.json	1	1	有引用行	明确待后续		EX-F08-EXECUTOR-PTC-01	B	证据引用	已归属
+packages/core/tool-executor-ptc/package.json	1	1	有引用行	明确待后续		C2-017;CT-MASTER-PTC-03;EX-F08-EXECUTOR-PTC-01;EX-F08-LOCAL-RUNTIME-01;B-F05-SANDBOX-ESC-01;CT-BACKEND-04	B	证据引用	已归属
+packages/credentials/authorization/package.json	1	1	有专项行	已吸收		PKG-CREDENTIALS-AUTHORIZATION	B	证据引用	已归属
+packages/credentials/credentials/package.json	1	1	有引用行	已吸收		B-F06-CREDENTIALS-01	B	证据引用	已归属
+packages/credentials/credentials-local/package.json	1	1	有引用行	已超越对齐		B-F06-CREDENTIALS-01	B	证据引用	已归属
+packages/credentials/deepseek-account/package.json	1	0	未列	未列	旧台账漏列;W8未定性	B-F06-CREDENTIALS-01;RT-005;SH-F10-ACCOUNT-PUBLIC-01	B	证据引用	已归属
+packages/document/tool-office/package.json	1	1	有专项行	明确待后续		PKG-DOCUMENT-TOOL-OFFICE	B	证据引用	已归属
+packages/experimental/api-speech-to-text/package.json	1	1	有引用行	有意裁剪		EX-ATLAS-CHANNEL-VOICE-01;EX-ATLAS-MEDIA-01	B	证据引用	已归属
+packages/experimental/auto-review/package.json	1	1	有引用行	有意裁剪		NX-09;NX-08;NX-11	B	证据引用	已归属
+packages/experimental/badge-skill-bundle/package.json	1	1	有专项行	未列	W8未定性	PKG-EXPERIMENTAL-BADGE-SKILL-BUNDLE	B	证据引用	已归属
+packages/experimental/browser-use-chrome-devtools-mcp/package.json	1	1	有专项行	设计差异（Atlas 原生替代）		PKG-EXPERIMENTAL-BROWSER-USE-CHROME-DEVTOOLS-MCP	B	证据引用	已归属
+packages/experimental/browser-use-playwright-mcp/package.json	1	1	有专项行	设计差异（Atlas 原生替代）		PKG-EXPERIMENTAL-BROWSER-USE-PLAYWRIGHT-MCP	B	证据引用	已归属
+packages/experimental/browser-use-runtime/package.json	1	1	有引用行	有意裁剪		C3-BROWSER-01;EX-ATLAS-IMAGE-01	B	证据引用	已归属
+packages/experimental/browser-use-stagehand-native/package.json	1	1	有专项行	有意裁剪		PKG-EXPERIMENTAL-BROWSER-USE-STAGEHAND-NATIVE	B	证据引用	已归属
+packages/experimental/client-ui-voice-input/package.json	1	1	有引用行	有意裁剪		EX-ATLAS-CHANNEL-VOICE-01;EX-ATLAS-MEDIA-01	B	证据引用	已归属
+packages/experimental/cot-translation-bundle/package.json	1	1	有专项行	未列	W8未定性	PKG-EXPERIMENTAL-COT-TRANSLATION-BUNDLE	B	证据引用	已归属
+packages/experimental/creation-recommendations/package.json	1	1	有专项行	有意裁剪		PKG-EXPERIMENTAL-CREATION-RECOMMENDATIONS	B	证据引用	已归属
+packages/experimental/cua-macos/package.json	1	1	有引用行	有意裁剪		DFU-CUA-MAC-COORD;DFU-CUA-MAC-OP-ACTIVATE;DFU-CUA-MAC-OP-APPLICATIONICONS;DFU-CUA-MAC-OP-CLICK;DFU-CUA-MAC-OP-DRAG;DFU-CUA-MAC-OP-FINDAPPS	B	证据引用	已归属
+packages/experimental/cua-mcp/package.json	0	1	有引用行	设计差异（Atlas 原生替代）		C3-CUA-MCP-01	B	证据引用	已归属
+packages/experimental/hook-protocol/package.json	1	1	有引用行	设计差异（Atlas 原生替代）		B-F08-HOOKS-01;C3-HOOK-01	B	证据引用	已归属
+packages/experimental/hooks-claude-code/package.json	1	1	有引用行	有意裁剪		B-F08-HOOKS-01;C3-HOOK-01	B	证据引用	已归属
+packages/experimental/hooks-codex/package.json	1	1	有引用行	有意裁剪		B-F08-HOOKS-01;C3-HOOK-01	B	证据引用	已归属
+packages/experimental/plugin-market-bundle/package.json	1	1	有专项行	未列	W8未定性	PKG-EXPERIMENTAL-PLUGIN-MARKET-BUNDLE	B	证据引用	已归属
+packages/experimental/plugin-recommendations/package.json	1	1	有专项行	有意裁剪		PKG-EXPERIMENTAL-PLUGIN-RECOMMENDATIONS	B	证据引用	已归属
+packages/experimental/ptc-runtime-python/package.json	1	0	未列	未列	旧台账漏列;W8未定性		B	路径规则待核查	待归属
+packages/experimental/session-search/package.json	1	1	有引用行	未列	W8未定性	SH-F09-SESSION-SEARCH-OPTIN-01;SH-F10-SEARCH-01	B	证据引用	已归属
+packages/experimental/skill-badge/package.json	1	1	有专项行	有意裁剪		PKG-EXPERIMENTAL-SKILL-BADGE	B	证据引用	已归属
+packages/experimental/speech-to-text/package.json	1	1	有专项行	有意裁剪		PKG-EXPERIMENTAL-SPEECH-TO-TEXT-SENSEVOICE;NX-06;NX-07	B	证据引用	已归属
+packages/experimental/speech-to-text-sensevoice/package.json	1	1	有专项行	有意裁剪		PKG-EXPERIMENTAL-SPEECH-TO-TEXT-SENSEVOICE	B	证据引用	已归属
+packages/experimental/terminal-bundle/package.json	1	1	有专项行	未列	W8未定性	PKG-EXPERIMENTAL-TERMINAL-BUNDLE	B	证据引用	已归属
+packages/experimental/terminal-panel/package.json	1	1	有专项行	有意裁剪		PKG-EXPERIMENTAL-TERMINAL-PANEL	B	证据引用	已归属
+packages/experimental/tool-ralph/package.json	1	1	有引用行	有意裁剪		EX-F08-AGENT-LOOP-EXTRA-01	B	证据引用	已归属
+packages/experimental/tool-session-query/package.json	1	1	有引用行	有意裁剪		EX-ATLAS-RESEARCH-01;NX-03;EX-F08-SESSION-QUERY-01	B	证据引用	已归属
+packages/experimental/tool-subagent-oar/package.json	1	1	有引用行	有意裁剪		EX-F08-AGENT-LOOP-EXTRA-01	B	证据引用	已归属
+packages/experimental/tool-terminal/package.json	1	1	有引用行	有意裁剪		EX-F08-TERM-PERSIST-01;C3-TERM-01;EX-ATLAS-OUTPUT-01	B	证据引用	已归属
+packages/experimental/tool-worktree/package.json	1	1	有引用行	有意裁剪		B-F08-FORGE-01;EX-F08-WORKTREE-API-01	B	证据引用	已归属
+packages/experimental/voice-input-bundle/package.json	1	1	有专项行	未列	W8未定性	PKG-EXPERIMENTAL-VOICE-INPUT-BUNDLE	B	证据引用	已归属
+packages/experimental/webhook/package.json	1	1	有引用行	有意裁剪		EX-F08-CHANNEL-01;C3-WEBHOOK-01	B	证据引用	已归属
+packages/experimental/webhook-github/package.json	1	1	有引用行	有意裁剪		C3-WEBHOOK-01	B	证据引用	已归属
+packages/experimental/worktree/package.json	1	1	有引用行	有意裁剪		B-F08-FORGE-01	B	证据引用	已归属
+packages/extensions/tool-cordis/package.json	1	1	有引用行	设计差异（Atlas 原生替代）		EX-F08-CORDIS-01;EX-F08-EXTENSION-01;C3-EXT-CORDIS-01;CT-CORDIS-11	B	证据引用	已归属
+packages/extensions/ui-cordis/package.json	1	1	有专项行	设计差异（Atlas 原生替代）		PKG-EXTENSIONS-UI-CORDIS	B	证据引用	已归属
+packages/fs/fs/package.json	1	1	有专项行	明确待后续		PKG-FS-FS-SANDBOX;PKG-FS-FS-OBSERVATION-POLICY;PKG-FS-FS-PATCH;PKG-FS-FS-LOCAL;PKG-FS-FS	B	证据引用	已归属
+packages/fs/fs-local/package.json	1	1	有专项行	明确待后续		PKG-FS-FS-LOCAL	B	证据引用	已归属
+packages/fs/fs-observation-policy/package.json	1	1	有专项行	明确待后续		PKG-FS-FS-OBSERVATION-POLICY	B	证据引用	已归属
+packages/fs/fs-patch/package.json	1	1	有专项行	明确待后续		PKG-FS-FS-PATCH	B	证据引用	已归属
+packages/fs/fs-sandbox/package.json	1	1	有专项行	明确待后续		PKG-FS-FS-SANDBOX	B	证据引用	已归属
+packages/fs/tool-fs/package.json	1	1	有引用行	明确待后续		EX-F08-STR-REPLACE-01;C3-FS-01;C3-FS-02;EX-ATLAS-IMAGE-01;EX-ATLAS-MEDIA-01;EX-ATLAS-OUTPUT-01	B	证据引用	已归属
+packages/fs/tool-str-replace-editor/package.json	1	1	有引用行	明确待后续		EX-F08-STR-REPLACE-01	B	证据引用	已归属
+packages/goal/tool-goal/package.json	1	1	有引用行	明确待后续		EX-F08-GOAL-01;EX-F08-INTERACTION-01	B	证据引用	已归属
+packages/guard/repeat-tool-reminder/package.json	1	1	有专项行	明确待后续		PKG-GUARD-REPEAT-TOOL-REMINDER	B	证据引用	已归属
+packages/guard/timeout-policy/package.json	1	1	有专项行	明确待后续		PKG-GUARD-TIMEOUT-POLICY	B	证据引用	已归属
+packages/host/plugin-inventory/package.json	1	1	有专项行	明确待后续		PKG-HOST-PLUGIN-INVENTORY	B	证据引用	已归属
+packages/interaction/tool-ask-user/package.json	1	1	有引用行	已吸收		EX-F08-ASK-USER-01;EX-F08-INTERACTION-01	B	证据引用	已归属
+packages/interaction/user-approval/package.json	1	1	有专项行	已吸收		PKG-INTERACTION-USER-APPROVAL	B	证据引用	已归属
+packages/jobs/jobs/package.json	1	1	有专项行	已吸收		PKG-JOBS-JOBS-LOCAL;PKG-JOBS-JOBS	B	证据引用	已归属
+packages/jobs/jobs-local/package.json	1	1	有专项行	已吸收		PKG-JOBS-JOBS-LOCAL	B	证据引用	已归属
+packages/llm/deepseek-llm-api-extensions/package.json	1	1	有专项行	明确待后续		PKG-LLM-DEEPSEEK-LLM-API-EXTENSIONS	B	证据引用	已归属
+packages/llm/llm/package.json	1	1	有专项行	明确待后续		B-F06-CREDENTIALS-01;B-F06-DEEPSEEK-ADAPTER-01;PKG-LLM-LLM-DEEPSEEK-API-KEY;B-F06-RETRY-DURABLE-01;C2-012;RT-004	B	证据引用	已归属
+packages/llm/llm-deepseek/package.json	1	1	有专项行	明确待后续		B-F06-CREDENTIALS-01;B-F06-DEEPSEEK-ADAPTER-01;PKG-LLM-LLM-DEEPSEEK-API-KEY;C2-012;XR-052;C2-011	B	证据引用	已归属
+packages/llm/llm-deepseek-account/package.json	1	1	有引用行	明确待后续		B-F06-CREDENTIALS-01;RT-005	B	证据引用	已归属
+packages/llm/llm-deepseek-api-key/package.json	1	1	有专项行	明确待后续		PKG-LLM-LLM-DEEPSEEK-API-KEY	B	证据引用	已归属
+packages/llm/llm-pi-ai/package.json	1	1	有引用行	明确待后续		XR-052	B	证据引用	已归属
+packages/llm/llm-retry/package.json	1	1	有引用行	明确待后续		B-F06-RETRY-DURABLE-01;RT-004;B-F06-LLM-RETRY-01;C2-006;RT-020	B	证据引用	已归属
+packages/llm/token-meter/package.json	1	1	有引用行	明确待后续		RT-010;RT-006;RT-007;RT-015	B	证据引用	已归属
+packages/lsp/tool-lsp/package.json	1	1	有引用行	明确待后续		EX-F08-LSP-CONFIG-01;C3-LSP-01;EX-ATLAS-OUTPUT-01	B	证据引用	已归属
+packages/mcp/mcp-account/package.json	0	1	有专项行	已吸收		PKG-MCP-MCP-ACCOUNT	B	证据引用	已归属
+packages/mcp/mcp-client/package.json	1	1	有引用行	已吸收		B-F09-MCP-01;C3-MCP-01;C3-MCP-02;EX-ATLAS-MCP-RESOURCE-01;EX-F08-EXTERNAL-01	B	证据引用	已归属
+packages/mcp/mcp-manager/package.json	1	1	有专项行	已吸收		PKG-MCP-MCP-MANAGER	B	证据引用	已归属
+packages/preset/persona/package.json	1	1	有专项行	明确待后续		PKG-PRESET-PERSONA	B	证据引用	已归属
+packages/sandbox/sandbox/package.json	1	1	有专项行	已吸收		PKG-SANDBOX-SANDBOX-WINDOWS-ACL;B-F05-SANDBOX-01;PKG-SANDBOX-SANDBOX-LOCAL;EX-F08-POLICY-02;EX-ATLAS-TOOL-GUARD-01;EX-F08-WS-03	B	证据引用	已归属
+packages/sandbox/sandbox-local/package.json	1	1	有专项行	明确待后续		PKG-SANDBOX-SANDBOX-LOCAL	B	证据引用	已归属
+packages/sandbox/sandbox-windows-acl/package.json	1	1	有专项行	已超越对齐		PKG-SANDBOX-SANDBOX-WINDOWS-ACL	B	证据引用	已归属
+packages/schedule/schedule/package.json	1	1	有引用行	已吸收		EX-F08-SCHEDULE-01;F2-001;F2-002;F2-003;F2-004;F2-005	B	证据引用	已归属
+packages/schedule/tool-schedule/package.json	1	1	有引用行	已吸收		EX-F08-SCHEDULE-01	B	证据引用	已归属
+packages/session/session-persistence/package.json	1	1	有引用行	明确待后续		C2-002;C2-008;C2-009;RT-017;B-F07-PERSISTENCE-01;C2-001	B	证据引用	已归属
+packages/session/session-persistence-sqlite/package.json	0	1	有引用行	已吸收		C2-002;C2-009;C2-001	B	证据引用	已归属
+packages/session/tool-working-directory/package.json	1	0	未列	未列	旧台账漏列;W8未定性	EX-F08-WORKDIR-01	B	证据引用	已归属
+packages/session-query/session-log-export/package.json	1	1	有引用行	明确待后续		XR-048	B	证据引用	已归属
+packages/shell/bash-local/package.json	1	1	有专项行	明确待后续		PKG-SHELL-BASH-LOCAL	B	证据引用	已归属
+packages/shell/pwsh-local/package.json	1	1	有专项行	明确待后续		PKG-SHELL-PWSH-LOCAL	B	证据引用	已归属
+packages/shell/pwsh-sandbox/package.json	1	1	有专项行	明确待后续		PKG-SHELL-PWSH-SANDBOX	B	证据引用	已归属
+packages/shell/shell/package.json	1	1	有专项行	明确待后续		PKG-SHELL-SHELL-ENV;PKG-SHELL-SHELL	B	证据引用	已归属
+packages/shell/shell-env/package.json	1	1	有专项行	明确待后续		PKG-SHELL-SHELL-ENV	B	证据引用	已归属
+packages/shell/tool-bash/package.json	1	1	有专项行	明确待后续		PKG-SHELL-TOOL-BASH-PERSISTENT;EX-ATLAS-OUTPUT-01	B	证据引用	已归属
+packages/shell/tool-bash-persistent/package.json	1	1	有专项行	明确待后续		PKG-SHELL-TOOL-BASH-PERSISTENT	B	证据引用	已归属
+packages/shell/tool-pwsh/package.json	1	1	有专项行	明确待后续		PKG-SHELL-TOOL-PWSH;PKG-SHELL-TOOL-PWSH-PERSISTENT	B	证据引用	已归属
+packages/shell/tool-pwsh-persistent/package.json	1	1	有专项行	明确待后续		PKG-SHELL-TOOL-PWSH-PERSISTENT	B	证据引用	已归属
+packages/skill/skill/package.json	1	1	有专项行	明确待后续		PKG-SKILL-SKILL-OFFICE;B-F09-SKILL-SOURCES-01;B-F09-SKILL-01;EX-ATLAS-SKILL-LIFECYCLE-01	B	证据引用	已归属
+packages/skill/skill-filesystem/package.json	1	1	有引用行	明确待后续		B-F09-SKILL-SOURCES-01;B-F09-SKILL-01;EX-ATLAS-SKILL-LIFECYCLE-01	B	证据引用	已归属
+packages/skill/skill-office/package.json	1	1	有专项行	明确待后续		PKG-SKILL-SKILL-OFFICE	B	证据引用	已归属
+packages/skill/tool-workspace-dependencies/package.json	1	1	有专项行	明确待后续		PKG-SKILL-TOOL-WORKSPACE-DEPENDENCIES	B	证据引用	已归属
+packages/ssh/fs-ssh/package.json	1	1	有专项行	明确待后续		PKG-SSH-FS-SSH	B	证据引用	已归属
+packages/ssh/sandbox-ssh/package.json	1	1	有专项行	已吸收		PKG-SSH-SANDBOX-SSH	B	证据引用	已归属
+packages/ssh/ssh/package.json	1	1	有专项行	明确待后续		PKG-SSH-SSH;PKG-SSH-SSH-HELPER-RUNTIME	B	证据引用	已归属
+packages/ssh/ssh-helper-runtime/package.json	1	1	有专项行	明确待后续		PKG-SSH-SSH-HELPER-RUNTIME	B	证据引用	已归属
+packages/ssh/subprocess-ssh/package.json	1	1	有专项行	明确待后续		PKG-SSH-SUBPROCESS-SSH	B	证据引用	已归属
+packages/subagent/subagent-acp/package.json	1	1	有引用行	明确待后续		EX-F08-ACP-01;F2-006;F2-008;CT-COLLAB-02;F2-021;XR-042	B	证据引用	已归属
+packages/subagent/tool-subagent/package.json	1	1	有专项行	明确待后续		PKG-SUBAGENT-TOOL-SUBAGENT-CONTROL;F3-AP-04	B	证据引用	已归属
+packages/subagent/tool-subagent-control/package.json	1	1	有专项行	明确待后续		PKG-SUBAGENT-TOOL-SUBAGENT-CONTROL	B	证据引用	已归属
+packages/subprocess/win32-process/package.json	1	1	有专项行	明确待后续		PKG-SUBPROCESS-WIN32-PROCESS	B	证据引用	已归属
+packages/telemetry/otel/package.json	1	1	有引用行	设计差异（Atlas 原生替代）		NX-15	B	证据引用	已归属
+packages/terminal/terminal/package.json	1	1	有专项行	已超越对齐		PKG-TERMINAL-TERMINAL;PKG-TERMINAL-TERMINAL-BASH	B	证据引用	已归属
+packages/terminal/terminal-bash/package.json	1	1	有专项行	已吸收		PKG-TERMINAL-TERMINAL-BASH	B	证据引用	已归属
+packages/todo/tool-todo/package.json	1	1	有专项行	明确待后续		PKG-TODO-TOOL-TODO	B	证据引用	已归属
+packages/util/atomic-write/package.json	1	1	有专项行	设计差异（Atlas 原生替代）		PKG-UTIL-ATOMIC-WRITE	B	证据引用	已归属
+packages/util/native-command/package.json	1	1	有专项行	设计差异（Atlas 原生替代）		PKG-UTIL-NATIVE-COMMAND	B	证据引用	已归属
+packages/util/official-bundles/package.json	1	1	有引用行	未列	W8未定性		B	路径规则待核查	待归属
+packages/util/output-retention/package.json	1	1	有专项行	设计差异（Atlas 原生替代）		PKG-UTIL-OUTPUT-RETENTION	B	证据引用	已归属
+packages/util/package-manifest/package.json	1	1	有专项行	未列	W8未定性	PKG-UTIL-PACKAGE-MANIFEST	B	证据引用	已归属
+packages/util/plugin-detail/package.json	1	1	有专项行	设计差异（Atlas 原生替代）		PKG-UTIL-PLUGIN-DETAIL	B	证据引用	已归属
+packages/util/plugin-market-index/package.json	1	1	有专项行	设计差异（Atlas 原生替代）		PKG-UTIL-PLUGIN-MARKET-INDEX	B	证据引用	已归属
+packages/util/ripgrep/package.json	1	1	有引用行	设计差异（Atlas 原生替代）		EX-F08-SEARCH-01	B	证据引用	已归属
+packages/web/tool-web/package.json	1	1	有引用行	明确待后续		EX-ATLAS-SSRF-01;NX-03	B	证据引用	已归属
+packages/web/web/package.json	1	1	有专项行	明确待后续		PKG-WEB-WEB-DEEPSEEK-API;PKG-WEB-WEB-SEARCH-DEEPSEEK;EX-ATLAS-SSRF-01	B	证据引用	已归属
+packages/web/web-deepseek-api/package.json	1	1	有专项行	明确待后续		PKG-WEB-WEB-DEEPSEEK-API	B	证据引用	已归属
+packages/web/web-fetch-http/package.json	1	1	有引用行	明确待后续		EX-ATLAS-SSRF-01	B	证据引用	已归属
+packages/web/web-search-deepseek/package.json	1	1	有专项行	明确待后续		PKG-WEB-WEB-SEARCH-DEEPSEEK	B	证据引用	已归属
+packages/workflow/tool-workflow/package.json	1	1	有专项行	明确待后续		PKG-WORKFLOW-TOOL-WORKFLOW	B	证据引用	已归属
+packages/workflow/workflow/package.json	1	1	有引用行	明确待后续		EX-ATLAS-AGENT-NODES-01;F2-024;C2-016;F2-012;F2-013;F2-014	B	证据引用	已归属
+packages/workflow/workflow-ptc/package.json	1	1	有引用行	明确待后续		EX-ATLAS-AGENT-NODES-01;F2-013	B	证据引用	已归属
+packages/workspace/workspace/package.json	1	1	有引用行	明确待后续		EX-F08-WS-01	B	证据引用	已归属

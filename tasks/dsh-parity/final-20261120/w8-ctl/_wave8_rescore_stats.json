@@ -1,0 +1,69 @@
+{
+  "generated": "2026-11-21",
+  "wave": "wave8-rescore",
+  "inputs": {
+    "full_table": "Atlas-DSH-双向全量对照表-20261120.tsv",
+    "behavior_view": "Atlas-DSH-双向全量-行为视图-20261120.tsv",
+    "claims": "W8-claims.tsv",
+    "claim_rows": 68,
+    "dsh_product_rows": 22805,
+    "dsh_behavior_rows": 18884
+  },
+  "claims": {
+    "rows": 68,
+    "aligned": 0,
+    "absorbed": 68,
+    "partial": 0,
+    "uncovered": 0,
+    "promoted_unique": 33,
+    "already_absorbed": 35,
+    "view_rows_promoted": 33,
+    "bad_claims": 0,
+    "out_of_scope": 0
+  },
+  "before": {
+    "status": {
+      "未开始": 19383,
+      "已定位": 2691,
+      "待核验": 204,
+      "已吸收": 527
+    },
+    "absorbed": 508,
+    "high_confidence": 204,
+    "gap_total": 19587,
+    "product_total": 17130,
+    "glue_total": 2457
+  },
+  "after": {
+    "status": {
+      "未开始": 19352,
+      "已定位": 2690,
+      "待核验": 203,
+      "已吸收": 560
+    },
+    "absorbed": 541,
+    "high_confidence": 203,
+    "gap_total": 19555,
+    "product_total": 17098,
+    "glue_total": 2457
+  },
+  "checks": {
+    "gap_rows": 372,
+    "progress_rows": 372,
+    "gap_total": 19555,
+    "progress_gap_total": 19555,
+    "product_total": 17098,
+    "glue_total": 2457,
+    "progress_product_total": 17098,
+    "progress_glue_total": 2457,
+    "product_plus_glue": 19555,
+    "per_package_equal": true,
+    "gap_components_equal": true,
+    "progress_components_equal": true,
+    "progress_gap_components_equal": true,
+    "behavior_total_constant": true,
+    "all_checks_pass": true
+  },
+  "bad_claims": [],
+  "out_of_scope": []
+}

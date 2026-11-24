@@ -1,0 +1,94 @@
+{
+  "wave": "wave8",
+  "generated_at": "2026-11-21T15:30:00Z",
+  "baseline": {
+    "wave": "wave7",
+    "failed": 141,
+    "passed": 4002,
+    "skipped": 21,
+    "deselected": 257,
+    "errors": 5
+  },
+  "backend": {
+    "files": 422,
+    "shards": {
+      "g1": {"files": 106, "failed": 21, "passed": 1058, "skipped": 3, "deselected": 47, "exit": 1},
+      "g2": {"files": 106, "failed": 47, "passed": 996, "skipped": 11, "deselected": 37, "exit": 1},
+      "g3": {"files": 105, "failed": 53, "passed": 984, "skipped": 4, "deselected": 123, "exit": 1},
+      "g4": {"files": 105, "failed": 20, "passed": 1019, "skipped": 5, "deselected": 50, "errors": 5, "exit": 1}
+    },
+    "totals": {
+      "failed": 141,
+      "passed": 4057,
+      "skipped": 23,
+      "deselected": 257,
+      "errors": 5,
+      "hangs": 0
+    },
+    "compare": {
+      "baseline_failures": 141,
+      "final_failures": 141,
+      "new_failure_count": 0,
+      "fixed_failure_count": 0,
+      "verdict": "PASS"
+    },
+    "first_run_note": "The first run put basetemp under D:\\Atlas\\.tmp, so git-based non-repo tests discovered the Atlas repository and 10 ids appeared as new. The authoritative rerun used D:\\temp\\w8\\gate outside the repository and matched the 141-id baseline exactly."
+  },
+  "frontend": {
+    "vitest_files": 184,
+    "vitest_tests": 1038,
+    "vitest_exit": 0,
+    "build_exit": 0,
+    "build_seconds": 6.92
+  },
+  "gui": {
+    "script": "frontend/e2e/w8-gui-final.mjs",
+    "hidden_cdp": true,
+    "steps_ok": 10,
+    "steps_total": 10,
+    "ok": true,
+    "exit": 0,
+    "page_errors": 0,
+    "screenshots": 18,
+    "screenshot_min_bytes": 75216,
+    "screenshot_max_bytes": 190559,
+    "real_model_replies": ["W8 REAL MODEL OK", "W8 REAL MODEL TURN2 OK"],
+    "fault_fallback": {
+      "ok": true,
+      "reply_text": "W8 FAULT FALLBACK OK",
+      "fallback_used": true,
+      "reason": "incomplete_chunked_read",
+      "attempts": 2,
+      "transport_failures": 2,
+      "dropped_streams": 2,
+      "proxied_requests": 4,
+      "relay_target": "https://d1api.xin/v1"
+    }
+  },
+  "ledger": {
+    "claims": 68,
+    "promoted_unique": 33,
+    "already_absorbed": 35,
+    "absorbed_before": 508,
+    "absorbed_after": 541,
+    "gap_before": 19587,
+    "gap_after": 19555,
+    "product_gap_before": 17130,
+    "product_gap_after": 17098,
+    "glue_before": 2457,
+    "glue_after": 2457,
+    "packages": 372,
+    "checks_pass": true
+  },
+  "long_tail": {
+    "packages": 372,
+    "unclassified": 0,
+    "beyond": 4,
+    "absorbed": 34,
+    "design_difference": 69,
+    "intentional_cut": 44,
+    "explicitly_deferred": 221,
+    "deferred_gap_total": 8923
+  },
+  "verdict": "PASS"
+}

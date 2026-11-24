@@ -1,0 +1,1859 @@
+.......F................................................................ [  6%]
+................................................F.....................FF [ 13%]
+..s...............FF.....FF............................................. [ 20%]
+........................................................................ [ 27%]
+...............................FFFF......EEEEE.......................... [ 34%]
+........................................................................ [ 41%]
+........................................................................ [ 48%]
+.................F..........F........................................... [ 54%]
+.............................................FF........s................ [ 61%]
+........................................................................ [ 68%]
+........................................s........s...................... [ 75%]
+........................................................................ [ 82%]
+..............................................FF........F............... [ 89%]
+..............................F......................................... [ 96%]
+........................................                                 [100%]
+=================================== ERRORS ====================================
+_______ ERROR at setup of test_channel_write_approved_by_channel_reply ________
+file D:\Atlas\core\tests\test_gateway_write_approval_e2e.py, line 234
+  @pytest.mark.asyncio
+  async def test_channel_write_approved_by_channel_reply(tmp_path, hermes_env):
+      """入站任务触发写文件 → 渠道收到审批请求 → 回复允许 → 执行完成并回执."""
+      script = [
+          ToolCall("write_file", {"path": str(tmp_path / "workspace/渠道文件.txt"),
+                                  "content": "渠道批准的写入"}),
+          Text("写入完成"),
+      ]
+      with FakeLLMServer(script) as fake:
+          harness = GatewayHarness(tmp_path, fake)
+          _wire_model(harness, hermes_env(fake))
+          async with harness:
+              await harness.adapter.emit(event("evt-task", "请写入文件"))
+              await _wait_approval_request(harness.adapter)
+              # H7 §9.1: channel tasks default to ask_writes at the gateway.
+              assert harness.submitted[0]["permission_mode"] == "ask_writes"
+              assert harness.submitted[0]["source"] == "channel"
+
+              await harness.adapter.emit(event("evt-reply", "允许"))
+              assert await wait_for(
+                  lambda: any("写入完成" in item["content"] for item in harness.adapter.sent),
+                  timeout=REPLY_WAIT,
+              ), "渠道没有收到完成回执"
+              assert harness.target.read_text(encoding="utf-8") == "渠道批准的写入"
+              # The channel ack of the approval itself arrives before the receipt.
+              assert any("已允许执行。" in item["content"] for item in harness.adapter.sent)
+              assert not harness.bridge._approvals
+E       fixture 'hermes_env' not found
+>       available fixtures: _asyncio_loop_factory, _atlas_api_token, _atlas_shared_app_guard, _class_scoped_runner, _function_scoped_runner, _lane_policy, _module_scoped_runner, _package_scoped_runner, _session_scoped_runner, anyio_backend, anyio_backend_name, anyio_backend_options, atlas_env, capfd, capfdbinary, caplog, capsys, capsysbinary, capteesys, doctest_namespace, event_loop_policy, free_tcp_port, free_tcp_port_factory, free_udp_port, free_udp_port_factory, monkeypatch, pytestconfig, record_property, record_testsuite_property, record_xml_attribute, recwarn, subtests, tmp_path, tmp_path_factory, tmpdir, tmpdir_factory, unused_tcp_port, unused_tcp_port_factory, unused_udp_port, unused_udp_port_factory
+>       use 'pytest --fixtures [testpath]' for help on them.
+
+D:\Atlas\core\tests\test_gateway_write_approval_e2e.py:234
+________ ERROR at setup of test_channel_write_denied_by_channel_reply _________
+file D:\Atlas\core\tests\test_gateway_write_approval_e2e.py, line 263
+  @pytest.mark.asyncio
+  async def test_channel_write_denied_by_channel_reply(tmp_path, hermes_env):
+      script = [
+          ToolCall("write_file", {"path": str(tmp_path / "workspace/渠道文件.txt"),
+                                  "content": "不应写入"}),
+          Text("已按您的拒绝取消写入"),
+      ]
+      with FakeLLMServer(script) as fake:
+          harness = GatewayHarness(tmp_path, fake)
+          _wire_model(harness, hermes_env(fake))
+          async with harness:
+              await harness.adapter.emit(event("evt-task", "请写入文件"))
+              await _wait_approval_request(harness.adapter)
+
+              await harness.adapter.emit(event("evt-reply", "拒绝"))
+              assert await wait_for(
+                  lambda: any("取消写入" in item["content"] for item in harness.adapter.sent),
+                  timeout=REPLY_WAIT,
+              )
+              assert not harness.target.exists(), "拒绝后文件仍被写入"
+              assert any("已拒绝执行。" in item["content"] for item in harness.adapter.sent)
+E       fixture 'hermes_env' not found
+>       available fixtures: _asyncio_loop_factory, _atlas_api_token, _atlas_shared_app_guard, _class_scoped_runner, _function_scoped_runner, _lane_policy, _module_scoped_runner, _package_scoped_runner, _session_scoped_runner, anyio_backend, anyio_backend_name, anyio_backend_options, atlas_env, capfd, capfdbinary, caplog, capsys, capsysbinary, capteesys, doctest_namespace, event_loop_policy, free_tcp_port, free_tcp_port_factory, free_udp_port, free_udp_port_factory, monkeypatch, pytestconfig, record_property, record_testsuite_property, record_xml_attribute, recwarn, subtests, tmp_path, tmp_path_factory, tmpdir, tmpdir_factory, unused_tcp_port, unused_tcp_port_factory, unused_udp_port, unused_udp_port_factory
+>       use 'pytest --fixtures [testpath]' for help on them.
+
+D:\Atlas\core\tests\test_gateway_write_approval_e2e.py:263
+______ ERROR at setup of test_channel_write_timeout_denies_and_notifies _______
+file D:\Atlas\core\tests\test_gateway_write_approval_e2e.py, line 286
+  @pytest.mark.asyncio
+  async def test_channel_write_timeout_denies_and_notifies(tmp_path, hermes_env):
+      script = [
+          ToolCall("write_file", {"path": str(tmp_path / "workspace/渠道文件.txt"),
+                                  "content": "超时也不该写入"}),
+          Text("审批超时后的回答"),
+      ]
+      with FakeLLMServer(script) as fake:
+          harness = GatewayHarness(tmp_path, fake, timeout=0.3)
+          _wire_model(harness, hermes_env(fake))
+          async with harness:
+              await harness.adapter.emit(event("evt-task", "请写入文件"))
+              await _wait_approval_request(harness.adapter)
+
+              assert await wait_for(
+                  lambda: bool(sent_texts(harness.adapter, "审批超时，已拒绝执行。")),
+                  timeout=REPLY_WAIT,
+              )
+              assert await wait_for(
+                  lambda: any("审批超时后的回答" in item["content"]
+                              for item in harness.adapter.sent),
+                  timeout=REPLY_WAIT,
+              )
+              assert not harness.target.exists()
+              assert not next(iter(harness.runs.values())).approval_futures
+E       fixture 'hermes_env' not found
+>       available fixtures: _asyncio_loop_factory, _atlas_api_token, _atlas_shared_app_guard, _class_scoped_runner, _function_scoped_runner, _lane_policy, _module_scoped_runner, _package_scoped_runner, _session_scoped_runner, anyio_backend, anyio_backend_name, anyio_backend_options, atlas_env, capfd, capfdbinary, caplog, capsys, capsysbinary, capteesys, doctest_namespace, event_loop_policy, free_tcp_port, free_tcp_port_factory, free_udp_port, free_udp_port_factory, monkeypatch, pytestconfig, record_property, record_testsuite_property, record_xml_attribute, recwarn, subtests, tmp_path, tmp_path_factory, tmpdir, tmpdir_factory, unused_tcp_port, unused_tcp_port_factory, unused_udp_port, unused_udp_port_factory
+>       use 'pytest --fixtures [testpath]' for help on them.
+
+D:\Atlas\core\tests\test_gateway_write_approval_e2e.py:286
+____ ERROR at setup of test_desktop_approval_wins_and_channel_gets_receipt ____
+file D:\Atlas\core\tests\test_gateway_write_approval_e2e.py, line 313
+  @pytest.mark.asyncio
+  async def test_desktop_approval_wins_and_channel_gets_receipt(tmp_path, hermes_env):
+      """桌面先批准时渠道收到「已在桌面批准」，写入照常执行。"""
+      script = [
+          ToolCall("write_file", {"path": str(tmp_path / "workspace/渠道文件.txt"),
+                                  "content": "桌面批准的写入"}),
+          Text("写入完成"),
+      ]
+      with FakeLLMServer(script) as fake:
+          harness = GatewayHarness(tmp_path, fake)
+          _wire_model(harness, hermes_env(fake))
+          async with harness:
+              await harness.adapter.emit(event("evt-task", "请写入文件"))
+              await _wait_approval_request(harness.adapter)
+
+              run = next(iter(harness.runs.values()))
+              approval_id = next(iter(run.approval_futures))
+              run.approval_futures[approval_id].set_result("allow")  # desktop card wins
+
+              assert await wait_for(
+                  lambda: bool(sent_texts(harness.adapter, "已在桌面批准。")),
+                  timeout=REPLY_WAIT,
+              )
+              assert await wait_for(
+                  lambda: any("写入完成" in item["content"] for item in harness.adapter.sent),
+                  timeout=REPLY_WAIT,
+              )
+              assert harness.target.read_text(encoding="utf-8") == "桌面批准的写入"
+              # The late channel reply is answered from the dedup memory, not re-run.
+              assert await harness.bridge.handle_approval_reply(event("evt-late", "拒绝"))
+              assert await wait_for(
+                  lambda: any("审批已处理" in item["content"] for item in harness.adapter.sent),
+              )
+E       fixture 'hermes_env' not found
+>       available fixtures: _asyncio_loop_factory, _atlas_api_token, _atlas_shared_app_guard, _class_scoped_runner, _function_scoped_runner, _lane_policy, _module_scoped_runner, _package_scoped_runner, _session_scoped_runner, anyio_backend, anyio_backend_name, anyio_backend_options, atlas_env, capfd, capfdbinary, caplog, capsys, capsysbinary, capteesys, doctest_namespace, event_loop_policy, free_tcp_port, free_tcp_port_factory, free_udp_port, free_udp_port_factory, monkeypatch, pytestconfig, record_property, record_testsuite_property, record_xml_attribute, recwarn, subtests, tmp_path, tmp_path_factory, tmpdir, tmpdir_factory, unused_tcp_port, unused_tcp_port_factory, unused_udp_port, unused_udp_port_factory
+>       use 'pytest --fixtures [testpath]' for help on them.
+
+D:\Atlas\core\tests\test_gateway_write_approval_e2e.py:313
+_ ERROR at setup of test_gateway_default_mode_override_skips_channel_approval _
+file D:\Atlas\core\tests\test_gateway_write_approval_e2e.py, line 348
+  @pytest.mark.asyncio
+  async def test_gateway_default_mode_override_skips_channel_approval(tmp_path, hermes_env):
+      """覆盖配置生效：read_only 网关默认下，写请求被静默拒绝，无审批往返。"""
+      script = [Text("只读模式下不能写入")]
+      with FakeLLMServer(script) as fake:
+          harness = GatewayHarness(tmp_path, fake, default_permission_mode="read_only")
+          _wire_model(harness, hermes_env(fake))
+          async with harness:
+              await harness.adapter.emit(event("evt-task", "请写入文件"))
+              assert await wait_for(
+                  lambda: any("只读模式下不能写入" in item["content"]
+                              for item in harness.adapter.sent),
+                  timeout=REPLY_WAIT,
+              )
+              assert harness.submitted[0]["permission_mode"] == "read_only"
+              assert not sent_texts(harness.adapter, "需要审批"), "只读模式不应发起审批"
+              assert not harness.target.exists()
+E       fixture 'hermes_env' not found
+>       available fixtures: _asyncio_loop_factory, _atlas_api_token, _atlas_shared_app_guard, _class_scoped_runner, _function_scoped_runner, _lane_policy, _module_scoped_runner, _package_scoped_runner, _session_scoped_runner, anyio_backend, anyio_backend_name, anyio_backend_options, atlas_env, capfd, capfdbinary, caplog, capsys, capsysbinary, capteesys, doctest_namespace, event_loop_policy, free_tcp_port, free_tcp_port_factory, free_udp_port, free_udp_port_factory, monkeypatch, pytestconfig, record_property, record_testsuite_property, record_xml_attribute, recwarn, subtests, tmp_path, tmp_path_factory, tmpdir, tmpdir_factory, unused_tcp_port, unused_tcp_port_factory, unused_udp_port, unused_udp_port_factory
+>       use 'pytest --fixtures [testpath]' for help on them.
+
+D:\Atlas\core\tests\test_gateway_write_approval_e2e.py:348
+================================== FAILURES ===================================
+____ test_local_file_mutation_is_checkpointed_before_write_and_restorable _____
+
+tmp_path = WindowsPath('D:/Temp/w8/gate/g4/pytest/test_local_file_mutation_is_ch0')
+
+    async def test_local_file_mutation_is_checkpointed_before_write_and_restorable(
+        tmp_path: Path,
+    ) -> None:
+        path = tmp_path / "workspace" / "source.py"
+        path.parent.mkdir()
+        path.write_text("original", encoding="utf-8")
+        checkpoints = ShadowGitCheckpointStore(tmp_path / "shadow")
+        local = LocalExecutionRuntime()
+        agent = AgentOrchestrator(MagicMock(), MagicMock(), local_execution=local,
+                                  checkpoint_store=checkpoints)
+        runtime = AgentRunContext()
+        state = {
+            "messages": [AIMessage(content="", tool_calls=[{
+                "name": "local_file", "args": {
+                    "action": "write", "path": str(path), "content": "mutated",
+                }, "id": "write-1",
+            }])],
+            "pending_events": [], "tool_rounds": 0, "runtime": runtime,
+        }
+        try:
+            await agent._execute_tools_node(state)
+            checkpoint_event = await runtime.event_queue.get()
+            assert checkpoint_event["type"] == "checkpoint_created"
+>           assert path.read_text(encoding="utf-8") == "mutated"
+E           AssertionError: assert 'original' == 'mutated'
+E             
+E             - mutated
+E             + original
+
+tests\test_agent_enrichment.py:262: AssertionError
+---------------------------- Captured stdout call -----------------------------
+2026-11-21 23:00:57 [warning  ] local_execution.tool_failed    error='read the file first with local_file action=read (D:\\Temp\\w8\\gate\\g4\\pytest\\test_local_file_mutation_is_ch0\\workspace\\source.py)' tool=local_file
+_________________ test_fork_persists_parent_and_message_link __________________
+
+tmp_path = WindowsPath('D:/Temp/w8/gate/g4/pytest/test_fork_persists_parent_and_0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000002D39D347090>
+
+    async def test_fork_persists_parent_and_message_link(tmp_path: Path, monkeypatch) -> None:
+        from atlas.api.conversations_router import fork_conversation
+    
+        store = MemoryStore(tmp_path / "memory.db")
+        await store.init()
+        parent = await store.create_conversation("parent")
+        from tests.fakes.session_store import save_memory_fixture_message
+    
+        message_id = await save_memory_fixture_message(store, parent, "user", "question")
+        monkeypatch.setattr(server, "memory", store)
+        # H5: fork_conversation lives on the conversations router now; its store
+        # seam is still resolved through atlas.server.
+>       forked = await fork_conversation(
+            SimpleNamespace(memory=None), parent, {"through_message_id": message_id})
+
+tests\test_backend_parity_wave2.py:384: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+atlas\api\conversations_router.py:2071: in fork_conversation
+    await asyncio.to_thread(
+C:\Users\25011\AppData\Local\hermes\hermes-agent\.hermes-runtime\python\cpython-3.11-windows-x86_64-none\Lib\asyncio\threads.py:25: in to_thread
+    return await loop.run_in_executor(None, func_call)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\25011\AppData\Local\hermes\hermes-agent\.hermes-runtime\python\cpython-3.11-windows-x86_64-none\Lib\concurrent\futures\thread.py:58: in run
+    result = self.fn(*self.args, **self.kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+home = WindowsPath('D:/Temp/w8/gate/g4/tmp/atlas-tests-l7_qjj56/atlas/engine')
+source_id = 'ed1adda9-40a1-46e1-a085-3f51f175ad09'
+fork_id = '9dc4f47e-a941-48b4-8845-3248a6bf5b3f', user_turns = 1
+branch_message_id = '3f0539c8-9d8b-4224-9227-7d18f7d1d622', preamble = None
+
+    def fork_session_through_turn(
+        home: str | Path, source_id: str, fork_id: str, user_turns: int, *,
+        branch_message_id: str | None = None,
+        preamble: dict[str, Any] | None = None,
+    ) -> None:
+        """Direct SessionDB write: clone the durable transcript through the first
+        ``user_turns`` user turns. The cut point is computed from the SessionDB
+        transcript itself, never from Atlas state.
+    
+        ``preamble`` (an optional raw SessionDB message dict) is imported as the
+        clone's FIRST message — the fork's context summary must sit ahead of the
+        carried-over transcript, before the next user message.
+        """
+        with _open_db(home) as db:
+            payload = db.export_session(source_id, include_inactive=True)
+            if payload is None:
+                return
+            transcript = payload.get("messages", [])
+            seen_users = 0
+            stop = len(transcript)
+            for index, item in enumerate(transcript):
+                if item.get("role") == "user":
+                    if seen_users >= user_turns:
+                        stop = index
+                        break
+                    seen_users += 1
+            prefix = transcript[:stop]
+            if prefix and _has_open_turn(prefix):
+>               raise ValueError("Cannot fork a session through an open turn")
+E               ValueError: Cannot fork a session through an open turn
+
+atlas\engine\session_sync.py:1357: ValueError
+---------------------------- Captured stdout call -----------------------------
+2026-11-21 23:01:14 [info     ] memory.init                    db=D:\Temp\w8\gate\g4\pytest\test_fork_persists_parent_and_0\memory.db
+_________ test_office_files_generate_read_and_preview_without_scripts _________
+
+tmp_path = WindowsPath('D:/Temp/w8/gate/g4/pytest/test_office_files_generate_rea0')
+
+    def test_office_files_generate_read_and_preview_without_scripts(tmp_path: Path) -> None:
+>       document = create_document(str(tmp_path), {
+            "path": "brief.docx", "title": "Brief", "blocks": [
+                {"type": "heading", "text": "Summary", "level": 1},
+                {"type": "paragraph", "text": "<safe & escaped>"},
+                {"type": "bullets", "items": ["one", "two"]},
+                {"type": "table", "rows": [["Name", "Count"], ["Tasks", 3]]},
+            ],
+        })
+
+tests\test_backend_parity_wave4.py:391: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+root = 'D:\\Temp\\w8\\gate\\g4\\pytest\\test_office_files_generate_rea0'
+spec = {'path': 'brief.docx', 'title': 'Brief', 'blocks': [{'type': 'heading', 'text': 'Summary', 'level': 1}, {'type': 'para...scaped>'}, {'type': 'bullets', 'items': ['one', 'two']}, {'type': 'table', 'rows': [['Name', 'Count'], ['Tasks', 3]]}]}
+
+    def create_document(root: str, spec: dict[str, Any]) -> dict[str, Any]:
+>       from docx import Document
+E       ModuleNotFoundError: No module named 'docx'
+
+atlas\office.py:80: ModuleNotFoundError
+_________________ test_workspace_preview_uses_sandbox_headers _________________
+
+tmp_path = WindowsPath('D:/Temp/w8/gate/g4/pytest/test_workspace_preview_uses_sa0')
+
+    @pytest.mark.asyncio
+    async def test_workspace_preview_uses_sandbox_headers(tmp_path: Path) -> None:
+        from atlas.api.workspace_router import workspace_preview
+    
+>       create_document(str(tmp_path), {
+            "path": "preview.docx", "blocks": [{"type": "paragraph", "text": "safe"}],
+        })
+
+tests\test_backend_parity_wave4.py:428: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+root = 'D:\\Temp\\w8\\gate\\g4\\pytest\\test_workspace_preview_uses_sa0'
+spec = {'path': 'preview.docx', 'blocks': [{'type': 'paragraph', 'text': 'safe'}]}
+
+    def create_document(root: str, spec: dict[str, Any]) -> dict[str, Any]:
+>       from docx import Document
+E       ModuleNotFoundError: No module named 'docx'
+
+atlas\office.py:80: ModuleNotFoundError
+_______ test_native_child_restrictions_block_direct_and_deferred_calls ________
+
+tmp_path = WindowsPath('D:/Temp/w8/gate/g4/pytest/test_native_child_restrictions0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000002D3AE287D90>
+
+    @pytest.mark.asyncio
+    async def test_native_child_restrictions_block_direct_and_deferred_calls(tmp_path, monkeypatch):
+        path = tmp_path / "restricted.txt"
+        events, requests, _ = await run_script(tmp_path, monkeypatch, [
+            ToolCall("write_file", {"path": str(path), "content": "forbidden"}),
+            Text("blocked"),
+        ], tool_allow=["read_file"])
+        assert not path.exists()
+>       assert any("不允许" in str(row.get("content")) for row in requests[1]["messages"] if row["role"] == "tool")
+E       assert False
+E        +  where False = any(<generator object test_native_child_restrictions_block_direct_and_deferred_calls.<locals>.<genexpr> at 0x000002D3AE20A5C0>)
+
+tests\test_c1_child_policy.py:50: AssertionError
+---------------------------- Captured stderr call -----------------------------
+{"event": "model.cache_usage provider=atlas-fixture model=fake-model cached_tokens=None cache_read=None usage={'prompt_tokens': 100, 'completion_tokens': 10, 'total_tokens': 110}", "level": "info", "logger": "atlas.engine.kernel.model_call", "timestamp": "2026-11-21T15:01:26.153977Z"}
+{"event": "model.cache_usage provider=atlas-fixture model=fake-model cached_tokens=0 cache_read=None usage={'prompt_tokens': 100, 'completion_tokens': 20, 'total_tokens': 120, 'prompt_tokens_details': {'cached_tokens': 0}}", "level": "info", "logger": "atlas.engine.kernel.model_call", "timestamp": "2026-11-21T15:01:26.422674Z"}
+{"event": "atlas_runtime.idle_maintenance_completed", "level": "info", "logger": "atlas.engine.atlas_runtime", "timestamp": "2026-11-21T15:01:26.521311Z"}
+------------------------------ Captured log call ------------------------------
+INFO     atlas.engine.kernel.model_call:model_call.py:1219 model.cache_usage provider=atlas-fixture model=fake-model cached_tokens=None cache_read=None usage={'prompt_tokens': 100, 'completion_tokens': 10, 'total_tokens': 110}
+INFO     atlas.engine.kernel.model_call:model_call.py:1219 model.cache_usage provider=atlas-fixture model=fake-model cached_tokens=0 cache_read=None usage={'prompt_tokens': 100, 'completion_tokens': 20, 'total_tokens': 120, 'prompt_tokens_details': {'cached_tokens': 0}}
+INFO     atlas.engine.atlas_runtime:atlas_runtime.py:1127 atlas_runtime.idle_maintenance_completed
+_________ test_bound_file_tools_keep_pagination_regex_and_replace_all _________
+
+tmp_path = WindowsPath('D:/Temp/w8/gate/g4/pytest/test_bound_file_tools_keep_pag0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000002D3AE3170D0>
+
+    @pytest.mark.asyncio
+    async def test_bound_file_tools_keep_pagination_regex_and_replace_all(tmp_path, monkeypatch):
+        target = tmp_path / "sample.txt"
+        target.write_bytes(b"first\ncat cat\nthird\n")
+        events, requests, _ = await run_script(tmp_path, monkeypatch, [
+            ToolCall("read_file", {"path": str(target), "offset": 2, "limit": 1}),
+            ToolCall("search_files", {"path": str(tmp_path), "pattern": "c.t", "target": "content"}),
+            ToolCall("patch", {"path": str(target), "old_string": "cat", "new_string": "dog", "replace_all": True}),
+            Text("done"),
+        ])
+>       assert target.read_bytes() == b"first\ndog dog\nthird\n"
+E       AssertionError: assert b'first\ncat cat\nthird\n' == b'first\ndog dog\nthird\n'
+E         
+E         At index 6 diff: b'c' != b'd'
+E         Use -v to get more diff
+
+tests\test_c1_review_e2e.py:75: AssertionError
+---------------------------- Captured stderr call -----------------------------
+{"event": "model.cache_usage provider=atlas-fixture model=fake-model cached_tokens=None cache_read=None usage={'prompt_tokens': 100, 'completion_tokens': 10, 'total_tokens': 110}", "level": "info", "logger": "atlas.engine.kernel.model_call", "timestamp": "2026-11-21T15:01:27.648472Z"}
+{"event": "model.cache_usage provider=atlas-fixture model=fake-model cached_tokens=None cache_read=None usage={'prompt_tokens': 100, 'completion_tokens': 10, 'total_tokens': 110}", "level": "info", "logger": "atlas.engine.kernel.model_call", "timestamp": "2026-11-21T15:01:28.240895Z"}
+{"event": "model.cache_usage provider=atlas-fixture model=fake-model cached_tokens=None cache_read=None usage={'prompt_tokens': 100, 'completion_tokens': 10, 'total_tokens': 110}", "level": "info", "logger": "atlas.engine.kernel.model_call", "timestamp": "2026-11-21T15:01:28.795665Z"}
+{"event": "model.cache_usage provider=atlas-fixture model=fake-model cached_tokens=0 cache_read=None usage={'prompt_tokens': 100, 'completion_tokens': 20, 'total_tokens': 120, 'prompt_tokens_details': {'cached_tokens': 0}}", "level": "info", "logger": "atlas.engine.kernel.model_call", "timestamp": "2026-11-21T15:01:29.371138Z"}
+{"event": "atlas_runtime.idle_maintenance_completed", "level": "info", "logger": "atlas.engine.atlas_runtime", "timestamp": "2026-11-21T15:01:29.468861Z"}
+------------------------------ Captured log call ------------------------------
+INFO     atlas.engine.kernel.model_call:model_call.py:1219 model.cache_usage provider=atlas-fixture model=fake-model cached_tokens=None cache_read=None usage={'prompt_tokens': 100, 'completion_tokens': 10, 'total_tokens': 110}
+INFO     atlas.engine.kernel.model_call:model_call.py:1219 model.cache_usage provider=atlas-fixture model=fake-model cached_tokens=None cache_read=None usage={'prompt_tokens': 100, 'completion_tokens': 10, 'total_tokens': 110}
+INFO     atlas.engine.kernel.model_call:model_call.py:1219 model.cache_usage provider=atlas-fixture model=fake-model cached_tokens=None cache_read=None usage={'prompt_tokens': 100, 'completion_tokens': 10, 'total_tokens': 110}
+INFO     atlas.engine.kernel.model_call:model_call.py:1219 model.cache_usage provider=atlas-fixture model=fake-model cached_tokens=0 cache_read=None usage={'prompt_tokens': 100, 'completion_tokens': 20, 'total_tokens': 120, 'prompt_tokens_details': {'cached_tokens': 0}}
+INFO     atlas.engine.atlas_runtime:atlas_runtime.py:1127 atlas_runtime.idle_maintenance_completed
+______ test_real_atlas_deferred_atlas_calls_apply_nested_allow_and_deny _______
+
+tmp_path = WindowsPath('D:/Temp/w8/gate/g4/pytest/test_real_atlas_deferred_atlas0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000002D3AE65FF50>
+
+    @pytest.mark.asyncio
+    async def test_real_atlas_deferred_atlas_calls_apply_nested_allow_and_deny(tmp_path, monkeypatch):
+        from tests.fakes.fake_llm_provider import Text, ToolCall
+        from tests.test_c1_review_e2e import run_script
+    
+        target = tmp_path / "denied.md"
+        events, _, ctx = await run_script(
+            tmp_path, monkeypatch,
+            [
+                ToolCall("tool_call", {"calls": [{"name": "todo_list", "arguments": {
+                    "todos": [{"id": "allowed", "content": "allowed through bridge", "status": "pending"}],
+                }}]}),
+                ToolCall("tool_call", {"calls": [{"name": "create_document", "arguments": {
+                    "path": str(target), "blocks": [],
+                }}]}),
+                Text("finished"),
+            ],
+            tool_allow=["todo_list"],
+        )
+>       assert ctx.todo_store.snapshot()["todos"][0]["text"] == "allowed through bridge"
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       IndexError: list index out of range
+
+tests\test_c1_tool_policy.py:220: IndexError
+---------------------------- Captured stderr call -----------------------------
+{"event": "model.cache_usage provider=atlas-fixture model=fake-model cached_tokens=None cache_read=None usage={'prompt_tokens': 100, 'completion_tokens': 10, 'total_tokens': 110}", "level": "info", "logger": "atlas.engine.kernel.model_call", "timestamp": "2026-11-21T15:01:30.392772Z"}
+{"event": "model.cache_usage provider=atlas-fixture model=fake-model cached_tokens=None cache_read=None usage={'prompt_tokens': 100, 'completion_tokens': 10, 'total_tokens': 110}", "level": "info", "logger": "atlas.engine.kernel.model_call", "timestamp": "2026-11-21T15:01:30.681620Z"}
+{"event": "model.cache_usage provider=atlas-fixture model=fake-model cached_tokens=0 cache_read=None usage={'prompt_tokens': 100, 'completion_tokens': 20, 'total_tokens': 120, 'prompt_tokens_details': {'cached_tokens': 0}}", "level": "info", "logger": "atlas.engine.kernel.model_call", "timestamp": "2026-11-21T15:01:30.953738Z"}
+{"event": "atlas_runtime.idle_maintenance_completed", "level": "info", "logger": "atlas.engine.atlas_runtime", "timestamp": "2026-11-21T15:01:31.057918Z"}
+------------------------------ Captured log call ------------------------------
+INFO     atlas.engine.kernel.model_call:model_call.py:1219 model.cache_usage provider=atlas-fixture model=fake-model cached_tokens=None cache_read=None usage={'prompt_tokens': 100, 'completion_tokens': 10, 'total_tokens': 110}
+INFO     atlas.engine.kernel.model_call:model_call.py:1219 model.cache_usage provider=atlas-fixture model=fake-model cached_tokens=None cache_read=None usage={'prompt_tokens': 100, 'completion_tokens': 10, 'total_tokens': 110}
+INFO     atlas.engine.kernel.model_call:model_call.py:1219 model.cache_usage provider=atlas-fixture model=fake-model cached_tokens=0 cache_read=None usage={'prompt_tokens': 100, 'completion_tokens': 20, 'total_tokens': 120, 'prompt_tokens_details': {'cached_tokens': 0}}
+INFO     atlas.engine.atlas_runtime:atlas_runtime.py:1127 atlas_runtime.idle_maintenance_completed
+_______ test_native_v4a_move_checks_destination_and_rewinds_both_paths ________
+
+tmp_path = WindowsPath('D:/Temp/w8/gate/g4/pytest/test_native_v4a_move_checks_de0')
+
+    @pytest.mark.asyncio
+    async def test_native_v4a_move_checks_destination_and_rewinds_both_paths(tmp_path):
+>       import tools.file_tools  # register the actual Hermes native patch handler
+        ^^^^^^^^^^^^^^^^^^^^^^^
+E       ModuleNotFoundError: No module named 'tools'
+
+tests\test_c1_tool_policy.py:239: ModuleNotFoundError
+______ test_moa_reference_consult_routes_through_router_without_gateway _______
+
+tmp_path = WindowsPath('D:/Temp/w8/gate/g4/pytest/test_moa_reference_consult_rou0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000002D3B121CD50>
+
+    @pytest.mark.asyncio
+    async def test_moa_reference_consult_routes_through_router_without_gateway(
+        tmp_path, monkeypatch,
+    ):
+        """MoA works with provider credentials only (was gateway-hardcoded)."""
+        monkeypatch.setattr("atlas.config.get_config", lambda: {
+            "moa.reference_models": ["ref-model"], "moa.max_references": 2,
+        })
+        with FakeLLMServer(aux=lambda _req: Text("reference opinion")) as fake:
+            manager = _ProviderKeyManager(fake.base_url)
+            runtime = AtlasRuntime(
+                data_dir=tmp_path / "data", model_manager=manager, agent_factory=_FakeAtlasAgent,
+            )
+>           events = [event async for event in runtime.run_turn(
+                message="review this migration", conversation_id="moa-router",
+                workspace=None, history=[], moa_enabled=True,
+            )]
+
+tests\test_engine_model_wiring.py:183: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+tests\test_engine_model_wiring.py:183: in <listcomp>
+    events = [event async for event in runtime.run_turn(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+self = <atlas.engine.atlas_runtime.AtlasRuntime object at 0x000002D3B1261A90>
+message = 'review this migration', user_content = None
+conversation_id = 'moa-router', source = 'foreground', workspace = None
+history = [], system_message = None, volatile_context = None
+cancel_event = None, input_callback = None, steer_queue = None
+atlas_agent = None, atlas_context = None, reasoning_effort = None
+max_output_tokens = None, enabled_toolsets = None, moa_enabled = True
+model_id = None, title_callback = None, lifecycle_hook_callback = None
+plan_state = None, plan_update_callback = None, ephemeral = False
+bypass_prompt_cache = False
+
+    async def run_turn(
+        self,
+        *,
+        message: str,
+        user_content: Any | None = None,
+        conversation_id: str,
+        source: str = "foreground",
+        workspace: str | None,
+        history: list[dict[str, Any]],
+        system_message: str | None = None,
+        volatile_context: list[str] | None = None,
+        cancel_event: asyncio.Event | None = None,
+        input_callback: Callable[[str, str, list[str] | None], Any] | None = None,
+        steer_queue: asyncio.Queue[dict[str, str]] | None = None,
+        atlas_agent: Any = None,
+        atlas_context: Any = None,
+        reasoning_effort: str | None = None,
+        max_output_tokens: int | None = None,
+        enabled_toolsets: list[str] | None = None,
+        moa_enabled: bool = False,
+        model_id: str | None = None,
+        title_callback: Callable[[str, str], Any] | None = None,
+        lifecycle_hook_callback: Callable[[str, dict[str, Any]], Any] | None = None,
+        plan_state: dict[str, Any] | None = None,
+        plan_update_callback: Callable[[dict[str, Any]], Any] | None = None,
+        ephemeral: bool = False,
+        bypass_prompt_cache: bool = False,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Execute one Hermes turn on a worker thread and yield callback events."""
+        from atlas.config import get_config
+        from atlas.usage import configured_run_usage_budget, use_run_usage_budget
+    
+        atlas_config = get_config()
+        from atlas.expert_mode import instructions as expert_instructions
+    
+        if expert_text := expert_instructions():
+            # The agent path already carried the pack at the head of the system
+            # prompt (atlas.expert_harness.operator_head); only a path that did not
+            # get it falls back to appending here, and never twice.
+            if expert_text not in (system_message or ""):
+                system_message = "\n\n".join(filter(None, (system_message, expert_text)))
+        if atlas_agent is None or atlas_context is None:
+>           raise RuntimeError("AtlasKernel requires an Atlas agent and runtime context")
+E           RuntimeError: AtlasKernel requires an Atlas agent and runtime context
+
+atlas\engine\atlas_runtime.py:871: RuntimeError
+_____________ test_context_handoff_summary_routes_through_router ______________
+
+tmp_path = WindowsPath('D:/Temp/w8/gate/g4/pytest/test_context_handoff_summary_r0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000002D3B11DAED0>
+
+    @pytest.mark.asyncio
+    async def test_context_handoff_summary_routes_through_router(tmp_path, monkeypatch):
+        import atlas.engine.atlas_policy as atlas_policy
+        import atlas.engine.tool_registry as tool_registry
+    
+        monkeypatch.setattr(atlas_policy, "install_atlas_policy_plugin", lambda: None)
+        monkeypatch.setattr(tool_registry, "bind_atlas_tools", lambda *_args: None)
+        monkeypatch.setattr(tool_registry, "activate_atlas_tool_context", lambda *_args: None)
+        monkeypatch.setattr(tool_registry, "clear_atlas_tool_context", lambda: None)
+        with FakeLLMServer(aux=lambda _req: Text("handoff summary text")) as fake:
+            manager = _ProviderKeyManager(fake.base_url)
+            runtime = AtlasRuntime(
+                data_dir=tmp_path / "data", model_manager=manager, agent_factory=_FakeAtlasAgent,
+            )
+            atlas_context = SimpleNamespace(
+                mode="act",
+                todo_store=SimpleNamespace(snapshot=lambda: {"todos": [{"content": "ship it"}]}),
+            )
+>           events = [event async for event in runtime.run_turn(
+                message="hello", conversation_id="handoff-router",
+                workspace=None, history=[], atlas_agent=SimpleNamespace(),
+                atlas_context=atlas_context,
+            )]
+
+tests\test_engine_model_wiring.py:222: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+tests\test_engine_model_wiring.py:222: in <listcomp>
+    events = [event async for event in runtime.run_turn(
+atlas\engine\atlas_runtime.py:1111: in run_turn
+    async for event in kernel.run(request):
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+self = <atlas.engine.kernel.loop.AtlasKernel object at 0x000002D3B1379550>
+request = KernelRequest(agent=namespace(), runtime=namespace(mode='act', todo_store=namespace(snapshot=<function test_context_ha...'agent': {'engine': 'hermes'}, 'tools': {'auto_start': [], 'servers': {}}}, ephemeral=False, bypass_prompt_cache=False)
+
+    async def run(self, request: KernelRequest) -> AsyncIterator[dict[str, Any]]:
+        from atlas.engine.kernel.exec import ExecManager
+        from atlas.usage import configured_run_usage_budget
+    
+        runtime = request.runtime
+        agent = request.agent
+        tool_mode = getattr(runtime, "tool_mode", "native") or "native"
+        if tool_mode not in {"native", "ptc"}:
+            raise ValueError(f"unsupported tool mode: {tool_mode}")
+        # Result finalizers are host-owned: the runtime carries them so a plugin
+        # or test harness can register one without the kernel importing it. An
+        # empty registry is the default and changes nothing.
+        tool_finalizers = getattr(runtime, "tool_result_finalizers", None)
+        if tool_finalizers is None:
+            tool_finalizers = ToolResultFinalizers()
+        pause_event = request.pause_event or getattr(runtime, "pause_event", None)
+        run_id = str(getattr(runtime, "run_id", None) or uuid.uuid4().hex)
+        # Stable across a resumed run, distinct from any accepted steer rows.
+        kernel_message_id = f"{run_id}:user"
+        session_id = request.conversation_id
+>       selected_model = request.model_id or getattr(runtime, "model", None) or agent._model_mgr.current_model
+                                                                                ^^^^^^^^^^^^^^^^
+E       AttributeError: 'types.SimpleNamespace' object has no attribute '_model_mgr'
+
+atlas\engine\kernel\loop.py:1001: AttributeError
+____ test_main_agent_factory_uses_router_route_and_stable_pool_fingerprint ____
+
+tmp_path = WindowsPath('D:/Temp/w8/gate/g4/pytest/test_main_agent_factory_uses_r0')
+
+    @pytest.mark.asyncio
+    async def test_main_agent_factory_uses_router_route_and_stable_pool_fingerprint(tmp_path):
+        """Native route kwargs reach the constructor; the pool object never busts the cache."""
+        manager = _NativeAnthropicManager("https://api.anthropic.example")
+        agents: list[_FakeAtlasAgent] = []
+        runtime = AtlasRuntime(
+            data_dir=tmp_path / "data", model_manager=manager,
+            agent_factory=lambda **kwargs: _FakeAtlasAgent(registry=agents, **kwargs),
+        )
+        for index in range(2):
+>           events = [event async for event in runtime.run_turn(
+                message=f"turn {index}", conversation_id="native-route",
+                workspace=None, history=[],
+            )]
+
+tests\test_engine_model_wiring.py:253: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+tests\test_engine_model_wiring.py:253: in <listcomp>
+    events = [event async for event in runtime.run_turn(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+self = <atlas.engine.atlas_runtime.AtlasRuntime object at 0x000002D3B139F290>
+message = 'turn 0', user_content = None, conversation_id = 'native-route'
+source = 'foreground', workspace = None, history = [], system_message = None
+volatile_context = None, cancel_event = None, input_callback = None
+steer_queue = None, atlas_agent = None, atlas_context = None
+reasoning_effort = None, max_output_tokens = None, enabled_toolsets = None
+moa_enabled = False, model_id = None, title_callback = None
+lifecycle_hook_callback = None, plan_state = None, plan_update_callback = None
+ephemeral = False, bypass_prompt_cache = False
+
+    async def run_turn(
+        self,
+        *,
+        message: str,
+        user_content: Any | None = None,
+        conversation_id: str,
+        source: str = "foreground",
+        workspace: str | None,
+        history: list[dict[str, Any]],
+        system_message: str | None = None,
+        volatile_context: list[str] | None = None,
+        cancel_event: asyncio.Event | None = None,
+        input_callback: Callable[[str, str, list[str] | None], Any] | None = None,
+        steer_queue: asyncio.Queue[dict[str, str]] | None = None,
+        atlas_agent: Any = None,
+        atlas_context: Any = None,
+        reasoning_effort: str | None = None,
+        max_output_tokens: int | None = None,
+        enabled_toolsets: list[str] | None = None,
+        moa_enabled: bool = False,
+        model_id: str | None = None,
+        title_callback: Callable[[str, str], Any] | None = None,
+        lifecycle_hook_callback: Callable[[str, dict[str, Any]], Any] | None = None,
+        plan_state: dict[str, Any] | None = None,
+        plan_update_callback: Callable[[dict[str, Any]], Any] | None = None,
+        ephemeral: bool = False,
+        bypass_prompt_cache: bool = False,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Execute one Hermes turn on a worker thread and yield callback events."""
+        from atlas.config import get_config
+        from atlas.usage import configured_run_usage_budget, use_run_usage_budget
+    
+        atlas_config = get_config()
+        from atlas.expert_mode import instructions as expert_instructions
+    
+        if expert_text := expert_instructions():
+            # The agent path already carried the pack at the head of the system
+            # prompt (atlas.expert_harness.operator_head); only a path that did not
+            # get it falls back to appending here, and never twice.
+            if expert_text not in (system_message or ""):
+                system_message = "\n\n".join(filter(None, (system_message, expert_text)))
+        if atlas_agent is None or atlas_context is None:
+>           raise RuntimeError("AtlasKernel requires an Atlas agent and runtime context")
+E           RuntimeError: AtlasKernel requires an Atlas agent and runtime context
+
+atlas\engine\atlas_runtime.py:871: RuntimeError
+____________ test_unknown_model_falls_back_to_gateway_route_kwargs ____________
+
+tmp_path = WindowsPath('D:/Temp/w8/gate/g4/pytest/test_unknown_model_falls_back_0')
+
+    @pytest.mark.asyncio
+    async def test_unknown_model_falls_back_to_gateway_route_kwargs(tmp_path):
+        """Model ids the router cannot resolve keep the legacy gateway-shaped route."""
+        manager = SimpleNamespace(
+            current_model="m", current_litellm_model="openai/m",
+            gateway_base_url="http://gateway.invalid/v1", _api_key="sk-gateway-secret",
+            list_models=lambda: [],
+        )
+        manager.model_router = ModelRouter(manager)
+        agents: list[_FakeAtlasAgent] = []
+        runtime = AtlasRuntime(
+            data_dir=tmp_path / "data", model_manager=manager,
+            agent_factory=lambda **kwargs: _FakeAtlasAgent(registry=agents, **kwargs),
+        )
+>       events = [event async for event in runtime.run_turn(
+            message="x", conversation_id="fallback-route", workspace=None, history=[],
+        )]
+
+tests\test_engine_model_wiring.py:297: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+tests\test_engine_model_wiring.py:297: in <listcomp>
+    events = [event async for event in runtime.run_turn(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+self = <atlas.engine.atlas_runtime.AtlasRuntime object at 0x000002D3B25EA710>
+message = 'x', user_content = None, conversation_id = 'fallback-route'
+source = 'foreground', workspace = None, history = [], system_message = None
+volatile_context = None, cancel_event = None, input_callback = None
+steer_queue = None, atlas_agent = None, atlas_context = None
+reasoning_effort = None, max_output_tokens = None, enabled_toolsets = None
+moa_enabled = False, model_id = None, title_callback = None
+lifecycle_hook_callback = None, plan_state = None, plan_update_callback = None
+ephemeral = False, bypass_prompt_cache = False
+
+    async def run_turn(
+        self,
+        *,
+        message: str,
+        user_content: Any | None = None,
+        conversation_id: str,
+        source: str = "foreground",
+        workspace: str | None,
+        history: list[dict[str, Any]],
+        system_message: str | None = None,
+        volatile_context: list[str] | None = None,
+        cancel_event: asyncio.Event | None = None,
+        input_callback: Callable[[str, str, list[str] | None], Any] | None = None,
+        steer_queue: asyncio.Queue[dict[str, str]] | None = None,
+        atlas_agent: Any = None,
+        atlas_context: Any = None,
+        reasoning_effort: str | None = None,
+        max_output_tokens: int | None = None,
+        enabled_toolsets: list[str] | None = None,
+        moa_enabled: bool = False,
+        model_id: str | None = None,
+        title_callback: Callable[[str, str], Any] | None = None,
+        lifecycle_hook_callback: Callable[[str, dict[str, Any]], Any] | None = None,
+        plan_state: dict[str, Any] | None = None,
+        plan_update_callback: Callable[[dict[str, Any]], Any] | None = None,
+        ephemeral: bool = False,
+        bypass_prompt_cache: bool = False,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Execute one Hermes turn on a worker thread and yield callback events."""
+        from atlas.config import get_config
+        from atlas.usage import configured_run_usage_budget, use_run_usage_budget
+    
+        atlas_config = get_config()
+        from atlas.expert_mode import instructions as expert_instructions
+    
+        if expert_text := expert_instructions():
+            # The agent path already carried the pack at the head of the system
+            # prompt (atlas.expert_harness.operator_head); only a path that did not
+            # get it falls back to appending here, and never twice.
+            if expert_text not in (system_message or ""):
+                system_message = "\n\n".join(filter(None, (system_message, expert_text)))
+        if atlas_agent is None or atlas_context is None:
+>           raise RuntimeError("AtlasKernel requires an Atlas agent and runtime context")
+E           RuntimeError: AtlasKernel requires an Atlas agent and runtime context
+
+atlas\engine\atlas_runtime.py:871: RuntimeError
+_________ test_turn_without_ready_model_keeps_diary_and_pending_queue _________
+
+tmp_path = WindowsPath('D:/Temp/w8/gate/g4/pytest/test_turn_without_ready_model_0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000002D3B618E010>
+
+    def test_turn_without_ready_model_keeps_diary_and_pending_queue(tmp_path, monkeypatch):
+        async def run():
+            library = MemoryLibrary(tmp_path)
+            monkeypatch.setattr(library.index, "_schedule_embeddings", lambda: None)
+            monkeypatch.setattr(library, "_write_diary", lambda *args: None)
+            library.schedule_turn(
+                user_text="记住这件事",
+                assistant_text="收到",
+                session="session-no-model",
+                model_mgr=None,
+            )
+            await asyncio.gather(*library._tasks)
+            rows = library.queue.pending()
+            assert len(rows) == 1
+            assert rows[0]["stage"] == "diary_done"
+            assert rows[0]["attempts"] == 0
+    
+>       asyncio.run(run())
+
+tests\test_memory_library_w2.py:120: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+C:\Users\25011\AppData\Local\hermes\hermes-agent\.hermes-runtime\python\cpython-3.11-windows-x86_64-none\Lib\asyncio\runners.py:190: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+C:\Users\25011\AppData\Local\hermes\hermes-agent\.hermes-runtime\python\cpython-3.11-windows-x86_64-none\Lib\asyncio\runners.py:118: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\25011\AppData\Local\hermes\hermes-agent\.hermes-runtime\python\cpython-3.11-windows-x86_64-none\Lib\asyncio\base_events.py:654: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+    async def run():
+        library = MemoryLibrary(tmp_path)
+        monkeypatch.setattr(library.index, "_schedule_embeddings", lambda: None)
+        monkeypatch.setattr(library, "_write_diary", lambda *args: None)
+        library.schedule_turn(
+            user_text="记住这件事",
+            assistant_text="收到",
+            session="session-no-model",
+            model_mgr=None,
+        )
+        await asyncio.gather(*library._tasks)
+        rows = library.queue.pending()
+>       assert len(rows) == 1
+E       assert 0 == 1
+E        +  where 0 = len([])
+
+tests\test_memory_library_w2.py:116: AssertionError
+---------------------------- Captured stderr call -----------------------------
+{"session": "session-no-model", "error": "source user message is unavailable; refusing to save memory without a source ref", "error_type": "ValueError", "event": "memory.library.turn_failed", "level": "warning", "logger": "atlas.memory.library", "timestamp": "2026-11-21T15:02:11.584621Z"}
+------------------------------ Captured log call ------------------------------
+WARNING  atlas.memory.library:__init__.py:432 {'session': 'session-no-model', 'error': 'source user message is unavailable; refusing to save memory without a source ref', 'error_type': 'ValueError', 'event': 'memory.library.turn_failed', 'level': 'warning', 'logger': 'atlas.memory.library', 'timestamp': '2026-11-21T15:02:11.584621Z'}
+______________ test_atlas_recover_with_credential_pool_swaps_key ______________
+
+isolated = None
+
+    def test_atlas_recover_with_credential_pool_swaps_key(isolated) -> None:
+>       from agent.agent_runtime_helpers import recover_with_credential_pool
+E       ModuleNotFoundError: No module named 'agent'
+
+tests\test_model_credentials.py:192: ModuleNotFoundError
+_______________ test_model_test_uses_provider_key_and_base_url ________________
+
+client = <httpx.AsyncClient object at 0x000002D3B9721D50>, fake_keyring = {}
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000002D3B9587910>
+
+    async def test_model_test_uses_provider_key_and_base_url(
+        client: AsyncClient, fake_keyring: dict[tuple[str, str], str],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """端点经共享模型路由出请求，不再自建 litellm 客户端。"""
+>       import agent.auxiliary_client as auxiliary_client
+E       ModuleNotFoundError: No module named 'agent'
+
+tests\test_models_routes.py:438: ModuleNotFoundError
+---------------------------- Captured stderr setup ----------------------------
+{"path": "D:\\Temp\\w8\\gate\\g4\\pytest\\test_model_test_uses_provider_0\\config\\atlas.toml", "event": "config.loaded", "level": "info", "logger": "atlas.config", "timestamp": "2026-11-21T15:02:53.921464Z"}
+{"component": "dbos", "state": "starting", "event": "startup.component", "level": "info", "logger": "atlas.api.startup_components", "timestamp": "2026-11-21T15:02:53.923201Z"}
+{"component": "mcp", "state": "starting", "event": "startup.component", "level": "info", "logger": "atlas.api.startup_components", "timestamp": "2026-11-21T15:02:53.923201Z"}
+{"component": "skills", "state": "starting", "event": "startup.component", "level": "info", "logger": "atlas.api.startup_components", "timestamp": "2026-11-21T15:02:53.923738Z"}
+{"component": "plugins", "state": "starting", "event": "startup.component", "level": "info", "logger": "atlas.api.startup_components", "timestamp": "2026-11-21T15:02:53.923738Z"}
+{"component": "engine_registrations", "state": "starting", "event": "startup.component", "level": "info", "logger": "atlas.api.startup_components", "timestamp": "2026-11-21T15:02:53.923738Z"}
+{"component": "channels", "state": "starting", "event": "startup.component", "level": "info", "logger": "atlas.api.startup_components", "timestamp": "2026-11-21T15:02:53.924260Z"}
+{"component": "automation", "state": "starting", "event": "startup.component", "level": "info", "logger": "atlas.api.startup_components", "timestamp": "2026-11-21T15:02:53.924260Z"}
+{"component": "scheduler", "state": "starting", "event": "startup.component", "level": "info", "logger": "atlas.api.startup_components", "timestamp": "2026-11-21T15:02:53.924260Z"}
+{"component": "telegram", "state": "starting", "event": "startup.component", "level": "info", "logger": "atlas.api.startup_components", "timestamp": "2026-11-21T15:02:53.924260Z"}
+{"component": "extensions", "state": "starting", "event": "startup.component", "level": "info", "logger": "atlas.api.startup_components", "timestamp": "2026-11-21T15:02:53.924927Z"}
+{"component": "session_migration", "state": "starting", "event": "startup.component", "level": "info", "logger": "atlas.api.startup_components", "timestamp": "2026-11-21T15:02:53.924927Z"}
+{"default": "claude-sonnet-4", "api_base": "https://api.monkeyapi.net", "source": "atlas.toml", "event": "model_manager.init", "level": "info", "logger": "atlas.models", "timestamp": "2026-11-21T15:02:53.925664Z"}
+{"db": "D:\\Temp\\w8\\gate\\g4\\pytest\\test_model_test_uses_provider_0\\atlas-data\\data\\atlas.db", "event": "memory.init", "level": "info", "logger": "atlas.memory", "timestamp": "2026-11-21T15:02:53.992133Z"}
+{"event": "skills.change_invalidated", "level": "info", "logger": "atlas.skills", "timestamp": "2026-11-21T15:02:54.174187Z"}
+{"event": "skills.change_invalidated", "level": "info", "logger": "atlas.skills", "timestamp": "2026-11-21T15:02:54.174187Z"}
+{"event": "skills.change_invalidated", "level": "info", "logger": "atlas.skills", "timestamp": "2026-11-21T15:02:54.174187Z"}
+{"event": "skills.change_invalidated", "level": "info", "logger": "atlas.skills", "timestamp": "2026-11-21T15:02:54.174187Z"}
+{"count": 12, "sources": 4, "invalid": 0, "event": "skills.scanned", "level": "info", "logger": "atlas.skills", "timestamp": "2026-11-21T15:02:54.254333Z"}
+{"revision": 1, "skills": 12, "event": "skills.changed", "level": "info", "logger": "atlas.skills", "timestamp": "2026-11-21T15:02:54.270513Z"}
+{"groups": {"schedule": 1, "jobs": 5, "connectors": 5, "skills": 3}, "event": "w6.extension_tools_registered", "level": "info", "logger": "atlas.w6_extension_tools", "timestamp": "2026-11-21T15:02:54.464894Z"}
+{"enabled": true, "specs": 0, "started": {}, "failed": {}, "skipped": {}, "registered": {}, "bridge_installed": false, "legacy_view_bound": false, "error": null, "duration_ms": 0, "event": "mcp.manager_autostart_ready", "level": "info", "logger": "atlas.server", "timestamp": "2026-11-21T15:02:54.467891Z"}
+{"event": "mcp.no_servers_configured", "level": "info", "logger": "atlas.api.deferred_startup", "timestamp": "2026-11-21T15:02:54.491625Z"}
+{"component": "mcp", "state": "ready", "event": "startup.component", "level": "info", "logger": "atlas.api.startup_components", "timestamp": "2026-11-21T15:02:54.491625Z"}
+{"component": "channels", "state": "ready", "event": "startup.component", "level": "info", "logger": "atlas.api.startup_components", "timestamp": "2026-11-21T15:02:54.491625Z"}
+{"component": "scheduler", "state": "ready", "event": "startup.component", "level": "info", "logger": "atlas.api.startup_components", "timestamp": "2026-11-21T15:02:54.492755Z"}
+{"component": "telegram", "state": "ready", "event": "startup.component", "level": "info", "logger": "atlas.api.startup_components", "timestamp": "2026-11-21T15:02:54.492755Z"}
+{"component": "extensions", "state": "ready", "event": "startup.component", "level": "info", "logger": "atlas.api.startup_components", "timestamp": "2026-11-21T15:02:54.498138Z"}
+{"component": "session_migration", "state": "ready", "event": "startup.component", "level": "info", "logger": "atlas.api.startup_components", "timestamp": "2026-11-21T15:02:54.501119Z"}
+23:02:54 [    INFO] (dbos:_dbos.py:509) Initializing DBOS (v3.0.0)
+{"component": "engine_registrations", "state": "ready", "event": "startup.component", "level": "info", "logger": "atlas.api.startup_components", "timestamp": "2026-11-21T15:02:54.503343Z"}
+23:02:54 [    INFO] (dbos:_dbos.py:549) Executor ID: local
+23:02:54 [    INFO] (dbos:_dbos.py:550) Application version: 072afa0aa56a88508e42ee86daf8014a
+23:02:54 [    INFO] (dbos:_dbos.py:551) Application name: atlas
+23:02:54 [    INFO] (dbos:_sys_db.py:675) Initializing DBOS system database with URL: sqlite:///D%3A/Temp/w8/gate/g4/pytest/test_model_test_uses_provider_0/atlas-data/data/dbos.sqlite (schema: dbos)
+23:02:54 [    INFO] (dbos:_sys_db.py:679) Using SQLite as a system database. The SQLite system database is for development and testing. PostgreSQL is recommended for production use.
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 1
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 2
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 3
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 4
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 5
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 6
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 7
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 8
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 9
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 10
+{"count": 12, "sources": 4, "invalid": 0, "event": "skills.scanned", "level": "info", "logger": "atlas.skills", "timestamp": "2026-11-21T15:02:54.545477Z"}
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 11
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 12
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 13
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 14
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 15
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 16
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 17
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 18
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 19
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 20
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 21
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 22
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 23
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 24
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 25
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 26
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 27
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 28
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 29
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 30
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 31
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 32
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 33
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 34
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 35
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 36
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 37
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 38
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 39
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 40
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 100
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 101
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 102
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 103
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 104
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 106
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 107
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 108
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 109
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 110
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 111
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 112
+23:02:54 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 114
+23:02:54 [    INFO] (dbos:_dbos.py:634) No workflows to recover from application version 072afa0aa56a88508e42ee86daf8014a
+23:02:54 [    INFO] (dbos:_dbos.py:735) DBOS launched!
+23:02:54 [    INFO] (dbos:_dbos.py:743) To view and manage workflows, connect to DBOS Conductor at: https://console.dbos.dev/self-host?appname=atlas
+23:02:54 [    INFO] (dbos:_queue.py:944) Listening to 0 queues:
+{"component": "skills", "state": "ready", "event": "startup.component", "level": "info", "logger": "atlas.api.startup_components", "timestamp": "2026-11-21T15:02:54.589817Z"}
+{"component": "plugins", "state": "ready", "event": "startup.component", "level": "info", "logger": "atlas.api.startup_components", "timestamp": "2026-11-21T15:02:54.589817Z"}
+----------------------------- Captured log setup ------------------------------
+INFO     atlas.config:config.py:367 {'path': 'D:\\Temp\\w8\\gate\\g4\\pytest\\test_model_test_uses_provider_0\\config\\atlas.toml', 'event': 'config.loaded', 'level': 'info', 'logger': 'atlas.config', 'timestamp': '2026-11-21T15:02:53.921464Z'}
+INFO     atlas.api.startup_components:startup_components.py:58 {'component': 'dbos', 'state': 'starting', 'event': 'startup.component', 'level': 'info', 'logger': 'atlas.api.startup_components', 'timestamp': '2026-11-21T15:02:53.923201Z'}
+INFO     atlas.api.startup_components:startup_components.py:58 {'component': 'mcp', 'state': 'starting', 'event': 'startup.component', 'level': 'info', 'logger': 'atlas.api.startup_components', 'timestamp': '2026-11-21T15:02:53.923201Z'}
+INFO     atlas.api.startup_components:startup_components.py:58 {'component': 'skills', 'state': 'starting', 'event': 'startup.component', 'level': 'info', 'logger': 'atlas.api.startup_components', 'timestamp': '2026-11-21T15:02:53.923738Z'}
+INFO     atlas.api.startup_components:startup_components.py:58 {'component': 'plugins', 'state': 'starting', 'event': 'startup.component', 'level': 'info', 'logger': 'atlas.api.startup_components', 'timestamp': '2026-11-21T15:02:53.923738Z'}
+INFO     atlas.api.startup_components:startup_components.py:58 {'component': 'engine_registrations', 'state': 'starting', 'event': 'startup.component', 'level': 'info', 'logger': 'atlas.api.startup_components', 'timestamp': '2026-11-21T15:02:53.923738Z'}
+INFO     atlas.api.startup_components:startup_components.py:58 {'component': 'channels', 'state': 'starting', 'event': 'startup.component', 'level': 'info', 'logger': 'atlas.api.startup_components', 'timestamp': '2026-11-21T15:02:53.924260Z'}
+INFO     atlas.api.startup_components:startup_components.py:58 {'component': 'automation', 'state': 'starting', 'event': 'startup.component', 'level': 'info', 'logger': 'atlas.api.startup_components', 'timestamp': '2026-11-21T15:02:53.924260Z'}
+INFO     atlas.api.startup_components:startup_components.py:58 {'component': 'scheduler', 'state': 'starting', 'event': 'startup.component', 'level': 'info', 'logger': 'atlas.api.startup_components', 'timestamp': '2026-11-21T15:02:53.924260Z'}
+INFO     atlas.api.startup_components:startup_components.py:58 {'component': 'telegram', 'state': 'starting', 'event': 'startup.component', 'level': 'info', 'logger': 'atlas.api.startup_components', 'timestamp': '2026-11-21T15:02:53.924260Z'}
+INFO     atlas.api.startup_components:startup_components.py:58 {'component': 'extensions', 'state': 'starting', 'event': 'startup.component', 'level': 'info', 'logger': 'atlas.api.startup_components', 'timestamp': '2026-11-21T15:02:53.924927Z'}
+INFO     atlas.api.startup_components:startup_components.py:58 {'component': 'session_migration', 'state': 'starting', 'event': 'startup.component', 'level': 'info', 'logger': 'atlas.api.startup_components', 'timestamp': '2026-11-21T15:02:53.924927Z'}
+INFO     atlas.models:__init__.py:173 {'default': 'claude-sonnet-4', 'api_base': 'https://api.monkeyapi.net', 'source': 'atlas.toml', 'event': 'model_manager.init', 'level': 'info', 'logger': 'atlas.models', 'timestamp': '2026-11-21T15:02:53.925664Z'}
+INFO     atlas.memory:__init__.py:97 {'db': 'D:\\Temp\\w8\\gate\\g4\\pytest\\test_model_test_uses_provider_0\\atlas-data\\data\\atlas.db', 'event': 'memory.init', 'level': 'info', 'logger': 'atlas.memory', 'timestamp': '2026-11-21T15:02:53.992133Z'}
+INFO     atlas.skills:__init__.py:946 {'event': 'skills.change_invalidated', 'level': 'info', 'logger': 'atlas.skills', 'timestamp': '2026-11-21T15:02:54.174187Z'}
+INFO     atlas.skills:__init__.py:946 {'event': 'skills.change_invalidated', 'level': 'info', 'logger': 'atlas.skills', 'timestamp': '2026-11-21T15:02:54.174187Z'}
+INFO     atlas.skills:__init__.py:946 {'event': 'skills.change_invalidated', 'level': 'info', 'logger': 'atlas.skills', 'timestamp': '2026-11-21T15:02:54.174187Z'}
+INFO     atlas.skills:__init__.py:946 {'event': 'skills.change_invalidated', 'level': 'info', 'logger': 'atlas.skills', 'timestamp': '2026-11-21T15:02:54.174187Z'}
+INFO     atlas.skills:__init__.py:797 {'count': 12, 'sources': 4, 'invalid': 0, 'event': 'skills.scanned', 'level': 'info', 'logger': 'atlas.skills', 'timestamp': '2026-11-21T15:02:54.254333Z'}
+INFO     atlas.skills:__init__.py:811 {'revision': 1, 'skills': 12, 'event': 'skills.changed', 'level': 'info', 'logger': 'atlas.skills', 'timestamp': '2026-11-21T15:02:54.270513Z'}
+INFO     atlas.w6_extension_tools:w6_extension_tools.py:94 {'groups': {'schedule': 1, 'jobs': 5, 'connectors': 5, 'skills': 3}, 'event': 'w6.extension_tools_registered', 'level': 'info', 'logger': 'atlas.w6_extension_tools', 'timestamp': '2026-11-21T15:02:54.464894Z'}
+INFO     atlas.server:server.py:1073 {'enabled': True, 'specs': 0, 'started': {}, 'failed': {}, 'skipped': {}, 'registered': {}, 'bridge_installed': False, 'legacy_view_bound': False, 'error': None, 'duration_ms': 0, 'event': 'mcp.manager_autostart_ready', 'level': 'info', 'logger': 'atlas.server', 'timestamp': '2026-11-21T15:02:54.467891Z'}
+INFO     atlas.api.deferred_startup:deferred_startup.py:364 {'event': 'mcp.no_servers_configured', 'level': 'info', 'logger': 'atlas.api.deferred_startup', 'timestamp': '2026-11-21T15:02:54.491625Z'}
+INFO     atlas.api.startup_components:startup_components.py:58 {'component': 'mcp', 'state': 'ready', 'event': 'startup.component', 'level': 'info', 'logger': 'atlas.api.startup_components', 'timestamp': '2026-11-21T15:02:54.491625Z'}
+INFO     atlas.api.startup_components:startup_components.py:58 {'component': 'channels', 'state': 'ready', 'event': 'startup.component', 'level': 'info', 'logger': 'atlas.api.startup_components', 'timestamp': '2026-11-21T15:02:54.491625Z'}
+INFO     atlas.api.startup_components:startup_components.py:58 {'component': 'scheduler', 'state': 'ready', 'event': 'startup.component', 'level': 'info', 'logger': 'atlas.api.startup_components', 'timestamp': '2026-11-21T15:02:54.492755Z'}
+INFO     atlas.api.startup_components:startup_components.py:58 {'component': 'telegram', 'state': 'ready', 'event': 'startup.component', 'level': 'info', 'logger': 'atlas.api.startup_components', 'timestamp': '2026-11-21T15:02:54.492755Z'}
+INFO     atlas.api.startup_components:startup_components.py:58 {'component': 'extensions', 'state': 'ready', 'event': 'startup.component', 'level': 'info', 'logger': 'atlas.api.startup_components', 'timestamp': '2026-11-21T15:02:54.498138Z'}
+INFO     atlas.api.startup_components:startup_components.py:58 {'component': 'session_migration', 'state': 'ready', 'event': 'startup.component', 'level': 'info', 'logger': 'atlas.api.startup_components', 'timestamp': '2026-11-21T15:02:54.501119Z'}
+INFO     dbos:_dbos.py:509 Initializing DBOS (v3.0.0)
+INFO     atlas.api.startup_components:startup_components.py:58 {'component': 'engine_registrations', 'state': 'ready', 'event': 'startup.component', 'level': 'info', 'logger': 'atlas.api.startup_components', 'timestamp': '2026-11-21T15:02:54.503343Z'}
+INFO     dbos:_dbos.py:549 Executor ID: local
+INFO     dbos:_dbos.py:550 Application version: 072afa0aa56a88508e42ee86daf8014a
+INFO     dbos:_dbos.py:551 Application name: atlas
+INFO     dbos:_sys_db.py:675 Initializing DBOS system database with URL: sqlite:///D%3A/Temp/w8/gate/g4/pytest/test_model_test_uses_provider_0/atlas-data/data/dbos.sqlite (schema: dbos)
+INFO     dbos:_sys_db.py:679 Using SQLite as a system database. The SQLite system database is for development and testing. PostgreSQL is recommended for production use.
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 1
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 2
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 3
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 4
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 5
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 6
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 7
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 8
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 9
+INFO     atlas.skills:__init__.py:797 {'count': 12, 'sources': 4, 'invalid': 0, 'event': 'skills.scanned', 'level': 'info', 'logger': 'atlas.skills', 'timestamp': '2026-11-21T15:02:54.545477Z'}
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 10
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 11
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 12
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 13
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 14
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 15
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 16
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 17
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 18
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 19
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 20
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 21
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 22
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 23
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 24
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 25
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 26
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 27
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 28
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 29
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 30
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 31
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 32
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 33
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 34
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 35
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 36
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 37
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 38
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 39
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 40
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 100
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 101
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 102
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 103
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 104
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 106
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 107
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 108
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 109
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 110
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 111
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 112
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 114
+INFO     dbos:_dbos.py:634 No workflows to recover from application version 072afa0aa56a88508e42ee86daf8014a
+INFO     dbos:_dbos.py:735 DBOS launched!
+INFO     dbos:_dbos.py:743 To view and manage workflows, connect to DBOS Conductor at: https://console.dbos.dev/self-host?appname=atlas
+INFO     dbos:_queue.py:944 Listening to 0 queues:
+INFO     atlas.api.startup_components:startup_components.py:58 {'component': 'skills', 'state': 'ready', 'event': 'startup.component', 'level': 'info', 'logger': 'atlas.api.startup_components', 'timestamp': '2026-11-21T15:02:54.589817Z'}
+INFO     atlas.api.startup_components:startup_components.py:58 {'component': 'plugins', 'state': 'ready', 'event': 'startup.component', 'level': 'info', 'logger': 'atlas.api.startup_components', 'timestamp': '2026-11-21T15:02:54.589817Z'}
+-------------------------- Captured stderr teardown ---------------------------
+{"component": "dbos", "state": "ready", "event": "startup.component", "level": "info", "logger": "atlas.api.startup_components", "timestamp": "2026-11-21T15:02:54.618398Z"}
+23:02:54 [    INFO] (dbos:_dbos.py:997) Registered and listening to new queue:
+23:02:54 [    INFO] (dbos:_queue.py:919) Queue: atlas-automation (concurrency=2)
+{"component": "automation", "state": "ready", "event": "startup.component", "level": "info", "logger": "atlas.api.startup_components", "timestamp": "2026-11-21T15:02:54.628985Z"}
+23:02:54 [    INFO] (dbos:_queue.py:882) Stopping queue manager, joining all worker threads...
+23:02:55 [    INFO] (dbos:_dbos.py:422) DBOS successfully shut down
+---------------------------- Captured log teardown ----------------------------
+INFO     atlas.api.startup_components:startup_components.py:58 {'component': 'dbos', 'state': 'ready', 'event': 'startup.component', 'level': 'info', 'logger': 'atlas.api.startup_components', 'timestamp': '2026-11-21T15:02:54.618398Z'}
+INFO     dbos:_dbos.py:997 Registered and listening to new queue:
+INFO     dbos:_queue.py:919 Queue: atlas-automation (concurrency=2)
+INFO     atlas.api.startup_components:startup_components.py:58 {'component': 'automation', 'state': 'ready', 'event': 'startup.component', 'level': 'info', 'logger': 'atlas.api.startup_components', 'timestamp': '2026-11-21T15:02:54.628985Z'}
+INFO     dbos:_queue.py:882 Stopping queue manager, joining all worker threads...
+INFO     dbos:_dbos.py:422 DBOS successfully shut down
+____________________ test_model_test_reports_gateway_error ____________________
+
+client = <httpx.AsyncClient object at 0x000002D3B9340A50>, fake_keyring = {}
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000002D3B9669B10>
+
+    async def test_model_test_reports_gateway_error(client: AsyncClient,
+                                                    fake_keyring: dict[tuple[str, str], str],
+                                                    monkeypatch: pytest.MonkeyPatch) -> None:
+>       import agent.auxiliary_client as auxiliary_client
+E       ModuleNotFoundError: No module named 'agent'
+
+tests\test_models_routes.py:482: ModuleNotFoundError
+---------------------------- Captured stderr setup ----------------------------
+{"path": "D:\\Temp\\w8\\gate\\g4\\pytest\\test_model_test_reports_gatewa0\\config\\atlas.toml", "event": "config.loaded", "level": "info", "logger": "atlas.config", "timestamp": "2026-11-21T15:02:55.584713Z"}
+{"component": "dbos", "state": "starting", "event": "startup.component", "level": "info", "logger": "atlas.api.startup_components", "timestamp": "2026-11-21T15:02:55.587108Z"}
+{"component": "mcp", "state": "starting", "event": "startup.component", "level": "info", "logger": "atlas.api.startup_components", "timestamp": "2026-11-21T15:02:55.587108Z"}
+{"component": "skills", "state": "starting", "event": "startup.component", "level": "info", "logger": "atlas.api.startup_components", "timestamp": "2026-11-21T15:02:55.587108Z"}
+{"component": "plugins", "state": "starting", "event": "startup.component", "level": "info", "logger": "atlas.api.startup_components", "timestamp": "2026-11-21T15:02:55.587108Z"}
+{"component": "engine_registrations", "state": "starting", "event": "startup.component", "level": "info", "logger": "atlas.api.startup_components", "timestamp": "2026-11-21T15:02:55.587108Z"}
+{"component": "channels", "state": "starting", "event": "startup.component", "level": "info", "logger": "atlas.api.startup_components", "timestamp": "2026-11-21T15:02:55.587108Z"}
+{"component": "automation", "state": "starting", "event": "startup.component", "level": "info", "logger": "atlas.api.startup_components", "timestamp": "2026-11-21T15:02:55.587108Z"}
+{"component": "scheduler", "state": "starting", "event": "startup.component", "level": "info", "logger": "atlas.api.startup_components", "timestamp": "2026-11-21T15:02:55.587108Z"}
+{"component": "telegram", "state": "starting", "event": "startup.component", "level": "info", "logger": "atlas.api.startup_components", "timestamp": "2026-11-21T15:02:55.587108Z"}
+{"component": "extensions", "state": "starting", "event": "startup.component", "level": "info", "logger": "atlas.api.startup_components", "timestamp": "2026-11-21T15:02:55.588108Z"}
+{"component": "session_migration", "state": "starting", "event": "startup.component", "level": "info", "logger": "atlas.api.startup_components", "timestamp": "2026-11-21T15:02:55.588108Z"}
+{"default": "claude-sonnet-4", "api_base": "https://api.monkeyapi.net", "source": "atlas.toml", "event": "model_manager.init", "level": "info", "logger": "atlas.models", "timestamp": "2026-11-21T15:02:55.588613Z"}
+{"db": "D:\\Temp\\w8\\gate\\g4\\pytest\\test_model_test_reports_gatewa0\\atlas-data\\data\\atlas.db", "event": "memory.init", "level": "info", "logger": "atlas.memory", "timestamp": "2026-11-21T15:02:55.637986Z"}
+{"event": "skills.change_invalidated", "level": "info", "logger": "atlas.skills", "timestamp": "2026-11-21T15:02:55.808268Z"}
+{"event": "skills.change_invalidated", "level": "info", "logger": "atlas.skills", "timestamp": "2026-11-21T15:02:55.808268Z"}
+{"event": "skills.change_invalidated", "level": "info", "logger": "atlas.skills", "timestamp": "2026-11-21T15:02:55.808268Z"}
+{"event": "skills.change_invalidated", "level": "info", "logger": "atlas.skills", "timestamp": "2026-11-21T15:02:55.808268Z"}
+{"count": 12, "sources": 4, "invalid": 0, "event": "skills.scanned", "level": "info", "logger": "atlas.skills", "timestamp": "2026-11-21T15:02:55.885433Z"}
+{"revision": 1, "skills": 12, "event": "skills.changed", "level": "info", "logger": "atlas.skills", "timestamp": "2026-11-21T15:02:55.900308Z"}
+{"groups": {"schedule": 1, "jobs": 5, "connectors": 5, "skills": 3}, "event": "w6.extension_tools_registered", "level": "info", "logger": "atlas.w6_extension_tools", "timestamp": "2026-11-21T15:02:56.111241Z"}
+{"enabled": true, "specs": 0, "started": {}, "failed": {}, "skipped": {}, "registered": {}, "bridge_installed": false, "legacy_view_bound": false, "error": null, "duration_ms": 0, "event": "mcp.manager_autostart_ready", "level": "info", "logger": "atlas.server", "timestamp": "2026-11-21T15:02:56.115736Z"}
+{"event": "mcp.no_servers_configured", "level": "info", "logger": "atlas.api.deferred_startup", "timestamp": "2026-11-21T15:02:56.139017Z"}
+{"component": "mcp", "state": "ready", "event": "startup.component", "level": "info", "logger": "atlas.api.startup_components", "timestamp": "2026-11-21T15:02:56.139017Z"}
+{"component": "channels", "state": "ready", "event": "startup.component", "level": "info", "logger": "atlas.api.startup_components", "timestamp": "2026-11-21T15:02:56.140330Z"}
+{"component": "scheduler", "state": "ready", "event": "startup.component", "level": "info", "logger": "atlas.api.startup_components", "timestamp": "2026-11-21T15:02:56.140330Z"}
+{"component": "telegram", "state": "ready", "event": "startup.component", "level": "info", "logger": "atlas.api.startup_components", "timestamp": "2026-11-21T15:02:56.140330Z"}
+{"component": "extensions", "state": "ready", "event": "startup.component", "level": "info", "logger": "atlas.api.startup_components", "timestamp": "2026-11-21T15:02:56.144858Z"}
+{"component": "session_migration", "state": "ready", "event": "startup.component", "level": "info", "logger": "atlas.api.startup_components", "timestamp": "2026-11-21T15:02:56.148181Z"}
+23:02:56 [    INFO] (dbos:_dbos.py:509) Initializing DBOS (v3.0.0)
+23:02:56 [    INFO] (dbos:_dbos.py:549) Executor ID: local
+23:02:56 [    INFO] (dbos:_dbos.py:550) Application version: 072afa0aa56a88508e42ee86daf8014a
+23:02:56 [    INFO] (dbos:_dbos.py:551) Application name: atlas
+{"component": "engine_registrations", "state": "ready", "event": "startup.component", "level": "info", "logger": "atlas.api.startup_components", "timestamp": "2026-11-21T15:02:56.150725Z"}
+23:02:56 [    INFO] (dbos:_sys_db.py:675) Initializing DBOS system database with URL: sqlite:///D%3A/Temp/w8/gate/g4/pytest/test_model_test_reports_gatewa0/atlas-data/data/dbos.sqlite (schema: dbos)
+23:02:56 [    INFO] (dbos:_sys_db.py:679) Using SQLite as a system database. The SQLite system database is for development and testing. PostgreSQL is recommended for production use.
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 1
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 2
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 3
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 4
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 5
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 6
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 7
+{"count": 12, "sources": 4, "invalid": 0, "event": "skills.scanned", "level": "info", "logger": "atlas.skills", "timestamp": "2026-11-21T15:02:56.204551Z"}
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 8
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 9
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 10
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 11
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 12
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 13
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 14
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 15
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 16
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 17
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 18
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 19
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 20
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 21
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 22
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 23
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 24
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 25
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 26
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 27
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 28
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 29
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 30
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 31
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 32
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 33
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 34
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 35
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 36
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 37
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 38
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 39
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 40
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 100
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 101
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 102
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 103
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 104
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 106
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 107
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 108
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 109
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 110
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 111
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 112
+23:02:56 [    INFO] (dbos:_sys_db_sqlite.py:108) Applying DBOS SQLite system database schema migration 114
+23:02:56 [    INFO] (dbos:_dbos.py:634) No workflows to recover from application version 072afa0aa56a88508e42ee86daf8014a
+23:02:56 [    INFO] (dbos:_dbos.py:735) DBOS launched!
+23:02:56 [    INFO] (dbos:_dbos.py:743) To view and manage workflows, connect to DBOS Conductor at: https://console.dbos.dev/self-host?appname=atlas
+23:02:56 [    INFO] (dbos:_queue.py:944) Listening to 0 queues:
+{"component": "skills", "state": "ready", "event": "startup.component", "level": "info", "logger": "atlas.api.startup_components", "timestamp": "2026-11-21T15:02:56.264657Z"}
+{"component": "plugins", "state": "ready", "event": "startup.component", "level": "info", "logger": "atlas.api.startup_components", "timestamp": "2026-11-21T15:02:56.265977Z"}
+----------------------------- Captured log setup ------------------------------
+INFO     atlas.config:config.py:367 {'path': 'D:\\Temp\\w8\\gate\\g4\\pytest\\test_model_test_reports_gatewa0\\config\\atlas.toml', 'event': 'config.loaded', 'level': 'info', 'logger': 'atlas.config', 'timestamp': '2026-11-21T15:02:55.584713Z'}
+INFO     atlas.api.startup_components:startup_components.py:58 {'component': 'dbos', 'state': 'starting', 'event': 'startup.component', 'level': 'info', 'logger': 'atlas.api.startup_components', 'timestamp': '2026-11-21T15:02:55.587108Z'}
+INFO     atlas.api.startup_components:startup_components.py:58 {'component': 'mcp', 'state': 'starting', 'event': 'startup.component', 'level': 'info', 'logger': 'atlas.api.startup_components', 'timestamp': '2026-11-21T15:02:55.587108Z'}
+INFO     atlas.api.startup_components:startup_components.py:58 {'component': 'skills', 'state': 'starting', 'event': 'startup.component', 'level': 'info', 'logger': 'atlas.api.startup_components', 'timestamp': '2026-11-21T15:02:55.587108Z'}
+INFO     atlas.api.startup_components:startup_components.py:58 {'component': 'plugins', 'state': 'starting', 'event': 'startup.component', 'level': 'info', 'logger': 'atlas.api.startup_components', 'timestamp': '2026-11-21T15:02:55.587108Z'}
+INFO     atlas.api.startup_components:startup_components.py:58 {'component': 'engine_registrations', 'state': 'starting', 'event': 'startup.component', 'level': 'info', 'logger': 'atlas.api.startup_components', 'timestamp': '2026-11-21T15:02:55.587108Z'}
+INFO     atlas.api.startup_components:startup_components.py:58 {'component': 'channels', 'state': 'starting', 'event': 'startup.component', 'level': 'info', 'logger': 'atlas.api.startup_components', 'timestamp': '2026-11-21T15:02:55.587108Z'}
+INFO     atlas.api.startup_components:startup_components.py:58 {'component': 'automation', 'state': 'starting', 'event': 'startup.component', 'level': 'info', 'logger': 'atlas.api.startup_components', 'timestamp': '2026-11-21T15:02:55.587108Z'}
+INFO     atlas.api.startup_components:startup_components.py:58 {'component': 'scheduler', 'state': 'starting', 'event': 'startup.component', 'level': 'info', 'logger': 'atlas.api.startup_components', 'timestamp': '2026-11-21T15:02:55.587108Z'}
+INFO     atlas.api.startup_components:startup_components.py:58 {'component': 'telegram', 'state': 'starting', 'event': 'startup.component', 'level': 'info', 'logger': 'atlas.api.startup_components', 'timestamp': '2026-11-21T15:02:55.587108Z'}
+INFO     atlas.api.startup_components:startup_components.py:58 {'component': 'extensions', 'state': 'starting', 'event': 'startup.component', 'level': 'info', 'logger': 'atlas.api.startup_components', 'timestamp': '2026-11-21T15:02:55.588108Z'}
+INFO     atlas.api.startup_components:startup_components.py:58 {'component': 'session_migration', 'state': 'starting', 'event': 'startup.component', 'level': 'info', 'logger': 'atlas.api.startup_components', 'timestamp': '2026-11-21T15:02:55.588108Z'}
+INFO     atlas.models:__init__.py:173 {'default': 'claude-sonnet-4', 'api_base': 'https://api.monkeyapi.net', 'source': 'atlas.toml', 'event': 'model_manager.init', 'level': 'info', 'logger': 'atlas.models', 'timestamp': '2026-11-21T15:02:55.588613Z'}
+INFO     atlas.memory:__init__.py:97 {'db': 'D:\\Temp\\w8\\gate\\g4\\pytest\\test_model_test_reports_gatewa0\\atlas-data\\data\\atlas.db', 'event': 'memory.init', 'level': 'info', 'logger': 'atlas.memory', 'timestamp': '2026-11-21T15:02:55.637986Z'}
+INFO     atlas.skills:__init__.py:946 {'event': 'skills.change_invalidated', 'level': 'info', 'logger': 'atlas.skills', 'timestamp': '2026-11-21T15:02:55.808268Z'}
+INFO     atlas.skills:__init__.py:946 {'event': 'skills.change_invalidated', 'level': 'info', 'logger': 'atlas.skills', 'timestamp': '2026-11-21T15:02:55.808268Z'}
+INFO     atlas.skills:__init__.py:946 {'event': 'skills.change_invalidated', 'level': 'info', 'logger': 'atlas.skills', 'timestamp': '2026-11-21T15:02:55.808268Z'}
+INFO     atlas.skills:__init__.py:946 {'event': 'skills.change_invalidated', 'level': 'info', 'logger': 'atlas.skills', 'timestamp': '2026-11-21T15:02:55.808268Z'}
+INFO     atlas.skills:__init__.py:797 {'count': 12, 'sources': 4, 'invalid': 0, 'event': 'skills.scanned', 'level': 'info', 'logger': 'atlas.skills', 'timestamp': '2026-11-21T15:02:55.885433Z'}
+INFO     atlas.skills:__init__.py:811 {'revision': 1, 'skills': 12, 'event': 'skills.changed', 'level': 'info', 'logger': 'atlas.skills', 'timestamp': '2026-11-21T15:02:55.900308Z'}
+INFO     atlas.w6_extension_tools:w6_extension_tools.py:94 {'groups': {'schedule': 1, 'jobs': 5, 'connectors': 5, 'skills': 3}, 'event': 'w6.extension_tools_registered', 'level': 'info', 'logger': 'atlas.w6_extension_tools', 'timestamp': '2026-11-21T15:02:56.111241Z'}
+INFO     atlas.server:server.py:1073 {'enabled': True, 'specs': 0, 'started': {}, 'failed': {}, 'skipped': {}, 'registered': {}, 'bridge_installed': False, 'legacy_view_bound': False, 'error': None, 'duration_ms': 0, 'event': 'mcp.manager_autostart_ready', 'level': 'info', 'logger': 'atlas.server', 'timestamp': '2026-11-21T15:02:56.115736Z'}
+INFO     atlas.api.deferred_startup:deferred_startup.py:364 {'event': 'mcp.no_servers_configured', 'level': 'info', 'logger': 'atlas.api.deferred_startup', 'timestamp': '2026-11-21T15:02:56.139017Z'}
+INFO     atlas.api.startup_components:startup_components.py:58 {'component': 'mcp', 'state': 'ready', 'event': 'startup.component', 'level': 'info', 'logger': 'atlas.api.startup_components', 'timestamp': '2026-11-21T15:02:56.139017Z'}
+INFO     atlas.api.startup_components:startup_components.py:58 {'component': 'channels', 'state': 'ready', 'event': 'startup.component', 'level': 'info', 'logger': 'atlas.api.startup_components', 'timestamp': '2026-11-21T15:02:56.140330Z'}
+INFO     atlas.api.startup_components:startup_components.py:58 {'component': 'scheduler', 'state': 'ready', 'event': 'startup.component', 'level': 'info', 'logger': 'atlas.api.startup_components', 'timestamp': '2026-11-21T15:02:56.140330Z'}
+INFO     atlas.api.startup_components:startup_components.py:58 {'component': 'telegram', 'state': 'ready', 'event': 'startup.component', 'level': 'info', 'logger': 'atlas.api.startup_components', 'timestamp': '2026-11-21T15:02:56.140330Z'}
+INFO     atlas.api.startup_components:startup_components.py:58 {'component': 'extensions', 'state': 'ready', 'event': 'startup.component', 'level': 'info', 'logger': 'atlas.api.startup_components', 'timestamp': '2026-11-21T15:02:56.144858Z'}
+INFO     atlas.api.startup_components:startup_components.py:58 {'component': 'session_migration', 'state': 'ready', 'event': 'startup.component', 'level': 'info', 'logger': 'atlas.api.startup_components', 'timestamp': '2026-11-21T15:02:56.148181Z'}
+INFO     dbos:_dbos.py:509 Initializing DBOS (v3.0.0)
+INFO     dbos:_dbos.py:549 Executor ID: local
+INFO     atlas.api.startup_components:startup_components.py:58 {'component': 'engine_registrations', 'state': 'ready', 'event': 'startup.component', 'level': 'info', 'logger': 'atlas.api.startup_components', 'timestamp': '2026-11-21T15:02:56.150725Z'}
+INFO     dbos:_dbos.py:550 Application version: 072afa0aa56a88508e42ee86daf8014a
+INFO     dbos:_dbos.py:551 Application name: atlas
+INFO     dbos:_sys_db.py:675 Initializing DBOS system database with URL: sqlite:///D%3A/Temp/w8/gate/g4/pytest/test_model_test_reports_gatewa0/atlas-data/data/dbos.sqlite (schema: dbos)
+INFO     dbos:_sys_db.py:679 Using SQLite as a system database. The SQLite system database is for development and testing. PostgreSQL is recommended for production use.
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 1
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 2
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 3
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 4
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 5
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 6
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 7
+INFO     atlas.skills:__init__.py:797 {'count': 12, 'sources': 4, 'invalid': 0, 'event': 'skills.scanned', 'level': 'info', 'logger': 'atlas.skills', 'timestamp': '2026-11-21T15:02:56.204551Z'}
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 8
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 9
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 10
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 11
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 12
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 13
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 14
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 15
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 16
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 17
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 18
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 19
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 20
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 21
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 22
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 23
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 24
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 25
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 26
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 27
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 28
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 29
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 30
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 31
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 32
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 33
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 34
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 35
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 36
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 37
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 38
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 39
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 40
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 100
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 101
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 102
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 103
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 104
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 106
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 107
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 108
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 109
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 110
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 111
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 112
+INFO     dbos:_sys_db_sqlite.py:108 Applying DBOS SQLite system database schema migration 114
+INFO     dbos:_dbos.py:634 No workflows to recover from application version 072afa0aa56a88508e42ee86daf8014a
+INFO     dbos:_dbos.py:735 DBOS launched!
+INFO     dbos:_dbos.py:743 To view and manage workflows, connect to DBOS Conductor at: https://console.dbos.dev/self-host?appname=atlas
+INFO     dbos:_queue.py:944 Listening to 0 queues:
+INFO     atlas.api.startup_components:startup_components.py:58 {'component': 'skills', 'state': 'ready', 'event': 'startup.component', 'level': 'info', 'logger': 'atlas.api.startup_components', 'timestamp': '2026-11-21T15:02:56.264657Z'}
+INFO     atlas.api.startup_components:startup_components.py:58 {'component': 'plugins', 'state': 'ready', 'event': 'startup.component', 'level': 'info', 'logger': 'atlas.api.startup_components', 'timestamp': '2026-11-21T15:02:56.265977Z'}
+-------------------------- Captured stderr teardown ---------------------------
+{"component": "dbos", "state": "ready", "event": "startup.component", "level": "info", "logger": "atlas.api.startup_components", "timestamp": "2026-11-21T15:02:56.290330Z"}
+23:02:56 [    INFO] (dbos:_dbos.py:997) Registered and listening to new queue:
+23:02:56 [    INFO] (dbos:_queue.py:919) Queue: atlas-automation (concurrency=2)
+{"component": "automation", "state": "ready", "event": "startup.component", "level": "info", "logger": "atlas.api.startup_components", "timestamp": "2026-11-21T15:02:56.300185Z"}
+23:02:56 [    INFO] (dbos:_queue.py:882) Stopping queue manager, joining all worker threads...
+23:02:57 [    INFO] (dbos:_dbos.py:422) DBOS successfully shut down
+---------------------------- Captured log teardown ----------------------------
+INFO     atlas.api.startup_components:startup_components.py:58 {'component': 'dbos', 'state': 'ready', 'event': 'startup.component', 'level': 'info', 'logger': 'atlas.api.startup_components', 'timestamp': '2026-11-21T15:02:56.290330Z'}
+INFO     dbos:_dbos.py:997 Registered and listening to new queue:
+INFO     dbos:_queue.py:919 Queue: atlas-automation (concurrency=2)
+INFO     atlas.api.startup_components:startup_components.py:58 {'component': 'automation', 'state': 'ready', 'event': 'startup.component', 'level': 'info', 'logger': 'atlas.api.startup_components', 'timestamp': '2026-11-21T15:02:56.300185Z'}
+INFO     dbos:_queue.py:882 Stopping queue manager, joining all worker threads...
+INFO     dbos:_dbos.py:422 DBOS successfully shut down
+______ test_ssh_cancel_intent_applies_to_late_process_handle[operation] _______
+
+fut = <Task cancelled name='Task-3022' coro=<Event.wait() done, defined at C:\Users\25011\AppData\Local\hermes\hermes-agent\.hermes-runtime\python\cpython-3.11-windows-x86_64-none\Lib\asyncio\locks.py:200>>
+timeout = 1.0
+
+    async def wait_for(fut, timeout):
+        """Wait for the single Future or coroutine to complete, with timeout.
+    
+        Coroutine will be wrapped in Task.
+    
+        Returns result of the Future or coroutine.  When a timeout occurs,
+        it cancels the task and raises TimeoutError.  To avoid the task
+        cancellation, wrap it in shield().
+    
+        If the wait is cancelled, the task is also cancelled.
+    
+        This function is a coroutine.
+        """
+        loop = events.get_running_loop()
+    
+        if timeout is None:
+            return await fut
+    
+        if timeout <= 0:
+            fut = ensure_future(fut, loop=loop)
+    
+            if fut.done():
+                return fut.result()
+    
+            await _cancel_and_wait(fut, loop=loop)
+            try:
+                return fut.result()
+            except exceptions.CancelledError as exc:
+                raise exceptions.TimeoutError() from exc
+    
+        waiter = loop.create_future()
+        timeout_handle = loop.call_later(timeout, _release_waiter, waiter)
+        cb = functools.partial(_release_waiter, waiter)
+    
+        fut = ensure_future(fut, loop=loop)
+        fut.add_done_callback(cb)
+    
+        try:
+            # wait until the future completes or the timeout
+            try:
+                await waiter
+            except exceptions.CancelledError:
+                if fut.done():
+                    return fut.result()
+                else:
+                    fut.remove_done_callback(cb)
+                    # We must ensure that the task is not running
+                    # after wait_for() returns.
+                    # See https://bugs.python.org/issue32751
+                    await _cancel_and_wait(fut, loop=loop)
+                    raise
+    
+            if fut.done():
+                return fut.result()
+            else:
+                fut.remove_done_callback(cb)
+                # We must ensure that the task is not running
+                # after wait_for() returns.
+                # See https://bugs.python.org/issue32751
+                await _cancel_and_wait(fut, loop=loop)
+                # In case task cancellation failed with some
+                # exception, we should re-raise it
+                # See https://bugs.python.org/issue40607
+                try:
+>                   return fut.result()
+                           ^^^^^^^^^^^^
+
+C:\Users\25011\AppData\Local\hermes\hermes-agent\.hermes-runtime\python\cpython-3.11-windows-x86_64-none\Lib\asyncio\tasks.py:500: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+self = <asyncio.locks.Event object at 0x000002D3BEC54790 [unset]>
+
+    async def wait(self):
+        """Block until the internal flag is true.
+    
+        If the internal flag is true on entry, return True
+        immediately.  Otherwise, block until another coroutine calls
+        set() to set the flag to true, then return True.
+        """
+        if self._value:
+            return True
+    
+        fut = self._get_loop().create_future()
+        self._waiters.append(fut)
+        try:
+>           await fut
+E           asyncio.exceptions.CancelledError
+
+C:\Users\25011\AppData\Local\hermes\hermes-agent\.hermes-runtime\python\cpython-3.11-windows-x86_64-none\Lib\asyncio\locks.py:213: CancelledError
+
+The above exception was the direct cause of the following exception:
+
+cancel_mode = 'operation'
+
+    @pytest.mark.parametrize("cancel_mode", ["operation", "start_task"])
+    async def test_ssh_cancel_intent_applies_to_late_process_handle(cancel_mode):
+        alias = "delayed"
+        authority = SSHAuthority(
+            alias=alias, hostname="127.0.0.1", port=22, username="z6", identity_files=(),
+            host_key_alias=alias, known_hosts=(), config_digest="delayed-fixture",
+        )
+        client = _DelayedRemoteClient()
+        connection = _Connection(
+            client=client, last_used=time.monotonic(), os_name="windows",
+            authority_id=authority.id, authority=authority,
+        )
+        manager = SSHWorkspaceManager()
+    
+        async def _connect(_host: str) -> _Connection:
+            return connection
+    
+        manager._connect = _connect
+        workspace = "ssh://delayed/C:/workspace"
+        start_task = asyncio.create_task(manager.call_process({
+            "action": "start", "executable": "python", "args": ["-c", "pass"],
+            "cwd": workspace, "keep_stdin": True,
+        }, workspace, run_id="owner"))
+>       await asyncio.wait_for(client.create_entered.wait(), timeout=1.0)
+
+tests\test_ssh_execution_world.py:373: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+fut = <Task cancelled name='Task-3022' coro=<Event.wait() done, defined at C:\Users\25011\AppData\Local\hermes\hermes-agent\.hermes-runtime\python\cpython-3.11-windows-x86_64-none\Lib\asyncio\locks.py:200>>
+timeout = 1.0
+
+    async def wait_for(fut, timeout):
+        """Wait for the single Future or coroutine to complete, with timeout.
+    
+        Coroutine will be wrapped in Task.
+    
+        Returns result of the Future or coroutine.  When a timeout occurs,
+        it cancels the task and raises TimeoutError.  To avoid the task
+        cancellation, wrap it in shield().
+    
+        If the wait is cancelled, the task is also cancelled.
+    
+        This function is a coroutine.
+        """
+        loop = events.get_running_loop()
+    
+        if timeout is None:
+            return await fut
+    
+        if timeout <= 0:
+            fut = ensure_future(fut, loop=loop)
+    
+            if fut.done():
+                return fut.result()
+    
+            await _cancel_and_wait(fut, loop=loop)
+            try:
+                return fut.result()
+            except exceptions.CancelledError as exc:
+                raise exceptions.TimeoutError() from exc
+    
+        waiter = loop.create_future()
+        timeout_handle = loop.call_later(timeout, _release_waiter, waiter)
+        cb = functools.partial(_release_waiter, waiter)
+    
+        fut = ensure_future(fut, loop=loop)
+        fut.add_done_callback(cb)
+    
+        try:
+            # wait until the future completes or the timeout
+            try:
+                await waiter
+            except exceptions.CancelledError:
+                if fut.done():
+                    return fut.result()
+                else:
+                    fut.remove_done_callback(cb)
+                    # We must ensure that the task is not running
+                    # after wait_for() returns.
+                    # See https://bugs.python.org/issue32751
+                    await _cancel_and_wait(fut, loop=loop)
+                    raise
+    
+            if fut.done():
+                return fut.result()
+            else:
+                fut.remove_done_callback(cb)
+                # We must ensure that the task is not running
+                # after wait_for() returns.
+                # See https://bugs.python.org/issue32751
+                await _cancel_and_wait(fut, loop=loop)
+                # In case task cancellation failed with some
+                # exception, we should re-raise it
+                # See https://bugs.python.org/issue40607
+                try:
+                    return fut.result()
+                except exceptions.CancelledError as exc:
+>                   raise exceptions.TimeoutError() from exc
+E                   TimeoutError
+
+C:\Users\25011\AppData\Local\hermes\hermes-agent\.hermes-runtime\python\cpython-3.11-windows-x86_64-none\Lib\asyncio\tasks.py:502: TimeoutError
+______ test_ssh_cancel_intent_applies_to_late_process_handle[start_task] ______
+
+fut = <Task cancelled name='Task-3027' coro=<Event.wait() done, defined at C:\Users\25011\AppData\Local\hermes\hermes-agent\.hermes-runtime\python\cpython-3.11-windows-x86_64-none\Lib\asyncio\locks.py:200>>
+timeout = 1.0
+
+    async def wait_for(fut, timeout):
+        """Wait for the single Future or coroutine to complete, with timeout.
+    
+        Coroutine will be wrapped in Task.
+    
+        Returns result of the Future or coroutine.  When a timeout occurs,
+        it cancels the task and raises TimeoutError.  To avoid the task
+        cancellation, wrap it in shield().
+    
+        If the wait is cancelled, the task is also cancelled.
+    
+        This function is a coroutine.
+        """
+        loop = events.get_running_loop()
+    
+        if timeout is None:
+            return await fut
+    
+        if timeout <= 0:
+            fut = ensure_future(fut, loop=loop)
+    
+            if fut.done():
+                return fut.result()
+    
+            await _cancel_and_wait(fut, loop=loop)
+            try:
+                return fut.result()
+            except exceptions.CancelledError as exc:
+                raise exceptions.TimeoutError() from exc
+    
+        waiter = loop.create_future()
+        timeout_handle = loop.call_later(timeout, _release_waiter, waiter)
+        cb = functools.partial(_release_waiter, waiter)
+    
+        fut = ensure_future(fut, loop=loop)
+        fut.add_done_callback(cb)
+    
+        try:
+            # wait until the future completes or the timeout
+            try:
+                await waiter
+            except exceptions.CancelledError:
+                if fut.done():
+                    return fut.result()
+                else:
+                    fut.remove_done_callback(cb)
+                    # We must ensure that the task is not running
+                    # after wait_for() returns.
+                    # See https://bugs.python.org/issue32751
+                    await _cancel_and_wait(fut, loop=loop)
+                    raise
+    
+            if fut.done():
+                return fut.result()
+            else:
+                fut.remove_done_callback(cb)
+                # We must ensure that the task is not running
+                # after wait_for() returns.
+                # See https://bugs.python.org/issue32751
+                await _cancel_and_wait(fut, loop=loop)
+                # In case task cancellation failed with some
+                # exception, we should re-raise it
+                # See https://bugs.python.org/issue40607
+                try:
+>                   return fut.result()
+                           ^^^^^^^^^^^^
+
+C:\Users\25011\AppData\Local\hermes\hermes-agent\.hermes-runtime\python\cpython-3.11-windows-x86_64-none\Lib\asyncio\tasks.py:500: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+self = <asyncio.locks.Event object at 0x000002D3BECB91D0 [unset]>
+
+    async def wait(self):
+        """Block until the internal flag is true.
+    
+        If the internal flag is true on entry, return True
+        immediately.  Otherwise, block until another coroutine calls
+        set() to set the flag to true, then return True.
+        """
+        if self._value:
+            return True
+    
+        fut = self._get_loop().create_future()
+        self._waiters.append(fut)
+        try:
+>           await fut
+E           asyncio.exceptions.CancelledError
+
+C:\Users\25011\AppData\Local\hermes\hermes-agent\.hermes-runtime\python\cpython-3.11-windows-x86_64-none\Lib\asyncio\locks.py:213: CancelledError
+
+The above exception was the direct cause of the following exception:
+
+cancel_mode = 'start_task'
+
+    @pytest.mark.parametrize("cancel_mode", ["operation", "start_task"])
+    async def test_ssh_cancel_intent_applies_to_late_process_handle(cancel_mode):
+        alias = "delayed"
+        authority = SSHAuthority(
+            alias=alias, hostname="127.0.0.1", port=22, username="z6", identity_files=(),
+            host_key_alias=alias, known_hosts=(), config_digest="delayed-fixture",
+        )
+        client = _DelayedRemoteClient()
+        connection = _Connection(
+            client=client, last_used=time.monotonic(), os_name="windows",
+            authority_id=authority.id, authority=authority,
+        )
+        manager = SSHWorkspaceManager()
+    
+        async def _connect(_host: str) -> _Connection:
+            return connection
+    
+        manager._connect = _connect
+        workspace = "ssh://delayed/C:/workspace"
+        start_task = asyncio.create_task(manager.call_process({
+            "action": "start", "executable": "python", "args": ["-c", "pass"],
+            "cwd": workspace, "keep_stdin": True,
+        }, workspace, run_id="owner"))
+>       await asyncio.wait_for(client.create_entered.wait(), timeout=1.0)
+
+tests\test_ssh_execution_world.py:373: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+fut = <Task cancelled name='Task-3027' coro=<Event.wait() done, defined at C:\Users\25011\AppData\Local\hermes\hermes-agent\.hermes-runtime\python\cpython-3.11-windows-x86_64-none\Lib\asyncio\locks.py:200>>
+timeout = 1.0
+
+    async def wait_for(fut, timeout):
+        """Wait for the single Future or coroutine to complete, with timeout.
+    
+        Coroutine will be wrapped in Task.
+    
+        Returns result of the Future or coroutine.  When a timeout occurs,
+        it cancels the task and raises TimeoutError.  To avoid the task
+        cancellation, wrap it in shield().
+    
+        If the wait is cancelled, the task is also cancelled.
+    
+        This function is a coroutine.
+        """
+        loop = events.get_running_loop()
+    
+        if timeout is None:
+            return await fut
+    
+        if timeout <= 0:
+            fut = ensure_future(fut, loop=loop)
+    
+            if fut.done():
+                return fut.result()
+    
+            await _cancel_and_wait(fut, loop=loop)
+            try:
+                return fut.result()
+            except exceptions.CancelledError as exc:
+                raise exceptions.TimeoutError() from exc
+    
+        waiter = loop.create_future()
+        timeout_handle = loop.call_later(timeout, _release_waiter, waiter)
+        cb = functools.partial(_release_waiter, waiter)
+    
+        fut = ensure_future(fut, loop=loop)
+        fut.add_done_callback(cb)
+    
+        try:
+            # wait until the future completes or the timeout
+            try:
+                await waiter
+            except exceptions.CancelledError:
+                if fut.done():
+                    return fut.result()
+                else:
+                    fut.remove_done_callback(cb)
+                    # We must ensure that the task is not running
+                    # after wait_for() returns.
+                    # See https://bugs.python.org/issue32751
+                    await _cancel_and_wait(fut, loop=loop)
+                    raise
+    
+            if fut.done():
+                return fut.result()
+            else:
+                fut.remove_done_callback(cb)
+                # We must ensure that the task is not running
+                # after wait_for() returns.
+                # See https://bugs.python.org/issue32751
+                await _cancel_and_wait(fut, loop=loop)
+                # In case task cancellation failed with some
+                # exception, we should re-raise it
+                # See https://bugs.python.org/issue40607
+                try:
+                    return fut.result()
+                except exceptions.CancelledError as exc:
+>                   raise exceptions.TimeoutError() from exc
+E                   TimeoutError
+
+C:\Users\25011\AppData\Local\hermes\hermes-agent\.hermes-runtime\python\cpython-3.11-windows-x86_64-none\Lib\asyncio\tasks.py:502: TimeoutError
+___ test_kernel_exec_manager_ssh_start_disconnect_is_unknown_without_retry ____
+
+tmp_path = WindowsPath('D:/Temp/w8/gate/g4/pytest/test_kernel_exec_manager_ssh_s0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000002D3BEED8CD0>
+
+    @pytest.mark.asyncio
+    async def test_kernel_exec_manager_ssh_start_disconnect_is_unknown_without_retry(
+        tmp_path, monkeypatch,
+    ):
+        config = _SSHDispatchConfig(tmp_path)
+        monkeypatch.setattr("atlas.agent.get_config", lambda: config)
+        kernel = AtlasKernel(data_dir=tmp_path, config={})
+        agent = _ssh_dispatch_agent()
+        workspace = "ssh://leased/C:/remote-work"
+        runtime = AgentRunContext(
+            workspace=workspace, run_id="kernel-ssh-disconnect", conversation_id="kernel-ssh-disconnect",
+        )
+        authority = SSHAuthority(
+            alias="leased", hostname="127.0.0.1", port=22, username="z6", identity_files=(),
+            host_key_alias="leased", known_hosts=(), config_digest="disconnect-fixture",
+        )
+    
+        class DroppedTransport:
+            def __init__(self):
+                self.create_calls = 0
+                self.closed = False
+    
+            async def create_process(self, *_args, **_kwargs):
+                self.create_calls += 1
+                raise ConnectionResetError("fixture transport dropped after request")
+    
+            def close(self):
+                self.closed = True
+    
+            async def wait_closed(self):
+                return None
+    
+        client = DroppedTransport()
+        connection = _Connection(
+            client=client, last_used=time.monotonic(), authority_id=authority.id, authority=authority,
+        )
+        remote = SSHWorkspaceManager()
+        remote._pool[authority.id] = connection
+    
+        async def connect(_host):
+            return connection
+    
+        async def process_command(_host, _cwd, _arguments):
+            return "python -c side_effect()"
+    
+        remote._connect = connect
+        remote._process_command = process_command
+    
+        async def ssh_tool(name, arguments, owner_run_id=None):
+            assert name == "local_process"
+            return await remote.call_process(arguments, runtime.workspace, run_id=owner_run_id)
+    
+        runtime.ssh_tool_callback = ssh_tool
+    
+        async def dispatch(name, arguments):
+            return await kernel._dispatch(
+                agent, runtime, None, name, arguments, asyncio.Queue(),
+                exec_manager=None, nested=True,
+            )
+    
+        exec_manager = ExecManager(dispatch, output_dir=tmp_path / "tool-output",
+                                   run_id=runtime.run_id, local_runtime=None)
+        try:
+            result = await kernel._dispatch(
+                agent, runtime, "kernel-ssh-disconnect-call", "local_process",
+                {"action": "start", "executable": "python", "args": ["-c", "side_effect()"],
+                 "cwd": workspace, "yield_time_ms": 250}, asyncio.Queue(),
+                exec_manager=exec_manager, nested=False,
+            )
+>           assert client.create_calls == 1
+E           assert 0 == 1
+E            +  where 0 = <tests.test_ssh_execution_world.test_kernel_exec_manager_ssh_start_disconnect_is_unknown_without_retry.<locals>.DroppedTransport object at 0x000002D3BEE40E50>.create_calls
+
+tests\test_ssh_execution_world.py:984: AssertionError
+_________ test_query_tools_workspace_gate_exact_event_and_turn_trace __________
+
+tmp_path = WindowsPath('D:/Temp/w8/gate/g4/pytest/test_query_tools_workspace_gat0')
+
+    def test_query_tools_workspace_gate_exact_event_and_turn_trace(tmp_path):
+        home = tmp_path / "engine"
+        with SessionDB(db_path=home / "state.db") as db:
+            db.ensure_session("root", "api_server", cwd=str(tmp_path))
+            db.ensure_session("child", "api_server", cwd=str(tmp_path), parent_session_id="root")
+            seq = db.append_session_event("root", "turn/start", {"turn_id": "turn-a", "text": "needle"})
+            db.append_session_event("root", "turn/end", {"turn_id": "turn-a", "reason": "done"})
+            found = execute_query(db, "session_event_search", {"session_id": "root", "query": "needle"}, workspace=str(tmp_path))
+            assert found["events"][0]["seq"] == seq
+            exact = execute_query(db, "session_event_read", {"session_id": "root", "seq": seq, "after": 1}, workspace=str(tmp_path))
+            assert exact["event"]["payload"]["text"] == "needle"
+            assert len(exact["neighbors"]) == 1
+            trace = execute_query(db, "session_event_trace", {"session_id": "root", "seq": seq}, workspace=str(tmp_path))
+            assert len(trace["relationships"]) == 2
+            lineage = execute_query(db, "session_trace", {"session_id": "child"}, workspace=str(tmp_path))
+            assert {row["id"] for row in lineage["sessions"]} == {"root", "child"}
+            with pytest.raises(PermissionError):
+                execute_query(db, "session_event_read", {"session_id": "root", "seq": seq}, workspace=str(tmp_path / "other"))
+>       assert len(query_tools()) == 4  # plus the pre-existing session_search
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       AssertionError: assert 6 == 4
+E        +  where 6 = len([{'type': 'function', 'function': {'name': 'session_event_search', 'description': 'Search durable lifecycle events in ...'type': 'string', 'maxLength': 40}}, 'required': ['session_id', 'source_message_id'], 'additionalProperties': False}}}])
+E        +    where [{'type': 'function', 'function': {'name': 'session_event_search', 'description': 'Search durable lifecycle events in ...'type': 'string', 'maxLength': 40}}, 'required': ['session_id', 'source_message_id'], 'additionalProperties': False}}}] = query_tools()
+
+tests\test_w3_query_export_spill.py:62: AssertionError
+============================== warnings summary ===============================
+atlas\api\memory_library_router.py:431
+  D:\Atlas\core\atlas\api\memory_library_router.py:431: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @router.on_event("startup")
+
+atlas\api\memory_library_router.py:438
+  D:\Atlas\core\atlas\api\memory_library_router.py:438: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @router.on_event("shutdown")
+
+atlas\api\settings_export_router.py:45
+  D:\Atlas\core\atlas\api\settings_export_router.py:45: PydanticDeprecatedSince20: Support for class-based `config` is deprecated, use ConfigDict instead. Deprecated in Pydantic V2.0 to be removed in V3.0. See Pydantic V2 Migration Guide at https://errors.pydantic.dev/2.13/migration/
+    class SettingsDocument(BaseModel):
+
+atlas\api\settings_export_router.py:55
+  D:\Atlas\core\atlas\api\settings_export_router.py:55: PydanticDeprecatedSince20: Support for class-based `config` is deprecated, use ConfigDict instead. Deprecated in Pydantic V2.0 to be removed in V3.0. See Pydantic V2 Migration Guide at https://errors.pydantic.dev/2.13/migration/
+    class ImportPreviewRequest(BaseModel):
+
+atlas\api\settings_export_router.py:62
+  D:\Atlas\core\atlas\api\settings_export_router.py:62: PydanticDeprecatedSince20: Support for class-based `config` is deprecated, use ConfigDict instead. Deprecated in Pydantic V2.0 to be removed in V3.0. See Pydantic V2 Migration Guide at https://errors.pydantic.dev/2.13/migration/
+    class ImportApplyRequest(BaseModel):
+
+tests/test_agent_run_phases.py::test_cancel_event_ends_run_promptly_without_polling
+tests/test_agent_run_phases.py::test_cancel_watcher_is_cleaned_up_after_done
+tests/test_agent_run_phases.py::test_terminal_failed_turn_yields_error_and_never_done
+tests/test_agent_run_phases.py::test_failed_turn_without_error_detail_still_fails
+tests/test_agent_run_phases.py::test_interrupted_turn_is_not_reported_as_failure
+tests/test_agent_run_phases.py::test_successful_turn_still_ends_in_done
+  D:\Atlas\core\atlas\agent\run_phases.py:1048: RuntimeWarning: coroutine 'AsyncMockMixin._execute_mock_call' was never awaited
+    metadata = {}
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+
+tests/test_backend_parity_wave4.py: 1 warning
+tests/test_models_routes.py: 19 warnings
+  D:\Atlas\core\atlas\api\terminal_pty_router.py:73: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    app.on_event("shutdown")(manager.close_all)
+
+tests/test_backend_parity_wave4.py: 1 warning
+tests/test_models_routes.py: 19 warnings
+  C:\Users\25011\AppData\Local\hermes\hermes-agent\venv\Lib\site-packages\fastapi\applications.py:4599: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    return self.router.on_event(event_type)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+FAILED tests/test_agent_enrichment.py::test_local_file_mutation_is_checkpointed_before_write_and_restorable
+FAILED tests/test_backend_parity_wave2.py::test_fork_persists_parent_and_message_link
+FAILED tests/test_backend_parity_wave4.py::test_office_files_generate_read_and_preview_without_scripts
+FAILED tests/test_backend_parity_wave4.py::test_workspace_preview_uses_sandbox_headers
+FAILED tests/test_c1_child_policy.py::test_native_child_restrictions_block_direct_and_deferred_calls
+FAILED tests/test_c1_review_e2e.py::test_bound_file_tools_keep_pagination_regex_and_replace_all
+FAILED tests/test_c1_tool_policy.py::test_real_atlas_deferred_atlas_calls_apply_nested_allow_and_deny
+FAILED tests/test_c1_tool_policy.py::test_native_v4a_move_checks_destination_and_rewinds_both_paths
+FAILED tests/test_engine_model_wiring.py::test_moa_reference_consult_routes_through_router_without_gateway
+FAILED tests/test_engine_model_wiring.py::test_context_handoff_summary_routes_through_router
+FAILED tests/test_engine_model_wiring.py::test_main_agent_factory_uses_router_route_and_stable_pool_fingerprint
+FAILED tests/test_engine_model_wiring.py::test_unknown_model_falls_back_to_gateway_route_kwargs
+FAILED tests/test_memory_library_w2.py::test_turn_without_ready_model_keeps_diary_and_pending_queue
+FAILED tests/test_model_credentials.py::test_atlas_recover_with_credential_pool_swaps_key
+FAILED tests/test_models_routes.py::test_model_test_uses_provider_key_and_base_url
+FAILED tests/test_models_routes.py::test_model_test_reports_gateway_error - M...
+FAILED tests/test_ssh_execution_world.py::test_ssh_cancel_intent_applies_to_late_process_handle[operation]
+FAILED tests/test_ssh_execution_world.py::test_ssh_cancel_intent_applies_to_late_process_handle[start_task]
+FAILED tests/test_ssh_execution_world.py::test_kernel_exec_manager_ssh_start_disconnect_is_unknown_without_retry
+FAILED tests/test_w3_query_export_spill.py::test_query_tools_workspace_gate_exact_event_and_turn_trace
+20 failed, 1019 passed, 5 skipped, 50 deselected, 51 warnings, 5 errors in 328.91s (0:05:28)
+GATE_G4_EXIT:1
