@@ -341,6 +341,16 @@ def _close_iterator(iterator: Any) -> None:
             pass
 
 
+def _notify(observer: Callable[[dict[str, Any]], None] | None, event: dict[str, Any]) -> None:
+    """Hand one structured retry fact to the durable-ledger sink, never raise."""
+    if observer is None:
+        return
+    try:
+        observer(event)
+    except Exception:  # noqa: BLE001 - accounting must never break the stream
+        logger.debug("stream resilience observer failed", exc_info=True)
+
+
 def resilient_stream(
     open_stream: Callable[[], Iterable[Any]],
     fallback: Callable[[], Any] | None,
@@ -349,8 +359,10 @@ def resilient_stream(
     key: str,
     provider: str = "",
     model: str = "",
+    endpoint: str = "",
     retry_allowed: Callable[[], bool] | None = None,
     manager: StreamResilienceManager,
+    observer: Callable[[dict[str, Any]], None] | None = None,
 ) -> Iterator[Any]:
     """Iterate one model stream with retry, one fallback and a circuit breaker.
 
@@ -359,6 +371,12 @@ def resilient_stream(
     (kernel.model_call) owns attempt-level overlap merging and would otherwise
     duplicate the answer on screen. Mid-stream failures therefore propagate
     unchanged after recording the circuit failure.
+
+    Every transport attempt and the one controlled non-stream fallback is
+    reported to ``observer`` (the kernel's durable ``RetryLedger`` sink), and
+    the underlying iterator is closed on *every* exit path — including a
+    consumer that abandons the generator mid-chunk (``GeneratorExit``), which
+    previously left the HTTP response and its socket open.
     """
     breaker = manager.breaker(key)
     started = manager.clock()
@@ -383,14 +401,30 @@ def resilient_stream(
             elapsed = manager.clock() - started
             if elapsed + delay > policy.total_budget_s:
                 break
+            _notify(observer, {
+                "event": "retry_scheduled",
+                "attempt": attempts,
+                "delay_s": delay,
+                "reason": stream_failure_reason(last_error) if last_error is not None else "transport",
+                "provider": provider,
+                "model": model,
+                "endpoint": endpoint,
+                "error": f"{type(last_error).__name__}: {last_error}" if last_error is not None else "",
+            })
             manager.sleep(delay)
         attempts += 1
         iterator: Any = None
         try:
             iterator = open_stream()
-            for chunk in iterator:
-                emitted = True
-                yield chunk
+            try:
+                for chunk in iterator:
+                    emitted = True
+                    yield chunk
+            finally:
+                # Also runs for GeneratorExit: a consumer that stops early
+                # (or a `close()` from the kernel) must release the underlying
+                # HTTP response, not leak it until the garbage collector runs.
+                _close_iterator(iterator)
             breaker.record_success()
             return
         except Exception as exc:  # noqa: BLE001 - transport errors are provider/httpx specific
@@ -417,11 +451,25 @@ def resilient_stream(
         try:
             result = fallback()
             fallback_iterator = _fallback_chunks(result)
-            for chunk in fallback_iterator:
-                emitted = True
-                yield chunk
+            try:
+                for chunk in fallback_iterator:
+                    emitted = True
+                    yield chunk
+            finally:
+                _close_iterator(fallback_iterator)
             breaker.record_success()
             elapsed_ms = int((manager.clock() - started) * 1000)
+            _notify(observer, {
+                "event": "degradation",
+                "reason": stream_failure_reason(last_error),
+                "attempts": attempts,
+                "elapsed_ms": elapsed_ms,
+                "provider": provider,
+                "model": model,
+                "endpoint": endpoint,
+                "transport_failures": transport_failures,
+                "error": f"{type(last_error).__name__}: {last_error}"[:500],
+            })
             manager._record(StreamDegradation(
                 reason=stream_failure_reason(last_error),
                 attempts=attempts,

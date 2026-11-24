@@ -1,46 +1,44 @@
-"""Model calls that must survive a flaky relay: retry with backoff, then walk the fallback chain.
+"""Compatibility entry point onto the single retry authority.
 
-Used by multi-step features where one failed call would throw away earlier work (ultraplan synthesis
-after minutes of research, a repository-review layer). Regular chat turns have their own retry path
-in kernel.model_call.
+``complete_resilient`` is kept because ``atlas.review.engine`` imports it by
+name, but it no longer owns any retry policy. It used to carry a second copy
+of what ``kernel.model_call`` already implements:
+
+* a private static delay schedule ``(0, 3, 8)`` that ignored the provider's
+  ``Retry-After`` unless it happened to be a rate limit;
+* its own ``classify_error`` -> ``classify_fault`` decision table;
+* its own fallback-chain walk that read ``fallback_chain`` settings directly;
+* and the real defect: ``if fault.fault in {FAULT_AUTH, FAULT_CONTEXT_OVERFLOW}:
+  raise`` *inside* the candidate loop, which aborted the configured fallback
+  chain on the first credential verdict instead of advancing to the next
+  candidate that has working credentials.
+
+Every one of those is now ``atlas.engine.kernel.model_call.complete_with_retry``
+(the same classification, Retry-After cap, bounded backoff and durable
+``RetryLedger`` the conversation path uses). This module is a thin delegate so
+two retry orchestration tracks can never diverge again.
 """
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
+__all__ = ["complete_resilient"]
 
-async def complete_resilient(router: Any, model: str, purpose: str, messages: list[dict[str, Any]],
-                             *, delays: tuple[float, ...] = (0, 3, 8), **kwargs: Any) -> Any:
-    from atlas.config import load_user_settings
-    from atlas.engine.kernel.model_call import (
-        FAULT_AUTH, FAULT_CONTEXT_OVERFLOW, FAULT_RATE_LIMIT,
-        classify_error, classify_fault,
+#: Retained for callers that pass it explicitly; the authority bounds each
+#: delay by its own ``max_delay_s`` cap instead of trusting a caller's schedule.
+DEFAULT_DELAYS: tuple[float, ...] = (0, 3, 8)
+
+
+async def complete_resilient(
+    router: Any, model: str, purpose: str, messages: list[dict[str, Any]],
+    *, delays: tuple[float, ...] = DEFAULT_DELAYS, fallback_models: list[str] | None = None,
+    **kwargs: Any,
+) -> Any:
+    """Complete one auxiliary request through the kernel's retry authority."""
+    from atlas.engine.kernel.model_call import complete_with_retry
+
+    return await complete_with_retry(
+        router, model, purpose, messages,
+        fallback_models=fallback_models, delays=delays, **kwargs,
     )
-
-    chain = [str(item) for item in (load_user_settings().get("fallback_chain") or []) if item]
-    ordered = [model, *chain]
-    candidates = [item for index, item in enumerate(ordered) if item and item not in ordered[:index]]
-    last_error: Exception | None = None
-    for candidate in candidates:
-        for delay in delays:
-            if delay:
-                await asyncio.sleep(delay)
-            try:
-                return await router.complete_for(candidate, purpose, messages, **kwargs)
-            except Exception as exc:  # noqa: BLE001 - provider/transport errors vary
-                last_error = exc
-                category, retryable, status = classify_error(exc)
-                fault = classify_fault(category, status=status, retryable=retryable)
-                if fault.fault in {FAULT_AUTH, FAULT_CONTEXT_OVERFLOW}:
-                    # A credential rejection or a too-large prompt is not a
-                    # flake: retrying it only burns the run budget.
-                    raise
-                if fault.fault == FAULT_RATE_LIMIT:
-                    retry_after = getattr(exc, "retry_after_seconds", None)
-                    if isinstance(retry_after, (int, float)) and retry_after > 0:
-                        # Honour Retry-After instead of the static schedule.
-                        await asyncio.sleep(min(60.0, float(retry_after)))
-    assert last_error is not None
-    raise last_error
