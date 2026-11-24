@@ -1,20 +1,32 @@
-"""Bounded web page and caption extraction with redirect-time SSRF checks.
+"""The one HTTP fetch engine for Atlas web access: SSRF-checked, bounded, proxy-aware.
 
 The public surface is deliberately small:
 
 * :func:`normalize_url` canonicalises a URL (scheme/host case, default port and
   path, fragment removal) without touching query semantics.
 * :func:`extract_web` fetches one page through an SSRF-safe client and returns
-  clean text, Markdown, the extracted title and a classified error if the
-  request is refused.
+  clean text, Markdown, the extracted title, and the transport metadata
+  (``url_final`` / ``content_type`` / ``bytes`` / ``truncated``). Refusals raise a
+  :class:`WebFetchError` subclass carrying a stable ``category``.
 * :func:`classify_fetch_error_message` maps a persisted provider failure string
   onto the shared error taxonomy.
 
-Every network error leaves this module as a :class:`WebFetchError` subclass
-carrying a stable ``category`` (``validation`` / ``blocked`` / ``network`` /
-``timeout`` / ``too_large`` / ``upstream``), except for the legacy
-:class:`WebFetchPolicyError` which keeps its historical message so existing
-callers and tests stay valid.
+Every policy decision lives in :mod:`atlas.websearch.outbound` (proxy resolution,
+protocol allow-list, address classes, loopback test allow-list, Content-Type gate,
+timeout profiles, error taxonomy).  This module owns only the wire mechanics:
+same-origin redirects, the byte cap, decoding, and text/Markdown extraction.
+The functions below that used to implement policy themselves are kept as thin
+forwards so existing importers (tools, tests) keep working:
+
+=====================  =====================================================
+public name            now lives in
+=====================  =====================================================
+``normalize_url``      :func:`atlas.websearch.outbound.normalize_url`
+``address_block_reason``  :func:`atlas.websearch.outbound.address_block_reason`
+``classify_fetch_error*``  :func:`atlas.websearch.outbound.classify_fetch_error`
+``WebFetch*Error``     :mod:`atlas.websearch.outbound`
+``_validate_url`` / ``validate_fetch_url``  :func:`...outbound.validate_url`
+=====================  =====================================================
 
 SSRF defence beyond the shared transport guard
 ----------------------------------------------
@@ -25,6 +37,11 @@ every hop itself before dialling it (and the shared guard still pins the DNS
 answer at connect time, which covers the preflight/connect rebinding window).
 Hostnames are resolved through an injectable ``resolver(host, port)`` so the
 whole path is testable without touching a real resolver.
+
+A request routed through an outbound proxy is dialled through that proxy with
+``trust_env=False``: :mod:`atlas.websearch.outbound` has already read the proxy
+environment once, so httpx must not read it a second time (and the SSRF connect
+guard deliberately does not pin a proxied dial — the proxy resolves and connects).
 """
 
 from __future__ import annotations
@@ -35,18 +52,43 @@ import html as html_module
 import ipaddress
 import json
 import re
-import socket
-from collections.abc import Callable, Iterable
+from collections.abc import AsyncIterator, Callable, Iterable
 from html.parser import HTMLParser
 from typing import Any
-from urllib.parse import urljoin, urlsplit, urlunsplit
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 
-from atlas.tools.ssrf_transport import (
-    PROXY_FAKE_IP_NETWORK,
-    create_ssrf_safe_async_client,
-    is_public_address,
+from atlas.tools.ssrf_transport import create_ssrf_safe_async_client
+from atlas.websearch.outbound import (
+    DEFAULT_FETCH_TIMEOUT_SECONDS,
+    FETCH_ERROR_CATEGORIES,
+    TOOL_ERROR_CATEGORIES,
+    ProxyPolicy,
+    TimeoutProfile,
+    WebFetchContentTypeError,
+    WebFetchError,
+    WebFetchNetworkError,
+    WebFetchPolicyError,
+    WebFetchTimeoutError,
+    WebFetchTooLargeError,
+    WebFetchUpstreamError,
+    WebFetchValidationError,
+    address_block_reason,
+    build_timeout_profile,
+    classify_content_type,
+    classify_fetch_error,
+    classify_fetch_error_message,
+    content_type_mime,
+    content_type_reject_reason,
+    httpx_timeout,
+    is_loopback_address,
+    is_loopback_allowlisted,
+    normalize_url,
+    proxy_for_url,
+    resolve_proxy_policy,
+    timeout_kind,
+    validate_url,
 )
 
 MAX_RESPONSE_BYTES = 10 * 1024 * 1024
@@ -59,294 +101,35 @@ EXTRACT_TIMEOUT_SECONDS = 15.0
 # Above this size trafilatura is measured to take tens of seconds (24 s at 9.9 MB), so we
 # go straight to the fast path rather than waste the budget on an attempt we know fails.
 CHEAP_PATH_BYTES = 2 * 1024 * 1024
-DEFAULT_FETCH_TIMEOUT_SECONDS = 20.0
 MAX_REDIRECTS = 6
 USER_AGENT = "Atlas/1.0"
-
-#: Hostnames that resolve to a cloud metadata endpoint on at least one provider.
-BLOCKED_HOSTNAMES = frozenset({
-    "metadata.google.internal",
-    "metadata.goog",
-    "metadata",
-    "instance-data",
-})
-
-METADATA_IP = ipaddress.ip_address("169.254.169.254")
-_THIS_NETWORK = ipaddress.ip_network("0.0.0.0/8")
-_SHARED_ADDRESS_SPACE = ipaddress.ip_network("100.64.0.0/10")
-_UNIQUE_LOCAL_V6 = ipaddress.ip_network("fc00::/7")
-_LINK_LOCAL_V6 = ipaddress.ip_network("fe80::/10")
-
-#: The shared taxonomy.  ``policy`` is the legacy alias used by web.py/tests.
-FETCH_ERROR_CATEGORIES = (
-    "validation", "blocked", "network", "timeout", "too_large", "upstream",
-)
 
 #: Resolver seam: ``resolver(host, port) -> iterable of IP strings (or getaddrinfo records)``.
 AddressResolver = Callable[[str, int], Iterable[Any]]
 
 
-class WebFetchError(ValueError):
-    """A web request failed in a classifiable way."""
-
-    category = "validation"
-    status_code: int | None = None
-
-    def __init__(self, message: str, *, category: str | None = None,
-                 status_code: int | None = None) -> None:
-        super().__init__(message)
-        if category is not None:
-            if category not in FETCH_ERROR_CATEGORIES:
-                raise ValueError(f"unknown web fetch error category: {category}")
-            self.category = category
-        if status_code is not None:
-            self.status_code = status_code
-
-
-class WebFetchValidationError(WebFetchError):
-    """The caller supplied a URL or limit the fetcher cannot accept."""
-
-    category = "validation"
-
-
-class WebFetchPolicyError(WebFetchError):
-    """A web request was rejected by Atlas URL or redirect policy."""
-
-    category = "blocked"
-
-
-class WebFetchTimeoutError(WebFetchError):
-    """The request exceeded the configured deadline."""
-
-    category = "timeout"
-
-
-class WebFetchTooLargeError(WebFetchError):
-    """The response body exceeded the configured byte cap."""
-
-    category = "too_large"
-
-
-class WebFetchNetworkError(WebFetchError):
-    """DNS, connect, TLS or an interrupted response."""
-
-    category = "network"
-
-
-class WebFetchUpstreamError(WebFetchError):
-    """The upstream answered with a 4xx/5xx status."""
-
-    category = "upstream"
-
-    def __init__(self, message: str, *, status_code: int | None = None) -> None:
-        super().__init__(message, status_code=status_code)
-
-
-def classify_fetch_error(exc: BaseException) -> str:
-    """Category for an exception raised anywhere on the fetch path."""
-    if isinstance(exc, WebFetchError):
-        return exc.category
-    if isinstance(exc, (asyncio.TimeoutError, TimeoutError, httpx.TimeoutException)):
-        return "timeout"
-    if isinstance(exc, httpx.HTTPStatusError):
-        return "upstream"
-    if isinstance(exc, (httpx.HTTPError, OSError)):
-        return "network"
-    return "validation"
-
-
-_STATUS_RE = re.compile(r"(?:http(?:\s+status)?|status(?:\s+code)?)\s*[:=]?\s*(\d{3})\b", re.I)
-
-
-def classify_fetch_error_message(message: str) -> str:
-    """Classify a provider failure string that survived the failover chain.
-
-    The search service reduces every provider failure to text before handing it
-    back, so the only structured fact left is the wording.  This is a
-    classification fallback, not a retry decision: the message is never parsed
-    for content, only for the failure class.
-    """
-    text = (message or "").strip()
-    lowered = text.casefold()
-    if any(token in lowered for token in (
-        "too large", "exceeds", "超过 10 mb", "超过10mb", "size limit", "too big",
-        "网页内容超过", "视频字幕内容超过", "内容超过", "已停止读取",
-    )):
-        return "too_large"
-    if any(token in lowered for token in (
-        "timed out", "timeout", "time out", "deadline", "超时",
-    )):
-        return "timeout"
-    if any(token in lowered for token in (
-        "跨源", "内网", "本机", "私有地址", "blocked", "policy", "forbidden host",
-        "不能读取", "安全考虑",
-    )):
-        return "blocked"
-    match = _STATUS_RE.search(text)
-    if match:
-        status = int(match.group(1))
-        if 400 <= status <= 599:
-            return "upstream"
-    if any(token in lowered for token in (
-        "无法解析", "只支持 http", "不能包含登录凭据", "网址不能为空", "invalid url",
-        "must start with http", "url is required", "端口无效", "跳转次数过多",
-        "网页没有返回内容",
-    )):
-        return "validation"
-    return "network"
-
-
-# --- URL canonicalisation ---------------------------------------------------
-
-
-def _split_and_validate(url: str) -> tuple[str, Any]:
-    raw = str(url or "").strip()
-    if not raw:
-        raise WebFetchValidationError("网址不能为空。")
-    parsed = urlsplit(raw)
-    scheme = parsed.scheme.casefold()
-    if scheme not in {"http", "https"} or not parsed.hostname:
-        raise WebFetchValidationError("只支持 http 或 https 网页地址。")
-    if parsed.username is not None or parsed.password is not None:
-        raise WebFetchValidationError("网址不能包含登录凭据。")
-    try:
-        parsed.port  # noqa: B018 - parsing raises ValueError on a malformed port
-    except ValueError as exc:
-        raise WebFetchValidationError("网址端口无效。") from exc
-    if "%" in (parsed.hostname or ""):
-        raise WebFetchValidationError("网址主机名不能包含区域标识。")
-    return scheme, parsed
-
-
-def normalize_url(url: str) -> str:
-    """Return the canonical form used for fetching, dedupe and SSRF checks.
-
-    Scheme and host are case-folded, the default port is dropped, an empty path
-    becomes ``/`` and the fragment is removed (it is never sent on the wire).
-    The query is preserved verbatim: reordering or unquoting it can change what
-    the server returns.
-    """
-    scheme, parsed = _split_and_validate(url)
-    host = parsed.hostname.rstrip(".").casefold()
-    if not host:
-        raise WebFetchValidationError("网址不能为空。")
-    authority = f"[{host}]" if ":" in host else host
-    port = parsed.port
-    default_port = 443 if scheme == "https" else 80
-    if port is not None and port != default_port:
-        authority = f"{authority}:{port}"
-    path = parsed.path or "/"
-    return urlunsplit((scheme, authority, path, parsed.query, ""))
-
-
-def _blocked_hostname_reason(host: str) -> str | None:
-    host = (host or "").rstrip(".").casefold()
-    if not host:
-        return "empty host"
-    if host in BLOCKED_HOSTNAMES:
-        return "cloud-metadata hostname"
-    if host == "localhost" or host.endswith(".localhost") or host.endswith(".internal"):
-        return "local hostname"
-    return None
-
-
-def address_block_reason(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> str | None:
-    """Why an address must not be dialled, or ``None`` when it is public.
-
-    The explicit range checks name every class the task book calls out; the
-    final :func:`is_public_address` check keeps this module consistent with the
-    shared transport guard (including its proxy fake-IP exception).
-    """
-    if address.version == 4 and address in PROXY_FAKE_IP_NETWORK:
-        return None
-    if address == METADATA_IP:
-        return "cloud-metadata address"
-    if address.is_loopback:
-        return "loopback"
-    if address.is_link_local:
-        return "link-local"
-    if address.is_unspecified:
-        return "unspecified"
-    if address.is_multicast:
-        return "multicast"
-    if address.is_private:
-        return "private"
-    if address.version == 4:
-        if address in _THIS_NETWORK:
-            return "this-network"
-        if address in _SHARED_ADDRESS_SPACE:
-            return "shared-address"
-    else:
-        if address in _UNIQUE_LOCAL_V6:
-            return "unique-local"
-        if address in _LINK_LOCAL_V6:
-            return "link-local"
-    if address.is_reserved:
-        return "reserved"
-    if not is_public_address(address):
-        return "non-public"
-    return None
-
-
-def _coerce_address(value: Any) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
-    if isinstance(value, (tuple, list)):
-        # getaddrinfo record: (family, type, proto, canonname, sockaddr)
-        if len(value) >= 5 and isinstance(value[4], (tuple, list)) and value[4]:
-            value = value[4][0]
-        else:
-            raise WebFetchValidationError("DNS 返回了无法识别的地址。")
-    try:
-        return ipaddress.ip_address(str(value))
-    except ValueError as exc:
-        raise WebFetchValidationError("DNS 返回了无效的 IP 地址。") from exc
-
-
-def _resolve_addresses(host: str, port: int, resolver: AddressResolver | None) -> list[Any]:
-    try:
-        return [_coerce_address(value) for value in resolver(host, port)] if resolver is not None \
-            else [ipaddress.ip_address(record[4][0]) for record in socket.getaddrinfo(
-                host, port, type=socket.SOCK_STREAM,
-            )]
-    except WebFetchError:
-        raise
-    except (OSError, IndexError, TypeError, ValueError) as exc:
-        raise WebFetchValidationError("无法解析这个网址。") from exc
+#: The factory Atlas ships. A test (or an embedding host) that replaces the module
+#: attribute for a mock transport owns transport selection; the outbound proxy policy
+#: must not silently swap that client for a proxied one.
+_DEFAULT_CLIENT_FACTORY = create_ssrf_safe_async_client
 
 
 def _validate_url(url: str, allow_local: bool = False,
-                  resolver: AddressResolver | None = None) -> str:
-    """Normalise *url* and refuse it when any resolved address is not public.
+                  resolver: AddressResolver | None = None,
+                  policy: ProxyPolicy | None = None) -> str:
+    """Compatibility forward to :func:`atlas.websearch.outbound.validate_url`.
 
-    ``allow_local`` keeps its historical exception for ``localhost`` and
-    ``127.0.0.1`` only.  The return value is the normalised URL.
+    Kept (and called by the fetch loop / the parity tests) because the positional
+    ``(url, allow_local, resolver)`` signature predates the policy module.
     """
-    normalized = normalize_url(url)
-    parsed = urlsplit(normalized)
-    host = (parsed.hostname or "").rstrip(".").casefold()
-    local_exception = bool(allow_local and host in {"localhost", "127.0.0.1"})
-    host_reason = _blocked_hostname_reason(host)
-    if host_reason and not local_exception:
-        raise WebFetchPolicyError("出于安全考虑，不能读取内网或本机地址。")
-    port = parsed.port or (443 if parsed.scheme == "https" else 80)
-    try:
-        literal = ipaddress.ip_address(host)
-    except ValueError:
-        addresses = _resolve_addresses(host, port, resolver)
-    else:
-        addresses = [literal]
-    if not addresses:
-        raise WebFetchValidationError("无法解析这个网址。")
-    for address in addresses:
-        reason = address_block_reason(address)
-        if reason is not None and not (local_exception and address.is_loopback):
-            raise WebFetchPolicyError("出于安全考虑，不能读取内网或本机地址。")
-    return normalized
+    return validate_url(url, allow_local=allow_local, resolver=resolver, policy=policy)
 
 
 def validate_fetch_url(url: str, *, allow_local: bool = False,
-                       resolver: AddressResolver | None = None) -> str:
+                       resolver: AddressResolver | None = None,
+                       policy: ProxyPolicy | None = None) -> str:
     """Public alias for the preflight check used before a fetch."""
-    return _validate_url(url, allow_local, resolver)
+    return _validate_url(url, allow_local, resolver, policy)
 
 
 # --- HTML to text / Markdown ------------------------------------------------
@@ -544,7 +327,7 @@ class _TitleParser(HTMLParser):
             self._capture = "h1"
 
     def handle_endtag(self, tag: str) -> None:
-        if tag == self._capture:
+        if self._capture == tag:
             self._seen[self._capture] = True
             self._capture = None
 
@@ -666,6 +449,80 @@ def _is_redirect(status_code: int) -> bool:
     return status_code in {301, 302, 303, 307, 308}
 
 
+def _active_policy(policy: ProxyPolicy | None) -> ProxyPolicy:
+    return resolve_proxy_policy().policy if policy is None else policy
+
+
+def _host_port(url: str) -> tuple[str, int]:
+    parsed = urlsplit(url)
+    host = (parsed.hostname or "").rstrip(".").casefold()
+    port = parsed.port or (443 if parsed.scheme.casefold() == "https" else 80)
+    return host, port
+
+
+def _direct_loopback_literal(url: str) -> bool:
+    """A literal loopback address the shared connect guard cannot exempt by name.
+
+    The guard's ``allow_local`` covers ``localhost`` / ``127.0.0.1`` only (it is
+    pinned to those names on purpose).  ``::1`` or ``127.0.0.2`` are still valid
+    *allow-listed* targets: the preflight already matched the exact host:port, and
+    a literal needs no DNS, so a plain direct client is dialled without the guard.
+    """
+    host, _port = _host_port(url)
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return is_loopback_address(address) and host != "127.0.0.1"
+
+
+@contextlib.asynccontextmanager
+async def _open_fetch_client(
+    url: str, *, timeout: httpx.Timeout, policy: ProxyPolicy, allow_local: bool,
+    client_factory: Any | None = None,
+) -> AsyncIterator[httpx.AsyncClient]:
+    """One client for one fetch, routed by the unified outbound policy.
+
+    * An injected ``client_factory`` (tests) keeps full control and receives the
+      same keyword arguments it always has; no proxy policy is applied to it.
+    * A replaced module-level factory (the historical test seam) behaves the same
+      way: the replaced client owns transport selection.
+    * A URL the policy sends through a proxy is dialled with ``proxy=`` and
+      ``trust_env=False`` — the environment was already read once by
+      :func:`atlas.websearch.outbound.resolve_proxy_policy`.
+    * Everything else goes direct through the SSRF connect guard, with loopback
+      opened only for an exact allow-listed ``host:port``.
+    """
+    if client_factory is not None:
+        async with client_factory(timeout=timeout, follow_redirects=False) as client:
+            yield client
+        return
+    factory = create_ssrf_safe_async_client
+    if factory is not _DEFAULT_CLIENT_FACTORY:
+        async with factory(timeout=timeout, follow_redirects=False) as client:
+            yield client
+        return
+    proxy = proxy_for_url(policy, url)
+    if proxy is not None:
+        async with httpx.AsyncClient(
+            proxy=proxy, timeout=timeout, follow_redirects=False, trust_env=False,
+        ) as client:
+            yield client
+        return
+    host, port = _host_port(url)
+    if _direct_loopback_literal(url):
+        async with httpx.AsyncClient(
+            timeout=timeout, follow_redirects=False, trust_env=False,
+        ) as client:
+            yield client
+        return
+    local = allow_local or is_loopback_allowlisted(host, port)
+    async with create_ssrf_safe_async_client(
+        allow_local=local, timeout=timeout, follow_redirects=False, trust_env=False,
+    ) as client:
+        yield client
+
+
 async def _video_captions(url: str) -> tuple[str, str]:
     parsed = urlsplit(url)
     hostname = (parsed.hostname or "").casefold()
@@ -687,18 +544,24 @@ async def _video_captions(url: str) -> tuple[str, str]:
 async def _bilibili_captions(
     url: str, *, client_factory=None, resolver: AddressResolver | None = None,
     max_bytes: int = MAX_RESPONSE_BYTES, timeout_seconds: float = DEFAULT_FETCH_TIMEOUT_SECONDS,
+    policy: ProxyPolicy | None = None,
 ) -> tuple[str, str]:
+    timeout = httpx_timeout(build_timeout_profile(timeout_seconds))
+    active = _active_policy(policy)
     try:
-        factory = client_factory or create_ssrf_safe_async_client
-        async with factory(
-            timeout=httpx.Timeout(timeout_seconds), follow_redirects=False,
-        ) as client:
-            async def fetch_bounded(target: str) -> tuple[str, bytes]:
-                current = target
-                response = None
+        async def fetch_bounded(target: str) -> tuple[str, bytes]:
+            current = target
+            response = None
+            async with _open_fetch_client(
+                current, timeout=timeout, policy=active, allow_local=False,
+                client_factory=client_factory,
+            ) as client:
                 for _ in range(MAX_REDIRECTS):
                     await asyncio.wait_for(
-                        asyncio.to_thread(_validate_url, current, False, resolver), timeout=3.0,
+                        asyncio.to_thread(
+                            _validate_url, current, False, resolver, active,
+                        ),
+                        timeout=3.0,
                     )
                     response = await client.get(
                         current, headers={"User-Agent": USER_AGENT},
@@ -723,49 +586,49 @@ async def _bilibili_captions(
                         )
                 return current, bytes(data)
 
-            _page_url, page = await fetch_bounded(url)
-            html = page.decode("utf-8", errors="replace")
-            marker = re.search(r"window\.__INITIAL_STATE__\s*=", html)
-            state: dict[str, object] = {}
-            if marker:
-                try:
-                    parsed, _end = json.JSONDecoder().raw_decode(html[marker.end():].lstrip())
-                    if isinstance(parsed, dict):
-                        state = parsed
-                except json.JSONDecodeError:
-                    pass
-            video = state.get("videoData")
-            video = video if isinstance(video, dict) else {}
-            subtitle = video.get("subtitle")
-            subtitle = subtitle if isinstance(subtitle, dict) else {}
-            entries = subtitle.get("list")
-            entries = entries if isinstance(entries, list) else []
-            if not entries and video.get("cid") and video.get("bvid"):
-                query = f"bvid={video['bvid']}&cid={int(video['cid'])}"
-                _api_url, payload = await fetch_bounded(
-                    f"https://api.bilibili.com/x/player/v2?{query}",
-                )
-                api = json.loads(payload.decode("utf-8", errors="replace"))
-                api_data = api.get("data") if isinstance(api, dict) else {}
-                api_subtitle = api_data.get("subtitle") if isinstance(api_data, dict) else {}
-                entries = (
-                    api_subtitle.get("subtitles", [])
-                    if isinstance(api_subtitle, dict) else []
-                )
-            if not entries:
-                return "", "这个视频没有可读取的字幕。"
-            entry = next((item for item in entries if isinstance(item, dict)
-                          and str(item.get("lan", "")).casefold().startswith("zh")), entries[0])
-            if not isinstance(entry, dict) or not entry.get("subtitle_url"):
-                return "", "这个视频没有可读取的字幕。"
-            caption_url = urljoin("https:", str(entry["subtitle_url"]))
-            _caption_url, payload = await fetch_bounded(caption_url)
-            caption = json.loads(payload.decode("utf-8", errors="replace"))
-            body = caption.get("body", []) if isinstance(caption, dict) else []
-            text = "\n".join(
-                str(item.get("content", "")) for item in body if isinstance(item, dict)
+        _page_url, page = await fetch_bounded(url)
+        html = page.decode("utf-8", errors="replace")
+        marker = re.search(r"window\.__INITIAL_STATE__\s*=", html)
+        state: dict[str, object] = {}
+        if marker:
+            try:
+                parsed, _end = json.JSONDecoder().raw_decode(html[marker.end():].lstrip())
+                if isinstance(parsed, dict):
+                    state = parsed
+            except json.JSONDecodeError:
+                pass
+        video = state.get("videoData")
+        video = video if isinstance(video, dict) else {}
+        subtitle = video.get("subtitle")
+        subtitle = subtitle if isinstance(subtitle, dict) else {}
+        entries = subtitle.get("list")
+        entries = entries if isinstance(entries, list) else []
+        if not entries and video.get("cid") and video.get("bvid"):
+            query = f"bvid={video['bvid']}&cid={int(video['cid'])}"
+            _api_url, payload = await fetch_bounded(
+                f"https://api.bilibili.com/x/player/v2?{query}",
             )
-            return (text, "") if text else ("", "这个视频没有可读取的字幕。")
+            api = json.loads(payload.decode("utf-8", errors="replace"))
+            api_data = api.get("data") if isinstance(api, dict) else {}
+            api_subtitle = api_data.get("subtitle") if isinstance(api_data, dict) else {}
+            entries = (
+                api_subtitle.get("subtitles", [])
+                if isinstance(api_subtitle, dict) else []
+            )
+        if not entries:
+            return "", "这个视频没有可读取的字幕。"
+        entry = next((item for item in entries if isinstance(item, dict)
+                      and str(item.get("lan", "")).casefold().startswith("zh")), entries[0])
+        if not isinstance(entry, dict) or not entry.get("subtitle_url"):
+            return "", "这个视频没有可读取的字幕。"
+        caption_url = urljoin("https:", str(entry["subtitle_url"]))
+        _caption_url, payload = await fetch_bounded(caption_url)
+        caption = json.loads(payload.decode("utf-8", errors="replace"))
+        body = caption.get("body", []) if isinstance(caption, dict) else []
+        text = "\n".join(
+            str(item.get("content", "")) for item in body if isinstance(item, dict)
+        )
+        return (text, "") if text else ("", "这个视频没有可读取的字幕。")
     except asyncio.CancelledError:
         raise
     except WebFetchError:
@@ -778,22 +641,34 @@ async def extract_web(url: str, *, allow_local: bool = False,
                       client_factory=None,
                       resolver: AddressResolver | None = None,
                       timeout_seconds: float = DEFAULT_FETCH_TIMEOUT_SECONDS,
-                      max_bytes: int = MAX_RESPONSE_BYTES) -> dict[str, object]:
-    """Fetch one URL and return ``text``/``markdown`` plus title and status.
+                      max_bytes: int = MAX_RESPONSE_BYTES,
+                      connect_timeout: float | None = None,
+                      read_timeout: float | None = None,
+                      policy: ProxyPolicy | None = None) -> dict[str, object]:
+    """Fetch one URL and return ``text``/``markdown`` plus the transport metadata.
 
     Raises a :class:`WebFetchError` subclass on refusal or failure so callers can
-    branch on ``exc.category`` instead of matching message text.
+    branch on ``exc.category`` (and ``exc.timeout_kind``) instead of matching
+    message text. The result carries ``url_final``, ``content_type``, ``bytes``
+    and ``truncated`` for the unified provider metadata.
     """
     if not isinstance(timeout_seconds, (int, float)) or timeout_seconds <= 0:
         raise WebFetchValidationError("网页读取超时必须是正数。")
     if not isinstance(max_bytes, int) or max_bytes <= 0:
         raise WebFetchValidationError("网页大小上限必须是正整数。")
+    active = _active_policy(policy)
+    profile = build_timeout_profile(
+        timeout_seconds, connect=connect_timeout, read=read_timeout,
+    )
     try:
         checked = await asyncio.wait_for(
-            asyncio.to_thread(_validate_url, url, allow_local, resolver), timeout=3.0,
+            asyncio.to_thread(
+                validate_url, url, allow_local=allow_local, resolver=resolver, policy=active,
+            ),
+            timeout=3.0,
         )
     except TimeoutError as exc:
-        raise WebFetchTimeoutError("网址校验超时。") from exc
+        raise WebFetchTimeoutError("网址校验超时。", timeout_kind="total") from exc
     host = (urlsplit(checked).hostname or "").casefold()
     is_bilibili = host == "bilibili.com" or host.endswith(".bilibili.com")
     if (host == "youtube.com" or host.endswith(".youtube.com") or host == "youtu.be"
@@ -802,7 +677,7 @@ async def extract_web(url: str, *, allow_local: bool = False,
             text, note = await asyncio.wait_for(
                 _bilibili_captions(
                     checked, client_factory=client_factory, resolver=resolver,
-                    max_bytes=max_bytes, timeout_seconds=timeout_seconds,
+                    max_bytes=max_bytes, timeout_seconds=timeout_seconds, policy=active,
                 ),
                 timeout=timeout_seconds,
             )
@@ -812,26 +687,26 @@ async def extract_web(url: str, *, allow_local: bool = False,
             text = note
         clipped = text[:MAX_TEXT_LENGTH]
         payload: dict[str, object] = {
-            "url": checked, "title": "视频字幕", "kind": "video", "text": clipped,
-            "markdown": clipped, "length": len(clipped),
+            "url": checked, "url_final": checked, "title": "视频字幕", "kind": "video",
+            "text": clipped, "markdown": clipped, "length": len(clipped),
+            "content_type": "", "bytes": len(text.encode("utf-8")),
             "truncated": len(text) > MAX_TEXT_LENGTH,
         }
         return payload
 
     async def fetch_page() -> dict[str, object]:
-        timeout = httpx.Timeout(timeout_seconds)
-        factory = client_factory or create_ssrf_safe_async_client
-        client_options = {"timeout": timeout, "follow_redirects": False}
-        if client_factory is None:
-            client_options["allow_local"] = allow_local
-        async with factory(**client_options) as client:
+        timeout = httpx_timeout(profile)
+        async with _open_fetch_client(
+            checked, timeout=timeout, policy=active, allow_local=allow_local,
+            client_factory=client_factory,
+        ) as client:
             current = checked
             response = None
             try:
                 for _ in range(MAX_REDIRECTS):
                     await asyncio.wait_for(
                         asyncio.to_thread(
-                            _validate_url, current, allow_local, resolver,
+                            _validate_url, current, allow_local, resolver, active,
                         ),
                         timeout=3.0,
                     )
@@ -862,15 +737,39 @@ async def extract_web(url: str, *, allow_local: bool = False,
                     raise WebFetchValidationError("网页跳转次数过多。")
                 if response is None:
                     raise WebFetchValidationError("网页没有返回内容。")
+                raw_headers = response.headers
+                content_type = content_type_mime(raw_headers.get("content-type"))
+                kind = classify_content_type(raw_headers.get("content-type"))
+                if kind is None:
+                    await response.aclose()
+                    raise WebFetchContentTypeError(
+                        content_type_reject_reason(raw_headers.get("content-type")),
+                    )
                 body = bytearray()
+                byte_truncated = False
                 try:
                     response.raise_for_status()
+                    declared = raw_headers.get("content-length")
+                    try:
+                        declared_bytes = int(declared) if declared else 0
+                    except ValueError:
+                        declared_bytes = 0
+                    if declared_bytes > max_bytes:
+                        raise WebFetchTooLargeError(
+                            f"网页内容超过 {max_bytes} 字节，已停止读取。",
+                        )
                     async for chunk in response.aiter_bytes():
+                        remaining = max_bytes - len(body)
+                        if remaining <= 0:
+                            byte_truncated = True
+                            break
+                        if len(chunk) > remaining:
+                            # A server that under-reports its size: keep a bounded usable
+                            # body instead of discarding a page we already paid for.
+                            body.extend(chunk[:remaining])
+                            byte_truncated = True
+                            break
                         body.extend(chunk)
-                        if len(body) > max_bytes:
-                            raise WebFetchTooLargeError(
-                                f"网页内容超过 {max_bytes} 字节，已停止读取。",
-                            )
                 finally:
                     await response.aclose()
             except httpx.HTTPStatusError as exc:
@@ -879,10 +778,14 @@ async def extract_web(url: str, *, allow_local: bool = False,
                     f"上游返回 HTTP {response_status}。", status_code=response_status,
                 ) from exc
             except httpx.TimeoutException as exc:
-                raise WebFetchTimeoutError("网页读取超时。") from exc
+                kind_name = timeout_kind(exc) or "total"
+                raise WebFetchTimeoutError(
+                    _timeout_message(kind_name, profile), timeout_kind=kind_name,
+                ) from exc
             except httpx.HTTPError as exc:
                 raise WebFetchNetworkError("无法连接网页。") from exc
-            html = bytes(body).decode(response.encoding or "utf-8", errors="replace")
+            raw = bytes(body)
+            html = raw.decode(response.encoding or "utf-8", errors="replace")
             title = extract_html_title(html, fallback=current)
             # Off the event loop: see EXTRACT_TIMEOUT_SECONDS. wait_for keeps a pathological
             # page from pinning a worker thread forever.
@@ -891,19 +794,43 @@ async def extract_web(url: str, *, allow_local: bool = False,
             clipped = text[:MAX_TEXT_LENGTH]
             clipped_markdown = markdown[:MAX_TEXT_LENGTH]
             return {
-                "url": current, "title": title[:500], "kind": "page", "text": clipped,
-                "markdown": clipped_markdown, "length": len(clipped),
-                "truncated": len(text) > MAX_TEXT_LENGTH,
+                "url": current, "url_final": current, "title": title[:500], "kind": "page",
+                "text": clipped, "markdown": clipped_markdown, "length": len(clipped),
+                "content_type": content_type, "bytes": len(raw),
+                "truncated": len(text) > MAX_TEXT_LENGTH or byte_truncated,
+                "byte_truncated": byte_truncated,
                 "markdown_truncated": len(markdown) > MAX_TEXT_LENGTH,
                 "extraction": degraded, "markdown_extraction": markdown_degraded,
                 "status_code": response.status_code,
             }
 
     try:
-        return await asyncio.wait_for(fetch_page(), timeout=timeout_seconds)
+        return await asyncio.wait_for(fetch_page(), timeout=profile.total)
     except TimeoutError as exc:
         raise WebFetchTimeoutError(
-            f"网页读取超时（{timeout_seconds:.1f} 秒）。",
+            f"网页读取超时（{profile.total:.1f} 秒）。", timeout_kind="total",
         ) from exc
     except WebFetchError:
         raise
+
+
+def _timeout_message(kind: str, profile: TimeoutProfile) -> str:
+    if kind == "connect":
+        return f"网页连接超时（{profile.connect:.1f} 秒）。"
+    if kind == "read":
+        return f"网页读取超时（{profile.read:.1f} 秒）。"
+    if kind == "write":
+        return f"网页发送超时（{profile.write:.1f} 秒）。"
+    if kind == "pool":
+        return f"连接池等待超时（{profile.pool:.1f} 秒）。"
+    return f"网页读取超时（{profile.total:.1f} 秒）。"
+
+
+__all__ = [
+    "FETCH_ERROR_CATEGORIES", "MAX_RESPONSE_BYTES", "MAX_TEXT_LENGTH", "TOOL_ERROR_CATEGORIES",
+    "WebFetchContentTypeError", "WebFetchError", "WebFetchNetworkError", "WebFetchPolicyError",
+    "WebFetchTimeoutError", "WebFetchTooLargeError", "WebFetchUpstreamError",
+    "WebFetchValidationError", "address_block_reason", "classify_fetch_error",
+    "classify_fetch_error_message", "extract_html_title", "extract_web", "html_to_markdown",
+    "normalize_url", "validate_fetch_url",
+]

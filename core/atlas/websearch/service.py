@@ -216,11 +216,13 @@ class WebSearchService:
                            event_sink: Any | None = None) -> dict[str, Any]:
         s = self.settings
         failures: list[str] = []
+        attempted: list[str] = []
         recorder = _durable_event_recorder(event_sink)
         for name in names:
             if cancel_event is not None and cancel_event.is_set():
                 return search_fail("web search cancelled by the caller")
             provider = get_provider(name)
+            attempted.append(name)
             started = time.monotonic()
             try:
                 kwargs: dict[str, Any] = {}
@@ -243,7 +245,7 @@ class WebSearchService:
                     )
                     for row in rows:
                         row.setdefault("provider", served)
-                    extra: dict[str, Any] = {"served_by": served}
+                    extra: dict[str, Any] = {"served_by": served, "attempts": len(attempted)}
                     if data.get("billing"):
                         extra["billing"] = str(data["billing"])
                     if failures:
@@ -279,6 +281,7 @@ class WebSearchService:
             else:
                 pending.append(url)
         failures: dict[str, list[str]] = {u: [] for u in pending}
+        attempts: dict[str, list[str]] = {u: [] for u in pending}
         for name in self.chain("extract"):
             if not pending:
                 break
@@ -288,10 +291,19 @@ class WebSearchService:
             still: list[str] = []
             for index, url in enumerate(pending):
                 page = by_url.get(url) or (pages[index] if index < len(pages) and len(pages) == len(pending) else None)
+                attempts[url].append(name)
                 if page and not page.get("error") and (page.get("content") or "").strip():
-                    page.setdefault("metadata", {}).setdefault("served_by", name)
+                    meta = page.setdefault("metadata", {})
+                    meta.setdefault("served_by", name)
+                    meta.setdefault("url_final", str(page.get("url") or url))
+                    # Unified provider metadata: which providers this URL walked and what
+                    # each earlier one said, so a bad page is traceable in the tool payload.
+                    meta["attempts"] = len(attempts[url])
                     if failures[url]:
-                        page["metadata"]["fallbacks"] = failures[url]
+                        # ``failures`` is the unified key; ``fallbacks`` stays for cached
+                        # pages and callers written before the provider metadata was unified.
+                        meta["failures"] = list(failures[url])
+                        meta["fallbacks"] = list(failures[url])
                     results[url] = page
                     if s.cache_enabled:
                         cache.extract_cache_put(url, page)

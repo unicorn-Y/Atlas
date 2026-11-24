@@ -19,14 +19,15 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from atlas.websearch import WebSearchService, get_service
+from atlas.websearch.outbound import TOOL_ERROR_CATEGORIES
 
 WEB_TOOLSET = "web"
 
 #: Error categories a fetch failure may carry.  ``policy`` is retained as the
 #: legacy name for a blocked request (existing tool consumers branch on it).
-FETCH_ERROR_CATEGORIES = frozenset({
-    "validation", "blocked", "network", "timeout", "too_large", "upstream", "policy",
-})
+#: The taxonomy itself lives in :mod:`atlas.websearch.outbound` so the fetch
+#: engine, the providers and this envelope cannot drift apart.
+FETCH_ERROR_CATEGORIES = TOOL_ERROR_CATEGORIES
 
 
 class WebPolicyError(RuntimeError):
@@ -65,6 +66,13 @@ def _str_list(value: Any) -> list[str]:
 def _error_category(value: Any) -> str | None:
     category = str(value or "").strip().casefold()
     return category if category in FETCH_ERROR_CATEGORIES else None
+
+
+def _int(value: Any, *, default: int = 0) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
 
 
 class WebRuntime:
@@ -148,11 +156,14 @@ class WebRuntime:
             "query": query, "mode": search_mode,
             "allowed_domains": allowed, "blocked_domains": blocked,
             "provider": provider,
+            "attempts": _int(data.get("attempts"), default=len(data.get("fallbacks") or []) + 1),
             "result_count": len(results[: max(1, count)]),
             "results": results[: max(1, count)],
         }
         if data.get("fallbacks"):
             payload["fallbacks"] = data["fallbacks"]
+            # Unified metadata: which providers failed before this answer was served.
+            payload["failures"] = list(data["fallbacks"])
         if data.get("cached"):
             payload["cached"] = True
         if data.get("billing"):
@@ -189,11 +200,20 @@ class WebRuntime:
         text = str(page.get("content") or "")
         meta = page.get("metadata") or {}
         payload: dict[str, Any] = {
-            "url": page.get("url") or target, "title": page.get("title", ""), "text": text,
+            "url": page.get("url") or target,
+            "url_final": str(meta.get("url_final") or page.get("url") or target),
+            "title": page.get("title", ""), "text": text,
             "length": len(text),
             "truncated": bool(page.get("truncated") or meta.get("truncated")),
             "provider": meta.get("served_by", ""),
+            # Unified provider metadata (task PACK-37): body type, raw byte count and the
+            # number of providers this URL walked before it was served.
+            "content_type": str(meta.get("content_type") or ""),
+            "bytes": _int(meta.get("bytes")),
+            "attempts": _int(meta.get("attempts"), default=1),
         }
+        if meta.get("failures") or meta.get("fallbacks"):
+            payload["failures"] = list(meta.get("failures") or meta.get("fallbacks") or [])
         if isinstance(page.get("status_code"), int):
             payload["status_code"] = page["status_code"]
         if isinstance(meta.get("kind"), str):

@@ -1,8 +1,20 @@
 # Ported from NousResearch/hermes-agent@c9e076b41f2163445b506b1cb79862d0dab0eecd: agent/web_search_provider.py (MIT)
-"""Provider base class (translated from Hermes ``agent/web_search_provider.py``).
+"""Provider contracts (translated from Hermes ``agent/web_search_provider.py``).
 
-A provider implements :meth:`search` and/or :meth:`extract` as coroutines and never raises:
-failures come back in the result shapes from :mod:`atlas.websearch.common`.
+There are exactly two provider contracts, one per capability:
+
+* :class:`WebProvider` — the **Search Provider**: ``search(query, limit, settings)``,
+  registered in :data:`atlas.websearch.providers.PROVIDERS` and walked by
+  :class:`atlas.websearch.service.WebSearchService`.
+* :class:`WebFetchProvider` — the **HTTP Fetch Provider**: ``fetch(url, settings)``,
+  implemented once by :class:`atlas.websearch.providers.local.LocalProvider`, which
+  delegates the wire work to :func:`atlas.tools.web_extract.extract_web` (the one
+  SSRF-guarded HTTP fetcher). ``provider_id`` is the id reported in metadata.
+
+A provider never raises for an ordinary failure: failures come back in the result
+shapes from :mod:`atlas.websearch.common` (search) or as a
+:class:`atlas.websearch.outbound.WebFetchError` the fetch layer maps to a page
+error (extract).
 """
 
 from __future__ import annotations
@@ -67,3 +79,22 @@ class WebProvider:
         where = f"[web.keys] {self.name} or env {KEY_ENV.get(self.name, '')}".strip()
         hint = f" ({self.signup_url})" if self.signup_url else ""
         return f"{self.display_name} key is not set: put it in config/atlas.toml {where}{hint}"
+
+
+class WebFetchProvider(WebProvider):
+    """HTTP Fetch Provider contract: one URL in, one normalized page dict out.
+
+    ``fetch`` returns the unified page document (``url`` / ``url_final`` /
+    ``title`` / ``content`` / ``metadata`` where metadata carries ``served_by``,
+    ``content_type``, ``bytes``, ``truncated``, ``status_code``) or raises a
+    :class:`atlas.websearch.outbound.WebFetchError` subclass. The single
+    implementation is ``LocalProvider``; callers must not open their own HTTP
+    client for page fetching.
+    """
+
+    provider_id: str = ""
+    can_search = False
+    can_extract = True
+
+    async def fetch(self, url: str, settings: WebSettings) -> dict[str, Any]:
+        raise NotImplementedError(f"{self.display_name or self.name} has no HTTP fetch")
