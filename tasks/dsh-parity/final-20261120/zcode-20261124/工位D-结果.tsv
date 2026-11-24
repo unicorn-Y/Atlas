@@ -1,0 +1,65 @@
+功能ID	状态	提交号	验收证据	改动路径	中枢改动	说明
+B-F04-PYSDK-harness-client-01	完成	754530ec	sdk/python/tests/test_client_harness.py::test_deepseek_harness_name_is_the_atlas_facade（client is _client）；SDK 16 passed	sdk/python/atlas_sdk/harness.py	无	只读 client property 暴露既有 AppServer
+B-F04-PYSDK-harness-start-session-01	完成	754530ec	test_harness_run_collects_events_notifications_and_reason；start/resume 用例	sdk/python/atlas_sdk/harness.py	无	session_id 作为 durable conversation id 绑定
+B-F04-PYSDK-harness-start-01	完成	754530ec	test_harness_run_collects_events_notifications_and_reason（惰性 start）	sdk/python/atlas_sdk/harness.py	无	启动失败向上抛 AppServerError/TransportClosedError
+B-F04-PYSDK-harness-close-01	完成	754530ec	test_harness_run（close 后 stdin closed）；close 幂等	sdk/python/atlas_sdk/harness.py	无	复用 AppServer.close 有界 shutdown
+B-F04-PYSDK-harness-resume-session-01	完成	754530ec+cd979399	test_harness_resume_and_working_directory	sdk/python/atlas_sdk/harness.py	core/atlas/tools/app_server.py	按 durable conversation id 重新附着，未知会话抛错
+B-F04-PYSDK-resume-session-01	完成	cd979399	core/tests/test_app_server_sdk_lifecycle.py::test_sdk_session_resume_reattaches_durable_conversation（12 passed）	core/atlas/tools/app_server.py	sdk/python/atlas_sdk/app_server.py	新增 SDK 协议 session/resume 分支，ACP camelCase 分支不变
+B-F04-PYSDK-session-run-01	完成	754530ec	test_harness_run_collects_events_notifications_and_reason：events/notifications/finish_reason	sdk/python/atlas_sdk/harness.py	无	Atlas 等价为 session/prompt + 通知收集；非 DSH session/query 生命周期
+B-F04-PYSDK-session-get-working-directory-01	完成	754530ec	test_harness_resume_and_working_directory	sdk/python/atlas_sdk/harness.py	无	get/set 复用既有客户端方法
+B-F04-PYSDK-session-set-working-directory-01	完成	754530ec	test_harness_resume_and_working_directory	sdk/python/atlas_sdk/harness.py	无	路径按 Windows resolve 归一
+B-F04-PYSDK-get-working-directory-01	完成	754530ec	SDK 16 passed（session get/set 用例覆盖）	sdk/python/atlas_sdk/app_server.py	无	既有实现补契约测试
+B-F04-PYSDK-set-working-directory-01	完成	754530ec	同上一行	sdk/python/atlas_sdk/app_server.py	无	既有实现补契约测试
+B-F04-PYSDK-next-notification-01	完成	754530ec	test_filtered_subscription_and_unmatched_default_queue	sdk/python/atlas_sdk/app_server.py	无	默认队列 + 超时 TimeoutError；传输关闭抛 TransportClosedError
+B-F04-PYSDK-subscribe-notifications-01	完成	754530ec	test_filtered_subscription_and_unmatched_default_queue	sdk/python/atlas_sdk/app_server.py	无	过滤订阅各自队列，匹配项不进默认队列
+B-F04-PYSDK-subscribe-session-notifications-01	完成	754530ec	test_session_subscription_follows_subagent_descendants	sdk/python/atlas_sdk/app_server.py	无	基于 subagent.started 父子链（含防环）
+B-F04-PYSDK-subscription-close-01	完成	754530ec	test_filtered_subscription_and_unmatched_default_queue（close 后回落默认队列）	sdk/python/atlas_sdk/app_server.py	无	幂等注销
+B-F04-PYSDK-subscription-next-01	完成	754530ec	test_filtered_subscription_and_unmatched_default_queue	sdk/python/atlas_sdk/app_server.py	无	支持 timeout_seconds
+B-F04-PYSDK-subscription-drain-01	部分	754530ec	drain 已实现但仅经 harness 收集间接覆盖，无直接非阻塞断言	sdk/python/atlas_sdk/app_server.py	无	实现存在；缺 drain 专项测试
+B-F04-PYSDK-respond-01	完成	754530ec	test_next_request_respond_and_respond_error_frames	sdk/python/atlas_sdk/app_server.py	无	写 {jsonrpc,id,result} 帧
+B-F04-PYSDK-respond-error-01	完成	754530ec	test_next_request_respond_and_respond_error_frames（data 省略/携带）	sdk/python/atlas_sdk/app_server.py	无	code 必须 int
+B-F04-PYSDK-next-request-01	完成	754530ec	test_next_request_respond_and_respond_error_frames	sdk/python/atlas_sdk/app_server.py	无	服务端请求帧入队，非通知
+B-F04-PYSDK-notify-01	完成	754530ec	test_next_request_respond_and_respond_error_frames（无 params 时省略）	sdk/python/atlas_sdk/app_server.py	无	原始通知帧
+B-F04-PYSDK-request-01	部分	754530ec	公开 request() 已实现；无类型化响应模型校验	sdk/python/atlas_sdk/app_server.py	无	SDK 无 pydantic 依赖，返回 dict；错误为 AppServerError
+B-F04-PYSDK-finish-reason-01	完成	754530ec	test_final_response_and_finish_reason_projections（turn/end、run.failed/cancelled/completed、缺 kind 抛错）	sdk/python/atlas_sdk/harness.py	无	同时理解 Atlas 终态与 DSH turn/end
+B-F04-PYSDK-final-response-01	完成	754530ec	test_final_response_and_finish_reason_projections（message.completed/assistant.message/envelope/chunk 回退）	sdk/python/atlas_sdk/harness.py	无	畸形事件跳过
+B-F04-PYSDK-close-01	完成	754530ec	test_harness_run（stdin closed）+ 有界 shutdown/terminate/kill 路径	sdk/python/atlas_sdk/app_server.py	无	shutdown 使用 shutdown_timeout，失败升级 terminate
+B-F04-PYSDK-harnessconfig-01	部分	754530ec	config 构造与启动被覆盖；provider/model/profile/patches 无 Atlas 语义	sdk/python/atlas_sdk/harness.py	无	字段接受但记录为 no-op
+B-F04-PYSDK-deepseekharnessconfig-01	部分	754530ec	同上；DSH 别名可用	sdk/python/atlas_sdk/harness.py	无	provider/model 未映射到 Atlas 路由
+B-F04-PYSDK-session-prompt-01	剩余	—	未提供返回 messageId 的 session_prompt 收据方法	—	—	Session.run 内部走 session/prompt；收据面待补
+B-F04-PYSDK-office-convert-01	剩余	—	未实现	—	—	需 atlas office CLI 与 sdk/python/atlas_sdk/office.py
+B-F04-PYSDK-office-recalculate-01	剩余	—	未实现	—	—	同上
+B-F04-PYSDK-office-render-images-01	剩余	—	未实现	—	—	同上
+B-F04-SDKPROT-session-query-01	完成	df56dcc4	test_session_query_returns_receipt_and_completion_notification；非法块/未知会话拒绝	sdk/python/atlas_sdk/app_server.py	core/atlas/tools/app_server.py	返回 {kind:prompt,messageId}，只接受 text 块
+B-F04-SDKPROT-session-query-completed-01	完成	df56dcc4	同上（session.query.completed 含 sessionId/commandId/finishReason/finalResponse）	core/atlas/tools/app_server.py	core/atlas/tools/app_server.py	Atlas 无原生命令注册表，命令身份取 query 回执 id
+B-F04-SDKPROT-subagent-started-01	完成	df56dcc4	test_subagent_started_and_finished_notifications_are_forwarded	core/atlas/tools/app_server.py	core/atlas/tools/app_server.py	orchestrator subtask_started 回调→parentSessionId/childSessionId/provider
+B-F04-SDKPROT-subagent-finished-01	完成	df56dcc4	同上（status ok、stopReason、lastAssistantMessage）	core/atlas/tools/app_server.py	core/atlas/tools/app_server.py	subtask_completed 回调转发；本地子代理语义
+CT-APPS-03	完成	df56dcc4	test_working_directory_get_and_set_round_trip	core/tests/test_app_server_sdk_lifecycle.py	core/atlas/tools/app_server.py	既有 get/set 补真实 stdio 契约测试，工作目录持久化
+B-F04-SDKPROT-session-working-directory-get-01	完成	df56dcc4	test_working_directory_get_and_set_round_trip	core/tests/test_app_server_sdk_lifecycle.py	core/atlas/tools/app_server.py	包含 workspace 字段
+B-F04-SDKPROT-session-working-directory-set-01	完成	df56dcc4	test_working_directory_get_and_set_round_trip	core/tests/test_app_server_sdk_lifecycle.py	core/atlas/tools/app_server.py	越界/活动运行拒绝沿用既有实现
+B-F04-SDKPROT-transport-01	完成	754530ec+df56dcc4	test_transport_close_wakes_every_reader；SDK 16 passed	sdk/python/atlas_sdk/app_server.py	无	新增订阅/服务端请求分流，线帧仍 NDJSON JSON-RPC 2.0
+B-F04-SDKPROT-approval-request-01	部分	—	既有 notification 式 approval/request 保留；显式 opt-in request 帧未做	—	—	未改 initialize approvalRequests 契约
+B-F04-SDKPROT-initialize-01	已对齐	—	core/tests/test_app_server_sdk_lifecycle.py 多例 initialize 握手	—	—	既有实现，未被本批改动
+B-F04-SDKPROT-session-event-01	已对齐	—	test_session_query... 与既有 prompt 用例消费 session/event	—	—	既有实现；新增 subagent 邻接通知
+B-F04-SERVER-max-tokens-01	剩余	—	未实现 maxTokensAsSuccess 部署映射	—	—	Atlas 终态缺 max-tokens reason
+B-F04-SERVER-apply-01	剩余	—	未做 sdk-jsonrpc-server 插件装配	—	—	既有 serve_stdio 生命周期
+B-F04-SERVER-schedule-restore-01	剩余	—	未做 schedule/resolve-agent SDK 恢复	—	—
+B-F04-CLI-DIAG-01	剩余	—	未开始 startup-*.log 诊断落盘	—	—	15 分钟收尾窗口内未施工
+B-F04-CLI-DIAG-02	剩余	—	同上	—	—	
+B-F04-CLI-DIAG-03	剩余	—	同上	—	—	
+B-F04-CLI-DUMP-01	剩余	—	未做 --dump-default-config/--dump-config-schema	—	—	既有 plugins dump-config 过 scrub
+B-F04-CLI-DUMP-02	剩余	—	同上	—	—	
+B-F04-CLI-DUMP-03	剩余	—	同上	—	—	
+B-F04-CLI-DUMP-04	剩余	—	同上	—	—	
+B-F04-CLI-ARGS-01	剩余	—	未做 launcher profile/shorthand/--patch 参数族	—	—	整族（ARGS-01..13）未施工
+B-F04-CLI-PROFILE-01	剩余	—	未做 profile 启动器	—	—	整族（PROFILE-01..14）未施工
+B-F04-CLI-PROFILE-13	剩余	—	未做启动失败诊断落盘	—	—	与 DIAG 同源
+B-F04-CLI-APPS-01	剩余	—	未做 web/headless --json 应用旗标	—	—
+B-F10-REMOTE-01	已覆盖(他工位)	b19f6876/cabc83f	他工位 remote ACL + follow stream 测试	d9b2d192...cabc83f4	—	b19f6876 已并入，本工位不再重复
+PKG-API-REMOTES	已覆盖(他工位)	b19f6876/cabc83f	同上	core/atlas/remote_access.py; core/atlas/api/remote_router.py	—	能力选择由他工位落地
+B-F02-HOST-04	已覆盖(他工位)	b19f6876/958c1d7	桌面 main-process IPC 测试（electron.desktopIpc）	frontend/src/main/electron.ts 等	—	宿主 IPC 已并入
+B-F02-LIFE-04	剩余(待核)	—	未见 Host 认证/WS 头注入专项证据	—	—	958c1d7 覆盖 IPC/剪贴板/标题栏，未证 beforeSendHeaders 注入
+B-F02-PERM-01	剩余	—	未实现 setPermissionCheckHandler/RequestHandler 麦克风门控	—	—	本轮未施工
+B-F02-UPDATE-01	部分	4ad5d4e	updateChannel/version facts 已在他工位落地；更新协调器状态机未做	—	—	b19f6876 携带
+B-F02-UPDATE-02	剩余	—	checkForUpdates/渠道切换/强制更新/JSONL 取证未做	—	—	整族 UPDATE-02..16
+B-F02-UPDATE-15	剩余	—	桌面设置文件频道/弹窗偏好未做	—	—
