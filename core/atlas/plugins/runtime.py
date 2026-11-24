@@ -6,6 +6,7 @@ import asyncio
 import base64
 import contextvars
 from contextlib import contextmanager
+import dataclasses
 import functools
 import hashlib
 import inspect
@@ -21,6 +22,7 @@ import tempfile
 import threading
 import time
 import uuid
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -29,7 +31,7 @@ from urllib.parse import urlsplit
 import structlog
 
 from atlas.agent.enrichment import HOOK_POINTS
-from atlas.plugins import patch_layer
+from atlas.plugins import market_index, patch_layer, trust
 from atlas.plugins.build_approval import (
     LIFECYCLE_SCRIPTS,
     InvalidInstallSpecError,
@@ -202,31 +204,190 @@ def _expand_root(value: Any, root: Path) -> Any:
 
 
 class _DisposerStack:
-    """Run plugin contribution cleanups once, in reverse registration order."""
+    """Every contribution registration with the action that reverses it.
+
+    A stack is one plugin *generation*: whatever ``_apply_generation``
+    registers (skill capability, command capability, hook handler, MCP
+    connection) must add exactly one disposer here. Disposal runs in reverse
+    registration order — a server that was connected last is disconnected
+    first — and is idempotent, so disable, uninstall, reload and a failed load
+    can all call it without double-freeing a registration.
+    """
 
     def __init__(self) -> None:
-        self._items: list[Any] = []
+        self._items: list[tuple[str, str, Any]] = []
         self._disposed = False
+        self._released: dict[str, int] = {}
+        self._failed: dict[str, int] = {}
 
-    def add(self, disposer: Any) -> None:
+    def add(self, disposer: Any, *, kind: str = "contribution", name: str = "") -> None:
         if callable(disposer):
-            self._items.append(disposer)
+            self._items.append((str(kind), str(name), disposer))
 
     def __len__(self) -> int:
         return len(self._items)
 
-    async def dispose(self) -> None:
+    def counts(self) -> dict[str, int]:
+        """Registrations currently owned by this generation, by contribution kind."""
+        counts: dict[str, int] = {}
+        for kind, _name, _disposer in self._items:
+            counts[kind] = counts.get(kind, 0) + 1
+        return counts
+
+    def report(self) -> dict[str, Any]:
+        return {
+            "disposed": self._disposed,
+            "released": dict(self._released),
+            "failed": dict(self._failed),
+        }
+
+    async def dispose(self) -> dict[str, int]:
+        """Run every disposer once, newest first; returns released counts by kind."""
         if self._disposed:
-            return
+            return dict(self._released)
         self._disposed = True
-        for disposer in reversed(self._items):
+        for kind, _name, disposer in reversed(self._items):
             try:
                 result = disposer()
                 if inspect.isawaitable(result):
                     await result
+                self._released[kind] = self._released.get(kind, 0) + 1
             except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, ImportError, AssertionError) as exc:  # noqa: BLE001 - one cleanup must not block others
-                log.warning("plugin.disposer_failed", error_type=type(exc).__name__)
+                self._failed[kind] = self._failed.get(kind, 0) + 1
+                log.warning("plugin.disposer_failed", kind=kind, error_type=type(exc).__name__)
         self._items.clear()
+        return dict(self._released)
+
+    def dispose_sync(self) -> dict[str, int]:
+        """Synchronous disposal for an uninstall that owns no running loop.
+
+        Async disposers (MCP disconnects) are executed in a private loop on a
+        worker thread, which is exactly the context ``asyncio.to_thread``
+        gives the HTTP uninstall path. Callers already on the runtime's loop
+        must await :meth:`dispose` instead.
+        """
+        if self._disposed:
+            return dict(self._released)
+        self._disposed = True
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        else:
+            running = True
+        for kind, _name, disposer in reversed(self._items):
+            try:
+                result = disposer()
+                if inspect.isawaitable(result):
+                    if running:
+                        result.close()
+                        raise RuntimeError("awaitable disposer requires dispose()")
+                    asyncio.run(result)
+                self._released[kind] = self._released.get(kind, 0) + 1
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, ImportError, AssertionError) as exc:  # noqa: BLE001
+                self._failed[kind] = self._failed.get(kind, 0) + 1
+                log.warning("plugin.disposer_failed", kind=kind, error_type=type(exc).__name__)
+        self._items.clear()
+        return dict(self._released)
+
+
+@dataclass(frozen=True)
+class _ContributionPlan:
+    """Everything one plugin generation would register, read but not applied.
+
+    Building the plan before the old generation is disposed is what makes a
+    failed reload a no-op: a bad edit never unregisters working contributions.
+    It is also the rollback source: re-applying the previous plan restores the
+    old skills/commands/hook handlers even when the files on disk changed.
+    """
+
+    name: str
+    root: Path
+    version: str
+    fingerprint: str
+    skills: tuple[tuple[str, str], ...] = ()
+    commands: tuple[tuple[str, str, str], ...] = ()
+    hooks: tuple[tuple[str, tuple[str, ...], str], ...] = ()
+    mcp: tuple[tuple[str, dict[str, Any]], ...] = ()
+    trust: trust.TrustDecision | None = None
+    declared: dict[str, int] = field(default_factory=dict)
+    diagnostics: tuple[dict[str, Any], ...] = ()
+
+    def counts(self) -> dict[str, int]:
+        return {
+            "skills": len(self.skills),
+            "commands": len(self.commands),
+            "hooks": len(self.hooks),
+            "mcp": len(self.mcp),
+            **self.declared,
+        }
+
+    def without_side_effects(self) -> "_ContributionPlan":
+        """A generation whose hook/MCP registrations are withdrawn."""
+        return dataclasses.replace(self, hooks=(), mcp=())
+
+
+@dataclass
+class _ReleaseReport:
+    """What one generation's disposal actually released, by contribution kind."""
+
+    released: dict[str, int] = field(default_factory=dict)
+    failed: dict[str, int] = field(default_factory=dict)
+    #: Owner-wide cleanup for rows an older runtime registered without a
+    #: per-row disposer (``unregister_source`` / ``forget_owner``).
+    fallback: dict[str, int] = field(default_factory=dict)
+
+    @property
+    def capabilities(self) -> int:
+        return (
+            int(self.released.get("skill", 0))
+            + int(self.released.get("command", 0))
+            + int(self.fallback.get("capabilities", 0))
+        )
+
+    @property
+    def hooks(self) -> int:
+        return int(self.released.get("hook", 0)) + int(self.fallback.get("hooks", 0))
+
+    @property
+    def mcp(self) -> int:
+        return int(self.released.get("mcp", 0))
+
+    @property
+    def failed_total(self) -> int:
+        return sum(self.failed.values())
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "released": dict(self.released),
+            "failed": dict(self.failed),
+            "fallback": dict(self.fallback),
+            "capabilities": self.capabilities,
+            "hooks": self.hooks,
+            "mcp": self.mcp,
+        }
+
+
+def _declared_only_counts(root: Path, manifest: dict[str, Any]) -> dict[str, int]:
+    """Declared-but-not-registered contribution counts for inventory.
+
+    Atlas has no plugin route, panel or tool registry, so those manifest
+    shapes never enter a shared registry and have no runtime side effect to
+    reverse. Reporting their counts keeps the inventory honest about what a
+    manifest *declares* versus what the loader *runs*.
+    """
+    def names(field_name: str) -> int:
+        return len(_named_declarations(manifest.get(field_name), field_name))
+
+    agents = PluginRuntime._component_paths(root, manifest, "agents", root / "agents", files=True)
+    return {
+        "agents": len(agents),
+        "tools": names("tools"),
+        "outputStyles": names("outputStyles"),
+        "lspServers": names("lspServers"),
+        "routes": 0,
+        "panels": 0,
+    }
 
 
 def plugin_of_source(source: str) -> str | None:
@@ -325,7 +486,10 @@ def _long_path(path: str | Path) -> str:
 class PluginRuntime:
     """Manage plugin sources and expose their components to Atlas registries."""
 
-    def __init__(self, plugin_dirs: list[Path], state_path: Path) -> None:
+    def __init__(
+        self, plugin_dirs: list[Path], state_path: Path,
+        *, bundled_plugin_dirs: list[Path] | None = None,
+    ) -> None:
         self._dirs = [Path(d) for d in plugin_dirs]
         # 专家模式装上的插件：每个是一个插件根目录，跟在普通插件后面。
         self.extra_roots: list[Path] = []
@@ -334,6 +498,22 @@ class PluginRuntime:
         self._enabled: dict[str, bool] = {}
         self._loaded: dict[str, dict[str, Any]] = {}
         self._disposers: dict[str, _DisposerStack] = {}
+        #: Fiber-phase projection: pending/loading/active/failed/unloading or
+        #: absent when the plugin owns no live generation. Read by inventory.
+        self._phases: dict[str, str] = {}
+        self._diagnostics: dict[str, str] = {}
+        #: Last reverse-order release per plugin, so a caller can prove that a
+        #: disable/uninstall/reload released capabilities, hooks and MCP rows.
+        self._release_reports: dict[str, dict[str, Any]] = {}
+        #: The plugin directories whose contents ship with the application and
+        #: therefore inherit its trust for hook/MCP side effects. Production
+        #: passes ``[PROJECT_ROOT/plugins, data/plugins]``; the first tree is the
+        #: distribution's own. Pass ``bundled_plugin_dirs=[]`` to make every
+        #: plugin fail-closed (including a single-directory test runtime).
+        if bundled_plugin_dirs is not None:
+            self._bundled_dirs = [Path(item) for item in bundled_plugin_dirs]
+        else:
+            self._bundled_dirs = [Path(plugin_dirs[0])] if plugin_dirs else []
         #: Bound dependencies remembered from ``load_all`` so ``reload`` can
         #: re-attach the same hook bus / capability registry without the caller
         #: having to pass them again.
@@ -379,6 +559,17 @@ class PluginRuntime:
             self._state["script_approvals"] = {}
         if not isinstance(self._state.get("install_requests"), dict):
             self._state["install_requests"] = {}
+        if not isinstance(self._state.get(trust.TRUST_RECORD_KEY), dict):
+            self._state[trust.TRUST_RECORD_KEY] = {}
+        # Older state files recorded a marketplace before the index was
+        # validated. They were added by the same explicit user action this
+        # version records, so migrate them as legacy-trusted instead of
+        # silently refusing installs the user already approved.
+        marketplaces = self._state.get("marketplaces")
+        if isinstance(marketplaces, dict):
+            for record in marketplaces.values():
+                if isinstance(record, dict) and "trust" not in record:
+                    record["trust"] = "legacy"
 
     def _save_state(self) -> None:
         self._state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1324,6 +1515,7 @@ class PluginRuntime:
         terminal_status = "failed"
         terminal_error: str | None = None
         terminal_phase = "failed"
+        prior_loaded_generation: Any = None
         try:
             operation.update(status="running", phase="prepare", updatedAt=datetime.now(timezone.utc).isoformat())
             if cancel_event.is_set():
@@ -1666,6 +1858,12 @@ class PluginRuntime:
                 await asyncio.to_thread(self._replace_path, target, backup)
             await asyncio.to_thread(self._replace_path, prepared, target)
             committed = True
+            # Captured before ``on_complete`` can swap the live generation; the
+            # failure path below re-applies it after restoring the old files.
+            prior_loaded_generation = (
+                self._loaded.get(plugin_name, {}).get("generation")
+                if isinstance(self._loaded.get(plugin_name), dict) else None
+            )
             sources[plugin_name] = source_record
             if source_type == "marketplace":
                 self._enabled.setdefault(plugin_name, manifest.get("defaultEnabled", True) is not False)
@@ -1741,6 +1939,25 @@ class PluginRuntime:
                             await refreshed
                     except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, ImportError, AssertionError):
                         pass
+                # A failed upgrade must restore the contributions too, not only
+                # the files: the old files are back, so re-applying the captured
+                # previous generation is the exact state the user had before.
+                if prior_loaded_generation is not None and plugin_name not in self._loaded:
+                    try:
+                        restored_loaded = await self._apply_plan(
+                            prior_loaded_generation,
+                            hook_bus=self._wiring.get("hook_bus"),
+                            mcp_client=self._wiring.get("mcp_client"),
+                            capabilities=self._wiring.get("capabilities"),
+                        )
+                        self._loaded[plugin_name] = restored_loaded
+                        self._set_phase(plugin_name, "active", "upgrade failed; previous generation restored")
+                        operation["rollbackContributions"] = "restored"
+                    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, ImportError, AssertionError) as rollback_exc:  # noqa: BLE001
+                        rollback_errors.append(f"contributions: {type(rollback_exc).__name__}")
+                        operation["rollbackErrors"] = rollback_errors
+                else:
+                    operation.setdefault("rollbackContributions", "kept")
         finally:
             if stage is not None and stage.parent.exists():
                 await asyncio.to_thread(self._rmtree_quiet, stage.parent)
@@ -2466,7 +2683,14 @@ class PluginRuntime:
             if isinstance(value, dict):
                 configs.append(value)
             elif isinstance(value, str):
-                path = _inside(root, value)
+                try:
+                    path = _inside(root, value)
+                except (OSError, ValueError):
+                    # ``hooks`` is manifest-controlled input; a path outside the
+                    # plugin root must never become an executed hook source.
+                    log.warning("plugin.hook_path_outside_root", plugin_root=str(root),
+                                value=str(value))
+                    continue
                 if path.is_file() and path.resolve() not in seen_paths:
                     seen_paths.add(path.resolve())
                     configs.append(_read_json(path))
@@ -2529,7 +2753,12 @@ class PluginRuntime:
             if isinstance(value, dict):
                 result.update(value.get("mcpServers", value))
             elif isinstance(value, str):
-                path = _inside(root, value)
+                try:
+                    path = _inside(root, value)
+                except (OSError, ValueError):
+                    log.warning("plugin.mcp_path_outside_root", plugin_root=str(root),
+                                value=str(value))
+                    continue
                 servers = _read_json(path).get("mcpServers", {}) if path.is_file() else {}
                 if isinstance(servers, dict):
                     result.update(servers)
@@ -2619,6 +2848,319 @@ class PluginRuntime:
                 "mcp_servers": self._mcp_configs(root, manifest),
             })
         return output
+
+    # --- trust, inventory and generation audit -----------------------------
+    #
+    # Runtime contributions split in two, and only one half can execute code:
+    #
+    # * text rows (skills, commands, agents) are read and registered, never
+    #   executed at load time;
+    # * hooks and MCP servers run commands / start transports. Those two are
+    #   fail-closed for anything outside the application's bundled plugins and
+    #   need a fingerprint-pinned grant from the user-facing trust route.
+
+    def _is_bundled(self, root: Path) -> bool:
+        """Whether a plugin root lives in the application's own plugin tree."""
+        try:
+            resolved = Path(root).resolve()
+        except OSError:
+            return False
+        for base in self._bundled_dirs:
+            try:
+                resolved.relative_to(Path(base).resolve())
+                return True
+            except (OSError, ValueError):
+                continue
+        return False
+
+    def _hook_surface(self, root: Path, manifest: dict[str, Any]) -> list[dict[str, Any]]:
+        """Normalize every executable hook declaration for fingerprinting.
+
+        Both engines are included: legacy/Codex hooks are registered on
+        ``HookBus``, Claude hooks flow through ``HookStore``. Trust for one
+        engine must not survive an edit that changes the other.
+        """
+        surface: list[dict[str, Any]] = []
+        for spec in [*self._legacy_hook_specs(root), *self._codex_hook_specs(root)]:
+            command = spec.get("command")
+            surface.append({
+                "engine": "bus",
+                "point": str(spec.get("point") or ""),
+                "command": [str(arg) for arg in command] if isinstance(command, list) else [],
+                "matcher": str(spec.get("matcher") or ""),
+            })
+        for spec in self._claude_hook_specs(root, manifest):
+            commands = []
+            for hook in spec.get("hooks") or []:
+                if isinstance(hook, dict) and hook.get("type") == "command":
+                    commands.append({
+                        "command": str(hook.get("command") or ""),
+                        "args": [str(arg) for arg in hook.get("args") or []],
+                    })
+            surface.append({
+                "engine": "claude",
+                "event": str(spec.get("event") or ""),
+                "matcher": str(spec.get("matcher") or ""),
+                "commands": commands,
+            })
+        return surface
+
+    def _side_effect_fingerprint(self, root: Path, manifest: dict[str, Any]) -> str:
+        # A manifest-declared hook/MCP path outside the root must make the
+        # *load* fail, never make inventory/trust introspection crash. The
+        # unusable declaration is omitted from the fingerprint, so a grant for
+        # it cannot later authorize anything the loader would accept.
+        try:
+            hooks: Any = self._hook_surface(root, manifest)
+        except (OSError, ValueError) as exc:
+            log.warning("plugin.trust_hook_surface_unreadable", error_type=type(exc).__name__)
+            hooks = [{"engine": "unreadable", "error": type(exc).__name__}]
+        try:
+            mcp: Any = self._mcp_configs(root, manifest)
+        except (OSError, ValueError) as exc:
+            log.warning("plugin.trust_mcp_surface_unreadable", error_type=type(exc).__name__)
+            mcp = {}
+        return trust.side_effect_fingerprint(
+            version=str(manifest.get("version") or ""),
+            hooks=hooks,
+            mcp=mcp,
+            permissions=manifest.get("permissions"),
+        )
+
+    def _trust_decision(
+        self, name: str, root: Path, manifest: dict[str, Any],
+    ) -> trust.TrustDecision:
+        return trust.evaluate(
+            self._state, name, bundled=self._is_bundled(root),
+            fingerprint=self._side_effect_fingerprint(root, manifest),
+        )
+
+    def _manifest_for_root(self, root: Path) -> dict[str, Any]:
+        _, base_manifest = _manifest(root)
+        return self._effective_manifest(root, base_manifest, self._source_for_root(root, base_manifest))
+
+    def trust_status(self, name: str) -> dict[str, Any]:
+        """Current per-kind authorization and the fingerprint it belongs to."""
+        plugin = next((item for item in self.discover() if item["name"] == name), None)
+        if plugin is None:
+            raise KeyError(name)
+        root = Path(plugin["path"])
+        manifest = self._manifest_for_root(root)
+        decision = self._trust_decision(name, root, manifest)
+        return {
+            "name": name,
+            "version": str(manifest.get("version") or plugin["version"]),
+            "bundled": self._is_bundled(root),
+            **decision.to_dict(),
+        }
+
+    def grant_plugin_trust(
+        self, name: str, *, fingerprint: str, hooks: bool = False, mcp: bool = False,
+    ) -> dict[str, Any]:
+        """Record an explicit, fingerprint-pinned grant for hooks and/or MCP.
+
+        The caller must present the fingerprint it reviewed; a value that no
+        longer matches the current hook/MCP surface is refused as stale, so a
+        concurrent upgrade cannot be approved by an old review. Only the HTTP
+        trust route (a real user action) and tests call this; no model tool and
+        no install/build approval path can reach it.
+        """
+        plugin = next((item for item in self.discover() if item["name"] == name), None)
+        if plugin is None:
+            raise KeyError(name)
+        root = Path(plugin["path"])
+        manifest = self._manifest_for_root(root)
+        current = self._side_effect_fingerprint(root, manifest)
+        if not isinstance(fingerprint, str) or fingerprint != current:
+            raise ValueError("stale trust fingerprint: the plugin's hook/MCP surface changed")
+        record = trust.grant_record(
+            fingerprint=current, hooks=hooks, mcp=mcp,
+            granted_at=datetime.now(timezone.utc).isoformat(),
+            version=str(manifest.get("version") or plugin["version"]),
+        )
+        self._state.setdefault(trust.TRUST_RECORD_KEY, {})[name] = record
+        # An explicit grant supersedes older boolean overrides for those kinds;
+        # leaving ``hook_trust[name] = False`` behind would shadow the grant.
+        overrides = self._state.get(trust.LEGACY_HOOK_KEY)
+        if hooks and isinstance(overrides, dict):
+            overrides.pop(name, None)
+        overrides = self._state.get(trust.LEGACY_MCP_KEY)
+        if mcp and isinstance(overrides, dict):
+            overrides.pop(name, None)
+        self._save_state()
+        return self.trust_status(name)
+
+    def revoke_plugin_trust(
+        self, name: str, *, hooks: bool = True, mcp: bool = True,
+    ) -> dict[str, Any]:
+        """Withdraw the named kinds (all by default) and persist immediately."""
+        plugin = next((item for item in self.discover() if item["name"] == name), None)
+        if plugin is None:
+            raise KeyError(name)
+        if not isinstance(hooks, bool) or not isinstance(mcp, bool) or not (hooks or mcp):
+            raise ValueError("revoke at least one of hooks or mcp")
+        records = self._state.setdefault(trust.TRUST_RECORD_KEY, {})
+        remaining = trust.revoke_record(records.get(name), hooks=hooks, mcp=mcp)
+        if remaining is None:
+            records.pop(name, None)
+        else:
+            records[name] = remaining
+        for key, revoked in ((trust.LEGACY_HOOK_KEY, hooks), (trust.LEGACY_MCP_KEY, mcp)):
+            overrides = self._state.get(key)
+            if revoked and isinstance(overrides, dict):
+                overrides.pop(name, None)
+        self._save_state()
+        return self.trust_status(name)
+
+    async def apply_trust_state(self, name: str) -> dict[str, Any]:
+        """Re-generate one plugin after a grant/revoke, withdrawing immediately.
+
+        A revocation must not wait for the next full reload: the old handlers
+        and MCP children are disposed before the new (filtered) generation is
+        applied. If the plugin cannot be read at all, the previous generation
+        is re-applied with the revoked kinds removed.
+        """
+        plugin = next((item for item in self.discover() if item["name"] == name), None)
+        if plugin is None:
+            raise KeyError(name)
+        root = Path(plugin["path"])
+        manifest = self._manifest_for_root(root)
+        loaded = self._loaded.get(name)
+        previous = loaded.get("generation") if isinstance(loaded, dict) else None
+        decision = self._trust_decision(name, root, manifest)
+        if not plugin["enabled"] and previous is None:
+            # Trust can be recorded for a disabled plugin, but nothing may be
+            # applied until the user enables it; otherwise a grant would work
+            # as a side door around the disable switch.
+            return {"ok": True, "name": name, "disabled": True,
+                    "trust": decision.to_dict(), "released": {}, "loaded": None}
+        released = await self._forget_plugin(
+            name, capabilities=self._wiring.get("capabilities"),
+            hook_bus=self._wiring.get("hook_bus"),
+        )
+        self._loaded.pop(name, None)
+        try:
+            plan = self._build_plan(root, manifest, name, decision)
+        except (OSError, UnicodeError, ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
+            plan = None
+            error = f"{type(exc).__name__}: {exc}"
+        else:
+            error = ""
+        if plan is None:
+            if previous is None:
+                self._set_phase(name, "failed", error)
+                return {"ok": False, "name": name, "error": error,
+                        "trust": decision.to_dict(), "released": released.to_dict()}
+            plan = self._filter_plan(previous, decision)
+        try:
+            loaded = await self._apply_plan(
+                plan, hook_bus=self._wiring.get("hook_bus"),
+                mcp_client=self._wiring.get("mcp_client"),
+                capabilities=self._wiring.get("capabilities"),
+            )
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, ImportError, AssertionError) as exc:  # noqa: BLE001
+            detail = f"{type(exc).__name__}: {exc}"
+            if previous is not None and plan is not previous:
+                try:
+                    restored = await self._apply_plan(
+                        self._filter_plan(previous, decision),
+                        hook_bus=self._wiring.get("hook_bus"),
+                        mcp_client=self._wiring.get("mcp_client"),
+                        capabilities=self._wiring.get("capabilities"),
+                    )
+                    self._loaded[name] = restored
+                    self._set_phase(name, "active", f"trust apply failed; previous generation restored: {detail}")
+                except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, ImportError, AssertionError):
+                    self._set_phase(name, "failed", detail)
+            else:
+                self._set_phase(name, "failed", detail)
+            return {"ok": False, "name": name, "error": detail,
+                    "trust": decision.to_dict(), "released": released.to_dict()}
+        self._loaded[name] = loaded
+        self._set_phase(name, "active")
+        return {
+            "ok": not error, "name": name, "error": error or None,
+            "trust": decision.to_dict(), "released": released.to_dict(),
+            "loaded": loaded,
+        }
+
+    @staticmethod
+    def _filter_plan(plan: _ContributionPlan, decision: trust.TrustDecision) -> _ContributionPlan:
+        return dataclasses.replace(
+            plan,
+            hooks=plan.hooks if decision.hooks else (),
+            mcp=plan.mcp if decision.mcp else (),
+            trust=decision,
+        )
+
+    def _set_phase(self, name: str, phase: str | None, diagnostic: str = "") -> None:
+        if phase is None:
+            self._phases.pop(name, None)
+            self._diagnostics.pop(name, None)
+            return
+        self._phases[name] = phase
+        if diagnostic:
+            self._diagnostics[name] = diagnostic
+        elif phase in {"active", "pending"}:
+            self._diagnostics.pop(name, None)
+
+    def inventory(self) -> dict[str, Any]:
+        """Stable inventory snapshot (DSH ``PluginInventorySnapshot`` shape).
+
+        Reads the loader's current state on every call — no second lifecycle
+        cache. Beyond DSH's ``entryId/moduleName/enabled/fiberPhase/diagnostic``
+        each entry carries Atlas facts the desktop already asks for: version,
+        source, install target, trust, contribution counts (declared vs loaded)
+        and capability groups. ``managementAvailable`` mirrors the presence of
+        the runtime that answered this call.
+        """
+        entries: list[dict[str, Any]] = []
+        for plugin in sorted(self.discover(), key=lambda item: str(item.get("name") or "")):
+            name = str(plugin["name"])
+            root = Path(plugin["path"])
+            manifest = self._manifest_for_root(root)
+            loaded = self._loaded.get(name) if plugin["enabled"] else None
+            decision = self._trust_decision(name, root, manifest)
+            declared = {
+                "skills": len(plugin.get("skills") or []),
+                "commands": len(plugin.get("commands") or []),
+                "agents": len(plugin.get("agents") or []),
+                "hooks": int(plugin.get("hooks") or 0),
+                "mcp": len(plugin.get("mcp_servers") or []),
+                **_declared_only_counts(root, manifest),
+            }
+            loaded_counts = (
+                dict(loaded.get("contributions") or {}) if isinstance(loaded, dict) else {}
+            )
+            entries.append({
+                "entryId": f"plugin:{name}",
+                "moduleName": str(root),
+                "meta": {
+                    "title": plugin.get("display_name") or name,
+                    "description": plugin.get("description") or "",
+                },
+                "enabled": bool(plugin["enabled"]),
+                "fiberPhase": self._phases.get(name),
+                "diagnostic": self._diagnostics.get(name),
+                # Atlas extensions
+                "name": name,
+                "version": str(plugin["version"]),
+                "source": plugin.get("source"),
+                "installed": bool(plugin.get("installed")),
+                "loaded": isinstance(loaded, dict),
+                "trust": decision.to_dict(),
+                "contributions": {"declared": declared, "loaded": loaded_counts},
+                "capabilityGroups": plugin.get("capability_groups") or [],
+                "compatibility": plugin.get("compatibility"),
+                "updateAvailable": bool(plugin.get("update_available")),
+                "disposer": self._release_reports.get(name),
+            })
+        return {
+            "managementAvailable": True,
+            "snapshotVersion": 1,
+            "generatedAt": datetime.now(timezone.utc).isoformat(),
+            "entries": entries,
+        }
 
     def _installed_base(self) -> Path:
         return self._dirs[-1] if self._dirs else Path("data") / "plugins"
@@ -2790,6 +3332,14 @@ class PluginRuntime:
         return {"name": name, "path": str(target)}
 
     def add_marketplace(self, source: str | Path, *, name: str | None = None, ref: str | None = None) -> dict[str, Any]:
+        """Register a marketplace after validating the catalog it ships.
+
+        Both catalog formats are accepted: Claude/Atlas ``marketplace.json``
+        and DSH's format-1 ``index.json``. A malformed format-1 index is
+        refused outright (it declares installable versions); a Claude catalog
+        with per-entry problems is registered with diagnostics, because Atlas
+        has always treated those entries as best-effort.
+        """
         source_path = Path(source).expanduser()
         slug = name or source_path.name.removesuffix(".git") or "marketplace"
         target = self._installed_base() / ".marketplaces" / slug
@@ -2806,40 +3356,134 @@ class PluginRuntime:
             if root is None:
                 raise ValueError(f"no marketplace.json found in {source}")
             record = {"type": "git", "source": str(source), "path": str(root.resolve()), "ref": ref}
-        catalog = _read_json(root / next(item for item in MARKETPLACE_NAMES if (root / item).is_file()))
+        documents = market_index.load_marketplace_documents(root)
+        if documents["dshIndex"] is None:
+            index_path = next((root / item for item in market_index.MARKET_INDEX_NAMES if (root / item).is_file()), None)
+            if index_path is not None:
+                first = next(
+                    (item for item in documents["diagnostics"] if item.get("path")),
+                    {"message": "invalid market index"},
+                )
+                raise ValueError(
+                    f"market index {index_path.name} is invalid: "
+                    f"{first.get('path')} {first.get('message') or first.get('reason')}"
+                )
+        if documents["claude"] is None and documents["dshIndex"] is None:
+            catalog_error = next(
+                (item for item in documents["diagnostics"]
+                 if str(item.get("path")) in {"$", "$.plugins"}),
+                {"message": "no valid marketplace.json or index.json"},
+            )
+            raise ValueError(
+                f"marketplace catalog is invalid: {catalog_error.get('message')}"
+            )
+        catalog = documents["claude"] or {"name": "", "plugins": [], "diagnostics": []}
         market_name = str(name or catalog.get("name") or slug)
-        self._state.setdefault("marketplaces", {})[market_name] = record | {"name": market_name}
+        entry_diagnostics = [
+            item for item in catalog.get("diagnostics") or []
+            if item.get("severity") == "error"
+        ]
+        record.update({
+            "name": market_name,
+            # An explicit add by the user is the trust decision for this index;
+            # installs from an untrusted/revoked record are refused.
+            "trust": "explicit",
+            "indexFormat": (
+                market_index.FORMAT_CLAUDE
+                if documents["dshIndex"] is None
+                else (
+                    f"{market_index.FORMAT_CLAUDE}+{market_index.FORMAT_DSH}"
+                    if catalog else market_index.FORMAT_DSH
+                )
+            ),
+            "indexDiagnostics": entry_diagnostics,
+            "indexValidation": "valid" if not entry_diagnostics else "warnings",
+            "validatedAt": datetime.now(timezone.utc).isoformat(),
+        })
+        self._state.setdefault("marketplaces", {})[market_name] = record
         self._save_state()
-        return {"name": market_name, "path": str(root), "plugins": len(catalog.get("plugins", []))}
+        plugins = market_index.marketplace_rows(documents, market_name, trusted=True)
+        return {
+            "name": market_name,
+            "path": str(root),
+            "plugins": len(plugins),
+            "indexFormat": record["indexFormat"],
+            "trusted": True,
+            "diagnostics": entry_diagnostics,
+        }
 
     def list_marketplaces(self) -> list[dict[str, Any]]:
         return [dict(record) for _name, record in sorted(self._state.get("marketplaces", {}).items())]
 
     @staticmethod
     def _marketplace_root(path: Path) -> Path | None:
-        if any((path / item).is_file() for item in MARKETPLACE_NAMES):
+        """A directory carrying either catalog format is a marketplace root."""
+        names = (*MARKETPLACE_NAMES, *market_index.MARKET_INDEX_NAMES)
+        if any((path / item).is_file() for item in names):
             return path
         if path.is_dir():
             for child in sorted(path.iterdir()):
-                if child.is_dir() and any((child / item).is_file() for item in MARKETPLACE_NAMES):
+                if child.is_dir() and any((child / item).is_file() for item in names):
                     return child
         return None
 
-    def list_marketplace_plugins(self, marketplace: str) -> list[dict[str, Any]]:
+    def _marketplace_documents(self, record: dict[str, Any]) -> dict[str, Any]:
+        root = Path(record.get("path") or "")
+        if not root.is_dir():
+            raise ValueError("marketplace path is missing")
+        return market_index.load_marketplace_documents(root)
+
+    @staticmethod
+    def _marketplace_trusted(record: dict[str, Any]) -> bool:
+        return str(record.get("trust") or "legacy") in {"explicit", "legacy", "bundled"}
+
+    def market_index_status(self, marketplace: str) -> dict[str, Any]:
+        """Validated index facts for one registered marketplace."""
         record = self._state.get("marketplaces", {}).get(marketplace)
         if not isinstance(record, dict):
             raise KeyError(marketplace)
-        root = Path(record["path"])
-        manifest_file = next((root / item for item in MARKETPLACE_NAMES if (root / item).is_file()), None)
-        catalog = _read_json(manifest_file) if manifest_file else {}
-        entries = catalog.get("plugins", [])
-        return [dict(item, marketplace=marketplace) for item in entries if isinstance(item, dict)] if isinstance(entries, list) else []
+        documents = self._marketplace_documents(record)
+        rows = market_index.marketplace_rows(
+            documents, marketplace, trusted=self._marketplace_trusted(record),
+        )
+        return {
+            "name": marketplace,
+            "path": record.get("path"),
+            "type": record.get("type"),
+            "trusted": self._marketplace_trusted(record),
+            "trust": str(record.get("trust") or "legacy"),
+            "indexFormat": record.get("indexFormat") or (
+                market_index.FORMAT_DSH if documents["dshIndex"] is not None
+                else market_index.FORMAT_CLAUDE if documents["claude"] is not None
+                else market_index.FORMAT_NONE
+            ),
+            "plugins": len(rows),
+            "diagnostics": list(documents["diagnostics"]),
+            "valid": not any(
+                item.get("severity") == "error" for item in documents["diagnostics"]
+            ),
+        }
+
+    def list_marketplace_plugins(self, marketplace: str) -> list[dict[str, Any]]:
+        """Listing rows from the Claude catalog and/or the DSH format-1 index."""
+        record = self._state.get("marketplaces", {}).get(marketplace)
+        if not isinstance(record, dict):
+            raise KeyError(marketplace)
+        documents = self._marketplace_documents(record)
+        return market_index.marketplace_rows(
+            documents, marketplace, trusted=self._marketplace_trusted(record),
+        )
 
     @staticmethod
     def _github_url(repo: str) -> str:
         return f"https://github.com/{repo.removesuffix('.git')}.git"
 
     def _resolve_plugin_source(self, record: dict[str, Any], entry: dict[str, Any]) -> tuple[Path | None, str | None, str | None, str | None]:
+        if entry.get("installable") is False:
+            raise ValueError(
+                str(entry.get("installReason")
+                    or "market entry has a pinned source this route does not apply")
+            )
         market_root = Path(record["path"])
         source = entry.get("source")
         if isinstance(source, str):
@@ -2863,9 +3507,16 @@ class PluginRuntime:
         record = self._state.get("marketplaces", {}).get(marketplace)
         if not isinstance(record, dict):
             raise KeyError(marketplace)
+        if not self._marketplace_trusted(record):
+            raise ValueError(f"marketplace index is not trusted: {marketplace}")
         entry = next((item for item in self.list_marketplace_plugins(marketplace) if item.get("name") == plugin_name), None)
         if entry is None:
             raise KeyError(plugin_name)
+        if entry.get("installable") is False:
+            raise ValueError(
+                f"market entry {plugin_name} cannot be installed by this route: "
+                f"{entry.get('installReason') or 'unsupported pinned source'}"
+            )
         local, url, ref, subdir = self._resolve_plugin_source(record, entry)
         target = self._installed_base() / plugin_name
         source_record: dict[str, Any] = {
@@ -2953,13 +3604,18 @@ class PluginRuntime:
             self._require_compatible_manifest(manifest)
         self._enabled[name] = enabled
         self._save_state()
-        if not enabled:
+        if enabled:
+            # The next load_all is what actually applies contributions; the
+            # phase makes that waiting state visible in the inventory.
+            self._set_phase(name, "pending")
+        else:
             await self._forget_plugin(
                 name,
                 capabilities=self._wiring.get("capabilities"),
                 hook_bus=self._wiring.get("hook_bus"),
             )
             self._loaded.pop(name, None)
+            self._disposers.pop(name, None)
         return True
 
     # --- patch layer -------------------------------------------------------
@@ -2997,20 +3653,70 @@ class PluginRuntime:
 
     @_serializes_plugin_mutation(lambda self, name: name)
     def uninstall(self, name: str) -> bool:
+        """Remove a plugin's files and state, disposing its generation first.
+
+        A hook closure whose script file was just deleted, or an MCP child
+        whose working directory vanished, must not stay registered until the
+        next full reload. Async HTTP callers use :meth:`uninstall_plugin` so
+        the disconnect runs on the server's own loop; this synchronous form
+        drains what it can and is otherwise the filesystem operation.
+        """
         plugin = next((item for item in self.discover() if item["name"] == name), None)
         if plugin is None:
             return False
         root = Path(plugin["path"])
+        stack = self._disposers.pop(name, None)
+        report = _ReleaseReport()
+        if stack is not None:
+            report.released = stack.dispose_sync()
+            report.failed = dict(stack.report().get("failed") or {})
+        capabilities = self._wiring.get("capabilities")
+        if capabilities is not None and hasattr(capabilities, "unregister_source"):
+            removed = capabilities.unregister_source(f"plugin:{name}")
+            if removed:
+                report.fallback["capabilities"] = int(removed)
+        hook_bus = self._wiring.get("hook_bus")
+        if hook_bus is not None and hasattr(hook_bus, "forget_owner"):
+            removed = hook_bus.forget_owner(f"plugin:{name}")
+            if removed:
+                report.fallback["hooks"] = int(removed)
+        if report.released or report.failed or report.fallback:
+            self._release_reports[name] = report.to_dict()
         if root.parent.resolve() == self._installed_base().resolve():
             PluginRuntime._rmtree(root)
         source = self._state.get("sources", {}).pop(name, {})
         checkout = source.get("checkout") if isinstance(source, dict) else None
         if checkout and Path(checkout).exists():
             PluginRuntime._rmtree(Path(checkout))
+        # A removed plugin must not keep an approval that could authorize a
+        # later plugin of the same name; the grant is fingerprint-pinned but a
+        # reinstall at the same version would otherwise inherit it silently.
+        records = self._state.get(trust.TRUST_RECORD_KEY)
+        if isinstance(records, dict):
+            records.pop(name, None)
+        for key in (trust.LEGACY_HOOK_KEY, trust.LEGACY_MCP_KEY):
+            overrides = self._state.get(key)
+            if isinstance(overrides, dict):
+                overrides.pop(name, None)
         self._enabled.pop(name, None)
         self._loaded.pop(name, None)
+        self._phases.pop(name, None)
+        self._diagnostics.pop(name, None)
         self._save_state()
         return True
+
+    @_serializes_plugin_mutation(lambda self, name: name)
+    async def uninstall_plugin(self, name: str) -> bool:
+        """Uninstall on the runtime's loop, releasing async side effects first."""
+        plugin = next((item for item in self.discover() if item["name"] == name), None)
+        if plugin is None:
+            return False
+        await self._forget_plugin(
+            name, capabilities=self._wiring.get("capabilities"),
+            hook_bus=self._wiring.get("hook_bus"),
+        )
+        self._loaded.pop(name, None)
+        return await asyncio.to_thread(self.uninstall, name)
 
     @staticmethod
     def _git_repo(path: Path) -> Path | None:
@@ -3086,20 +3792,21 @@ class PluginRuntime:
 
     @_serializes_plugin_mutation(lambda self, name: name)
     def update(self, name: str) -> dict[str, Any]:
+        before = next((item for item in self.discover() if item["name"] == name), None)
+        previous_version = str(before["version"]) if before else ""
+        result: dict[str, Any]
         source = self._state.get("sources", {}).get(name, {})
         if source.get("source") == "local":
             path = Path(source["path"])
             result = self.install_local(path)
             self._state["sources"][name] = source
             self._save_state()
-            return result
-        if source.get("source") == "marketplace":
+        elif source.get("source") == "marketplace":
             self.update_marketplace(source["marketplace"])
             result = self.install_marketplace_plugin(source["marketplace"], name)
             self._enabled[name] = self._enabled.get(name, True)
             self._save_state()
-            return result
-        if source.get("source") == "git":
+        elif source.get("source") == "git":
             checkout = Path(source["checkout"])
             self._run_git_with_retry(["git", "-C", str(checkout), "pull", "--ff-only"])
             root = self._plugin_root(checkout / source["subdir"] if source.get("subdir") else checkout)
@@ -3111,8 +3818,15 @@ class PluginRuntime:
             self._copy_replace(root, target)
             source["update_available"] = False
             self._save_state()
-            return {"name": name, "path": str(target)}
-        raise ValueError(f"plugin has no update source: {name}")
+            result = {"name": name, "path": str(target)}
+        else:
+            raise ValueError(f"plugin has no update source: {name}")
+        after = next((item for item in self.discover() if item["name"] == name), None)
+        return {
+            **result,
+            "previousVersion": previous_version,
+            "version": str(after["version"]) if after else "",
+        }
 
     async def start_update_operation(
         self, name: str, *, request_id: str | None = None, on_complete: Any = None,
@@ -3129,15 +3843,28 @@ class PluginRuntime:
         source = self._state.get("sources", {}).get(name)
         if not isinstance(source, dict):
             raise ValueError(f"plugin has no update source: {name}")
+        before = next((item for item in self.discover() if item["name"] == name), None)
+        previous_version = str(before["version"]) if before else ""
+
+        async def _annotate(operation: dict[str, Any]) -> dict[str, Any]:
+            # The snapshot is what the HTTP/tool callers and the ledger read;
+            # recording both versions makes a rollback auditable.
+            operation.setdefault("previousVersion", previous_version)
+            if operation.get("requestId"):
+                stored = self._install_operations.get(str(operation["requestId"]))
+                if isinstance(stored, dict):
+                    stored.setdefault("previousVersion", previous_version)
+            return operation
+
         kind = source.get("source")
         if kind == "local":
             path = str(source.get("path") or "")
             if not path:
                 raise ValueError(f"plugin has no update source: {name}")
-            return await self.start_install_operation(
+            return await _annotate(await self.start_install_operation(
                 path, request_id=request_id, source_type="local",
                 on_complete=on_complete, approval_profile=approval_profile,
-            )
+            ))
         if kind == "marketplace":
             marketplace = str(source.get("marketplace") or "")
             record = self._state.get("marketplaces", {}).get(marketplace)
@@ -3145,120 +3872,125 @@ class PluginRuntime:
                 raise ValueError(f"plugin marketplace is no longer configured: {name}")
             if record.get("type") == "git":
                 await asyncio.to_thread(self.update_marketplace, marketplace)
-            return await self.start_install_operation(
+            return await _annotate(await self.start_install_operation(
                 f"marketplace:{marketplace}/{name}", request_id=request_id,
                 source_type="marketplace", marketplace=marketplace, plugin_name=name,
                 on_complete=on_complete, approval_profile=approval_profile,
-            )
+            ))
         if kind == "git":
             url = str(source.get("url") or "")
             if not url:
                 raise ValueError(f"plugin has no update source: {name}")
-            return await self.start_install_operation(
+            return await _annotate(await self.start_install_operation(
                 url, ref=source.get("ref"), request_id=request_id, source_type="git",
                 on_complete=on_complete, approval_profile=approval_profile,
-            )
+            ))
         raise ValueError(f"plugin has no update source: {name}")
 
     async def load_all(
         self, *, hook_bus: Any = None, mcp_client: Any = None, capabilities: Any = None,
     ) -> dict[str, Any]:
-        """Load Atlas/Hermes compatibility contributions; Claude hooks go via HookStore.
+        """Rebuild every plugin generation — the one full-reload path.
 
-        This runs on every enable/disable toggle, so it has to be idempotent.
-        ``self._loaded.clear()`` alone only forgets the Python-side record: the
-        capabilities and hook handlers those plugins registered in the shared
-        registries stay behind. The next load then hits a duplicate-capability
-        rejection (which is caught and reported per plugin, so the plugin looks
-        broken) and adds a second copy of every hook closure (which is not
-        caught at all, so hooks silently run twice). Clearing both registries by
-        source first is what makes a toggle actually replace the previous
-        generation instead of stacking on it.
+        Each previously loaded generation is disposed through its own
+        disposer stack (reverse registration order) *before* the next one is
+        applied. That is what makes a toggle idempotent: no capability keeps a
+        stale row, no hook closure runs twice, and no MCP child survives the
+        plugin that started it. The report names what was released per plugin.
         """
         report: dict[str, Any] = {
             "loaded": [], "skipped": [], "errors": {},
-            "capabilities_removed": 0, "hooks_cleared": 0,
+            "capabilities_removed": 0, "hooks_cleared": 0, "mcp_disconnected": 0,
+            "disposed": {}, "trust_skipped": [],
         }
         self._wiring = {
             "hook_bus": hook_bus, "mcp_client": mcp_client, "capabilities": capabilities,
         }
         for previous_name in list(self._loaded):
-            removed, hooks_cleared = await self._forget_plugin(
+            release = await self._forget_plugin(
                 previous_name, capabilities=capabilities, hook_bus=hook_bus,
             )
-            report["capabilities_removed"] += removed
-            report["hooks_cleared"] += hooks_cleared
+            report["capabilities_removed"] += release.capabilities
+            report["hooks_cleared"] += release.hooks
+            report["mcp_disconnected"] += release.mcp
+            report["disposed"][previous_name] = release.to_dict()
         self._loaded.clear()
         for plugin in self.discover():
             name = plugin["name"]
             if not plugin["enabled"]:
                 report["skipped"].append({"name": name, "reason": "disabled"})
+                self._set_phase(name, None)
                 continue
             compatibility = plugin.get("compatibility")
             if compatibility and not compatibility.get("exempted"):
                 report["skipped"].append({"name": name, "reason": "incompatible peerDependencies",
                                           "compatibility": compatibility})
+                self._set_phase(name, None)
                 continue
+            self._set_phase(name, "loading")
             try:
-                self._loaded[name] = await self._load_one(
+                loaded = await self._load_one(
                     Path(plugin["path"]), plugin_name=name,
                     hook_bus=hook_bus, mcp_client=mcp_client, capabilities=capabilities,
                 )
-                report["loaded"].append(name)
             except (ImportError, OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, AssertionError) as exc:
+                self._set_phase(name, "failed", str(exc))
                 report["errors"][name] = str(exc)
+                continue
+            self._loaded[name] = loaded
+            self._set_phase(name, "active")
+            report["loaded"].append(name)
+            if loaded.get("hooks_skipped") or loaded.get("mcp_skipped"):
+                report["trust_skipped"].append({
+                    "name": name,
+                    "hooks": int(loaded.get("hooks_skipped", 0)),
+                    "mcp": int(loaded.get("mcp_skipped", 0)),
+                    "diagnostics": list(loaded.get("diagnostics") or []),
+                })
         return report
 
     async def _forget_plugin(
         self, name: str, *, capabilities: Any = None, hook_bus: Any = None,
-    ) -> tuple[int, int]:
-        """Drop everything one plugin registered; returns ``(capabilities, hooks)``."""
+    ) -> _ReleaseReport:
+        """Dispose one generation, newest registration first.
+
+        The per-row disposers are authoritative; the owner-wide cleanup stays
+        as a fail-safe for rows an older runtime registered without one.
+        """
         owner = f"plugin:{name}"
-        loaded = self._loaded.get(name)
-        disposer_stack = self._disposers.pop(name, None)
-        disposer = disposer_stack.dispose if disposer_stack is not None else None
-        if callable(disposer) and isinstance(loaded, dict):
-            removed = len(loaded.get("skills", [])) + len(loaded.get("commands", []))
-            hooks_cleared = int(loaded.get("hooks", 0) or 0)
-            await disposer()
-            # Keep owner cleanup as a fail-safe for contributions registered by
-            # older plugin runtimes that did not provide individual disposers.
-            if capabilities is not None and hasattr(capabilities, "unregister_source"):
-                capabilities.unregister_source(owner)
-            if hook_bus is not None and hasattr(hook_bus, "forget_owner"):
-                hook_bus.forget_owner(owner)
-        else:
-            removed = 0
-            if capabilities is not None and hasattr(capabilities, "unregister_source"):
-                removed = capabilities.unregister_source(owner)
-            hooks_cleared = 0
-            if hook_bus is not None and hasattr(hook_bus, "forget_owner"):
-                hooks_cleared = hook_bus.forget_owner(owner)
-        return removed, hooks_cleared
+        self._set_phase(name, "unloading")
+        stack = self._disposers.pop(name, None)
+        report = _ReleaseReport()
+        if stack is not None:
+            report.released = await stack.dispose()
+            report.failed = dict(stack.report().get("failed") or {})
+        if capabilities is not None and hasattr(capabilities, "unregister_source"):
+            removed = capabilities.unregister_source(owner)
+            if removed:
+                report.fallback["capabilities"] = int(removed)
+        if hook_bus is not None and hasattr(hook_bus, "forget_owner"):
+            removed = hook_bus.forget_owner(owner)
+            if removed:
+                report.fallback["hooks"] = int(removed)
+        self._release_reports[name] = report.to_dict()
+        self._set_phase(name, None)
+        return report
 
     async def reload(
         self, name: str, *, hook_bus: Any = None, mcp_client: Any = None,
         capabilities: Any = None,
     ) -> dict[str, Any]:
-        """Re-read one plugin from disk without restarting the backend.
+        """Swap exactly one plugin's generation without restarting the backend.
 
-        Why this exists: ``load_all`` clears and reloads *everything*, so a plugin
-        author editing a ``SKILL.md`` had to restart the whole backend to see the
-        change. Reloading one plugin is the operation they actually want.
+        Order matters and is the whole contract:
 
-        The three things that can leak are handled explicitly:
-
-        * capabilities — ``register`` rejects duplicates, so the plugin's entries
-          are removed **by source** before loading (a plugin can contribute fewer
-          skills after an edit, so removing the known names is not enough);
-        * hooks — the previous generation is cleared through
-          ``HookBus.forget_owner`` (handlers are tagged with the plugin name at
-          registration, because a reload creates new closure objects whose
-          ``__qualname__`` is shared by every plugin);
-        * MCP servers — already-connected servers are reused by ``_load_one``.
-
-        Unchanged plugins are re-read anyway: the point is to pick up edits, and
-        comparing mtimes would make "I edited it but nothing happened" possible.
+        1. read the new files into an inert plan (a broken edit raises here,
+           before anything is unregistered);
+        2. dispose the old generation through its disposer stack, in reverse
+           registration order;
+        3. apply the plan; if application fails, re-apply the previous
+           generation from memory so old skills/commands/hooks come back even
+           when the files on disk are the broken ones.
         """
         hook_bus = hook_bus if hook_bus is not None else self._wiring.get("hook_bus")
         mcp_client = mcp_client if mcp_client is not None else self._wiring.get("mcp_client")
@@ -3269,24 +4001,33 @@ class PluginRuntime:
         plugin = next((item for item in self.discover() if item["name"] == name), None)
         if plugin is None:
             return {"ok": False, "name": name, "error": "plugin not found"}
+        if not plugin["enabled"]:
+            # A disabled plugin owns no live generation; reloading it would
+            # quietly reactivate exactly what the switch withdrew.
+            return {"ok": False, "name": name, "error": "plugin is disabled",
+                    "disabled": True}
 
         compatibility = plugin.get("compatibility")
         if compatibility and not compatibility.get("exempted"):
-            removed, hooks_cleared = await self._forget_plugin(
+            release = await self._forget_plugin(
                 name, capabilities=capabilities, hook_bus=hook_bus,
             )
             self._loaded.pop(name, None)
             return {
                 "ok": False, "name": name,
                 "error": f"Atlas peer compatibility check failed: {compatibility['peers']}",
-                "capabilities_removed": removed, "hooks_cleared": hooks_cleared,
+                "capabilities_removed": release.capabilities,
+                "hooks_cleared": release.hooks,
+                "mcp_disconnected": release.mcp,
+                "released": release.to_dict(),
             }
 
+        root = Path(plugin["path"])
         # ``_read_json`` is deliberately forgiving elsewhere (a corrupt manifest
-        # must not break discovery), but during an explicit reload a file that does
-        # not parse is exactly the case the user needs told about: loading it would
-        # produce an empty plugin and look like the edit "worked".
-        manifest_path, _ = _manifest(Path(plugin["path"]))
+        # must not break discovery), but during an explicit reload a file that
+        # does not parse is exactly the case the user needs told about: loading
+        # it would produce an empty plugin and look like the edit "worked".
+        manifest_path, _ = _manifest(root)
         if manifest_path is not None:
             try:
                 json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -3298,7 +4039,7 @@ class PluginRuntime:
                 }
 
         try:
-            self._validate_reload(Path(plugin["path"]))
+            self._validate_reload(root)
         except (OSError, UnicodeError, ValueError, KeyError) as exc:
             return {
                 "ok": False, "name": name,
@@ -3306,46 +4047,80 @@ class PluginRuntime:
                 "rolled_back": True,
             }
 
-        removed, hooks_cleared = await self._forget_plugin(
+        try:
+            manifest = self._manifest_for_root(root)
+            decision = self._trust_decision(name, root, manifest)
+            plan = self._build_plan(root, manifest, name, decision)
+            previous_version = str(manifest.get("version") or plugin["version"])
+        except (OSError, UnicodeError, ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:  # noqa: BLE001 - a bad edit must not kill the app
+            return {
+                "ok": False, "name": name,
+                "error": f"{type(exc).__name__}: {exc}",
+                "rolled_back": True,
+                "rollback_source": "unchanged-generation",
+            }
+
+        previous_loaded = self._loaded.get(name)
+        previous = (
+            previous_loaded.get("generation")
+            if isinstance(previous_loaded, dict) else None
+        )
+        previous_version = (
+            str(previous_loaded.get("version") or previous_version)
+            if isinstance(previous_loaded, dict) else previous_version
+        )
+        release = await self._forget_plugin(
             name, capabilities=capabilities, hook_bus=hook_bus,
         )
-
-        previous = self._loaded.pop(name, None)
+        self._loaded.pop(name, None)
+        self._set_phase(name, "loading")
         try:
-            loaded = await self._load_one(
-                Path(plugin["path"]), plugin_name=name, hook_bus=hook_bus,
-                mcp_client=mcp_client, capabilities=capabilities,
+            loaded = await self._apply_plan(
+                plan, hook_bus=hook_bus, mcp_client=mcp_client,
+                capabilities=capabilities,
             )
-        except (ImportError, OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, AssertionError) as exc:  # noqa: BLE001 - a bad edit must not kill the app
-            # The old generation was unregistered before the load.  Try to
-            # rebuild it from disk; a plugin whose files changed since the last
-            # load will legitimately fail here, and the report says so.
+        except (ImportError, OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, AssertionError) as exc:  # noqa: BLE001
             restored = False
             restore_error = ""
             if previous is not None:
                 try:
-                    restored_loaded = await self._load_one(
-                        Path(plugin["path"]), plugin_name=name, hook_bus=hook_bus,
-                        mcp_client=mcp_client, capabilities=capabilities,
+                    restored_loaded = await self._apply_plan(
+                        self._filter_plan(previous, decision),
+                        hook_bus=hook_bus, mcp_client=mcp_client,
+                        capabilities=capabilities,
                     )
                     self._loaded[name] = restored_loaded
                     restored = True
+                    self._set_phase(name, "active",
+                                    f"reload failed, previous generation restored: {type(exc).__name__}")
                 except (ImportError, OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, AssertionError) as restore_exc:  # noqa: BLE001
-                    self._loaded[name] = previous
                     restore_error = f"{type(restore_exc).__name__}: {restore_exc}"
+                    self._set_phase(name, "failed", restore_error)
+            else:
+                self._set_phase(name, "failed", str(exc))
             return {
                 "ok": False, "name": name,
                 "error": f"{type(exc).__name__}: {exc}",
                 "rolled_back": restored,
+                "rollback_source": "previous-generation" if restored else None,
                 "rollback_error": restore_error or None,
+                "released": release.to_dict(),
             }
 
         self._loaded[name] = loaded
+        self._set_phase(name, "active")
         return {
             "ok": True,
             "name": name,
-            "capabilities_removed": removed,
-            "hooks_cleared": hooks_cleared,
+            "version": plan.version,
+            "previous_version": previous_version,
+            "capabilities_removed": release.capabilities,
+            "hooks_cleared": release.hooks,
+            "mcp_disconnected": release.mcp,
+            "released": release.to_dict(),
+            "trust": plan.trust.to_dict() if plan.trust is not None else None,
+            "contributions": dict(loaded.get("contributions") or {}),
+            "diagnostics": list(loaded.get("diagnostics") or []),
             "loaded": loaded,
         }
 
@@ -3367,134 +4142,244 @@ class PluginRuntime:
             if command["content"] is None and command["path"]:
                 Path(command["path"]).read_text(encoding="utf-8", errors="replace")
 
-    def _plugin_hook_trusted(self, plugin_name: str) -> bool:
-        """Whether this plugin's command hooks may run.
+    def _build_plan(
+        self, root: Path, manifest: dict[str, Any], plugin_name: str,
+        decision: trust.TrustDecision | None = None,
+    ) -> _ContributionPlan:
+        """Read one plugin generation into an inert plan (no registration).
 
-        A hook is executable code shipped by the plugin.  The runtime's trust
-        decision is the explicit ``hook_trust`` state entry when present;
-        otherwise only a plugin that is currently enabled (the user's install
-        decision) is admitted.  A disabled/removed plugin can therefore never
-        keep executing hooks through a stale reload.
+        Reading before disposing the old generation is the rollback contract:
+        a broken edit raises here while the live generation keeps answering.
         """
-        overrides = self._state.get("hook_trust")
-        if isinstance(overrides, dict) and plugin_name in overrides:
-            return overrides[plugin_name] is True
-        row = next((item for item in self.discover() if item["name"] == plugin_name), None)
-        return bool(row and row.get("enabled", True))
+        self._require_compatible_manifest(manifest)
+        decision = decision or self._trust_decision(plugin_name, root, manifest)
+        skills: list[tuple[str, str]] = []
+        for skill in self._component_paths(root, manifest, "skills", root / "skills", directories=True):
+            skills.append((
+                skill.name,
+                (skill / "SKILL.md").read_text(encoding="utf-8", errors="replace"),
+            ))
+        commands: list[tuple[str, str, str]] = []
+        for command in self._commands(root, manifest):
+            content = command["content"]
+            if content is None and command["path"]:
+                content = Path(command["path"]).read_text(encoding="utf-8", errors="replace")
+            description = str(
+                command["metadata"].get("description")
+                or f"Command prompt from plugin {plugin_name}."
+            )
+            commands.append((str(command["name"]), str(content or ""), description))
+        hooks: list[tuple[str, tuple[str, ...], str]] = []
+        for spec in [*self._legacy_hook_specs(root), *self._codex_hook_specs(root)]:
+            point = str(spec.get("point", ""))
+            command = spec.get("command")
+            if point not in HOOK_POINTS or not isinstance(command, list) or not command:
+                continue
+            hooks.append((
+                point, tuple(str(arg) for arg in command),
+                str(spec.get("matcher") or "").strip(),
+            ))
+        mcp = tuple(
+            (str(server_name), dict(server))
+            for server_name, server in self._mcp_configs(root, manifest).items()
+        )
+        diagnostics: list[dict[str, Any]] = []
+        if hooks and not decision.hooks:
+            diagnostics.append({
+                "code": "hooks_untrusted_skipped", "severity": "warning",
+                "count": len(hooks), "reason": decision.hooks_source,
+                "message": "插件 hook 未获显式信任；加载期不注册其命令处理器。",
+            })
+            log.warning(
+                "plugin.hooks_untrusted_skipped", plugin=plugin_name,
+                source=decision.hooks_source, count=len(hooks),
+            )
+        if mcp and not decision.mcp:
+            diagnostics.append({
+                "code": "mcp_untrusted_skipped", "severity": "warning",
+                "count": len(mcp), "reason": decision.mcp_source,
+                "message": "插件 MCP 服务未获显式信任；加载期不启动其子进程。",
+            })
+            log.warning(
+                "plugin.mcp_untrusted_skipped", plugin=plugin_name,
+                source=decision.mcp_source, count=len(mcp),
+            )
+        return _ContributionPlan(
+            name=plugin_name,
+            root=root,
+            version=str(manifest.get("version") or "0.0.0"),
+            fingerprint=decision.fingerprint,
+            skills=tuple(skills),
+            commands=tuple(commands),
+            hooks=tuple(hooks),
+            mcp=mcp,
+            trust=decision,
+            declared=_declared_only_counts(root, manifest),
+            diagnostics=tuple(diagnostics),
+        )
+
+    @staticmethod
+    def _hook_handler(
+        plan: _ContributionPlan, *, point: str, argv: tuple[str, ...], matcher: str,
+    ) -> Any:
+        async def _handler(**payload: Any) -> None:
+            if matcher:
+                tool_name = payload.get(
+                    "tool_name", payload.get("toolName", payload.get("tool")),
+                )
+                if tool_name != matcher:
+                    return
+            from atlas.engine.tools.child_process_env import child_process_env
+
+            # Hook commands run off the event loop: a 30s child used to block
+            # every other run in the process. The environment is scrubbed like
+            # any other child process.
+            try:
+                await asyncio.to_thread(
+                    subprocess.run,
+                    list(argv),
+                    input=json.dumps(payload, ensure_ascii=False, default=str),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=30,
+                    check=False,
+                    cwd=str(plan.root),
+                    env=child_process_env(),
+                )
+            except (OSError, subprocess.SubprocessError) as exc:
+                log.warning(
+                    "plugin.hook_command_failed",
+                    plugin=plan.name, error=f"{type(exc).__name__}: {exc}",
+                )
+
+        # Tagged so a generation swap can clear exactly this plugin's previous
+        # handlers: the closure is a new object each load and its
+        # ``__qualname__`` is identical across plugins.
+        _handler.__atlas_owner__ = f"plugin:{plan.name}"
+        _handler.__atlas_hook_point__ = point
+        return _handler
+
+    async def _apply_plan(
+        self, plan: _ContributionPlan, *, hook_bus: Any, mcp_client: Any,
+        capabilities: Any,
+    ) -> dict[str, Any]:
+        """Register a plan, adding one disposer per contribution.
+
+        Any failure disposes everything this call registered before raising,
+        so a half-applied generation can never linger.
+        """
+        owner = f"plugin:{plan.name}"
+        ledger = _DisposerStack()
+        loaded: dict[str, Any] = {
+            "skills": [], "commands": [], "hooks": 0, "mcp": [], "mcp_reused": [],
+            "hooks_skipped": 0, "mcp_skipped": 0,
+            "diagnostics": [dict(item) for item in plan.diagnostics],
+            "trust": plan.trust.to_dict() if plan.trust is not None else None,
+            "generation": plan, "version": plan.version, "root": str(plan.root),
+        }
+        try:
+            if capabilities is not None:
+                # Fail-safe for a generation that never disposed (crash, older
+                # runtime): leaving its rows behind makes ``register`` refuse
+                # this plugin forever. A no-op for a clean swap.
+                if hasattr(capabilities, "unregister_source"):
+                    stale = capabilities.unregister_source(owner)
+                    if stale:
+                        loaded["stale_capabilities_removed"] = stale
+                        log.warning(
+                            "plugin.capabilities_stale_removed",
+                            plugin=plan.name, count=stale,
+                        )
+                for skill_name, content in plan.skills:
+                    capability_name = f"plugin.{plan.name}.skill.{skill_name}"
+                    capabilities.register(
+                        capability_name,
+                        description=f"Skill from plugin {plan.name}.",
+                        handler=lambda _inputs, _content=content: {"content": _content},
+                        source=owner,
+                    )
+                    loaded["skills"].append(skill_name)
+                    ledger.add(
+                        lambda _name=capability_name: capabilities.unregister(_name),
+                        kind="skill", name=capability_name,
+                    )
+                for command_name, content, description in plan.commands:
+                    capability_name = f"plugin.{plan.name}.command.{command_name}"
+                    capabilities.register(
+                        capability_name, description=description,
+                        handler=lambda _inputs, _content=content: {"prompt": _content},
+                        source=owner,
+                    )
+                    loaded["commands"].append(command_name)
+                    ledger.add(
+                        lambda _name=capability_name: capabilities.unregister(_name),
+                        kind="command", name=capability_name,
+                    )
+            if plan.trust is not None and plan.trust.hooks and hook_bus is not None:
+                for point, argv, matcher in plan.hooks:
+                    handler = self._hook_handler(
+                        plan, point=point, argv=argv, matcher=matcher,
+                    )
+                    hook_bus.register(point, handler)
+                    ledger.add(
+                        lambda _point=point, _handler=handler: hook_bus.unregister(_point, _handler),
+                        kind="hook", name=point,
+                    )
+                    loaded["hooks"] += 1
+            else:
+                loaded["hooks_skipped"] = len(plan.hooks)
+            if plan.trust is not None and plan.trust.mcp and mcp_client is not None:
+                from atlas.tools.mcp_client import MCPServerConfig
+
+                for server_name, server in plan.mcp:
+                    if server_name in mcp_client.get_server_names():
+                        # Already connected by Atlas config or another owner:
+                        # this plugin does not own the connection, so it must
+                        # not disconnect it on unload.
+                        loaded["mcp"].append(server_name)
+                        loaded["mcp_reused"].append(server_name)
+                        continue
+                    transport = str(server.get("transport", server.get("type", "stdio")))
+                    config = MCPServerConfig(
+                        name=server_name, transport=transport,
+                        command=server.get("command"),
+                        args=[str(arg) for arg in server.get("args", [])],
+                        env={str(k): str(v) for k, v in (server.get("env") or {}).items()},
+                        cwd=str(server.get("cwd") or plan.root),
+                        url=server.get("url"), enabled=True,
+                    )
+                    await mcp_client._connect_server(config)
+                    loaded["mcp"].append(server_name)
+
+                    async def _disconnect(_name: str = server_name) -> None:
+                        await mcp_client.disconnect_server(_name)
+
+                    ledger.add(_disconnect, kind="mcp", name=server_name)
+            else:
+                loaded["mcp_skipped"] = len(plan.mcp)
+            loaded["contributions"] = {
+                "skill": 0, "command": 0, "hook": 0, "mcp": 0, **ledger.counts(),
+            }
+            loaded["disposer_count"] = len(ledger)
+            self._disposers[plan.name] = ledger
+            return loaded
+        except Exception:
+            released = await ledger.dispose()
+            self._release_reports[plan.name] = _ReleaseReport(
+                released=released, failed=dict(ledger.report()["failed"]),
+            ).to_dict()
+            self._disposers.pop(plan.name, None)
+            raise
 
     async def _load_one(
         self, root: Path, *, plugin_name: str, hook_bus: Any,
         mcp_client: Any, capabilities: Any,
     ) -> dict[str, Any]:
-        _, manifest = _manifest(root)
-        manifest = self._effective_manifest(root, manifest, self._source_for_root(root, manifest))
-        self._require_compatible_manifest(manifest)
-        disposers = _DisposerStack()
-        loaded: dict[str, Any] = {
-            "skills": [], "commands": [], "hooks": 0, "mcp": [],
-        }
-        try:
-            if capabilities is not None:
-                for skill in self._component_paths(root, manifest, "skills", root / "skills", directories=True):
-                    content = (skill / "SKILL.md").read_text(encoding="utf-8", errors="replace")
-                    loaded["skills"].append(skill.name)
-                    capability_name = f"plugin.{plugin_name}.skill.{skill.name}"
-                    capabilities.register(
-                        capability_name, description=f"Skill from plugin {plugin_name}.",
-                        handler=lambda _inputs, _content=content: {"content": _content}, source=f"plugin:{plugin_name}",
-                    )
-                    disposers.add(lambda _name=capability_name: capabilities.unregister(_name))
-                for command in self._commands(root, manifest):
-                    loaded["commands"].append(command["name"])
-                    content = command["content"]
-                    if content is None and command["path"]:
-                        content = Path(command["path"]).read_text(encoding="utf-8", errors="replace")
-                    capability_name = f"plugin.{plugin_name}.command.{command['name']}"
-                    capabilities.register(
-                        capability_name, description=str(command["metadata"].get("description") or f"Command prompt from plugin {plugin_name}."),
-                        handler=lambda _inputs, _content=content: {"prompt": _content}, source=f"plugin:{plugin_name}",
-                    )
-                    disposers.add(lambda _name=capability_name: capabilities.unregister(_name))
-            if self._plugin_hook_trusted(plugin_name):
-                for spec in [*self._legacy_hook_specs(root), *self._codex_hook_specs(root)]:
-                    point = str(spec.get("point", ""))
-                    command = spec.get("command")
-                    if point not in HOOK_POINTS or not isinstance(command, list) or not command:
-                        continue
-                    argv = [str(arg) for arg in command]
-                    matcher = str(spec.get("matcher") or "").strip()
-
-                    async def _handler(_argv: list[str] = argv, _matcher: str = matcher,
-                                       **payload: Any) -> None:
-                        if _matcher:
-                            tool_name = payload.get(
-                                "tool_name", payload.get("toolName", payload.get("tool")),
-                            )
-                            if tool_name != _matcher:
-                                return
-                        from atlas.engine.tools.child_process_env import child_process_env
-
-                        # Hook commands run off the event loop: a 30s child used
-                        # to block every other run in the process.  The
-                        # environment is scrubbed like any other child process.
-                        try:
-                            await asyncio.to_thread(
-                                subprocess.run,
-                                _argv,
-                                input=json.dumps(
-                                    payload, ensure_ascii=False, default=str,
-                                ),
-                                capture_output=True,
-                                text=True,
-                                encoding="utf-8",
-                                errors="replace",
-                                timeout=30,
-                                check=False,
-                                cwd=str(root),
-                                env=child_process_env(),
-                            )
-                        except (OSError, subprocess.SubprocessError) as exc:
-                            log.warning(
-                                "plugin.hook_command_failed",
-                                plugin=plugin_name, error=f"{type(exc).__name__}: {exc}",
-                            )
-
-                    # Tagged so ``reload`` can clear exactly this plugin's previous
-                    # generation: the closure is a new object each load, and its
-                    # ``__qualname__`` is identical across plugins.
-                    _handler.__atlas_owner__ = f"plugin:{plugin_name}"
-                    if hook_bus is not None:
-                        hook_bus.register(point, _handler)
-                        disposers.add(lambda _point=point, _handler=_handler: hook_bus.unregister(_point, _handler))
-                    loaded["hooks"] += 1
-            else:
-                log.warning("plugin.hooks_untrusted_skipped", plugin=plugin_name)
-            if mcp_client is not None:
-                from atlas.tools.mcp_client import MCPServerConfig
-
-                for server_name, server in self._mcp_configs(root, manifest).items():
-                    if server_name in mcp_client.get_server_names():
-                        loaded["mcp"].append(server_name)
-                        continue
-                    transport = str(server.get("transport", server.get("type", "stdio")))
-                    config = MCPServerConfig(
-                        name=server_name, transport=transport,
-                        command=server.get("command"), args=[str(arg) for arg in server.get("args", [])],
-                        env={str(k): str(v) for k, v in (server.get("env") or {}).items()},
-                        cwd=str(server.get("cwd") or root), url=server.get("url"), enabled=True,
-                    )
-                    await mcp_client._connect_server(config)
-                    loaded["mcp"].append(server_name)
-                    async def _disconnect(_name: str = server_name) -> None:
-                        await mcp_client.disconnect_server(_name)
-                    disposers.add(_disconnect)
-            loaded["disposer_count"] = len(disposers)
-            self._disposers[plugin_name] = disposers
-            return loaded
-        except Exception:
-            # A failed load must leave no half-registered capability, hook or
-            # MCP connection behind: reload() relies on a clean slate when it
-            # restores the previous generation.
-            await disposers.dispose()
-            self._disposers.pop(plugin_name, None)
-            raise
+        """Build and apply one generation; the caller owns phase transitions."""
+        manifest = self._manifest_for_root(root)
+        plan = self._build_plan(root, manifest, plugin_name)
+        return await self._apply_plan(
+            plan, hook_bus=hook_bus, mcp_client=mcp_client, capabilities=capabilities,
+        )

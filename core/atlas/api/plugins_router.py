@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
 
 import asyncio
 import json
@@ -49,6 +50,20 @@ def _service(name: str, services: AppServices) -> Any:
     return value
 
 
+def _refresh_plugin_sources() -> None:
+    """Re-derive the shared skill index after a *per-plugin* generation swap.
+
+    ``_reload_extensions`` is the full reload (dispose every generation + load
+    every plugin + rebuild derived sources). A route that already swapped one
+    generation must not run it again — that would dispose and rebuild the
+    generation it just created. Only the derived source projection is left.
+    The compatibility shim keeps route tests with a minimal fake server working.
+    """
+    refresh = getattr(_server(), "_refresh_extension_sources", None)
+    if callable(refresh):
+        refresh()
+
+
 def _fallback_registries(req: dict[str, Any]) -> list[str] | None:
     """Validate the public-registry alternatives an install request may use."""
     value = req.get("fallbackRegistries")
@@ -75,6 +90,40 @@ async def list_plugins(
     if plugin_runtime is None:
         return {"plugins": []}
     return {"plugins": plugin_runtime.discover()}
+
+
+@router.get("/api/plugins/inventory")
+async def plugin_inventory(
+    services: Annotated[AppServices, Depends(get_app_services)],
+) -> dict[str, Any]:
+    """DSH-shaped inventory snapshot: entry id, enablement, fiber phase, trust.
+
+    Every generation the runtime owns reports ``active``/``failed``/``null``
+    plus the reverse-order release evidence of the previous one, so the
+    desktop can prove that a disable/reload actually withdrew contributions.
+    """
+    plugin_runtime = _service("plugin_runtime", services)
+    if plugin_runtime is None:
+        return {"managementAvailable": False, "snapshotVersion": 1, "entries": []}
+    return plugin_runtime.inventory()
+
+
+@router.post("/api/plugins/reload")
+async def reload_all_plugins(
+    services: Annotated[AppServices, Depends(get_app_services)],
+) -> dict[str, Any]:
+    """The single full-reload path: dispose every generation, then load again.
+
+    Per-plugin routes use ``PluginRuntime.reload``; this route is the
+    authoritative "re-read everything" operation and delegates to the server's
+    one implementation (``_reload_extensions``) rather than growing a second
+    load loop that could disagree with the lifespan's wiring.
+    """
+    plugin_runtime = _service("plugin_runtime", services)
+    if plugin_runtime is None:
+        raise HTTPException(status_code=503, detail="插件服务尚未就绪")
+    report = await _server()._reload_extensions()
+    return {"ok": True, "report": report, "inventory": plugin_runtime.inventory()}
 
 
 @router.get("/api/plugins/config-layers")
@@ -463,32 +512,33 @@ async def update_plugin(
     plugin_runtime = _service("plugin_runtime", services)
     if plugin_runtime is None:
         raise HTTPException(status_code=503, detail="插件服务尚未就绪")
+    if not hasattr(plugin_runtime, "start_update_operation"):
+        raise HTTPException(
+            status_code=501, detail="governed plugin updates are unavailable",
+        )
     try:
-        if hasattr(plugin_runtime, "start_update_operation"):
-            request = req if isinstance(req, dict) else {}
-            # An upgrade runs the same staged transaction as a first install:
-            # dependencies are reinstalled, a new build script needs the
-            # profile's approval, and a failure restores the previous version.
-            operation = await plugin_runtime.start_update_operation(
-                name, request_id=request.get("requestId"),
-                on_complete=_server()._reload_extensions,
-                approval_profile=request.get("approvalProfile") or request.get("profile"),
-            )
-            snapshot = await plugin_runtime.wait_install_operation(
-                str(operation.get("requestId") or ""), wait_seconds=120,
-            )
-            if str(snapshot.get("status") or "") in {"failed", "cancelled"}:
-                raise HTTPException(status_code=400, detail={
-                    "message": str(snapshot.get("error") or snapshot.get("status")),
-                    **snapshot,
-                })
-            return {**snapshot, "name": name}
-        result = await asyncio.to_thread(plugin_runtime.update, name)
+        request = req if isinstance(req, dict) else {}
+        # An upgrade runs the same staged transaction as a first install:
+        # dependencies are reinstalled, a new build script needs the profile's
+        # approval, and a failure restores the previous version and generation.
+        operation = await plugin_runtime.start_update_operation(
+            name, request_id=request.get("requestId"),
+            on_complete=_server()._reload_extensions,
+            approval_profile=request.get("approvalProfile") or request.get("profile"),
+        )
+        snapshot = await plugin_runtime.wait_install_operation(
+            str(operation.get("requestId") or ""), wait_seconds=120,
+        )
+        if str(snapshot.get("status") or "") in {"failed", "cancelled"}:
+            raise HTTPException(status_code=400, detail={
+                "message": str(snapshot.get("error") or snapshot.get("status")),
+                **snapshot,
+            })
     except HTTPException:
         raise
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return {**result, "report": await _server()._reload_extensions()}
+    return {**snapshot, "name": name}
 
 
 @router.delete("/api/plugins/{name}")
@@ -500,12 +550,19 @@ async def uninstall_plugin(
     if plugin_runtime is None:
         raise HTTPException(status_code=503, detail="插件服务尚未就绪")
     try:
-        removed = await asyncio.to_thread(plugin_runtime.uninstall, name)
+        # The async form disposes the generation on this loop (a hook handler or
+        # MCP disconnect is awaitable) before the directory disappears.
+        if hasattr(plugin_runtime, "uninstall_plugin"):
+            removed = await plugin_runtime.uninstall_plugin(name)
+        else:
+            removed = await asyncio.to_thread(plugin_runtime.uninstall, name)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not removed:
         raise HTTPException(status_code=404, detail="插件不存在")
-    return {"name": name, "removed": True, "report": await _server()._reload_extensions()}
+    detail = getattr(plugin_runtime, "_release_reports", {}).get(name)
+    return {"name": name, "removed": True, "released": detail,
+            "report": await _server()._reload_extensions()}
 
 
 @router.post("/api/plugins/{name}/reload")
@@ -513,14 +570,13 @@ async def reload_plugin(
     services: Annotated[AppServices, Depends(get_app_services)],
     name: str,
 ) -> dict[str, Any]:
-    """Re-read one plugin's files without restarting the backend.
+    """Swap one plugin's generation without restarting the backend.
 
-    Editing a plugin meant restarting everything before this: the skill text is
-    read once at load time, so a saved edit had no effect until the process died.
-    This reuses the same wiring ``load_all`` built (hook bus, MCP client, capability
-    registry), so a reload also *removes* the capabilities the old version
-    registered — without that, every reload would stack a duplicate set and
-    ``register`` would start refusing names.
+    This is the per-plugin half of the single reload path: ``PluginRuntime
+    .reload`` builds the new generation, disposes the old one through its
+    disposer stack (newest registration first) and applies the new one. The
+    route then re-derives only the shared source index — calling the full
+    ``_reload_extensions`` here would dispose the generation we just created.
     """
     plugin_runtime = _service("plugin_runtime", services)
     if plugin_runtime is None:
@@ -530,15 +586,111 @@ async def reload_plugin(
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not result.get("ok"):
-        # A compatibility failure may have disposed the old plugin generation.
-        # Withdraw its derived skill sources/index before returning the error so
-        # the shared providers match the runtime's actual loaded state.
-        _server()._refresh_extension_sources()
-        # 404 only when the plugin genuinely is not there; a malformed edit is a
-        # 400, because "not found" would send the user looking in the wrong place.
+        # A compatibility failure may have disposed the old plugin generation;
+        # withdraw its derived skill sources before returning the error so the
+        # shared providers match the runtime's actual loaded state.
+        _refresh_plugin_sources()
         status = 404 if "not found" in str(result.get("error", "")) else 400
         raise HTTPException(status_code=status, detail=result.get("error"))
-    return {**result, "report": await _server()._reload_extensions()}
+    _refresh_plugin_sources()
+    return result
+
+
+@router.get("/api/plugins/{name}/trust")
+async def get_plugin_trust(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    name: str,
+) -> dict[str, Any]:
+    """Per-kind authorization for a plugin's executable contributions.
+
+    ``hooks``/``mcp`` are ``False`` for every installed plugin until the user
+    grants them; the fingerprint is what the grant must present, so an approval
+    can never authorize a different hook/MCP surface.
+    """
+    plugin_runtime = _service("plugin_runtime", services)
+    if plugin_runtime is None:
+        raise HTTPException(status_code=503, detail="插件服务尚未就绪")
+    try:
+        return plugin_runtime.trust_status(name)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="插件不存在") from exc
+
+
+class PluginTrustRequest(BaseModel):
+    """An explicit user grant; the fingerprint is the reviewed surface."""
+
+    trusted: bool
+    fingerprint: str = Field(min_length=64, max_length=64)
+    hooks: bool | None = None
+    mcp: bool | None = None
+
+
+@router.put("/api/plugins/{name}/trust")
+async def grant_plugin_trust(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    name: str,
+    request: PluginTrustRequest,
+) -> dict[str, Any]:
+    plugin_runtime = _service("plugin_runtime", services)
+    if plugin_runtime is None:
+        raise HTTPException(status_code=503, detail="插件服务尚未就绪")
+    if request.trusted is not True:
+        raise HTTPException(
+            status_code=422,
+            detail="trusted=true is required; use DELETE to revoke a grant",
+        )
+    hooks = True if request.hooks is None and request.mcp is None else bool(request.hooks)
+    mcp = True if request.hooks is None and request.mcp is None else bool(request.mcp)
+    if not (hooks or mcp):
+        raise HTTPException(status_code=422, detail="grant hooks or mcp")
+    try:
+        status = plugin_runtime.grant_plugin_trust(
+            name, fingerprint=request.fingerprint, hooks=hooks, mcp=mcp,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="插件不存在") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    applied = await plugin_runtime.apply_trust_state(name)
+    return {"trust": status, "applied": applied}
+
+
+@router.delete("/api/plugins/{name}/trust")
+async def revoke_plugin_trust(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    name: str,
+    hooks: bool = True,
+    mcp: bool = True,
+) -> dict[str, Any]:
+    """Withdraw a grant and immediately dispose what it authorized."""
+    plugin_runtime = _service("plugin_runtime", services)
+    if plugin_runtime is None:
+        raise HTTPException(status_code=503, detail="插件服务尚未就绪")
+    try:
+        status = plugin_runtime.revoke_plugin_trust(name, hooks=hooks, mcp=mcp)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="插件不存在") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    applied = await plugin_runtime.apply_trust_state(name)
+    return {"trust": status, "applied": applied}
+
+
+@router.get("/api/plugin-marketplaces/{name}/index")
+async def get_marketplace_index(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    name: str,
+) -> dict[str, Any]:
+    """Validated catalog facts (format, trust, diagnostics) for one marketplace."""
+    plugin_runtime = _service("plugin_runtime", services)
+    if plugin_runtime is None:
+        raise HTTPException(status_code=503, detail="插件服务尚未就绪")
+    try:
+        return await asyncio.to_thread(plugin_runtime.market_index_status, name)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc.args[0] if exc.args else exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get("/api/plugins/{name}/patches")
@@ -588,9 +740,9 @@ async def write_plugin_patch(
         raise HTTPException(status_code=404, detail="插件不存在") from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    report = await _server()._reload_extensions()
-    reloaded = await plugin_runtime.reload(name)
-    return {**result, "report": report, "reload": reloaded}
+    report = await plugin_runtime.reload(name)
+    _refresh_plugin_sources()
+    return {**result, "report": report, "reload": report}
 
 
 @router.delete("/api/plugins/{name}/patches")
@@ -609,7 +761,8 @@ async def revert_plugin_patch(
         raise HTTPException(status_code=404, detail="插件不存在") from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    report = await _server()._reload_extensions()
+    report = await plugin_runtime.reload(name)
+    _refresh_plugin_sources()
     return {**result, "report": report}
 
 
