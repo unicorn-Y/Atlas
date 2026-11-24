@@ -42,6 +42,13 @@ from atlas.plugins.build_approval import (
     with_next_step,
 )
 from atlas.plugins.compatibility import ATLAS_VERSION, evaluate_plugin_compatibility
+from atlas.plugins.registry_install import (
+    build_install_plan,
+    classify_registry_failure,
+    redact_output,
+    run_registry_attempts,
+)
+from atlas.plugins.registry_plan import RegistryPlan, attribute_failure
 from atlas.safety.approval_service import (
     ApprovalOutcome,
     ApprovalRequest,
@@ -53,9 +60,37 @@ log = structlog.get_logger(__name__)
 MANIFEST_NAMES = (".claude-plugin/plugin.json", "plugin.json")
 MARKETPLACE_NAMES = (".claude-plugin/marketplace.json", "marketplace.json")
 _GIT_RETRY_DELAYS = (0.25, 0.6)
+#: Windows hands out access-denied/sharing/lock violations while an editor,
+#: antivirus scan, or indexer still holds a handle. The old install must stay
+#: readable through that window rather than being half-deleted, so every
+#: directory swap is retried instead of failing the whole install immediately.
+_FS_RETRY_DELAYS = (0.05, 0.1, 0.2, 0.4, 0.8, 1.6, 2.0)
+_TRANSIENT_WINERRORS = frozenset({5, 32, 33})
 _PLUGIN_MUTATION_OWNER: contextvars.ContextVar[object | None] = contextvars.ContextVar(
     "atlas_plugin_mutation_owner", default=None,
 )
+
+
+def _transient_fs_error(exc: OSError) -> bool:
+    """True when this OSError is a Windows lock that may clear on its own."""
+    if os.name != "nt":
+        return False
+    winerror = getattr(exc, "winerror", None)
+    if winerror is not None:
+        return int(winerror) in _TRANSIENT_WINERRORS
+    return isinstance(exc, PermissionError)
+
+
+def _retry_fs(operation: Any) -> Any:
+    """Run a filesystem operation, retrying transient Windows handle locks."""
+    for delay in _FS_RETRY_DELAYS:
+        try:
+            return operation()
+        except OSError as exc:
+            if not _transient_fs_error(exc):
+                raise
+            time.sleep(delay)
+    return operation()
 
 
 def _serializes_plugin_mutation(resolve_name: Any):
@@ -697,18 +732,34 @@ class PluginRuntime:
             )
 
     async def start_install_operation(
-        self, source: str, *, ref: str | None = None, registry: str | None = None, request_id: str | None = None,
+        self, source: str, *, ref: str | None = None, registry: str | None = None,
+        fallback_registries: list[str] | None = None, request_id: str | None = None,
         on_complete: Any = None, source_type: str | None = None, marketplace: str | None = None,
         plugin_name: str | None = None, approval_profile: str | None = None,
     ) -> dict[str, Any]:
         source = str(source)
         source_type = source_type or self._infer_install_source_type(source)
         self._validate_install_spec(source, source_type)
+        try:
+            plan, attempt_urls = build_install_plan(
+                source, registry=registry, fallback_registries=fallback_registries,
+            )
+        except ValueError as exc:
+            # The raw URL may carry registry credentials; never echo it back.
+            raise ValueError("registry configuration is invalid") from exc
         approval_profile = profile_slug(approval_profile)
         request_id = request_id or uuid.uuid4().hex
         if not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", request_id):
             raise ValueError("requestId is invalid")
         args = (source, ref, registry, source_type, marketplace, plugin_name, approval_profile)
+        fallbacks = tuple(
+            item.strip() for item in fallback_registries
+            if isinstance(item, str) and item.strip()
+        ) if isinstance(fallback_registries, (list, tuple)) else ()
+        if fallbacks:
+            # Requests without fallbacks keep the digest earlier runtimes
+            # recorded for the same requestId.
+            args = (*args, fallbacks)
         previous = self._install_request_args.get(request_id)
         if previous is not None:
             if previous != args:
@@ -730,6 +781,7 @@ class PluginRuntime:
             "requestId": request_id, "source": source, "status": "queued",
             "createdAt": datetime.now(timezone.utc).isoformat(), "updatedAt": datetime.now(timezone.utc).isoformat(),
             "approvalRequired": [], "profile": approval_profile,
+            "registryPlan": plan.to_dict(),
         }
         self._install_cancel_events[request_id] = asyncio.Event()
         self._install_done_events[request_id] = asyncio.Event()
@@ -738,7 +790,7 @@ class PluginRuntime:
         self._install_request_args[request_id] = args
         task = loop.create_task(self._run_install_operation(
             request_id, source, ref, registry, on_complete, source_type, marketplace, plugin_name,
-            approval_profile,
+            approval_profile, plan, attempt_urls,
         ))
         self._install_tasks[request_id] = task
         return self._install_snapshot(request_id)
@@ -855,10 +907,15 @@ class PluginRuntime:
         support = cwd.parent
         isolated_userconfig = support / "atlas-pnpm-user.npmrc"
         isolated_userconfig.write_text("", encoding="utf-8")
-        command = [node, str(pnpm_entry), *args, "--ignore-pnpmfile", "--store-dir", str(support / ".pnpm-store"),
-                   "--state-dir", str(support / ".pnpm-state")]
+        command = [
+            node, str(pnpm_entry),
+            "--config.ignore-pnpmfile=true",
+            f"--config.store-dir={support / '.pnpm-store'}",
+            f"--config.state-dir={support / '.pnpm-state'}",
+        ]
         if registry:
             command.append(f"--registry={registry}")
+        command.extend(args)
         isolated_env = {
             "PATH": os.environ.get("PATH", ""),
             "CI": "1",
@@ -1103,18 +1160,18 @@ class PluginRuntime:
     async def _run_install_operation(
         self, request_id: str, source: str, ref: str | None, registry: str | None, on_complete: Any,
         source_type: str, marketplace: str | None, requested_plugin_name: str | None,
-        approval_profile: str,
+        approval_profile: str, plan: RegistryPlan, attempt_urls: tuple[str | None, ...],
     ) -> None:
         async with self._install_transaction_lock:
             await self._run_install_operation_locked(
                 request_id, source, ref, registry, on_complete, source_type, marketplace, requested_plugin_name,
-                approval_profile,
+                approval_profile, plan, attempt_urls,
             )
 
     async def _run_install_operation_locked(
         self, request_id: str, source: str, ref: str | None, registry: str | None, on_complete: Any,
         source_type: str, marketplace: str | None, requested_plugin_name: str | None,
-        approval_profile: str,
+        approval_profile: str, plan: RegistryPlan, attempt_urls: tuple[str | None, ...],
     ) -> None:
         operation = self._install_operations[request_id]
         cancel_event = self._install_cancel_events[request_id]
@@ -1196,10 +1253,32 @@ class PluginRuntime:
                 spec = source.removeprefix("npm:")
                 source_workspace = Path(tempfile.mkdtemp(prefix="an-"))
                 operation.update(status="running", phase="source_fetch")
-                code, _ = await self._run_npm_pack(request_id, spec, source_workspace, registry)
+
+                async def _pack_attempt(attempt_registry: str | None) -> tuple[int, str]:
+                    # A failed registry must not leave an archive the next
+                    # registry's result would be confused with.
+                    for stale in source_workspace.glob("*.tgz"):
+                        stale.unlink(missing_ok=True)
+                    return await self._run_npm_pack(
+                        request_id, spec, source_workspace, attempt_registry,
+                    )
+
+                outcome = await run_registry_attempts(
+                    plan, _pack_attempt, spec=source, attempt_urls=attempt_urls,
+                    classify=classify_registry_failure, cancelled=cancel_event.is_set,
+                    on_attempt=lambda record: operation.update(
+                        registryAttempts=[*operation.get("registryAttempts", ()), record],
+                    ),
+                    sensitive_paths=(source_workspace, Path.home(), tempfile.gettempdir()),
+                    max_output_chars=1500,
+                )
+                operation["registryOutcome"] = outcome.to_dict()
                 if cancel_event.is_set():
                     raise asyncio.CancelledError
-                if code != 0:
+                if not outcome.ok:
+                    operation["failureAttribution"] = outcome.attribution
+                    operation["failureKind"] = outcome.failure_kind
+                    operation["failureSummary"] = outcome.failure_summary
                     raise RuntimeError("source_fetch_failed")
                 archives = sorted(source_workspace.glob("*.tgz"))
                 if len(archives) != 1:
@@ -1238,7 +1317,7 @@ class PluginRuntime:
             target_dir = source_root.name if source_type == "local" else (requested_plugin_name if source_type == "marketplace" else plugin_name)
             target = base / target_dir
             backup = transaction_root / transaction_id / "previous"
-            shutil.copytree(source_root, stage, ignore=shutil.ignore_patterns(".git"))
+            self._copy_tree(source_root, stage, ignore=shutil.ignore_patterns(".git"))
             package_file = stage / "package.json"
             package = _read_json(package_file) if package_file.is_file() else {}
             policy = self.build_approval_policy(approval_profile)
@@ -1320,16 +1399,47 @@ class PluginRuntime:
                 try:
                     package_file.write_text(json.dumps(safe_package, ensure_ascii=False, indent=2), encoding="utf-8")
                     workspace_file.write_text(yaml.safe_dump(safe_workspace, allow_unicode=True, sort_keys=False), encoding="utf-8")
-                    code, install_output = await self._run_package_manager(
-                        request_id, stage, registry, ["install", "--reporter=append-only"],
+
+                    async def _install_attempt(attempt_registry: str | None) -> tuple[int, str]:
+                        return await self._run_package_manager(
+                            request_id, stage, attempt_registry,
+                            ["install", "--reporter=append-only"],
+                        )
+
+                    def _pnpm_succeeded(exit_code: int, output: str) -> bool:
+                        # Ignored-build reports are an approval flow, not a
+                        # registry failure; retrying another registry would hide
+                        # the packages the user must approve.
+                        return exit_code == 0 or (
+                            "ERR_PNPM_IGNORED_BUILDS" in output
+                            and bool(self._blocked_build_packages(output))
+                        )
+
+                    outcome = await run_registry_attempts(
+                        plan, _install_attempt, spec=source, attempt_urls=attempt_urls,
+                        succeeded=_pnpm_succeeded, classify=classify_registry_failure,
+                        cancelled=cancel_event.is_set,
+                        on_attempt=lambda record: operation.update(
+                            dependencyAttempts=[
+                                *operation.get("dependencyAttempts", ()), record,
+                            ],
+                        ),
+                        sensitive_paths=(stage, Path.home(), tempfile.gettempdir()),
+                        max_output_chars=1500,
                     )
+                    operation["dependencyOutcome"] = outcome.to_dict()
                     if cancel_event.is_set():
                         raise asyncio.CancelledError
+                    code = outcome.returncode
+                    install_output = outcome.output
+                    if not outcome.ok:
+                        operation["failureAttribution"] = outcome.attribution
+                        operation["failureKind"] = outcome.failure_kind
+                        operation["failureSummary"] = outcome.failure_summary
+                        raise RuntimeError("package_manager_failed")
                     blocked = self._blocked_build_packages(install_output)
                     if blocked:
                         record_pending_builds(policy.profile_dir, names=blocked)
-                    if code != 0 and not ("ERR_PNPM_IGNORED_BUILDS" in install_output and blocked):
-                        raise RuntimeError("package_manager_failed")
                     if code == 0 and blocked:
                         raise RuntimeError("unexpected_blocked_build_report")
                     operation["blockedPackages"] = blocked
@@ -1359,15 +1469,31 @@ class PluginRuntime:
                         operation.update(status="running", phase="approved_build", approvalRequired=[])
                         safe_workspace["allowBuilds"] = {name: True for name in blocked}
                         workspace_file.write_text(yaml.safe_dump(safe_workspace, allow_unicode=True, sort_keys=False), encoding="utf-8")
-                        code, approved_output = await self._run_package_manager(
-                            request_id, stage, registry, ["install", "--reporter=append-only"],
+
+                        async def _approved_install(
+                            attempt_registry: str | None,
+                        ) -> tuple[int, str]:
+                            return await self._run_package_manager(
+                                request_id, stage, attempt_registry,
+                                ["install", "--reporter=append-only"],
+                            )
+
+                        approved = await run_registry_attempts(
+                            plan, _approved_install, spec=source, attempt_urls=attempt_urls,
+                            classify=classify_registry_failure, cancelled=cancel_event.is_set,
+                            sensitive_paths=(stage, Path.home(), tempfile.gettempdir()),
+                            max_output_chars=1500,
                         )
+                        operation["approvedBuildOutcome"] = approved.to_dict()
                         if cancel_event.is_set():
                             raise asyncio.CancelledError
-                        if code != 0:
+                        if not approved.ok:
+                            operation["failureAttribution"] = approved.attribution
+                            operation["failureKind"] = approved.failure_kind
+                            operation["failureSummary"] = approved.failure_summary
                             raise RuntimeError("approved_build_failed")
                         operation["executedBuildPackages"] = blocked
-                        if "ERR_PNPM_IGNORED_BUILDS" in approved_output:
+                        if "ERR_PNPM_IGNORED_BUILDS" in approved.output:
                             raise RuntimeError("approved_build_failed")
                     executed = list(operation.get("executedBuildPackages") or [])
                     if lifecycle_approved and package_build_name not in executed:
@@ -1394,17 +1520,17 @@ class PluginRuntime:
                 source_checkout_prepared = source_checkout_target.parent / f".prepared-{transaction_id}"
                 source_checkout_backup = transaction_dir / "previous-source"
                 source_checkout_target.parent.mkdir(parents=True, exist_ok=True)
-                await asyncio.to_thread(shutil.copytree, checkout, source_checkout_prepared)
+                await asyncio.to_thread(self._copy_tree, checkout, source_checkout_prepared)
                 if source_checkout_target.exists():
                     source_checkout_backup.parent.mkdir(parents=True, exist_ok=True)
-                    source_checkout_target.replace(source_checkout_backup)
-                source_checkout_prepared.replace(source_checkout_target)
+                    await asyncio.to_thread(self._replace_path, source_checkout_target, source_checkout_backup)
+                await asyncio.to_thread(self._replace_path, source_checkout_prepared, source_checkout_target)
                 source_checkout_committed = True
                 source_record["checkout"] = str(source_checkout_target)
             if target.exists():
                 backup.parent.mkdir(parents=True, exist_ok=True)
-                target.replace(backup)
-            prepared.replace(target)
+                await asyncio.to_thread(self._replace_path, target, backup)
+            await asyncio.to_thread(self._replace_path, prepared, target)
             committed = True
             sources[plugin_name] = source_record
             if source_type == "marketplace":
@@ -1419,7 +1545,7 @@ class PluginRuntime:
             terminal_status = "completed"
             terminal_phase = "complete"
             if committed and backup is not None and backup.exists():
-                await asyncio.to_thread(self._rmtree, backup)
+                await asyncio.to_thread(self._rmtree_quiet, backup)
         except asyncio.CancelledError:
             terminal_status = "cancelled"
             terminal_phase = "cancelled"
@@ -1434,18 +1560,33 @@ class PluginRuntime:
             )
             terminal_phase = "failed"
             operation["rollback"] = ["package.json", "pnpm-lock.yaml"]
+            rollback_errors: list[str] = []
             if backup is not None and backup.exists() and target is not None:
-                if target.exists():
-                    await asyncio.to_thread(self._rmtree, target)
-                backup.replace(target)
+                try:
+                    if target.exists():
+                        await asyncio.to_thread(self._rmtree_quiet, target)
+                    await asyncio.to_thread(self._replace_path, backup, target)
+                except Exception as rollback_exc:  # noqa: BLE001 - keep the terminal state
+                    rollback_errors.append(f"target: {type(rollback_exc).__name__}")
             elif committed and target is not None and target.exists():
-                await asyncio.to_thread(self._rmtree, target)
+                try:
+                    await asyncio.to_thread(self._rmtree_quiet, target)
+                except Exception as rollback_exc:  # noqa: BLE001
+                    rollback_errors.append(f"target: {type(rollback_exc).__name__}")
             if source_checkout_backup is not None and source_checkout_backup.exists() and source_checkout_target is not None:
-                if source_checkout_target.exists():
-                    await asyncio.to_thread(self._rmtree, source_checkout_target)
-                source_checkout_backup.replace(source_checkout_target)
+                try:
+                    if source_checkout_target.exists():
+                        await asyncio.to_thread(self._rmtree_quiet, source_checkout_target)
+                    await asyncio.to_thread(self._replace_path, source_checkout_backup, source_checkout_target)
+                except Exception as rollback_exc:  # noqa: BLE001
+                    rollback_errors.append(f"source: {type(rollback_exc).__name__}")
             elif source_checkout_committed and source_checkout_target is not None and source_checkout_target.exists():
-                await asyncio.to_thread(self._rmtree, source_checkout_target)
+                try:
+                    await asyncio.to_thread(self._rmtree_quiet, source_checkout_target)
+                except Exception as rollback_exc:  # noqa: BLE001
+                    rollback_errors.append(f"source: {type(rollback_exc).__name__}")
+            if rollback_errors:
+                operation["rollbackErrors"] = rollback_errors
             if committed and target is not None:
                 sources = self._state.setdefault("sources", {})
                 if had_prior_source:
@@ -1466,15 +1607,15 @@ class PluginRuntime:
                         pass
         finally:
             if stage is not None and stage.parent.exists():
-                await asyncio.to_thread(self._rmtree, stage.parent)
+                await asyncio.to_thread(self._rmtree_quiet, stage.parent)
             if prepared is not None and prepared.exists():
-                await asyncio.to_thread(self._rmtree, prepared)
+                await asyncio.to_thread(self._rmtree_quiet, prepared)
             if source_checkout_prepared is not None and source_checkout_prepared.exists():
-                await asyncio.to_thread(self._rmtree, source_checkout_prepared)
+                await asyncio.to_thread(self._rmtree_quiet, source_checkout_prepared)
             if transaction_dir is not None and transaction_dir.exists():
-                await asyncio.to_thread(self._rmtree, transaction_dir)
+                await asyncio.to_thread(self._rmtree_quiet, transaction_dir)
             if source_workspace is not None and source_workspace.exists():
-                await asyncio.to_thread(self._rmtree, source_workspace)
+                await asyncio.to_thread(self._rmtree_quiet, source_workspace)
             if claimed_target:
                 self._release_install_target(plugin_name, owner=target_owner)
             await self._clear_install_approval_state(request_id)
@@ -2348,27 +2489,77 @@ class PluginRuntime:
 
     @staticmethod
     def _rmtree(path: Path) -> None:
-        """rmtree that clears git's read-only object bits (required on Windows)."""
+        """rmtree that clears git's read-only object bits (required on Windows).
+
+        A live handle makes Windows refuse the delete (WinError 32) or a parent
+        rename (WinError 5). Retrying keeps a transient scan from turning a
+        completed install into a rollback.
+        """
         def _force(func, item, _exc):
             os.chmod(item, stat.S_IWRITE)
             func(item)
 
-        # ``onexc`` replaced ``onerror`` in 3.12; Atlas runs on 3.11 (see the
-        # requires-python floor in pyproject.toml), where passing it raises
-        # TypeError and an upgrade can never remove the old install.
-        if sys.version_info >= (3, 12):
-            shutil.rmtree(path, onexc=_force)
-        else:
-            shutil.rmtree(path, onerror=_force)
+        def remove() -> None:
+            # ``onexc`` replaced ``onerror`` in 3.12; Atlas runs on 3.11 (see the
+            # requires-python floor in pyproject.toml), where passing it raises
+            # TypeError and an upgrade can never remove the old install.
+            if sys.version_info >= (3, 12):
+                shutil.rmtree(path, onexc=_force)
+            else:
+                shutil.rmtree(path, onerror=_force)
+
+        _retry_fs(remove)
+
+    @staticmethod
+    def _rmtree_quiet(path: Path) -> None:
+        """Best-effort cleanup: never let a stale handle change the terminal state."""
+        try:
+            if not path.exists():
+                return
+            PluginRuntime._rmtree(path)
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            log.warning(
+                "plugin.cleanup_deferred",
+                path=str(path), error=type(exc).__name__,
+                winerror=getattr(exc, "winerror", None),
+            )
+
+    @staticmethod
+    def _copy_tree(source: Path, destination: Path, *, ignore: Any = None) -> None:
+        """copytree with a clean destination on every retry."""
+        def copy() -> None:
+            if destination.exists():
+                PluginRuntime._rmtree(destination)
+            shutil.copytree(source, destination, ignore=ignore)
+
+        _retry_fs(copy)
+
+    @staticmethod
+    def _replace_path(source: Path, target: Path) -> None:
+        """Rename with retries so a momentary reader does not abort the swap."""
+        _retry_fs(lambda: source.replace(target))
 
     @staticmethod
     def _copy_replace(source: Path, target: Path, *, previous: Path | None = None) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
-        incoming = target.with_name(target.name + ".incoming")
-        if incoming.exists():
-            PluginRuntime._rmtree(incoming)
+        incoming = target.with_name(
+            target.name + ".incoming" if target.name.startswith(".")
+            else f".{target.name}.incoming",
+        )
+        # Dot-prefixed so a deferred cleanup is never discovered as a plugin.
+        backup = target.with_name(f".{target.name}.previous")
+        PluginRuntime._rmtree_quiet(incoming)
+        if backup.exists():
+            # A crash after the swap leaves the only complete copy in
+            # ``.previous``. Restore it instead of deleting the last version.
+            if target.exists():
+                PluginRuntime._rmtree_quiet(backup)
+            else:
+                PluginRuntime._replace_path(backup, target)
         # Installed copies are deploy snapshots; history stays in the checkout.
-        shutil.copytree(source, incoming, ignore=shutil.ignore_patterns(".git"))
+        PluginRuntime._copy_tree(source, incoming, ignore=shutil.ignore_patterns(".git"))
         # Lift the existing patch layer out of the directory that is about to be
         # deleted. Without this an upgrade silently deletes every local edit —
         # the shipped file is replaced, so ``reload`` cannot recover it either.
@@ -2378,9 +2569,23 @@ class PluginRuntime:
             carried = patch_layer.carry_over(previous_root, incoming)
             if carried["had_patches"]:
                 soup = carried
-        if target.exists():
-            PluginRuntime._rmtree(target)
-        incoming.replace(target)
+        # Swap by rename, never by deleting the old tree first: while a Windows
+        # reader holds a file open the rename fails and the old install stays
+        # complete and readable, and the call can be retried safely.
+        moved_old = False
+        try:
+            if target.exists():
+                PluginRuntime._replace_path(target, backup)
+                moved_old = True
+            PluginRuntime._replace_path(incoming, target)
+        except Exception:
+            if moved_old and backup.exists():
+                PluginRuntime._replace_path(backup, target)
+            raise
+        finally:
+            PluginRuntime._rmtree_quiet(incoming)
+        if moved_old and backup.exists():
+            PluginRuntime._rmtree_quiet(backup)
         if soup is not None:
             # New files have landed; copy the patches back over them.
             reapplied = patch_layer.reapply(target)

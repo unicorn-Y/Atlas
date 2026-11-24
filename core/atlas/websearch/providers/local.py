@@ -70,7 +70,8 @@ class KeylessProvider(WebProvider):
     def available(self, settings: WebSettings) -> bool:
         return settings.keyless
 
-    async def search(self, query: str, limit: int, settings: WebSettings) -> dict[str, Any]:
+    async def search(self, query: str, limit: int, settings: WebSettings, *,
+                     cancel_event: Any | None = None) -> dict[str, Any]:
         return await self.guard_search(lambda: keyless.search(query, limit))
 
     async def extract(self, urls: list[str], settings: WebSettings) -> list[dict[str, Any]]:

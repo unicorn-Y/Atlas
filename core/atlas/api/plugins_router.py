@@ -8,15 +8,28 @@ from __future__ import annotations
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 import asyncio
+import json
+import re
 import subprocess
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 
 from atlas.api.app_services import AppServices
 from atlas.api.dependencies import get_app_services
+from atlas.plugins.registry_install import build_install_plan
+from atlas.plugins.registry_plan import attribute_failure
+from atlas.plugins.version_facts import (
+    is_valid_version,
+    newer_versions,
+    select_version,
+    version_facts,
+)
 
 router = APIRouter()
 
@@ -33,6 +46,22 @@ def _service(name: str, services: AppServices) -> Any:
     value = getattr(services, name, None)
     if value is None:
         value = getattr(_server(), name, None)
+    return value
+
+
+def _fallback_registries(req: dict[str, Any]) -> list[str] | None:
+    """Validate the public-registry alternatives an install request may use."""
+    value = req.get("fallbackRegistries")
+    if value is None:
+        return None
+    if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
+        raise HTTPException(
+            status_code=422, detail="fallbackRegistries must be a list of registry URLs",
+        )
+    if len(value) > 8:
+        raise HTTPException(
+            status_code=422, detail="fallbackRegistries accepts at most 8 entries",
+        )
     return value
 
 
@@ -92,6 +121,217 @@ async def check_plugin_updates(
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         raise HTTPException(status_code=502, detail=f"插件来源检查失败：{exc}") from exc
     return {"updates": updates, "plugins": plugin_runtime.discover()}
+
+
+#: Registry reads are bounded: an oversized answer is refused rather than
+#: parsed, and a slow registry cannot hold the request open forever.
+_REGISTRY_TIMEOUT_SECONDS = 15
+_REGISTRY_MAX_BYTES = 8 * 1024 * 1024
+_PACKAGE_NAME_RE = re.compile(
+    r"^(?:@[A-Za-z0-9][A-Za-z0-9._~-]*/)?[A-Za-z0-9][A-Za-z0-9._~-]*$"
+)
+
+
+class _RegistryNotFoundError(Exception):
+    """The registry answered 404 for the package."""
+
+
+class _RegistryUpstreamError(Exception):
+    """The registry could not be read (HTTP error, timeout, malformed JSON)."""
+
+    def __init__(self, message: str, *, kind: str = "other") -> None:
+        super().__init__(message)
+        self.kind = kind
+
+
+def _normalize_registry(registry: str) -> str:
+    """Accept only a credential-free http(s) registry base with a trailing slash."""
+    value = registry.strip()
+    if not value or any(ord(char) < 32 or char == " " for char in value):
+        raise ValueError("registry must be a non-empty http(s) URL")
+    parsed = urllib.parse.urlsplit(value)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise ValueError("registry must be an http(s) URL")
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        raise ValueError("registry URL must not contain credentials")
+    if parsed.query or parsed.fragment:
+        raise ValueError("registry URL must not contain a query or fragment")
+    try:
+        parsed.port
+    except ValueError as exc:
+        raise ValueError("registry URL has an invalid port") from exc
+    path = parsed.path or "/"
+    if not path.endswith("/"):
+        path += "/"
+    return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, path, "", ""))
+
+
+def _packument_url(registry: str, name: str) -> str:
+    """The packument URL for a package name; scoped names are percent-encoded."""
+    if len(name) > 214 or not _PACKAGE_NAME_RE.fullmatch(name):
+        raise ValueError("invalid package name")
+    return registry + urllib.parse.quote(name, safe="@")
+
+
+class _SameOriginRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follow a registry redirect only when its origin is unchanged.
+
+    A packument read is authorised for one registry origin. Letting a redirect
+    hand the read to another host would silently bypass that choice (and could
+    be used to reach an internal address); such a redirect is refused instead.
+    """
+
+    def __init__(self, origin: tuple[str, str | None, int | None]) -> None:
+        self._origin = origin
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
+        target = urllib.parse.urlsplit(urllib.parse.urljoin(req.full_url, newurl))
+        if (target.scheme, target.hostname, target.port) != self._origin:
+            raise urllib.error.HTTPError(
+                newurl, code, "cross-origin redirect refused", headers, fp,
+            )
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _fetch_packument(registry: str, name: str) -> dict[str, Any]:
+    """Fetch one packument with a timeout and size cap; no credentials are sent."""
+    url = _packument_url(registry, name)
+    parsed = urllib.parse.urlsplit(url)
+    origin = (parsed.scheme, parsed.hostname, parsed.port)
+    opener = urllib.request.build_opener(_SameOriginRedirectHandler(origin))
+    request = urllib.request.Request(
+        url,
+        headers={"Accept": "application/json", "User-Agent": "atlas-plugin-registry/1.0"},
+    )
+    try:
+        with opener.open(request, timeout=_REGISTRY_TIMEOUT_SECONDS) as response:
+            final = urllib.parse.urlsplit(response.geturl())
+            if (final.scheme, final.hostname, final.port) != origin:
+                raise _RegistryUpstreamError(
+                    "registry redirected to a different origin", kind="other",
+                )
+            body = response.read(_REGISTRY_MAX_BYTES + 1)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            raise _RegistryNotFoundError(name) from exc
+        kind = "network" if 500 <= int(exc.code) <= 599 else "other"
+        raise _RegistryUpstreamError(
+            f"registry answered HTTP {exc.code}", kind=kind,
+        ) from exc
+    except (OSError, ValueError) as exc:
+        # The exception text can name the private registry; keep only its type.
+        text = str(exc).lower()
+        kind = "timeout" if isinstance(exc, TimeoutError) or "timed out" in text else "network"
+        raise _RegistryUpstreamError(
+            f"registry request failed: {type(exc).__name__}", kind=kind,
+        ) from exc
+    if len(body) > _REGISTRY_MAX_BYTES:
+        raise _RegistryUpstreamError("registry answer is too large")
+    try:
+        answer = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
+        raise _RegistryUpstreamError("registry answered invalid JSON") from exc
+    if not isinstance(answer, dict):
+        raise _RegistryUpstreamError("registry answered a non-object packument")
+    return answer
+
+
+@router.get("/api/plugins/registry/versions")
+async def list_registry_versions(
+    name: str,
+    registry: str,
+    installed: str,
+    version: str | None = None,
+    fallback_registries: Annotated[list[str] | None, Query(alias="fallbackRegistries")] = None,
+) -> dict[str, Any]:
+    """Read a registry packument: newer versions plus the facts that gate updates.
+
+    Read-only and network-bounded. It is deliberately not gated on
+    ``plugin_runtime``: version facts do not need an installed plugin, and the
+    route must stay usable while the plugin installer is unavailable.
+
+    Registry selection uses the same plan as an install request: a requested
+    registry is asked first, and only a request the configured set authorises
+    (the public primary or an explicit ``fallbackRegistries`` entry) may move
+    on to the next registry after a retryable failure. A private/explicit
+    registry is therefore asked alone and never falls through to a public one.
+    """
+    name = name.strip()
+    if len(name) > 214 or not _PACKAGE_NAME_RE.fullmatch(name):
+        raise HTTPException(status_code=400, detail="invalid package name")
+    try:
+        base = _normalize_registry(registry)
+        fallbacks = [
+            _normalize_registry(item) for item in (fallback_registries or [])
+        ]
+        if len(fallbacks) > 8:
+            raise ValueError("fallbackRegistries accepts at most 8 entries")
+        plan, attempt_urls = build_install_plan(
+            name, registry=base, fallback_registries=fallbacks,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    installed = installed.strip()
+    if not is_valid_version(installed):
+        raise HTTPException(status_code=422, detail="installed must be a semver version")
+    if version is not None:
+        version = version.strip()
+        if not is_valid_version(version):
+            raise HTTPException(status_code=422, detail="version must be a semver version")
+
+    attempts: list[dict[str, Any]] = []
+    packument: dict[str, Any] | None = None
+    final_registry: str | None = None
+    last_kind = "other"
+    for index, normalized in enumerate(plan.registries):
+        raw = attempt_urls[index] if attempt_urls[index] is not None else normalized
+        try:
+            fetched = await asyncio.to_thread(_fetch_packument, raw, name)
+        except _RegistryNotFoundError:
+            kind, message = "not-found", "registry answered HTTP 404"
+        except _RegistryUpstreamError as exc:
+            kind, message = exc.kind, str(exc)
+        else:
+            attempts.append({
+                "registry": normalized, "ok": True,
+                "failureKind": None, "attribution": None,
+            })
+            packument, final_registry = fetched, normalized
+            break
+        attribution = attribute_failure(kind, message, name, registry=raw)
+        attempts.append({
+            "registry": normalized, "ok": False,
+            "failureKind": kind, "attribution": attribution,
+        })
+        last_kind = kind
+        has_next = index + 1 < len(plan.registries)
+        if not (has_next and plan.retry_allowed(attribution)):
+            break
+    if packument is None or final_registry is None:
+        if last_kind == "not-found":
+            raise HTTPException(status_code=404, detail=f"包不存在：{name}")
+        raise HTTPException(status_code=502, detail="注册表读取失败")
+
+    versions = packument.get("versions")
+    if not isinstance(versions, dict) or not versions:
+        raise HTTPException(status_code=502, detail="注册表未返回任何版本")
+    try:
+        target = select_version(packument, version=version)
+        facts = version_facts(packument, version=target)
+    except ValueError as exc:
+        if version is not None:
+            raise HTTPException(status_code=404, detail=f"版本不存在：{version}") from exc
+        raise HTTPException(status_code=502, detail=f"注册表版本数据不可用：{exc}") from exc
+    return {
+        "name": name,
+        "registry": final_registry,
+        "registryPlan": plan.to_dict(),
+        "registryAttempts": attempts,
+        "installed": installed,
+        "target_version": target,
+        "newer_versions": newer_versions(installed, list(versions)),
+        "facts": facts,
+    }
 
 
 @router.post("/api/plugins/validate")
@@ -155,7 +395,8 @@ async def install_plugin(
             if not validation["valid"]:
                 raise HTTPException(status_code=422, detail={"message": "插件清单校验未通过", "validation": validation})
         return await plugin_runtime.start_install_operation(
-            source, ref=req.get("ref"), registry=req.get("registry"), request_id=req.get("requestId"),
+            source, ref=req.get("ref"), registry=req.get("registry"),
+            fallback_registries=_fallback_registries(req), request_id=req.get("requestId"),
             on_complete=_server()._reload_extensions, source_type=source_type,
         )
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
@@ -443,7 +684,8 @@ async def install_marketplace_plugin(
         result = await plugin_runtime.start_install_operation(
             f"marketplace:{name}/{plugin_name}", request_id=req.get("requestId"),
             source_type="marketplace", marketplace=name, plugin_name=plugin_name,
-            registry=req.get("registry"), on_complete=_server()._reload_extensions,
+            registry=req.get("registry"), fallback_registries=_fallback_registries(req),
+            on_complete=_server()._reload_extensions,
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc.args[0] if exc.args else exc)) from exc

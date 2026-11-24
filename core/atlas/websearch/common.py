@@ -14,13 +14,70 @@ Result contract (every provider returns these shapes, never raises)::
 
 from __future__ import annotations
 
+import asyncio
 import re
+from contextlib import suppress
 from typing import Any
 
 import httpx
 
 SEARCH_LIMIT_CAP = 20  # every vendor here caps max_results at 20 server-side
 USER_AGENT = "Atlas/1.0 (+web-search)"
+
+
+class WebSearchCancelledError(RuntimeError):
+    """The caller cancelled the search; no provider answered for it.
+
+    Distinct from a provider failure: the service returns it as a cancellation and
+    never walks to the next provider, so a cancelled tool call does not spend
+    another vendor request.
+    """
+
+
+async def wait_or_cancel(seconds: float, cancel_event: Any | None) -> None:
+    """Sleep for ``seconds``, returning early when the caller cancels."""
+    if cancel_event is None:
+        await asyncio.sleep(max(0.0, seconds))
+        return
+    if cancel_event.is_set():
+        raise WebSearchCancelledError("web search cancelled by the caller")
+    waiter = asyncio.ensure_future(cancel_event.wait())
+    try:
+        await asyncio.wait({waiter}, timeout=max(0.0, seconds))
+    finally:
+        waiter.cancel()
+        with suppress(BaseException):
+            await waiter
+    if cancel_event.is_set():
+        raise WebSearchCancelledError("web search cancelled by the caller")
+
+
+async def run_with_cancel(operation: Any, cancel_event: Any | None) -> Any:
+    """Await ``operation``, cancelling it when the caller's event fires."""
+    if cancel_event is None:
+        return await operation
+    if cancel_event.is_set():
+        # Close the coroutine we were handed so Python does not warn that it was
+        # never awaited.
+        close = getattr(operation, "close", None)
+        if callable(close):
+            close()
+        raise WebSearchCancelledError("web search cancelled by the caller")
+    task = asyncio.ensure_future(operation)
+    waiter = asyncio.ensure_future(cancel_event.wait())
+    try:
+        await asyncio.wait({task, waiter}, return_when=asyncio.FIRST_COMPLETED)
+        if cancel_event.is_set():
+            if not task.done():
+                task.cancel()
+            with suppress(BaseException):
+                await task
+            raise WebSearchCancelledError("web search cancelled by the caller")
+        return await task
+    finally:
+        waiter.cancel()
+        with suppress(BaseException):
+            await waiter
 
 # What a vendor call can raise: transport (httpx / OS / timeout), vendor errors surfaced as
 # ValueError / RuntimeError, and malformed payloads (KeyError / TypeError / AttributeError).
@@ -132,13 +189,13 @@ def describe(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {text}" if text else type(exc).__name__
 
 
-async def _with_retry(send, timeout: float) -> httpx.Response:
+async def _with_retry(send, timeout: float, cancel_event: Any | None = None) -> httpx.Response:
     """One retry on a connect-level failure (fresh proxy tunnel, TLS reset). Read timeouts and
     HTTP errors are not retried: the vendor saw the request and may have billed it."""
     for attempt in (1, 2):
         try:
             async with client(timeout) as http:
-                return await send(http)
+                return await run_with_cancel(send(http), cancel_event)
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.RemoteProtocolError):
             if attempt == 2:
                 raise
@@ -146,12 +203,15 @@ async def _with_retry(send, timeout: float) -> httpx.Response:
 
 
 async def post_json(url: str, payload: dict[str, Any], *, headers: dict[str, str] | None = None,
-                    timeout: float = 30.0) -> Any:
+                    timeout: float = 30.0, cancel_event: Any | None = None,
+                    reject_redirects: bool = False) -> Any:
     """POST JSON, return parsed JSON. Raises ``ValueError`` carrying the vendor's own error text."""
     async def _send(http: httpx.AsyncClient) -> httpx.Response:
         return await http.post(url, json=payload, headers={"Content-Type": "application/json", **(headers or {})})
 
-    response = await _with_retry(_send, timeout)
+    response = await _with_retry(_send, timeout, cancel_event)
+    if reject_redirects and 300 <= response.status_code < 400:
+        raise ValueError(f"HTTP {response.status_code}: redirects are not followed")
     if response.status_code >= 400:
         raise ValueError(http_detail(response))
     try:
@@ -161,11 +221,14 @@ async def post_json(url: str, payload: dict[str, Any], *, headers: dict[str, str
 
 
 async def get_json(url: str, *, params: dict[str, Any] | None = None, headers: dict[str, str] | None = None,
-                   timeout: float = 20.0) -> Any:
+                   timeout: float = 20.0, cancel_event: Any | None = None,
+                   reject_redirects: bool = False) -> Any:
     async def _send(http: httpx.AsyncClient) -> httpx.Response:
         return await http.get(url, params=params, headers={"Accept": "application/json", **(headers or {})})
 
-    response = await _with_retry(_send, timeout)
+    response = await _with_retry(_send, timeout, cancel_event)
+    if reject_redirects and 300 <= response.status_code < 400:
+        raise ValueError(f"HTTP {response.status_code}: redirects are not followed")
     if response.status_code >= 400:
         raise ValueError(http_detail(response))
     try:
