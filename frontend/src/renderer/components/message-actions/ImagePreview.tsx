@@ -8,7 +8,8 @@ function safeImageSource(value: string | undefined): value is string {
   if (!value) return false;
   if (/^data:image\/(?:png|jpe?g|gif|webp|bmp|svg\+xml)(?:;|,)/i.test(value)) return true;
   try {
-    const url = new URL(value, window.location.href);
+    // 服务端渲染时没有 window；绝对地址不依赖 base，仍然可以判定。
+    const url = new URL(value, typeof window === 'undefined' ? undefined : window.location.href);
     return (url.protocol === 'http:' || url.protocol === 'https:') && !url.username && !url.password;
   } catch {
     return false;

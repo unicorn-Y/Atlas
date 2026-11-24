@@ -1,21 +1,37 @@
 import type { ReactNode } from 'react';
+import { ExternalLink } from 'lucide-react';
 import styles from '../App.module.css';
+import ImagePreview from './message-actions/ImagePreview';
+import { classifyMarkdownLink, safeMarkdownImageSource, splitMarkdownDestination } from '../services/markdownLinks';
+
+// 图片排在最前：`![alt](src)` 不能先被链接分支吃掉。
+const INLINE_PATTERN = /(!\[[^\]]*\]\([^)]+\)|`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|\[[^\]]+\]\([^)]+\))/g;
 
 function inline(text: string): ReactNode[] {
-  const pattern = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|\[[^\]]+\]\([^)]+\))/g;
   const nodes: ReactNode[] = [];
   let cursor = 0;
-  for (const match of text.matchAll(pattern)) {
+  for (const match of text.matchAll(INLINE_PATTERN)) {
     const token = match[0];
     const start = match.index ?? 0;
     if (start > cursor) nodes.push(text.slice(cursor, start));
     if (token.startsWith('`')) nodes.push(<code key={start}>{token.slice(1, -1)}</code>);
     else if (token.startsWith('**')) nodes.push(<strong key={start}>{token.slice(2, -2)}</strong>);
     else if (token.startsWith('*')) nodes.push(<em key={start}>{token.slice(1, -1)}</em>);
-    else {
+    else if (token.startsWith('![')) {
+      const image = /^!\[([^\]]*)\]\(([^)]+)\)$/.exec(token);
+      const source = image ? safeMarkdownImageSource(image[2]) : null;
+      // 非绝对 HTTP(S) 的图片不进入 DOM；保留 alt 文本，和 DSH markdown 契约一致。
+      if (image && source) nodes.push(<ImagePreview key={start} src={source} alt={image[1]} title={splitMarkdownDestination(image[2]).title} />);
+      else nodes.push(image?.[1] || '图片');
+    } else {
       const link = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(token);
-      if (link && /^(https?:|mailto:)/i.test(link[2])) {
-        nodes.push(<a key={start} href={link[2]} target="_blank" rel="noreferrer">{link[1]}</a>);
+      const classified = link ? classifyMarkdownLink(link[2]) : null;
+      if (link && classified?.kind === 'external') {
+        nodes.push(<a key={start} href={classified.href} target="_blank" rel="noopener noreferrer" title={splitMarkdownDestination(link[2]).title}
+          className="inline-flex items-center gap-0.5"><ExternalLink size={11} aria-hidden="true" />{link[1]}</a>);
+      } else if (link) {
+        // 片段、相对路径与不安全协议都退化为纯文本，不生成可点击节点。
+        nodes.push(link[1]);
       } else nodes.push(token);
     }
     cursor = start + token.length;
