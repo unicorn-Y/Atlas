@@ -353,6 +353,59 @@ export interface PluginCapabilityGroup {
 /** `report` summarises what a reload of every plugin contributed. */
 export interface PluginReloadReport { loaded: string[]; skipped: Array<{ name?: string; reason?: string }>; errors: Record<string, string> }
 export interface PluginActionResult { name: string; path?: string; removed?: boolean; enabled?: boolean; report?: PluginReloadReport }
+/** Fields of one published version that decide whether it can replace an installed bundle. */
+export interface PluginVersionFacts {
+  peerDependencies: Record<string, string>;
+  /** A deprecation message, `true` for a bare flag, otherwise `false`. */
+  deprecated: string | boolean;
+  /** DSH metadata; an object `bundle` marks a DSH plugin bundle. */
+  dsh: Record<string, unknown>;
+}
+/** The ordered registries an install or version read may ask, and why. */
+export interface PluginRegistryPlan {
+  /** Normalised registry URLs (credentials stripped); `null` is pnpm's own registry. */
+  registries: Array<string | null>;
+  requested: string | null;
+  decision: string;
+  registryRefusal: string | null;
+  specKind: string | null;
+  specHost: string | null;
+  directSource: string;
+  fallbackAllowed: boolean;
+}
+/** One registry attempt in order; failures carry the attribution that allowed or denied fallback. */
+export interface PluginRegistryAttempt {
+  registry: string | null;
+  ok: boolean;
+  failureKind: string | null;
+  attribution: string | null;
+}
+/** `GET /api/plugins/registry/versions`: installed version, upgrades and gating facts. */
+export interface PluginRegistryVersions {
+  name: string;
+  /** The registry that answered, normalised and without credentials. */
+  registry: string;
+  registryPlan: PluginRegistryPlan;
+  registryAttempts: PluginRegistryAttempt[];
+  installed: string;
+  target_version: string;
+  /** Published versions strictly newer than `installed`, ascending; prereleases included. */
+  newer_versions: string[];
+  facts: PluginVersionFacts;
+}
+/** A cancellable npm/git/local install operation as returned by the plugin install routes. */
+export interface PluginInstallSnapshot {
+  requestId: string;
+  status: 'queued' | 'running' | 'awaiting_approval' | 'cancelling' | 'cancelled' | 'completed' | 'failed' | 'too_late' | 'unknown' | string;
+  phase?: string;
+  approvalRequired?: string[];
+  registryPlan?: PluginRegistryPlan;
+  registryAttempts?: PluginRegistryAttempt[];
+  failureKind?: string;
+  failureAttribution?: string;
+  failureSummary?: string;
+  [key: string]: unknown;
+}
 /** A registered plugin marketplace. */
 export interface MarketplaceInfo { name?: string; type?: string; source?: string; path?: string; ref?: string | null; plugins?: number }
 /** One entry of a marketplace.json catalog. */
