@@ -270,10 +270,14 @@ def read_session_model_messages(home: str | Path, conversation_id: str) -> list[
                     "tool_snapshot", "output_ref", "microcompacted", "masked_content"):
             if key in metadata and key not in message:
                 message[key] = metadata[key]
+    # ``import_error`` rows are imported conversation failures: the user sees
+    # them, the model must not replay a reply the original service withdrew,
+    # failed, or answered with a template.
+    _non_model_kinds = {"structured_component", "agent_canvas", "subtask_activity", "import_error"}
     model_history = [
         message for message in model_history
-        if message.get("display_kind") not in {"structured_component", "agent_canvas", "subtask_activity"}
-        and (message.get("display_metadata") or {}).get("display_kind") not in {"structured_component", "agent_canvas", "subtask_activity"}
+        if message.get("display_kind") not in _non_model_kinds
+        and (message.get("display_metadata") or {}).get("display_kind") not in _non_model_kinds
     ]
     from atlas.engine.kernel.repair import normalize_tool_results
 

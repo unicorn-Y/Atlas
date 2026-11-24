@@ -5,6 +5,335 @@
   },
   "routes": [
     {
+      "path": "/api/account/deepseek",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "deepseek_account_state_api_account_deepseek_get",
+          "parameters": [],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Deepseek Account State Api Account Deepseek Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/account/deepseek/balance",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "deepseek_account_balance_api_account_deepseek_balance_get",
+          "parameters": [],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Deepseek Account Balance Api Account Deepseek Balance Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/account/deepseek/logout",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "deepseek_account_logout_api_account_deepseek_logout_post",
+          "parameters": [],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Deepseek Account Logout Api Account Deepseek Logout Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/account/deepseek/notifications",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "deepseek_account_notifications_api_account_deepseek_notifications_get",
+          "parameters": [],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Deepseek Account Notifications Api Account Deepseek Notifications Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/account/deepseek/notifications/{notification_id}",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "deepseek_account_notification_content_api_account_deepseek_notifications__notification_id__get",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "notification_id",
+              "required": true,
+              "schema": {
+                "title": "Notification Id",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Deepseek Account Notification Content Api Account Deepseek Notifications  Notification Id  Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/account/deepseek/notifications/{notification_id}/events",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "deepseek_account_notification_event_api_account_deepseek_notifications__notification_id__events_post",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "notification_id",
+              "required": true,
+              "schema": {
+                "title": "Notification Id",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Request"
+                }
+              }
+            }
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Deepseek Account Notification Event Api Account Deepseek Notifications  Notification Id  Events Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/account/deepseek/profile",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "deepseek_account_profile_api_account_deepseek_profile_get",
+          "parameters": [],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Deepseek Account Profile Api Account Deepseek Profile Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/account/deepseek/sign-in",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "deepseek_account_sign_in_api_account_deepseek_sign_in_post",
+          "parameters": [],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Request"
+                }
+              }
+            }
+          },
+          "responses": {
+            "202": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Deepseek Account Sign In Api Account Deepseek Sign In Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/account/deepseek/sign-in/{attempt_id}/cancel",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "deepseek_account_cancel_api_account_deepseek_sign_in__attempt_id__cancel_post",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "attempt_id",
+              "required": true,
+              "schema": {
+                "title": "Attempt Id",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Deepseek Account Cancel Api Account Deepseek Sign In  Attempt Id  Cancel Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
       "path": "/api/agent/backends",
       "operations": [
         {
@@ -17616,6 +17945,75 @@
                 }
               },
               "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/import/deepseek",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "import_deepseek_export_route_api_import_deepseek_post",
+          "parameters": [],
+          "request_body": {
+            "content": {
+              "multipart/form-data": {
+                "schema": {
+                  "$ref": "#/components/schemas/Body_import_deepseek_export_route_api_import_deepseek_post"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Import Deepseek Export Route Api Import Deepseek Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/import/deepseek/limits",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "deepseek_import_limits_api_import_deepseek_limits_get",
+          "parameters": [],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Deepseek Import Limits Api Import Deepseek Limits Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
             }
           }
         }
@@ -42520,6 +42918,42 @@
           }
         },
         "title": "BoardUpdate",
+        "type": "object"
+      },
+      "Body_import_deepseek_export_route_api_import_deepseek_post": {
+        "properties": {
+          "file": {
+            "contentMediaType": "application/octet-stream",
+            "title": "File",
+            "type": "string"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          },
+          "workspace": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspace"
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "title": "Body_import_deepseek_export_route_api_import_deepseek_post",
         "type": "object"
       },
       "Body_install_pet_api_pets_install_post": {
