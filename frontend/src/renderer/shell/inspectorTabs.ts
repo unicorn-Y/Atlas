@@ -15,7 +15,7 @@ export interface InspectorTabSlot {
   description?: string;
 }
 
-const BUILTIN_TABS = new Set(['tabs', 'overview', 'artifacts', 'activity', 'trajectory', 'goals', 'stats', 'approvals', 'changes', 'rollout', 'android', 'files', 'treemap', 'preview', 'canvas', 'specs', 'terminal', 'browser', 'context', 'processes', 'dashboard']);
+const BUILTIN_TABS = new Set(['tabs', 'overview', 'artifacts', 'deliverables', 'activity', 'trajectory', 'goals', 'stats', 'approvals', 'changes', 'rollout', 'android', 'files', 'treemap', 'preview', 'canvas', 'specs', 'terminal', 'browser', 'context', 'processes', 'dashboard']);
 const extensionTabs = new Map<string, InspectorTabDefinition>();
 /** Owner of each registered tab id, so a second extension cannot silently shadow the first. */
 const extensionOwners = new Map<string, string>();
