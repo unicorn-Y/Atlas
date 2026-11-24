@@ -39,7 +39,7 @@ const clineMarketplace = 'https://github.com/cline/marketplace';
 const projectScopeReason = '项目级扩展加载不可用：PluginRuntime 与 Skill Market source registry 由当前进程共享，尚无按会话工作区隔离的加载接口。';
 
 /** Catalog rows show real lifecycle state. Safe skill catalogs use the existing Skill Market; plugin toggles call PluginRuntime. */
-export default function ExtensionCatalogPanel({ apiBaseUrl }: { apiBaseUrl: string }) {
+export default function ExtensionCatalogPanel({ apiBaseUrl, onToast }: { apiBaseUrl: string; onToast?: (text: string) => void }) {
   const [resources, setResources] = useState<Resource[]>([]);
   const [errors, setErrors] = useState<string[]>([]);
   const [kind, setKind] = useState<CatalogKind>('all');
@@ -48,7 +48,7 @@ export default function ExtensionCatalogPanel({ apiBaseUrl }: { apiBaseUrl: stri
   const [lastLoaded, setLastLoaded] = useState('');
   const [resetArmed, setResetArmed] = useState(false);
 
-  const load = async () => {
+  const load = async (announce = false) => {
     setBusy(true);
     const [pluginsResult, skillsResult, installedResult, skillSourcesResult, sourcesResult] = await Promise.allSettled([
       api<{ plugins: Record<string, unknown>[] }>(apiBaseUrl, '/api/plugins'),
@@ -128,6 +128,7 @@ export default function ExtensionCatalogPanel({ apiBaseUrl }: { apiBaseUrl: stri
       }
     } else nextErrors.push(`包来源目录：${sourcesResult.reason instanceof Error ? sourcesResult.reason.message : String(sourcesResult.reason)}`);
     setResources(rows); setErrors(nextErrors); setLastLoaded(new Date().toLocaleTimeString()); setBusy(false);
+    if (announce) onToast?.(nextErrors.length ? `扩展目录已刷新，${nextErrors.length} 项读取失败` : `扩展目录已刷新（${rows.length} 项）`);
   };
   useEffect(() => { void load(); }, [apiBaseUrl]);
 
@@ -173,7 +174,7 @@ export default function ExtensionCatalogPanel({ apiBaseUrl }: { apiBaseUrl: stri
   };
 
   return <section className="grid gap-4" aria-label="扩展目录">
-    <header className="flex flex-wrap items-start justify-between gap-3"><div><h2 className="text-[15px] font-semibold text-fg">扩展目录</h2><p className="mt-1 text-[12.5px] text-fg-3">扩展开关调用现有 PluginRuntime；技能开关与来源状态调用 Atlas Skill Market。</p></div><div className="flex gap-2"><Button size="sm" variant={resetArmed ? 'danger' : 'ghost'} disabled={busy} onClick={() => void resetDefaults()}><RotateCcw />{resetArmed ? '再次点击恢复默认来源' : '恢复默认来源'}</Button><Button size="sm" disabled={busy} onClick={() => void load()}><RefreshCw className={busy ? 'animate-spin' : ''} />刷新</Button></div></header>
+    <header className="flex flex-wrap items-start justify-between gap-3"><div><h2 className="text-[15px] font-semibold text-fg">扩展目录</h2><p className="mt-1 text-[12.5px] text-fg-3">扩展开关调用现有 PluginRuntime；技能开关与来源状态调用 Atlas Skill Market。</p></div><div className="flex gap-2"><Button size="sm" variant={resetArmed ? 'danger' : 'ghost'} disabled={busy} onClick={() => void resetDefaults()}><RotateCcw />{resetArmed ? '再次点击恢复默认来源' : '恢复默认来源'}</Button><Button size="sm" disabled={busy} onClick={() => void load(true)}><RefreshCw className={busy ? 'animate-spin' : ''} />刷新</Button></div></header>
 
     <section className="grid gap-2 rounded-xl bg-sunken p-3 shadow-[inset_0_0_0_1px_var(--line)]">
       <div className="flex flex-wrap items-center justify-between gap-3"><div className="flex items-center gap-2"><PackageSearch size={17} className="text-brand" /><div><p className="text-[12.5px] font-medium text-fg">Cline Marketplace</p><p className="text-[11px] text-fg-3">GitHub catalog reference · 不可直接作为 Atlas 插件加载源</p></div></div><a href={clineMarketplace} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 text-[12px] text-brand hover:underline">查看目录仓库<ExternalLink size={13} /></a></div>

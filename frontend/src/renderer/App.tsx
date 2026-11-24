@@ -16,7 +16,7 @@ import KeymapDialog from './components/KeymapDialog';
 import { resolveMessageSkillReferences } from './components/skillMentions';
 import { cancelRoutedSpeech, speakRouted } from './services/speechPlayback';
 import { getSelectedInputStream } from './services/audioDevices';
-import { hasFileDropPayload, isBlockedFileDropTarget, readDroppedItems } from './services/fileDrop';
+import { dropItemCount, hasFileDropPayload, isBlockedFileDropTarget, readDroppedItems } from './services/fileDrop';
 import { loadStagedAttachment, stageAttachment, type StagedAttachment } from './services/attachmentStaging';
 import { quotedMessageIds, readComposerDraft, serializeMentionContext, writeComposerDraft } from './services/composerDraft';
 import { appendCitation } from './shell/panels/document-preview/document/citation';
@@ -718,6 +718,8 @@ function AppContent() {
   const [selectedUserSidebarPageId, setSelectedUserSidebarPageId] = useState('');
   useEffect(() => { try { localStorage.setItem(USER_SIDEBAR_PAGES_KEY, JSON.stringify(userSidebarPages)); } catch { /* local page storage unavailable */ } }, [userSidebarPages]);
   const [windowFileDrop, setWindowFileDrop] = useState(false);
+  // 拖入过程中浏览器可能只暴露 items，先把数量记下来，松开/离开时清空。
+  const [windowFileDropCount, setWindowFileDropCount] = useState(0);
   const [inspectorOpen, setInspectorOpen] = useState(() => pref('canvas') === 'true');
   const [focusMode, setFocusMode] = useState(() => pref('focus-mode') === 'true');
   const [tuiFullscreen, setTuiFullscreen] = useState(() => {
@@ -1829,12 +1831,14 @@ function AppContent() {
     if (!isWindowFileDrop(event)) return;
     event.preventDefault();
     setWindowFileDrop(true);
+    setWindowFileDropCount(dropItemCount(event.dataTransfer));
   };
   const onWindowDrop = (event: ReactDragEvent<HTMLElement>) => {
-    if (!isWindowFileDrop(event)) { setWindowFileDrop(false); return; }
+    if (!isWindowFileDrop(event)) { setWindowFileDrop(false); setWindowFileDropCount(0); return; }
     event.preventDefault();
     event.stopPropagation();
     setWindowFileDrop(false);
+    setWindowFileDropCount(0);
     void readDroppedItems(event.dataTransfer).then(({ files: droppedFiles, folders }) => {
       if (folders.length) addFolderReferences(folders);
       if (droppedFiles.length) addFiles(droppedFiles);
@@ -3960,10 +3964,10 @@ function AppContent() {
 
       <main className={cn('@container relative flex min-w-0 flex-1 flex-col overflow-hidden', focusedLayout ? 'rounded-none' : 'rounded-2xl')}
         onDragOver={onWindowDragOver} onDragLeave={(event) => {
-          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setWindowFileDrop(false);
+          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) { setWindowFileDrop(false); setWindowFileDropCount(0); }
         }} onDrop={onWindowDrop}>
         {windowFileDrop && <div role="status" aria-label="窗口文件拖放目标" className="pointer-events-none absolute inset-0 z-[70] grid place-items-center bg-brand/10 text-[15px] font-semibold text-brand backdrop-blur-[1px]">
-          松开即可添加到当前会话草稿（文件与文件夹）
+          {windowFileDropCount > 0 ? `松开即可添加 ${windowFileDropCount} 个项目到当前会话草稿（文件与文件夹）` : '松开即可添加到当前会话草稿（文件与文件夹）'}
         </div>}
         <header className="drag flex h-11 shrink-0 items-center gap-1 pr-1.5 pl-2.5 @min-[560px]:pl-5">
           {tuiFullscreen ? <div className="flex min-w-0 flex-1 items-center gap-3"><span className="text-[12px] text-fg-3">全屏渲染</span><span className="min-w-0 flex-1 truncate text-[13px] text-fg-2">{activeConversation?.title ?? '当前对话'}</span><button type="button" className="no-drag rounded-lg px-3 py-1.5 text-[12px] text-fg-2 hover:bg-hover" onClick={() => setTuiFullscreenMode(false)}>退出全屏 · Esc</button></div> : focusMode ? <div className="flex min-w-0 flex-1 items-center gap-3"><span className="text-[12px] text-fg-3">专注视图</span><span className="min-w-0 flex-1 truncate text-[13px] text-fg-2">{activeConversation?.title ?? '当前对话'}</span><button type="button" className="no-drag rounded-lg px-3 py-1.5 text-[12px] text-fg-2 hover:bg-hover" onClick={() => { setFocusMode(false); setPref('focus-mode', 'false'); }}>退出专注视图 · Ctrl+Shift+O</button></div> : <>
@@ -4242,7 +4246,7 @@ function AppContent() {
         {sheet === 'skills' && <section><header className="settings-pane-heading"><h1>Skills</h1><p>搜索、安装和审阅技能；外部技能会先进入安全复核。</p></header><SkillsMarketPage apiBaseUrl={store.apiBaseUrl} onToast={notify} onTryInConversation={(name) => { store.applySkill(name); go('chat'); setSheet(null); }} /></section>}
         {sheet === 'webSearch' && <section><header className="settings-pane-heading"><h1>网页搜索</h1><p>选择网页搜索提供方。自动选择按调用搜索的模型路由决定首选；也可以固定一个提供方并配置它的 endpoint。</p></header><WebSearchSettingsPanel apiBaseUrl={store.apiBaseUrl} /></section>}
         {sheet === 'recipes' && <RecipeManagerPanel apiBaseUrl={store.apiBaseUrl} models={store.models} providers={store.providers} onLaunch={launchRecipeTemplate} />}
-        {sheet === 'extensions' && <div className="grid gap-8"><ExtensionCatalogPanel apiBaseUrl={store.apiBaseUrl} /><ExtensionPackagesPanel apiBaseUrl={store.apiBaseUrl} /></div>}
+        {sheet === 'extensions' && <div className="grid gap-8"><ExtensionCatalogPanel apiBaseUrl={store.apiBaseUrl} onToast={notify} /><ExtensionPackagesPanel apiBaseUrl={store.apiBaseUrl} /></div>}
         {sheet === 'transfer' && <section><header className="settings-pane-heading"><h1>配置导入导出</h1><p>转移允许携带的本地偏好；密钥、地址和路径不会进入导出文件。</p></header><ConfigTransferPanel apiBaseUrl={store.apiBaseUrl} /></section>}
         {sheet === 'diagnostics' && <section><header className="settings-pane-heading"><h1>本机诊断</h1><p>查看配置来源、告警历史、运行时调试和后台任务。密钥值会隐藏。</p></header><DiagnosticsPanel apiBaseUrl={store.apiBaseUrl} workspacePath={typeof activeConversation?.workspace === 'string' ? activeConversation.workspace : ''} /></section>}
         {sheet === 'developer' && <section><header className="settings-pane-heading"><h1>开发者工具</h1><p>本机调试入口：实时浮层、DevTools、堆快照与性能追踪。默认关闭，偏好只存在这台机器上。</p></header><ErrorBoundary label="开发者工具" compact><Suspense fallback={<BlockLoading label="开发者工具" />}><DeveloperToolsPanel /></Suspense></ErrorBoundary></section>}

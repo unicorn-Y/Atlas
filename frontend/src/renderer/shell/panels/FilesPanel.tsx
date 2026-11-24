@@ -104,12 +104,14 @@ export const ancestorPaths = (file: string): string[] => {
   return out;
 };
 
-export default function FilesPanel({ workspace, onChooseWorkspace, refreshKey, onPreview, runEvents = [], onShowChanges, previewOnly = false, previewPath = '', initialFilePath = '', onCiteToChat }: {
+export default function FilesPanel({ workspace, onChooseWorkspace, refreshKey, onPreview, runEvents = [], onShowChanges, previewOnly = false, previewPath = '', initialFilePath = '', onCiteToChat, onToast }: {
   workspace?: string | null; onChooseWorkspace: () => void; refreshKey: string; onPreview: (url: string) => void;
   runEvents?: AgentEvent[]; onShowChanges?: () => void;
   previewOnly?: boolean; previewPath?: string; initialFilePath?: string;
   /** 一键引用到对话；不传就不显示引用按钮。 */
   onCiteToChat?: (citation: DocumentCitation) => void;
+  /** 打开方式与编辑器动作的结果提示；不传只保留面板内错误行。 */
+  onToast?: (text: string) => void;
 }) {
   useDocumentPreviewRegistryVersion();
   // Phase 1 文本预览 + Phase 2 PDF/表格/Office 原生预览；按引用计数注册，StrictMode 安全。
@@ -248,15 +250,31 @@ export default function FilesPanel({ workspace, onChooseWorkspace, refreshKey, o
     }
     try {
       const result = await window.atlasDesktop.openPath(full);
-      if (result !== 'opened' && result !== 'revealed') setError(`打不开：${result}`);
-      else setError('');
-    } catch (exc) { setError(exc instanceof Error ? exc.message : String(exc)); }
+      if (result !== 'opened' && result !== 'revealed') {
+        setError(`打不开：${result}`);
+        onToast?.(`打不开 ${path}：${result}`);
+      } else {
+        setError('');
+        onToast?.(result === 'revealed' ? `已在资源管理器中显示 ${path}` : `已用外部程序打开 ${path}`);
+      }
+    } catch (exc) {
+      const message = exc instanceof Error ? exc.message : String(exc);
+      setError(message);
+      onToast?.(`打开 ${path} 失败：${message}`);
+    }
   };
   const openInEditor = async (path: string, editor: PlatformEditorId) => {
     const full = workspace ? absoluteWorkspacePath(workspace, path) : null;
     if (!workspace || !full || workspace.startsWith('ssh://') || !window.atlasDesktop?.openFileInEditor) return;
-    try { await window.atlasDesktop.openFileInEditor(editor, workspace, full); setError(''); }
-    catch (exc) { setError(exc instanceof Error ? exc.message : String(exc)); }
+    try {
+      await window.atlasDesktop.openFileInEditor(editor, workspace, full);
+      setError('');
+      onToast?.(`已在编辑器中打开 ${path}`);
+    } catch (exc) {
+      const message = exc instanceof Error ? exc.message : String(exc);
+      setError(message);
+      onToast?.(`在编辑器中打开 ${path} 失败：${message}`);
+    }
   };
   const copyPath = async (path: string, absolute = false) => {
     const value = absolute && workspace ? absoluteWorkspacePath(workspace, path) ?? path : path;
