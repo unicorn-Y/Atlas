@@ -123,6 +123,49 @@ export function reconnectFailedMcpServers(baseUrl: string): Promise<McpReconnect
   return request(baseUrl, '/api/mcp/servers/reconnect-failed', { method: 'POST', body: '{}' });
 }
 
+/** Secret-free authorization state for one server (never returns token material). */
+export interface McpOAuthStatus {
+  server: string;
+  record_key: string;
+  authorized: boolean;
+  pending: boolean;
+  authorization_url: string;
+  needs_reauth: boolean;
+  expires_at: number | null;
+  expires_in_seconds: number | null;
+  has_access_token: boolean;
+  has_refresh_token: boolean;
+  token_type: string;
+  scope: string;
+  invalid_reason: string;
+}
+
+export interface McpOAuthAuthorizeResult {
+  server: string;
+  status: 'pending' | 'authorized' | 'failed' | 'cancelled' | string;
+  authorization_url: string;
+  message?: string;
+  error?: string;
+  scope?: string;
+  expires_at?: number | null;
+}
+
+export function loadMcpOAuthStatus(baseUrl: string, name: string): Promise<McpOAuthStatus> {
+  return request(baseUrl, `/api/mcp/servers/${encodeURIComponent(name)}/oauth/status`);
+}
+
+/** Start one PKCE flow. The caller opens the returned URL in the desktop shell. */
+export function startMcpOAuth(baseUrl: string, name: string, options: { scope?: string; timeoutSeconds?: number } = {}): Promise<McpOAuthAuthorizeResult> {
+  return request(baseUrl, `/api/mcp/servers/${encodeURIComponent(name)}/oauth/authorize`, {
+    method: 'POST',
+    body: JSON.stringify({ open_browser: false, ...(options.scope ? { scope: options.scope } : {}), ...(options.timeoutSeconds ? { timeout_seconds: options.timeoutSeconds } : {}) }),
+  });
+}
+
+export function revokeMcpOAuthToken(baseUrl: string, name: string): Promise<{ server: string; revoked: boolean }> {
+  return request(baseUrl, `/api/mcp/servers/${encodeURIComponent(name)}/oauth/token`, { method: 'DELETE' });
+}
+
 export function removeMcpServer(baseUrl: string, name: string): Promise<{ status: string }> {
   return request(baseUrl, `/api/mcp/servers/${encodeURIComponent(name)}`, { method: 'DELETE' });
 }
