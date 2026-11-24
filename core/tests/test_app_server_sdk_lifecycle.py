@@ -143,6 +143,10 @@ async def _migration_ready(*_args):
 
 def _install_harness(monkeypatch, tmp_path, stdin, stdout, orchestrator):
     memory = _Memory()
+    # Each test owns its gate/hold state; a previous shutdown test sets hold
+    # and a gated test sets gate, both class-level shortcuts.
+    _GatedOrchestrator.gate = None
+    _GatedOrchestrator.hold = False
     config = SimpleNamespace(
         db_path=tmp_path / "atlas.db",
         local_execution_permission_mode="full_access",
@@ -378,3 +382,136 @@ async def test_sdk_session_resume_rejects_unknown_and_foreign_workspace(tmp_path
     by_id = {item.get("id"): item for item in messages if "id" in item}
     assert by_id[2]["error"]["code"] == -32002
     assert by_id[3]["error"]["code"] == -32602
+
+
+class _SubagentOrchestrator:
+    """Yield one chunk while driving the subagent lifecycle callbacks."""
+
+    def __init__(self, **_kwargs):
+        pass
+
+    async def run(self, _prompt, _conversation_id, **kwargs):
+        started = kwargs.get("subtask_started")
+        completed = kwargs.get("subtask_completed")
+        if started is not None:
+            await started("sub-1", "inspect repo", "atlas", {"agent": "general"})
+        yield {"type": "chunk", "content": "delegated"}
+        if completed is not None:
+            await completed("sub-1", "completed", "found one issue", 12, {"agent": "general"})
+
+
+@pytest.mark.asyncio
+async def test_session_query_returns_receipt_and_completion_notification(tmp_path, monkeypatch):
+    cwd = str(tmp_path.resolve())
+    wire = [
+        _rpc(id=1, method="initialize", params={"protocolVersion": 1}),
+        _rpc(id=2, method="session/start", params={"workspace": cwd}),
+        _rpc(id=3, method="session/query", params={
+            "session_id": "sid",
+            "content_blocks": [{"type": "text", "text": "hello "}, {"type": "text", "text": "query"}],
+        }),
+    ]
+    stdin, stdout = _BlockingInput(wire), _CollectingOutput()
+    _install_harness(monkeypatch, tmp_path, stdin, stdout, _GatedOrchestrator)
+    monkeypatch.setattr(app_server.uuid, "uuid4", _FixedUuid)
+    server = asyncio.create_task(app_server.serve_stdio(protocol="app-server"))
+    messages = await _collect_until(
+        stdout, lambda items: any(item.get("method") == "session.query.completed" for item in items),
+    )
+    stdin.lines.put("")
+    await asyncio.wait_for(server, 10)
+
+    by_id = {item.get("id"): item for item in messages if "id" in item}
+    receipt = by_id[3]["result"]
+    assert receipt["kind"] == "prompt"
+    assert receipt["messageId"] == "sid"
+    completed = next(item["params"] for item in messages
+                     if item.get("method") == "session.query.completed")
+    assert completed == {
+        "sessionId": "sid", "commandId": "sid",
+        "finishReason": "completed", "finalResponse": "instant",
+    }
+
+
+@pytest.mark.asyncio
+async def test_session_query_rejects_invalid_content_and_unknown_session(tmp_path, monkeypatch):
+    cwd = str(tmp_path.resolve())
+    wire = [
+        _rpc(id=1, method="initialize", params={"protocolVersion": 1}),
+        _rpc(id=2, method="session/start", params={"workspace": cwd}),
+        _rpc(id=3, method="session/query", params={
+            "session_id": "sid", "content_blocks": [{"type": "image", "url": "x"}],
+        }),
+        _rpc(id=4, method="session/query", params={
+            "session_id": "missing", "content_blocks": [{"type": "text", "text": "hi"}],
+        }),
+        _rpc(id=5, method="session/query", params={
+            "session_id": "sid", "content_blocks": [{"type": "text", "text": "hi"}], "extra": 1,
+        }),
+        "",
+    ]
+    stdin, stdout = _BlockingInput(wire), _CollectingOutput()
+    _install_harness(monkeypatch, tmp_path, stdin, stdout, _GatedOrchestrator)
+    monkeypatch.setattr(app_server.uuid, "uuid4", _FixedUuid)
+    await asyncio.wait_for(app_server.serve_stdio(protocol="app-server"), 10)
+
+    messages = [json.loads(line) for line in stdout.lines if line.strip()]
+    by_id = {item.get("id"): item for item in messages if "id" in item}
+    assert by_id[3]["error"]["code"] == -32602
+    assert by_id[4]["error"]["code"] == -32002
+    assert by_id[5]["error"]["code"] == -32602
+
+
+@pytest.mark.asyncio
+async def test_subagent_started_and_finished_notifications_are_forwarded(tmp_path, monkeypatch):
+    cwd = str(tmp_path.resolve())
+    wire = [
+        _rpc(id=1, method="initialize", params={"protocolVersion": 1}),
+        _rpc(id=2, method="session/start", params={"workspace": cwd}),
+        _rpc(id=3, method="session/prompt", params={"session_id": "sid", "prompt": "delegate"}),
+        "",
+    ]
+    stdin, stdout = _BlockingInput(wire), _CollectingOutput()
+    _install_harness(monkeypatch, tmp_path, stdin, stdout, _SubagentOrchestrator)
+    monkeypatch.setattr(app_server.uuid, "uuid4", _FixedUuid)
+    await asyncio.wait_for(app_server.serve_stdio(protocol="app-server"), 10)
+
+    messages = [json.loads(line) for line in stdout.lines if line.strip()]
+    started = next(item["params"] for item in messages if item.get("method") == "subagent.started")
+    finished = next(item["params"] for item in messages if item.get("method") == "subagent.finished")
+    assert started == {
+        "parentSessionId": "sid", "childSessionId": "sub-1",
+        "provider": "general", "goal": "inspect repo",
+    }
+    assert finished["parentSessionId"] == "sid"
+    assert finished["childSessionId"] == "sub-1"
+    assert finished["status"] == "ok"
+    assert finished["stopReason"] == "completed"
+    assert finished["lastAssistantMessage"] == ["found one issue"]
+
+
+@pytest.mark.asyncio
+async def test_working_directory_get_and_set_round_trip(tmp_path, monkeypatch):
+    cwd = str(tmp_path.resolve())
+    child = str((tmp_path / "sub").resolve())
+    (tmp_path / "sub").mkdir()
+    wire = [
+        _rpc(id=1, method="initialize", params={"protocolVersion": 1}),
+        _rpc(id=2, method="session/start", params={"workspace": cwd}),
+        _rpc(id=3, method="session/working-directory/get", params={"session_id": "sid"}),
+        _rpc(id=4, method="session/working-directory/set", params={
+            "session_id": "sid", "working_directory": child,
+        }),
+        _rpc(id=5, method="session/working-directory/get", params={"session_id": "sid"}),
+        "",
+    ]
+    stdin, stdout = _BlockingInput(wire), _CollectingOutput()
+    _install_harness(monkeypatch, tmp_path, stdin, stdout, _GatedOrchestrator)
+    monkeypatch.setattr(app_server.uuid, "uuid4", _FixedUuid)
+    await asyncio.wait_for(app_server.serve_stdio(protocol="app-server"), 10)
+
+    messages = [json.loads(line) for line in stdout.lines if line.strip()]
+    by_id = {item.get("id"): item for item in messages if "id" in item}
+    assert by_id[3]["result"]["working_directory"] == cwd
+    assert by_id[4]["result"]["working_directory"] == child
+    assert by_id[5]["result"]["working_directory"] == child

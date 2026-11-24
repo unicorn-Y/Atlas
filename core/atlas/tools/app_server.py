@@ -611,7 +611,8 @@ async def serve_stdio(*, workspace: str | None = None,
                              *, acp: bool = False,
                              defer_session_cleanup: bool = False,
                              inbox_ack: tuple[Any, Any] | None = None,
-                             run_id: str | None = None) -> str:
+                             run_id: str | None = None,
+                             result_meta: dict[str, Any] | None = None) -> str:
             text_parts: list[str] = []
             pending_attempt_text: dict[str, list[str]] = {}
             message_id = str(uuid.uuid4())
@@ -814,6 +815,32 @@ async def serve_stdio(*, workspace: str | None = None,
                         read_enabled=fs_caps.get("read", False),
                         write_enabled=fs_caps.get("write", False),
                     ))
+
+                async def subagent_started(subtask_id: str, goal: str, name: str,
+                                           metadata: dict[str, Any] | None = None) -> None:
+                    # DSH `subagent.started`: parent/child edge plus the provider
+                    # that runs the child. The SDK client uses the edge to build
+                    # its session-tree subscription.
+                    await notify("subagent.started", {
+                        "parentSessionId": session_id,
+                        "childSessionId": str(subtask_id),
+                        "provider": str((metadata or {}).get("agent") or name or "atlas"),
+                        "goal": str(goal or ""),
+                    })
+
+                async def subagent_finished(subtask_id: str, status: str, summary: str,
+                                            duration_ms: int,
+                                            metadata: dict[str, Any] | None = None) -> None:
+                    await notify("subagent.finished", {
+                        "parentSessionId": session_id,
+                        "childSessionId": str(subtask_id),
+                        "agentId": str(subtask_id),
+                        "provider": str((metadata or {}).get("agent") or "atlas"),
+                        "status": "ok" if status == "completed" else "error",
+                        "stopReason": str(status),
+                        "lastAssistantMessage": [str(summary)] if summary else [],
+                    })
+
                 async for event in orchestrator.run(
                     prompt, session["conversation_id"], workspace=session["workspace"],
                     working_directory=session.get("working_directory", session["workspace"]),
@@ -825,6 +852,8 @@ async def serve_stdio(*, workspace: str | None = None,
                     permission_preset=session.get("permission_preset", "ask"),
                     cancel_event=cancel, approval_callback=approve,
                     input_callback=ask_user,
+                    subtask_started=subagent_started,
+                    subtask_completed=subagent_finished,
                     inbox=inbox_ack[0] if inbox_ack is not None else None,
                 ):
                     if event.get("type") == "chunk":
@@ -970,6 +999,12 @@ async def serve_stdio(*, workspace: str | None = None,
                         "event": {"type": "error", "category": "queued_run_failed"},
                     })
             finally:
+                if result_meta is not None:
+                    result_meta.update({
+                        "text": "".join(text_parts),
+                        "message_id": message_id,
+                        "outcome": outcome,
+                    })
                 if fs_token is not None:
                     reset_current(fs_token)
                 if inbox_ack is not None:
@@ -988,6 +1023,35 @@ async def serve_stdio(*, workspace: str | None = None,
                         schedule_next_turn_worker(session_id)
 
             return outcome
+
+        async def run_query(session_id: str, prompt: str, session: dict[str, Any],
+                            cancel: asyncio.Event, message_id: str) -> None:
+            """Run one `session/query` and report its settled outcome.
+
+            DSH pairs every accepted query with `session.query.completed`; the
+            receipt is the query's command identity because Atlas app-server
+            queries route to the same prompt execution path (no native slash
+            command registry on this protocol).
+            """
+            meta: dict[str, Any] = {}
+            reason = "error"
+            try:
+                outcome = await run_prompt(
+                    None, session_id, prompt, session, cancel, result_meta=meta,
+                )
+                reason = {
+                    "completed": "completed", "cancelled": "cancelled",
+                }.get(outcome, "error")
+            except asyncio.CancelledError:
+                reason = "cancelled"
+                raise
+            finally:
+                await notify("session.query.completed", {
+                    "sessionId": session_id,
+                    "commandId": message_id,
+                    "finishReason": reason,
+                    "finalResponse": str(meta.get("text") or ""),
+                })
 
         def schedule_next_turn_worker(session_id: str) -> None:
             if session_id not in sessions:
@@ -1109,7 +1173,8 @@ async def serve_stdio(*, workspace: str | None = None,
                               "session/events",
                               "session/pending_requests",
                               "session/task_status", "session/task_cancel",
-                              "session/set_config_option", "session/prompt", "session/cancel",
+                              "session/set_config_option", "session/query",
+                              "session/prompt", "session/cancel",
                               "session/close", "session/wait", "session/working-directory/get",
                               "session/working-directory/set", "shutdown"}:
                     if (protocol == "acp") != acp_wire:
@@ -1794,6 +1859,53 @@ async def serve_stdio(*, workspace: str | None = None,
                         permission_mode=PERMISSION_PRESETS[value]["mode"], metadata=metadata,
                     )
                     await response(request_id, result={"configOptions": _acp_config_options(value)})
+                elif method == "session/query":
+                    # DSH SDK query: accept text content blocks, return a
+                    # durable receipt immediately, and report the settled
+                    # outcome as `session.query.completed`.
+                    invalid_keys = set(params) - {"session_id", "content_blocks", "contentBlocks"}
+                    session_id = str(params.get("session_id") or "")
+                    blocks = params.get("content_blocks", params.get("contentBlocks"))
+                    if invalid_keys or not session_id or not isinstance(blocks, list) or not blocks:
+                        await response(request_id, error={
+                            "code": -32602,
+                            "message": "session/query requires only a non-empty session_id and content_blocks",
+                        })
+                        continue
+                    if any(not isinstance(block, dict) or block.get("type") != "text"
+                           or not isinstance(block.get("text"), str) for block in blocks):
+                        await response(request_id, error={
+                            "code": -32602,
+                            "message": "session/query accepts text content blocks only",
+                        })
+                        continue
+                    prompt = "".join(str(block["text"]) for block in blocks)
+                    if not prompt.strip():
+                        await response(request_id, error={
+                            "code": -32602, "message": "session/query content must not be empty",
+                        })
+                        continue
+                    if session_id not in sessions:
+                        await response(request_id, error={
+                            "code": -32002, "message": "unknown session",
+                        })
+                        continue
+                    if session_id in active:
+                        await response(request_id, error={
+                            "code": -32011, "message": "session already has an active run",
+                        })
+                        continue
+                    cancel = asyncio.Event()
+                    active[session_id] = cancel
+                    query_id = uuid.uuid4().hex
+                    await response(request_id, result={
+                        "kind": "prompt", "messageId": query_id,
+                    })
+                    task = asyncio.create_task(
+                        run_query(session_id, prompt, dict(sessions[session_id]), cancel, query_id),
+                        name=f"atlas-query:{session_id}",
+                    )
+                    active_tasks[session_id] = task
                 elif method == "session/prompt":
                     acp = "sessionId" in params
                     session_id = str((params.get("sessionId") if acp else params.get("session_id")) or "")
