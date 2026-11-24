@@ -641,6 +641,7 @@ describe('BackendAdapter C6 init, diagnostics and lsp status', () => {
   });
 });
 
+<<<<<<< ours
 describe('BackendAdapter connection health and window-restart recovery', () => {
   it('probes health, records latency, and recovers after an outage without rebuilding', async () => {
     const { BackendAdapter: Adapter, reconnectDelay: delay } = await import('../src/client');
@@ -727,5 +728,74 @@ describe('BackendAdapter connection health and window-restart recovery', () => {
     expect(restored.runIds).toEqual([]);
     expect(MockWebSocket.instances).toHaveLength(0);
     expect(adapter.lastHealth?.ok).toBe(false);
+=======
+describe('BackendAdapter plugin versions and install requests', () => {
+  it('reads version facts with the same registry query the install plan receives', async () => {
+    const versions = {
+      name: 'demo', registry: 'http://reg/', registryPlan: {
+        registries: ['http://reg/', 'http://m1/'], requested: 'http://reg/', decision: 'configured',
+        registryRefusal: null, specKind: 'registry', specHost: null, directSource: '', fallbackAllowed: true,
+      },
+      registryAttempts: [{ registry: 'http://reg/', ok: true, failureKind: null, attribution: null }],
+      installed: '1.0.0', target_version: '2.0.0', newer_versions: ['1.1.0-beta.1', '2.0.0'],
+      facts: { peerDependencies: { atlas: '>=2 <3' }, deprecated: 'use 2.1', dsh: { bundle: { entry: 'index.js' } } },
+    };
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => versions } as Response);
+    vi.stubGlobal('fetch', fetchMock);
+    const adapter = new BackendAdapter({ baseUrl: 'http://localhost:8765' });
+
+    await expect(adapter.getPluginRegistryVersions('demo', 'http://reg/', '1.0.0', {
+      version: '2.0.0', fallbackRegistries: ['http://m1/', 'http://m2/'],
+    })).resolves.toEqual(versions);
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      'http://localhost:8765/api/plugins/registry/versions?name=demo&registry=http%3A%2F%2Freg%2F&installed=1.0.0&version=2.0.0&fallbackRegistries=http%3A%2F%2Fm1%2F&fallbackRegistries=http%3A%2F%2Fm2%2F',
+    );
+  });
+
+  it('starts, waits, cancels and approves one npm install request', async () => {
+    const snapshot = { requestId: 'req-1', status: 'queued' };
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => snapshot } as Response)
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ requestId: 'req-1', status: 'awaiting_approval', approvalRequired: ['esbuild'] }) } as Response)
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ requestId: 'req-1', status: 'cancelled' }) } as Response)
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ status: 'approved' }) } as Response);
+    vi.stubGlobal('fetch', fetchMock);
+    const adapter = new BackendAdapter({ baseUrl: 'http://localhost:8765' });
+
+    await adapter.installPluginVersion('demo', '2.0.0', {
+      registry: 'http://reg/', fallbackRegistries: ['http://m1/'], requestId: 'req-1',
+    });
+    expect(fetchMock.mock.calls[0][0]).toBe('http://localhost:8765/api/plugins/install');
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({
+      source: 'demo@2.0.0', sourceType: 'npm', requestId: 'req-1',
+      registry: 'http://reg/', fallbackRegistries: ['http://m1/'],
+    });
+
+    await expect(adapter.waitPluginInstall('req-1', 1000)).resolves.toMatchObject({ status: 'awaiting_approval' });
+    expect(fetchMock.mock.calls[1][0]).toBe('http://localhost:8765/api/plugins/install/req-1?wait_ms=1000');
+
+    await adapter.cancelPluginInstall('req-1');
+    expect(fetchMock.mock.calls[2][0]).toBe('http://localhost:8765/api/plugins/install/req-1/cancel');
+
+    await adapter.grantPluginScriptApproval('req-1', 'esbuild');
+    expect(fetchMock.mock.calls[3][0]).toBe('http://localhost:8765/api/plugins/script-approvals');
+    expect(JSON.parse(String(fetchMock.mock.calls[3][1]?.body))).toEqual({ requestId: 'req-1', packageName: 'esbuild', days: 30 });
+  });
+
+  it('reads a snapshot without waiting and rethrows caller aborts instead of going offline', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ requestId: 'req-2', status: 'running' }) } as Response)
+      .mockRejectedValueOnce(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+    vi.stubGlobal('fetch', fetchMock);
+    const adapter = new BackendAdapter({ baseUrl: 'http://localhost:8765' });
+
+    await expect(adapter.getPluginInstall('req-2')).resolves.toMatchObject({ status: 'running' });
+    expect(fetchMock.mock.calls[0][0]).toBe('http://localhost:8765/api/plugins/install/req-2?wait_ms=0');
+
+    const controller = new AbortController();
+    await expect(adapter.waitPluginInstall('req-2', 1000, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fetchMock.mock.calls[1][1]?.signal).toBe(controller.signal);
+    expect(adapter.availabilityError).toBeNull();
+>>>>>>> theirs
   });
 });
