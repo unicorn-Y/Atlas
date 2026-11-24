@@ -165,6 +165,10 @@ class NotificationSubscription:
                 raise item
             on_notification(item)
 
+    def empty(self) -> bool:
+        """Whether this subscription currently has no queued notification."""
+        return self._notifications.empty()
+
 
 class AppServer:
     """Launch and drive `atlas app-server` using newline-delimited JSON-RPC 2.0."""
@@ -191,7 +195,7 @@ class AppServer:
         self._state_lock = threading.RLock()
         self._write_lock = threading.Lock()
         self._pending: dict[int, dict[str, Any]] = {}
-        self._session_notifications: dict[str, queue.Queue[dict[str, Any]]] = {}
+        self._active_prompts: set[str] = set()
         # DSH SDK notification contract: every unmatched notification falls to
         # one default queue; filtered subscriptions receive their own copy and
         # suppress the default copy while open.
@@ -207,8 +211,20 @@ class AppServer:
         self._reader_error: BaseException | None = None
 
     def start(self) -> "AppServer":
-        if self._process is not None and self._process.poll() is None:
-            return self
+        process = self._process
+        if process is not None:
+            alive = process.poll() is None
+            reader = self._reader_thread
+            if alive and self._reader_error is None and (reader is None or reader.is_alive()):
+                return self
+            if alive:
+                # The child is still running but its stdout reader is gone, so
+                # requests can never be answered again. Tear the unusable
+                # transport down before spawning a replacement.
+                self.close()
+                self._discard_stale_transport_frames()
+            else:
+                self._reap_dead_transport()
         self._process = subprocess.Popen(
             [*self.command, "app-server", "--workspace", self.workspace],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -233,6 +249,59 @@ class AppServer:
             self.close()
             raise
         return self
+
+    def _reap_dead_transport(self) -> None:
+        """Reap a child that exited on its own and drop its stale frames."""
+        process = self._process
+        if process is not None:
+            try:
+                process.wait(timeout=1)
+            except (subprocess.TimeoutExpired, OSError):
+                pass
+        self._fail_waiters(TransportClosedError(
+            "app-server process exited before its transport was replaced",
+        ))
+        self._join_transport_threads(2.0)
+        self._close_process_streams(process)
+        self._discard_stale_transport_frames()
+        self._process = None
+        self._reader_thread = None
+        self._stderr_thread = None
+
+    @staticmethod
+    def _close_process_streams(process: subprocess.Popen[str] | None) -> None:
+        """Best-effort pipe closure so inherited handles cannot pin old readers."""
+        if process is None:
+            return
+        for name in ("stdin", "stdout", "stderr"):
+            stream = getattr(process, name, None)
+            close = getattr(stream, "close", None)
+            if close is None:
+                continue
+            try:
+                close()
+            except (OSError, ValueError):
+                pass
+
+    def _join_transport_threads(self, timeout: float) -> None:
+        for thread in (self._reader_thread, self._stderr_thread):
+            if thread is not None and thread is not threading.current_thread():
+                thread.join(timeout=timeout)
+
+    def _discard_stale_transport_frames(self) -> None:
+        """Restart boundary: no failure frame from the old child may leak in."""
+        for frames in (self._notifications, self._requests):
+            while True:
+                try:
+                    frames.get_nowait()
+                except queue.Empty:
+                    break
+        with self._state_lock:
+            self._notification_subscribers.clear()
+            self._pending.clear()
+            self._active_prompts.clear()
+            self._session_parents.clear()
+        self._reader_error = None
 
     def _drain_stderr(self) -> None:
         process = self._process
@@ -276,24 +345,11 @@ class AppServer:
             message["params"] = params
         self._write(message)
 
-    def _notify(self, method: str, params: dict[str, Any]) -> None:
-        self.notify(method, params)
-
     def _request(self, method: str, params: dict[str, Any],
                  *, timeout: float | None = None) -> dict[str, Any]:
-        request_id, pending = self._begin_request(method, params)
         if self._reader_thread is None:
-            try:
-                while True:
-                    message = self._read()
-                    if message.get("id") == request_id:
-                        pending["message"] = message
-                        pending["event"].set()
-                        break
-            except BaseException:
-                with self._state_lock:
-                    self._pending.pop(request_id, None)
-                raise
+            raise RuntimeError("AppServer.start() must be called first")
+        request_id, pending = self._begin_request(method, params)
         if not pending["event"].wait(timeout=self.request_timeout if timeout is None else timeout):
             with self._state_lock:
                 self._pending.pop(request_id, None)
@@ -341,12 +397,8 @@ class AppServer:
                         continue
                     notification = Notification(method, dict(params))
                     self._record_session_relationship(notification)
-                    session_id = str(params.get("session_id") or params.get("sessionId") or "")
                     with self._state_lock:
-                        notifications = self._session_notifications.get(session_id)
                         subscribers = list(self._notification_subscribers.items())
-                    if notifications is not None:
-                        notifications.put(message)
                     delivered = False
                     for subscription_id, (subscriber, predicate) in subscribers:
                         try:
@@ -385,15 +437,12 @@ class AppServer:
             self._reader_error = exc
             pending_requests = list(self._pending.values())
             self._pending.clear()
-            session_queues = list(self._session_notifications.values())
             subscribers = list(self._notification_subscribers.values())
             self._notification_subscribers.clear()
         for pending in pending_requests:
             if not pending["event"].is_set():
                 pending["error"] = exc
                 pending["event"].set()
-        for session_queue in session_queues:
-            session_queue.put(exc)
         for subscriber, _predicate in subscribers:
             subscriber.put(exc)
         self._notifications.put(exc)
@@ -546,9 +595,17 @@ class AppServer:
             params["workspace"] = str(Path(workspace).resolve())
         result = self._request("session/resume", params)
         session_id_value = str(result["session_id"])
+        conversation_value = str(result.get("conversation_id") or "")
+        if conversation_value != value:
+            # The server must echo the durable identity it reattached; a
+            # different conversation is a protocol violation, not a resume.
+            raise RuntimeError(
+                "Atlas app-server resumed a different conversation: "
+                f"requested {value!r}, got {conversation_value!r}",
+            )
         self._session_ids.add(session_id_value)
         return AppServerSession(
-            session_id_value, str(result["conversation_id"]), str(result["workspace"]),
+            session_id_value, conversation_value, str(result["workspace"]),
         )
 
     def get_working_directory(self, session_id: str) -> str:
@@ -816,11 +873,14 @@ class AppServer:
         """
         if not prompt.strip():
             raise ValueError("prompt must not be empty")
-        notifications: queue.Queue[dict[str, Any]] = queue.Queue()
         with self._state_lock:
-            if session_id in self._session_notifications:
+            if session_id in self._active_prompts:
                 raise RuntimeError(f"Atlas app-server session already has a local prompt consumer: {session_id}")
-            self._session_notifications[session_id] = notifications
+            self._active_prompts.add(session_id)
+        # One notification owner per run: the session-tree subscription replaces
+        # the old per-session queue that duplicated every frame into both this
+        # consumer and the default queue.
+        subscription = self.subscribe_session_notifications(session_id)
         request_id: int | None = None
         deadline = time.monotonic() + self.request_timeout if self.request_timeout is not None else None
         callback_error: Exception | None = None
@@ -847,14 +907,12 @@ class AppServer:
                         if remaining <= 0 and not pending["event"].is_set():
                             raise TimeoutError("Atlas app-server session/prompt request timed out")
                         wait_for = min(wait_for, max(remaining, 0.001))
-                    message = notifications.get(timeout=wait_for)
-                except queue.Empty:
-                    message = None
-                if isinstance(message, BaseException):
-                    raise message
-                if message is not None:
-                    method = message.get("method")
-                    params = message.get("params") if isinstance(message.get("params"), dict) else {}
+                    notification = subscription.next(timeout_seconds=wait_for)
+                except TimeoutError:
+                    notification = None
+                if notification is not None:
+                    method = notification.method
+                    params = notification.payload
                     if method == "approval/request":
                         try:
                             allowed = bool(approve and approve(params)) if callback_error is None else False
@@ -879,15 +937,16 @@ class AppServer:
                             # notification instead of submitting "".
                             continue
                         if callback_error is None:
-                            payload: dict[str, Any] = {
-                                "call_id": params.get("call_id"), "value": str(value),
-                            }
                             request_key = str(params.get("request_id") or "")
+                            payload: dict[str, Any] = {"value": str(value)}
                             if request_key:
-                                # Correlate by the durable request identity; the
-                                # legacy call_id stays present for older
-                                # app-server builds.
+                                # The durable request id is the only identity
+                                # modern app-server builds accept.
                                 payload["request_id"] = request_key
+                            elif params.get("call_id"):
+                                # Fallback for a pre-request_id server: never
+                                # send both identities in one frame.
+                                payload["call_id"] = params.get("call_id")
                             self._send_request("input/response", payload)
                     elif method == "user-question.cancelled":
                         # The runtime stopped waiting for the pending question.
@@ -903,7 +962,7 @@ class AppServer:
                                 on_event(item)
                             except Exception as exc:
                                 cancel_after_callback_failure(exc)
-                if pending["event"].is_set() and notifications.empty():
+                if pending["event"].is_set() and subscription.empty():
                     break
             if pending.get("error") is not None:
                 raise TransportClosedError(f"Atlas app-server reader failed: {pending['error']}")
@@ -930,14 +989,15 @@ class AppServer:
                 raise RuntimeError(f"Atlas app-server returned an unknown prompt status: {status}")
             return AppServerResult(session_id, str(result.get("text", "")), status)  # type: ignore[arg-type]
         finally:
+            subscription.close()
             with self._state_lock:
-                self._session_notifications.pop(session_id, None)
+                self._active_prompts.discard(session_id)
                 if request_id is not None:
                     self._pending.pop(request_id, None)
 
     def cancel_session(self, session_id: str) -> None:
         """Ask the runtime to cancel a session's active run (notification frame)."""
-        self._notify("session/cancel", {"session_id": str(session_id)})
+        self.notify("session/cancel", {"session_id": str(session_id)})
 
     def close_session(self, session_id: str) -> None:
         self._request("session/close", {"session_id": session_id})
@@ -945,70 +1005,69 @@ class AppServer:
 
     def close(self) -> None:
         process = self._process
-        if process is None:
-            return
-        if process.poll() is None:
-            try:
-                for session_id in tuple(self._session_ids):
+        if process is not None:
+            if process.poll() is None:
+                try:
+                    for session_id in tuple(self._session_ids):
+                        try:
+                            self._request("session/close", {"session_id": session_id},
+                                          timeout=self.shutdown_timeout)
+                        except (HarnessError, TimeoutError, OSError, ValueError):
+                            pass
+                    self._session_ids.clear()
+                    # Bounded drain: one shutdown request, then escalate. A
+                    # runtime that ignores shutdown must never keep the caller
+                    # waiting, and a timed-out request never means "leave the
+                    # child running".
                     try:
-                        self._request("session/close", {"session_id": session_id},
-                                      timeout=self.shutdown_timeout)
+                        self._request("shutdown", {}, timeout=self.shutdown_timeout)
                     except (HarnessError, TimeoutError, OSError, ValueError):
                         pass
-                self._session_ids.clear()
-                # Bounded drain: one shutdown request, then escalate. A runtime
-                # that ignores shutdown must never keep the caller waiting.
-                try:
-                    self._request("shutdown", {}, timeout=self.shutdown_timeout)
-                except (HarnessError, TimeoutError, OSError, ValueError):
+                    if process.stdin:
+                        try:
+                            process.stdin.close()
+                        except (OSError, ValueError):
+                            pass
+                except (OSError, RuntimeError, AppServerError, subprocess.TimeoutExpired):
                     pass
-                if process.stdin:
-                    process.stdin.close()
-                process.wait(timeout=max(5.0, self.shutdown_timeout + 1.0))
-                reader = self._reader_thread
-                if reader is not None:
-                    reader.join(timeout=5)
-                stderr_reader = self._stderr_thread
-                if stderr_reader is not None:
-                    stderr_reader.join(timeout=5)
+            # Every close path ends in a proven exit: wait, terminate, kill.
+            try:
+                process.wait(timeout=max(2.0, self.shutdown_timeout + 1.0))
             except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
-            except (OSError, RuntimeError, AppServerError):
-                process.terminate()
-                process.wait(timeout=5)
-            finally:
-                reader = self._reader_thread
-                if reader is not None and reader.is_alive():
-                    reader.join(timeout=1)
-                stderr_reader = self._stderr_thread
-                if stderr_reader is not None and stderr_reader.is_alive():
-                    stderr_reader.join(timeout=1)
-                self._process = None
-                self._session_ids.clear()
-                self._reader_thread = None
-                self._stderr_thread = None
-                with self._state_lock:
-                    self._session_notifications.clear()
-                    self._pending.clear()
-                    self._notification_subscribers.clear()
-                    self._session_parents.clear()
-        else:
-            reader = self._reader_thread
-            if reader is not None:
-                reader.join(timeout=5)
-            stderr_reader = self._stderr_thread
-            if stderr_reader is not None:
-                stderr_reader.join(timeout=5)
+                try:
+                    process.terminate()
+                except OSError:
+                    pass
+                try:
+                    process.wait(timeout=3.0)
+                except subprocess.TimeoutExpired:
+                    try:
+                        process.kill()
+                    except OSError:
+                        pass
+                    try:
+                        process.wait(timeout=5.0)
+                    except (subprocess.TimeoutExpired, OSError):
+                        pass
+            except OSError:
+                pass
+            self._join_transport_threads(3.0)
+            self._close_process_streams(process)
             self._process = None
             self._session_ids.clear()
             self._reader_thread = None
             self._stderr_thread = None
             with self._state_lock:
-                self._session_notifications.clear()
                 self._pending.clear()
+                self._active_prompts.clear()
                 self._notification_subscribers.clear()
                 self._session_parents.clear()
+        # DSH client contract: every later reader rejects instead of blocking,
+        # including a close before start or after the child was reaped.
+        failure = TransportClosedError("app-server transport closed")
+        self._reader_error = failure
+        self._notifications.put(failure)
+        self._requests.put(failure)
 
     def __enter__(self) -> "AppServer":
         return self.start()

@@ -61,6 +61,11 @@ def full_access_permission_response(options: Any) -> Any:
     )
 
 
+def _resolved_cwd(cwd: str | None) -> str:
+    """Resolve the ACP peer cwd exactly the way spawn/new_session receive it."""
+    return str(Path(cwd).expanduser().resolve()) if cwd else str(Path.cwd().resolve())
+
+
 class ACPBackend:
     """ACP client adapter for upstream Agent processes."""
 
@@ -124,6 +129,7 @@ class ACPBackend:
             "process": process,
             "events": events,
             "prompt_task": None,
+            "cwd": _resolved_cwd(cwd),
         }
         return session
 
@@ -167,34 +173,59 @@ class ACPBackend:
 
     async def resume(self, session_id: str, cwd: str | None = None) -> AgentSession:
         state = self._states.get(session_id)
-        if not state:
-            session = await self.start_session(cwd)
-            new_state = self._states.pop(session.id)
-            try:
-                await new_state["connection"].load_session(
-                    cwd=cwd or str(Path.cwd()),
-                    session_id=session_id,
-                    mcp_servers=self.mcp_servers,
+        resolved = _resolved_cwd(cwd)
+        if state is not None:
+            # Reusing a live peer must not silently move its cwd: spawn() fixed
+            # the process directory and send()/cancel() keep addressing that
+            # peer, so a different request would misreport where tools run.
+            existing_cwd = state.get("cwd")
+            if existing_cwd and os.path.normcase(existing_cwd) != os.path.normcase(resolved):
+                raise ValueError(
+                    f"{self.name} session {session_id!r} is already open in {existing_cwd!r}, "
+                    f"not {resolved!r}"
                 )
-            except BaseException:
+            return AgentSession(
+                id=session_id, cwd=existing_cwd or cwd,
+                metadata={"acp_session_id": session_id},
+            )
+        session = await self.start_session(resolved)
+        new_state = self._states.pop(session.id)
+        try:
+            await new_state["connection"].load_session(
+                cwd=resolved,
+                session_id=session_id,
+                mcp_servers=self.mcp_servers,
+            )
+        except BaseException:
+            # The throwaway peer must never survive a rejected restore; keep
+            # the original failure even if the peer cleanup also fails.
+            try:
                 await new_state["manager"].__aexit__(None, None, None)
-                raise
-            session.id = session_id
-            # The ACP session id that owns the transcript is the resumed id, not
-            # the throwaway id minted by start_session(); send()/cancel() address
-            # the peer by session.metadata["acp_session_id"].
-            session.metadata["acp_session_id"] = session_id
-            self._states[session_id] = new_state
-            return session
-        return AgentSession(id=session_id, cwd=cwd, metadata={"acp_session_id": session_id})
+            except BaseException:
+                logger.debug("atlas.runtime.backends: ignored ACP resume cleanup error", exc_info=True)
+            raise
+        session.id = session_id
+        session.cwd = resolved
+        # The ACP session id that owns the transcript is the resumed id, not
+        # the throwaway id minted by start_session(); send()/cancel() address
+        # the peer by session.metadata["acp_session_id"].
+        session.metadata["acp_session_id"] = session_id
+        new_state["cwd"] = resolved
+        self._states[session_id] = new_state
+        return session
 
     async def close(self, session: AgentSession) -> None:
+        import asyncio
+
         state = self._states.pop(session.id, None)
         if not state:
             return
-        task = state["prompt_task"]
+        task = state.get("prompt_task")
         if task and not task.done():
             task.cancel()
+            # Reap the cancelled submit() before closing the connection so it
+            # cannot keep addressing a peer that is already exiting.
+            await asyncio.gather(task, return_exceptions=True)
         await state["manager"].__aexit__(None, None, None)
 
 
