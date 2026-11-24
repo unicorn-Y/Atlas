@@ -91,6 +91,7 @@ const Inspector = lazy(() => import('./shell/Inspector'));
 const VoiceOverlay = lazy(() => import('./components/VoiceOverlay'));
 const SettingsPage = lazy(() => import('./pages/SettingsPage'));
 const ImportPanel = lazy(() => import('./components/ImportPanel'));
+const DeepSeekImportPanel = lazy(() => import('./components/settings/DeepSeekImportPanel'));
 const McpServersPanel = lazy(() => import('./components/settings/McpServersPanel'));
 const ConfigTransferPanel = lazy(() => import('./components/settings/ConfigTransferPanel'));
 const DiagnosticsPanel = lazy(() => import('./components/settings/DiagnosticsPanel'));
@@ -4238,6 +4239,13 @@ function AppContent() {
           <div className="grid gap-3.5">
             <PluginsPanel apiBaseUrl={store.apiBaseUrl} />
             <ImportPanel workspace={workspacePath || undefined} />
+            <DeepSeekImportPanel apiBaseUrl={store.apiBaseUrl} currentWorkspace={workspacePath || undefined}
+              onImported={store.refreshConversations} onOpenConversation={(id) => {
+                const conversation = useAtlasStore.getState().conversations.find((item) => item.id === id);
+                if (!conversation) { notify('历史列表正在刷新，请稍后打开。'); return; }
+                setSheet(null);
+                openConversation(conversation);
+              }} />
           </div>
         </section>}
         {sheet === 'profiles' && <section><header className="settings-pane-heading"><h1>角色</h1><p>把指令、模型、技能、工具和模式打包成一个角色，在输入框里一键切换。</p></header>

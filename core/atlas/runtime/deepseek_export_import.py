@@ -198,9 +198,19 @@ class ExportArchive:
     def __init__(self, archive: zipfile.ZipFile, limits: ImportLimits) -> None:
         self._zip = archive
         self._limits = limits
-        self._infos = {info.filename: info for info in archive.infolist()}
-        if len(self._infos) > MAX_ENTRIES:
+        infos = archive.infolist()
+        if len(infos) > MAX_ENTRIES:
+            archive.close()
             raise ExportSourceError("too-large", "the archive has too many entries")
+        self._infos: dict[str, zipfile.ZipInfo] = {}
+        for info in infos:
+            if info.filename in self._infos:
+                archive.close()
+                raise ExportSourceError(
+                    "unreadable-archive",
+                    f"the archive has more than one entry named {info.filename}",
+                )
+            self._infos[info.filename] = info
 
     def close(self) -> None:
         self._zip.close()

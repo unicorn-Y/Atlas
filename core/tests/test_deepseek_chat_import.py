@@ -6,6 +6,7 @@ home; the route cases drive the multipart entry through TestClient.
 
 from __future__ import annotations
 
+import base64
 import io
 import json
 import zipfile
@@ -195,6 +196,20 @@ def test_import_selects_branch_keeps_reasoning_tools_and_image(tmp_path: Path) -
     stored = home / "attachments" / digest[:2] / digest
     assert stored.read_bytes() == PNG
 
+    # Exercise the normal model-history reader after the import transaction: it
+    # must resolve the durable attachment reference before the next request.
+    from atlas.engine.session_sync import read_session_model_messages
+
+    model_history = read_session_model_messages(home, session_id)
+    image_urls = [
+        block["image_url"]["url"]
+        for row in model_history
+        for block in row.get("content", []) if isinstance(block, dict)
+        and block.get("type") == "image_url"
+    ]
+    assert len(image_urls) == 1
+    assert image_urls[0] == "data:image/png;base64," + base64.b64encode(PNG).decode("ascii")
+
     reasoning = next(row for row in rows if row.get("reasoning"))
     assert "需要一次检索" in reasoning["reasoning"]
 
@@ -297,6 +312,20 @@ def test_archive_level_failures_map_to_dsh_reasons(tmp_path: Path) -> None:
             limits=ImportLimits(max_upload_bytes=100),
         )
     assert too_large.value.reason == "too-large"
+
+
+def test_archive_rejects_duplicate_entry_names_before_import(tmp_path: Path) -> None:
+    archive = build_export(tmp_path / "duplicate-entry.zip")
+    with zipfile.ZipFile(archive, "a", zipfile.ZIP_DEFLATED) as duplicate:
+        with pytest.warns(UserWarning, match="Duplicate name"):
+            duplicate.writestr("manifest.json", json.dumps({"export_format_version": 3}))
+
+    with pytest.raises(ExportSourceError) as error:
+        import_deepseek_export(archive, home=tmp_path / "engine")
+    assert error.value.reason == "unreadable-archive"
+    # Archive-level validation precedes session creation, so no partial history
+    # or conversation metadata can be left behind by an ambiguous manifest.
+    assert not (tmp_path / "engine" / "state.db").exists()
 
 
 def test_oversized_entry_is_reported_as_an_entry_error(tmp_path: Path) -> None:
