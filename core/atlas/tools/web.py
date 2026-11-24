@@ -4,15 +4,28 @@ Both delegate to :mod:`atlas.websearch`, which walks a configured provider chain
 Chinese queries, Exa / Brave / Parallel / Tavily / … with keys, the anonymous free tiers, ddgs)
 and reads pages locally first, falling back to vendor renderers. Failures come back as
 structured errors instead of raising into the agent loop.
+
+This module also exposes explicit ToolRegistry helpers
+(:func:`web_tool_registrations`).  Nothing is registered at import time: the API
+layer decides when (and in which toolset) the web tools exist.
 """
 
 from __future__ import annotations
 
 import json
-import re
+from collections.abc import Awaitable, Callable
 from typing import Any
+from urllib.parse import urlsplit
 
 from atlas.websearch import WebSearchService, get_service
+
+WEB_TOOLSET = "web"
+
+#: Error categories a fetch failure may carry.  ``policy`` is retained as the
+#: legacy name for a blocked request (existing tool consumers branch on it).
+FETCH_ERROR_CATEGORIES = frozenset({
+    "validation", "blocked", "network", "timeout", "too_large", "upstream", "policy",
+})
 
 
 class WebPolicyError(RuntimeError):
@@ -20,7 +33,15 @@ class WebPolicyError(RuntimeError):
 
 
 def _str_list(value: Any) -> list[str]:
-    return [str(item).strip() for item in (value or []) if isinstance(item, str) and str(item).strip()]
+    return [
+        str(item).strip() for item in (value or [])
+        if isinstance(item, str) and str(item).strip()
+    ]
+
+
+def _error_category(value: Any) -> str | None:
+    category = str(value or "").strip().casefold()
+    return category if category in FETCH_ERROR_CATEGORIES else None
 
 
 class WebRuntime:
@@ -34,6 +55,8 @@ class WebRuntime:
         return self._service or get_service()
 
     async def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
+        from atlas.tools.web_extract import WebFetchError
+
         args = arguments or {}
         try:
             if name == "web_search":
@@ -51,8 +74,11 @@ class WebRuntime:
                 return self._error(f"Unknown web tool: {name}")
         except WebPolicyError as exc:
             return self._error(f"{name} failed: {exc}", error_category="policy")
+        except WebFetchError as exc:
+            return self._error(f"{name} failed: {exc}", error_category=exc.category)
         except (ValueError, RuntimeError, OSError, TypeError) as exc:
-            return self._error(f"{name} failed: {exc}")
+            category = "validation" if isinstance(exc, (ValueError, TypeError)) else "upstream"
+            return self._error(f"{name} failed: {exc}", error_category=category)
         return {
             "data": data,
             "content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}],
@@ -70,19 +96,27 @@ class WebRuntime:
         if search_mode not in {"balanced", "strict", "long"}:
             search_mode = "balanced"
         # "long" asks for a wider sweep; "strict" keeps the list short and on-target.
-        count = {"long": max(max_results, 10), "strict": min(max_results, 5)}.get(search_mode, max_results)
-        result = await self.service.search(query, count, allowed_domains=allowed, blocked_domains=blocked)
+        count = {
+            "long": max(max_results, 10),
+            "strict": min(max_results, 5),
+        }.get(search_mode, max_results)
+        result = await self.service.search(
+            query, count, allowed_domains=allowed, blocked_domains=blocked,
+        )
         if not result.get("success"):
             raise RuntimeError(str(result.get("error") or "web search failed"))
         data = result.get("data") or {}
-        results = [
-            {k: row[k] for k in ("title", "url", "description", "published", "site") if row.get(k)}
-            for row in data.get("web") or []
-        ]
+        provider = str(data.get("served_by") or "")
+        results: list[dict[str, Any]] = []
+        for row in data.get("web") or []:
+            normalized = _search_row(row, rank=len(results) + 1, provider=provider)
+            if normalized is not None:
+                results.append(normalized)
         payload: dict[str, Any] = {
             "query": query, "mode": search_mode,
             "allowed_domains": allowed, "blocked_domains": blocked,
-            "provider": data.get("served_by", ""),
+            "provider": provider,
+            "result_count": len(results[: max(1, count)]),
             "results": results[: max(1, count)],
         }
         if data.get("fallbacks"):
@@ -92,25 +126,49 @@ class WebRuntime:
         return payload
 
     async def web_fetch(self, url: str, max_chars: int = 15000) -> dict[str, Any]:
-        if not re.match(r"^https?://", url):
-            raise ValueError("url must start with http:// or https://")
-        page = (await self.service.extract([url], char_limit=max_chars))[0]
+        from atlas.tools.web_extract import (
+            WebFetchError,
+            classify_fetch_error_message,
+            normalize_url,
+        )
+
+        try:
+            target = normalize_url(url)
+        except WebFetchError as exc:
+            if exc.category == "blocked":
+                raise WebPolicyError(str(exc)) from exc
+            raise
+        page = (await self.service.extract([target], char_limit=max_chars))[0]
         if page.get("error"):
-            if page.get("error_category") == "policy":
-                raise WebPolicyError(str(page["error"]))
-            raise RuntimeError(str(page["error"]))
+            message = str(page["error"])
+            category = _error_category(page.get("error_category"))
+            if category == "policy":
+                # Legacy provider category: preserved verbatim for existing consumers.
+                raise WebPolicyError(message)
+            if category is None:
+                category = classify_fetch_error_message(message)
+            if category == "blocked":
+                raise WebPolicyError(message)
+            raise WebFetchError(message, category=category)
         text = str(page.get("content") or "")
         meta = page.get("metadata") or {}
         payload: dict[str, Any] = {
-            "url": page.get("url") or url, "title": page.get("title", ""), "text": text,
+            "url": page.get("url") or target, "title": page.get("title", ""), "text": text,
             "length": len(text),
             "truncated": bool(page.get("truncated") or meta.get("truncated")),
             "provider": meta.get("served_by", ""),
         }
         if isinstance(page.get("status_code"), int):
             payload["status_code"] = page["status_code"]
+        if isinstance(meta.get("kind"), str):
+            payload["kind"] = meta["kind"]
+        if isinstance(page.get("markdown"), str):
+            payload["markdown"] = page["markdown"]
         if meta.get("fallbacks"):
             payload["fallbacks"] = meta["fallbacks"]
+        category = _error_category(page.get("error_category"))
+        if category:
+            payload["error_category"] = category
         return payload
 
     @staticmethod
@@ -125,27 +183,64 @@ class WebRuntime:
         }
 
 
+def _search_row(row: Any, *, rank: int, provider: str) -> dict[str, Any] | None:
+    """Normalise one provider row; ``None`` drops a row whose URL is unusable."""
+    from atlas.tools.web_extract import WebFetchError, normalize_url
+
+    if not isinstance(row, dict):
+        return None
+    reference = str(row.get("url") or "").strip()
+    try:
+        url = normalize_url(reference)
+    except WebFetchError:
+        return None
+    parsed = urlsplit(url)
+    host = (parsed.hostname or "").rstrip(".").casefold()
+    item: dict[str, Any] = {
+        "rank": rank,
+        "title": str(row.get("title") or "").strip(),
+        "url": url,
+        "domain": host,
+        "description": str(row.get("description") or "").strip(),
+    }
+    for key in ("published", "site"):
+        value = str(row.get(key) or "").strip()
+        if value:
+            item[key] = value
+    row_provider = str(row.get("provider") or provider).strip()
+    if row_provider:
+        item["provider"] = row_provider
+    return item
+
+
 WEB_TOOLS = [
     {
         "type": "function",
         "function": {
             "name": "web_search",
             "description": (
-                "Search the live web and return ranked results (title, url, snippet, publish date). "
-                "Chinese queries are routed to a Chinese index automatically. Use web_fetch to read a result. "
-                "For questions that need several searches and cross-checked sources (comparisons, prices, "
-                "market or product state, 'latest' anything), call deep_research once instead of many web_search calls."
+                "Search the live web and return ranked results (title, url, snippet, "
+                "publish date). Chinese queries are routed to a Chinese index automatically. "
+                "Use web_fetch to read a result. For questions that need several searches "
+                "and cross-checked sources (comparisons, prices, market or product state, "
+                "'latest' anything), call deep_research once instead of many web_search calls."
             ),
             "parameters": {"type": "object", "properties": {
                 "query": {"type": "string",
-                    "description": "Search query. Operators such as \"exact phrase\" or -term work on most backends."},
+                    "description": (
+                        "Search query. Operators such as \"exact phrase\" or -term "
+                        "work on most backends."
+                    )},
                 "max_results": {"type": "integer", "minimum": 1, "maximum": 20},
                 "allowed_domains": {"type": "array", "items": {"type": "string"},
                     "description": "Restrict results to these hosts and their subdomains."},
                 "blocked_domains": {"type": "array", "items": {"type": "string"},
                     "description": "Drop results served by these hosts and their subdomains."},
                 "mode": {"type": "string", "enum": ["balanced", "strict", "long"],
-                    "description": "balanced (default), strict (few on-target results) or long (wide sweep, 10+)."},
+                    "description": (
+                        "balanced (default), strict (few on-target results) or "
+                        "long (wide sweep, 10+)."
+                    )},
             }, "required": ["query"], "additionalProperties": False},
         },
     },
@@ -154,8 +249,9 @@ WEB_TOOLS = [
         "function": {
             "name": "web_fetch",
             "description": (
-                "Read a web page (or PDF / video captions) and return its main text as markdown. "
-                "Long pages return head + tail with a footer naming the saved full text for read_file."
+                "Read a web page (or PDF / video captions) and return its main text as "
+                "markdown. Long pages return head + tail with a footer naming the saved "
+                "full text for read_file."
             ),
             "parameters": {"type": "object", "properties": {
                 "url": {"type": "string"},
@@ -164,3 +260,50 @@ WEB_TOOLS = [
         },
     },
 ]
+
+
+# --- ToolRegistry helpers -----------------------------------------------------
+
+
+def web_tool_definitions() -> list[dict[str, Any]]:
+    """The two web function schemas, without registering anything."""
+    return [dict(tool["function"]) for tool in WEB_TOOLS]
+
+
+def build_web_tool_handlers(
+    runtime: WebRuntime | None = None,
+) -> dict[str, Callable[..., Awaitable[dict[str, Any]]]]:
+    """``{tool_name: handler(args, **kwargs)}`` over one runtime.
+
+    Handlers return the ToolRegistry multimodal envelope expected by
+    ``registry.register(..., is_async=True)``: callers that already use
+    ``WebRuntime.call_tool`` get the same payload plus ``_multimodal``.
+    """
+    active = runtime or WebRuntime()
+
+    def make_handler(name: str) -> Callable[..., Awaitable[dict[str, Any]]]:
+        async def handler(args: dict[str, Any] | None = None, **_kwargs: Any) -> dict[str, Any]:
+            result = await active.call_tool(name, args or {})
+            return {**result, "_multimodal": True}
+        return handler
+
+    return {tool["function"]["name"]: make_handler(tool["function"]["name"])
+            for tool in WEB_TOOLS}
+
+
+def web_tool_registrations(
+    runtime: WebRuntime | None = None,
+) -> list[dict[str, Any]]:
+    """Keyword dicts ready for ``atlas.engine.tools.registry.registry.register``."""
+    handlers = build_web_tool_handlers(runtime)
+    return [
+        {
+            "name": tool["function"]["name"],
+            "toolset": WEB_TOOLSET,
+            "schema": tool["function"],
+            "handler": handlers[tool["function"]["name"]],
+            "is_async": True,
+            "description": tool["function"].get("description", ""),
+        }
+        for tool in WEB_TOOLS
+    ]

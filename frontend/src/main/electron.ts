@@ -1,8 +1,9 @@
 import './stdoutSafety.js';
-import { app, BrowserWindow, contentTracing, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeImage, powerSaveBlocker, screen, session, shell, systemPreferences, Tray, webContents } from 'electron';
+import { app, BrowserWindow, contentTracing, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeImage, powerSaveBlocker, protocol, screen, session, shell, systemPreferences, Tray, webContents } from 'electron';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { setImmediate } from 'node:timers';
 import path from 'node:path';
 import { injectBackendPort } from './backendPort.js';
@@ -31,6 +32,151 @@ if (process.env.ATLAS_DESKTOP_USER_DATA_DIR) {
 process.env.ATLAS_LOG_ROOT ??= app.isPackaged
   ? app.getPath('userData')
   : path.resolve(app.getAppPath(), '..');
+
+// Automation-only: keep BrowserWindows off-screen/hidden so a GUI smoke run
+// cannot steal focus from the user. Playwright still drives them over CDP.
+const GUI_HIDDEN = process.env.ATLAS_GUI_HIDDEN === '1';
+
+/**
+ * Safe custom scheme for pdf.js static assets (cMaps and standard fonts).
+ *
+ * A `file://` renderer cannot XHR its sibling `file://.../dist/pdfjs/*` files,
+ * so non-embedded CJK PDFs fell back to system fonts and rendered wrong glyphs.
+ * Serving the same directory over a registered protocol fixes that without
+ * opening the whole filesystem: the handler only resolves inside
+ * `<app>/dist/pdfjs`, rejects traversal/symlink escapes, and only serves the
+ * asset extensions pdf.js asks for.
+ */
+const PDF_ASSET_SCHEME = 'atlas-asset';
+const PDF_ASSET_HOST = 'pdfjs';
+const PDF_ASSET_EXTENSIONS = new Map<string, string>([
+  ['.bcmap', 'application/octet-stream'],
+  ['.bin', 'application/octet-stream'],
+  ['.pfb', 'application/x-font-type1'],
+  ['.ttf', 'font/ttf'],
+  ['.otf', 'font/otf'],
+  ['.woff', 'font/woff'],
+  ['.woff2', 'font/woff2'],
+]);
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: PDF_ASSET_SCHEME,
+    privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true },
+  },
+]);
+
+function pdfAssetRoot(): string {
+  return path.resolve(app.getAppPath(), 'dist', 'pdfjs');
+}
+
+function notFound(): Response {
+  return new Response('Not found', { status: 404, headers: { 'content-type': 'text/plain' } });
+}
+
+/** Resolve one request path inside the pdfjs root, or null when unsafe. */
+function resolvePdfAsset(root: string, requestUrl: string): { file: string; mime: string } | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(requestUrl);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== `${PDF_ASSET_SCHEME}:`) return null;
+  if (parsed.username || parsed.password || parsed.port || parsed.hash) return null;
+  if (parsed.hostname && parsed.hostname !== PDF_ASSET_HOST) return null;
+  let relative: string;
+  try {
+    relative = decodeURIComponent(parsed.pathname);
+  } catch {
+    return null;
+  }
+  relative = relative.replace(/^[/\\]+/, '');
+  if (relative.startsWith(`${PDF_ASSET_HOST}/`)) relative = relative.slice(PDF_ASSET_HOST.length + 1);
+  if (!relative || relative.includes('\0') || relative.includes('\\') || relative.split('/').some((part) => part === '..' || part === '.')) {
+    return null;
+  }
+  const extension = path.extname(relative).toLowerCase();
+  const mime = PDF_ASSET_EXTENSIONS.get(extension);
+  if (!mime) return null;
+  const resolved = path.resolve(root, relative);
+  const prefix = root.endsWith(path.sep) ? root : `${root}${path.sep}`;
+  if (resolved !== root && !resolved.startsWith(prefix)) return null;
+  try {
+    // A junction/symlink inside dist must not escape the pdfjs root.
+    const realRoot = realpathSync(root);
+    const realFile = realpathSync(resolved);
+    const realPrefix = realRoot.endsWith(path.sep) ? realRoot : `${realRoot}${path.sep}`;
+    if (realFile !== realRoot && !realFile.startsWith(realPrefix)) return null;
+  } catch {
+    return null;
+  }
+  return { file: resolved, mime };
+}
+
+function registerPdfAssetProtocol(): void {
+  const root = pdfAssetRoot();
+  protocol.handle(PDF_ASSET_SCHEME, async (request) => {
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      return new Response('Method not allowed', { status: 405 });
+    }
+    const asset = resolvePdfAsset(root, request.url);
+    if (!asset) return notFound();
+    try {
+      const data = await readFile(asset.file);
+      return new Response(request.method === 'HEAD' ? null : data, {
+        status: 200,
+        headers: {
+          'content-type': asset.mime,
+          'content-length': String(data.byteLength),
+          'cache-control': 'public, max-age=31536000, immutable',
+        },
+      });
+    } catch {
+      return notFound();
+    }
+  });
+}
+
+/**
+ * Redirect the renderer's legacy `file://.../dist/pdfjs/...` XHRs to the
+ * protocol above. This keeps the existing renderer URL builder working: no
+ * renderer change is needed for the custom scheme to take effect.
+ */
+function installPdfAssetRedirect(target: Electron.Session): void {
+  target.webRequest.onBeforeRequest({ urls: ['file://*/*'] }, (details, callback) => {
+    if (!details.url.startsWith('file://')) {
+      callback({});
+      return;
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(details.url);
+    } catch {
+      callback({});
+      return;
+    }
+    const marker = '/pdfjs/';
+    const at = parsed.pathname.indexOf(marker);
+    if (at < 0) {
+      callback({});
+      return;
+    }
+    let relative: string;
+    try {
+      relative = decodeURIComponent(parsed.pathname.slice(at + marker.length));
+    } catch {
+      callback({});
+      return;
+    }
+    if (!relative || relative.includes('\\') || relative.split('/').some((part) => part === '..')) {
+      callback({});
+      return;
+    }
+    const encoded = relative.split('/').map((part) => encodeURIComponent(part)).join('/');
+    callback({ redirectURL: `${PDF_ASSET_SCHEME}://${PDF_ASSET_HOST}/${encoded}` });
+  });
+}
 
 /** Window/taskbar icon per UI theme (assets/icon/icon-<theme>.png); the exe icon stays 夜航. */
 const THEME_ICONS = new Set(['light', 'aurora', 'dark']);
@@ -61,6 +207,26 @@ let keepAwakeBlockerId: number | null = null;
 let performanceTraceActive = false;
 let runtimeState: 'running' | 'waiting' | 'idle' = 'idle';
 let quitActivitySummary = { runningTasks: 0, scheduledTasks: 0 };
+// Each app window reports its own state; the tray/HUD shows the busiest one and
+// the quit prompt uses the sum. A conversation window must never overwrite the
+// main window's runtime state with its own idle.
+const runtimeStateByWindow = new Map<number, 'running' | 'waiting' | 'idle'>();
+const quitActivityByWindow = new Map<number, { runningTasks: number; scheduledTasks: number }>();
+function aggregateRuntimeState(): 'running' | 'waiting' | 'idle' {
+  const states = [...runtimeStateByWindow.values()];
+  if (states.includes('running')) return 'running';
+  if (states.includes('waiting')) return 'waiting';
+  return 'idle';
+}
+function aggregateQuitActivity(): { runningTasks: number; scheduledTasks: number } {
+  let runningTasks = 0;
+  let scheduledTasks = 0;
+  for (const item of quitActivityByWindow.values()) {
+    runningTasks += item.runningTasks;
+    scheduledTasks += item.scheduledTasks;
+  }
+  return { runningTasks, scheduledTasks };
+}
 let lastBackendLifecycle: BackendLifecycleEvent | null = null;
 let backendLifecycleSequence = 0;
 let browserAddressShortcutTarget: Electron.WebContents | null = null;
@@ -303,6 +469,7 @@ function toggleTaskHud(): boolean {
   });
   taskHudWindow = win;
   win.setAlwaysOnTop(true, 'floating');
+  guardAuxiliaryPage(win, 'task-hud.html');
   win.on('closed', () => { if (taskHudWindow === win) taskHudWindow = null; });
   win.webContents.on('did-finish-load', () => win.webContents.send('task-hud:data', taskHudData));
   const devUrl = process.env.VITE_DEV_SERVER_URL;
@@ -573,12 +740,30 @@ function showFloatingComposer(context?: { selectedText?: string; conversationId?
   }
 }
 
-export function openConversationWindow(conversationId?: string, newSession = false): void {
+export function openConversationWindow(conversationId?: string, newSession = false, turnNumber?: number): void {
   if (conversationId && !/^[A-Za-z0-9_-]{1,128}$/.test(conversationId)) throw new Error('无效的会话 ID。');
+  if (turnNumber !== undefined && (!conversationId || !Number.isInteger(turnNumber) || turnNumber < 1 || turnNumber > 1_000_000)) {
+    throw new Error('无效的对话轮次。');
+  }
+  // `#/c/<id>/t/<n>` is the renderer's deep-link hash. A new window carries it
+  // from the first paint (cold start); an existing window receives a hash-only
+  // navigation instead of a reload, so its run state and drafts survive. A
+  // plain conversation window keeps no hash: the query parameter is enough and
+  // a trailing `#/c/<id>` would trigger a second, redundant open-turn pass.
+  const hash = conversationId && turnNumber !== undefined
+    ? `/c/${encodeURIComponent(conversationId)}/t/${turnNumber}`
+    : undefined;
   const existing = conversationId ? conversationWindows.get(conversationId) : undefined;
   if (existing && !existing.isDestroyed()) {
+    if (hash) {
+      void existing.webContents.executeJavaScript(
+        `window.location.hash = ${JSON.stringify(`#${hash}`)}`,
+      ).catch(() => undefined);
+    }
     if (existing.isMinimized()) existing.restore();
-    existing.show(); existing.focus();
+    if (!GUI_HIDDEN) {
+      existing.show(); existing.focus();
+    }
     return;
   }
   const devUrl = process.env.VITE_DEV_SERVER_URL;
@@ -588,6 +773,7 @@ export function openConversationWindow(conversationId?: string, newSession = fal
     webPreferences: {
       preload: path.join(here, '../preload/index.cjs'),
       contextIsolation: true, nodeIntegration: false, sandbox: true, webviewTag: true,
+      backgroundThrottling: !GUI_HIDDEN,
     },
   });
   if (conversationId) conversationWindows.set(conversationId, win);
@@ -604,9 +790,13 @@ export function openConversationWindow(conversationId?: string, newSession = fal
     const target = new URL(devUrl);
     if (conversationId) target.searchParams.set('conversationId', conversationId);
     else if (newSession) target.searchParams.set('newSession', '1');
+    if (hash) target.hash = hash;
     void win.loadURL(target.href);
-  } else void win.loadFile(path.join(here, '../../dist/index.html'), { query: conversationId ? { conversationId } : newSession ? { newSession: '1' } : {} });
-  win.once('ready-to-show', () => { win.show(); win.focus(); });
+  } else void win.loadFile(path.join(here, '../../dist/index.html'), {
+    query: conversationId ? { conversationId } : newSession ? { newSession: '1' } : {},
+    ...(hash ? { hash } : {}),
+  });
+  win.once('ready-to-show', () => { if (!GUI_HIDDEN) { win.show(); win.focus(); } });
   win.on('closed', () => { if (conversationId && conversationWindows.get(conversationId) === win) conversationWindows.delete(conversationId); });
 }
 
@@ -616,12 +806,18 @@ function openSideChatWindow(conversationId: string, initialQuestion?: string): v
   const win = new BrowserWindow({
     width: 720, height: 680, minWidth: 480, minHeight: 420,
     title: 'Atlas · 旁聊', backgroundColor: '#faf9f6', show: false,
-    webPreferences: { preload: path.join(here, '../preload/index.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, webviewTag: true },
+    webPreferences: { preload: path.join(here, '../preload/index.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, webviewTag: true, backgroundThrottling: !GUI_HIDDEN },
   });
   const query = `sideChat=1&conversationId=${encodeURIComponent(conversationId)}${initialQuestion ? `&question=${encodeURIComponent(initialQuestion.slice(0, 12000))}` : ''}`;
-  const url = devUrl ? `${devUrl}/?${query}` : `file://${path.join(here, '../renderer/index.html')}?${query}`;
+  // Packaged builds live in dist-electron/main, so the renderer bundle is
+  // ../../dist/index.html - not ../renderer/index.html (that path only ever
+  // existed in dev, which is why side chat was blank in packaged builds).
+  const url = devUrl
+    ? `${devUrl.replace(/\/$/, '')}/?${query}`
+    : `${pathToFileURL(path.join(here, '../../dist/index.html')).href}?${query}`;
+  guardAppPageNavigation(win);
   void win.loadURL(url);
-  win.once('ready-to-show', () => { win.show(); win.focus(); });
+  win.once('ready-to-show', () => { if (!GUI_HIDDEN) { win.show(); win.focus(); } });
 }
 
 export function createApplicationMenu(): void {
@@ -699,18 +895,20 @@ async function triggerVoiceShortcut(): Promise<void> {
   }
   if (!voiceHudWindow || voiceHudWindow.isDestroyed()) {
     const { workArea } = screen.getPrimaryDisplay();
-    voiceHudWindow = new BrowserWindow({
+    const win = new BrowserWindow({
       x: Math.max(workArea.x, workArea.x + workArea.width - 484), y: workArea.y + 24,
       width: 460, height: 80, show: false, frame: false, transparent: true,
       resizable: false, movable: true, focusable: false, skipTaskbar: true,
       alwaysOnTop: true, hasShadow: false,
       webPreferences: { preload: path.join(here, '../preload/index.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
     });
-    voiceHudWindow.setAlwaysOnTop(true, 'floating');
-    voiceHudWindow.on('closed', () => { voiceHudWindow = null; });
+    voiceHudWindow = win;
+    win.setAlwaysOnTop(true, 'floating');
+    guardAuxiliaryPage(win, 'voice-hud.html');
+    win.on('closed', () => { voiceHudWindow = null; });
     const devUrl = process.env.VITE_DEV_SERVER_URL;
-    if (devUrl) void voiceHudWindow.loadURL(new URL('/voice-hud.html', devUrl).href);
-    else void voiceHudWindow.loadFile(path.join(here, '../../dist/voice-hud.html'));
+    if (devUrl) void win.loadURL(new URL('/voice-hud.html', devUrl).href);
+    else void win.loadFile(path.join(here, '../../dist/voice-hud.html'));
   }
   // The HUD owns the one ASR stream for a global shortcut. Stop any Composer
   // dictation first so the shortcut can never open two microphones at once.
@@ -842,17 +1040,74 @@ function setVoiceShortcut(accelerator: string | null): GlobalShortcutState {
 }
 
 function assertTrustedAppSender(event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent): void {
-  if (event.sender !== windowRef?.webContents || event.senderFrame !== event.sender.mainFrame) {
-    throw new Error('此操作仅允许 Atlas 主窗口调用。');
+  // Any full Atlas app page may call these APIs: the main window and each
+  // conversation window load the same bundle + preload. Auxiliary surfaces
+  // (floating composer, pet overlay, task HUD) load different HTML files and
+  // stay rejected. Before W8 this also required the sender to be the main
+  // window, which made a conversation window's mount-time calls
+  // (runtime:set-state / app:set-quit-activity / task-hud:update) throw an
+  // uncaught main-process exception and block Electron behind a native error
+  // dialog. The file comparison must strip `?query` as well as `#hash`, since
+  // conversation windows are opened as `index.html?conversationId=...`.
+  if (event.senderFrame !== event.sender.mainFrame) {
+    throw new Error('此操作仅允许 Atlas 应用页面调用。');
   }
   const url = event.senderFrame.url;
   const devUrl = process.env.VITE_DEV_SERVER_URL;
   const appFileUrl = pathToFileURL(path.resolve(here, '../../dist/index.html')).href;
-  let trusted = url.split('#')[0] === appFileUrl;
+  let trusted = url.split('?')[0].split('#')[0] === appFileUrl;
   if (devUrl) {
     try { trusted = new URL(url).origin === new URL(devUrl).origin; } catch { trusted = false; }
   }
   if (!trusted) throw new Error('此操作仅允许 Atlas 应用页面调用。');
+}
+
+/** True when a URL belongs to the loaded Atlas app bundle (main or auxiliary page). */
+function isTrustedAtlasPageUrl(raw: string): boolean {
+  const devUrl = process.env.VITE_DEV_SERVER_URL;
+  if (devUrl) {
+    try { return new URL(raw).origin === new URL(devUrl).origin; } catch { return false; }
+  }
+  return raw.split('?')[0].split('#')[0] === pathToFileURL(path.resolve(here, '../../dist/index.html')).href;
+}
+
+/**
+ * HUD-style helper windows (task HUD, voice HUD) show exactly one bundled page:
+ * they deny every new window and refuse navigation anywhere else.
+ */
+function guardAuxiliaryPage(win: BrowserWindow, pageFile: string): void {
+  const devUrl = process.env.VITE_DEV_SERVER_URL;
+  const pageUrl = devUrl ? null : pathToFileURL(path.resolve(here, '../../dist', pageFile)).href;
+  const allowed = (target: string) => {
+    if (!devUrl) return target.split('?')[0].split('#')[0] === pageUrl;
+    try {
+      const url = new URL(target);
+      return url.origin === new URL(devUrl).origin && url.pathname.endsWith(`/${pageFile}`);
+    } catch { return false; }
+  };
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (event, target) => { if (!allowed(target)) event.preventDefault(); });
+}
+
+/**
+ * Full app pages (index.html variants) keep the same navigation policy as the main
+ * window: stay on the Atlas bundle, send real links to the system browser.
+ */
+function guardAppPageNavigation(win: BrowserWindow): void {
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:/i.test(url)) void shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  win.webContents.on('will-navigate', (event, url) => {
+    if (isTrustedAtlasPageUrl(url)) return;
+    event.preventDefault();
+    if (/^https?:/i.test(url)) void shell.openExternal(url);
+  });
+}
+
+/** The BrowserWindow that sent this IPC, so window chrome never acts on another window. */
+function senderWindow(event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent): BrowserWindow | null {
+  return BrowserWindow.fromWebContents(event.sender);
 }
 
 export function parseAtlasDeepLink(raw: string): AtlasDeepLink | null {
@@ -980,9 +1235,16 @@ function openFileInEditor(editor: PlatformEditorId, workspacePath: string, fileP
   });
 }
 
-/** Pages in the browser panel are ordinary web content: no preload, no Node, their own session, web URLs only. */
+/** Pages in the browser panel are ordinary web content: no preload, no Node, their own session, http(s)/blank only. */
 function lockDownWebviews() {
+  const allowedGuestUrl = (target: string) => /^(https?:|about:blank(?:[?#]|$))/i.test(target);
   app.on('web-contents-created', (_event, contents) => {
+    contents.once('destroyed', () => {
+      const runtimeChanged = runtimeStateByWindow.delete(contents.id);
+      const activityChanged = quitActivityByWindow.delete(contents.id);
+      if (runtimeChanged) updateRuntimeState(aggregateRuntimeState());
+      if (activityChanged) quitActivitySummary = aggregateQuitActivity();
+    });
     contents.on('will-attach-webview', (event, preferences, params) => {
       delete preferences.preload;
       preferences.nodeIntegration = false;
@@ -990,9 +1252,14 @@ function lockDownWebviews() {
       preferences.contextIsolation = true;
       preferences.sandbox = true;
       params.partition = BROWSER_PARTITION;
-      if (params.src && !/^(https?:|file:|about:blank)/i.test(params.src)) event.preventDefault();
+      // `file:` in a guest would turn the panel into a local file reader (and could
+      // reach secrets in data/); only real web pages and the blank page are allowed.
+      if (params.src && !allowedGuestUrl(params.src)) event.preventDefault();
     });
     if (contents.getType() === 'webview') {
+      // A page can navigate itself after the initial src check; re-apply the policy.
+      contents.on('will-navigate', (event, target) => { if (!allowedGuestUrl(target)) event.preventDefault(); });
+      contents.on('will-redirect', (event, target) => { if (!allowedGuestUrl(target)) event.preventDefault(); });
       contents.setZoomMode('manual');
       contents.on('before-input-event', (event, input) => {
         if ((input.control || input.meta) && input.key.toLowerCase() === 'f') {
@@ -1033,9 +1300,18 @@ function attachBackendToken() {
   const urls = ['127.0.0.1', 'localhost'].flatMap((host) => [`http://${host}:${port}/*`, `ws://${host}:${port}/*`]);
   session.defaultSession.webRequest.onBeforeSendHeaders({ urls }, (details, callback) => {
     // Only Atlas's own page gets the token. Frames inside it (file previews) show workspace content,
-    // which is untrusted: anything they load or fetch goes out without it.
+    // which is untrusted: anything they load or fetch goes out without it. A webview is likewise
+    // ordinary web content and must never receive the backend credential.
     const fromSubframe = details.resourceType === 'subFrame' || Boolean(details.frame?.parent);
     if (fromSubframe) { callback({ requestHeaders: details.requestHeaders }); return; }
+    let trustedContents = false;
+    const id = details.webContentsId;
+    if (typeof id === 'number') {
+      const contents = webContents?.fromId?.(id);
+      trustedContents = Boolean(contents && !contents.isDestroyed()
+        && contents.getType() !== 'webview' && isTrustedAtlasPageUrl(contents.getURL()));
+    }
+    if (!trustedContents) { callback({ requestHeaders: details.requestHeaders }); return; }
     callback({ requestHeaders: { ...details.requestHeaders, 'X-Atlas-Api-Token': process.env.ATLAS_API_TOKEN ?? '' } });
   });
 }
@@ -1060,8 +1336,10 @@ export async function recoverRendererCrash(win: BrowserWindow, details: { reason
 
 function createWindow() {
   if (windowRef && !windowRef.isDestroyed()) {
-    windowRef.show();
-    windowRef.focus();
+    if (!GUI_HIDDEN) {
+      windowRef.show();
+      windowRef.focus();
+    }
     return;
   }
   const bounds = restoredWindowBounds();
@@ -1082,9 +1360,10 @@ function createWindow() {
       sandbox: true,
       // The browser panel renders pages in <webview>; see lockDownWebviews for what they may do.
       webviewTag: true,
+      backgroundThrottling: !GUI_HIDDEN,
     },
   });
-  windowRef.once('ready-to-show', () => { if (!explicitQuit && !process.argv.includes('--background')) windowRef?.show(); });
+  windowRef.once('ready-to-show', () => { if (!GUI_HIDDEN && !explicitQuit && !process.argv.includes('--background')) windowRef?.show(); });
   windowRef.setAlwaysOnTop(platformPreferences.alwaysOnTop);
   let boundsSaveTimer: NodeJS.Timeout | undefined;
   const persistBounds = () => {
@@ -1233,14 +1512,24 @@ ipcMain.handle('deep-link:subscribe', (event) => {
 ipcMain.on('deep-link:unsubscribe', (event) => {
   if (deepLinkSubscriber === event.sender) deepLinkSubscriber = null;
 });
-ipcMain.handle('conversation:open-window', (event, conversationId?: unknown, newSession?: unknown) => {
+ipcMain.handle('conversation:open-window', (event, conversationId?: unknown, newSession?: unknown, turnNumber?: unknown) => {
   assertTrustedAppSender(event);
   if (conversationId !== undefined && typeof conversationId !== 'string') throw new Error('无效的会话 ID。');
-  openConversationWindow(conversationId as string | undefined, newSession === true);
+  if (turnNumber !== undefined && (typeof turnNumber !== 'number' || !Number.isInteger(turnNumber))) {
+    throw new Error('无效的对话轮次。');
+  }
+  openConversationWindow(
+    conversationId as string | undefined, newSession === true,
+    turnNumber as number | undefined,
+  );
 });
 ipcMain.handle('app:focus-window', (event) => {
   assertTrustedAppSender(event);
-  focusAtlasWindow();
+  const target = senderWindow(event) ?? windowRef;
+  if (!target || target.isDestroyed()) return;
+  if (target.isMinimized()) target.restore();
+  target.show();
+  target.focus();
 });
 ipcMain.handle('pet-overlay:toggle', (event) => {
   assertTrustedAppSender(event);
@@ -1348,7 +1637,10 @@ ipcMain.on('voice-hud:result', (event, value: unknown) => {
 
 ipcMain.on('runtime:set-state', (event, state: unknown) => {
   assertTrustedAppSender(event);
-  if (state === 'running' || state === 'waiting' || state === 'idle') updateRuntimeState(state);
+  if (state === 'running' || state === 'waiting' || state === 'idle') {
+    runtimeStateByWindow.set(event.sender.id, state);
+    updateRuntimeState(aggregateRuntimeState());
+  }
 });
 ipcMain.handle('task-hud:toggle', (event) => { assertTrustedAppSender(event); return toggleTaskHud(); });
 ipcMain.on('browser:address-shortcut-target', (event, rawId: unknown) => {
@@ -1362,7 +1654,8 @@ ipcMain.on('browser:address-shortcut-target', (event, rawId: unknown) => {
   browserAddressShortcutListener = (inputEvent, input) => {
     if (input.type !== 'keyDown' || !(input.control || input.meta) || input.key.toLowerCase() !== 'l') return;
     inputEvent.preventDefault();
-    if (windowRef && !windowRef.isDestroyed()) windowRef.webContents.send('browser:focus-address');
+    const owner = senderWindow(event);
+    if (owner && !owner.isDestroyed()) owner.webContents.send('browser:focus-address');
   };
   guest.on('before-input-event', browserAddressShortcutListener);
 });
@@ -1389,7 +1682,10 @@ ipcMain.on('app:set-quit-activity', (event, summary: unknown) => {
   if (!summary || typeof summary !== 'object') return;
   const value = summary as Record<string, unknown>;
   const count = (raw: unknown) => typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.min(10000, Math.floor(raw))) : 0;
-  quitActivitySummary = { runningTasks: count(value.runningTasks), scheduledTasks: count(value.scheduledTasks) };
+  quitActivityByWindow.set(event.sender.id, {
+    runningTasks: count(value.runningTasks), scheduledTasks: count(value.scheduledTasks),
+  });
+  quitActivitySummary = aggregateQuitActivity();
 });
 ipcMain.handle('app:quit-request', async (event) => {
   assertTrustedAppSender(event);
@@ -1464,10 +1760,13 @@ ipcMain.handle('data-root:switch', async (event, rawTarget: unknown) => {
   const temporary = `${preference}.tmp`;
   writeFileSync(temporary, `${JSON.stringify({ current_root: target, previous_root: oldRoot, updated_at: new Date().toISOString() }, null, 2)}\n`, 'utf8');
   renameSync(temporary, preference);
-  process.env.ATLAS_DATA_DIR = target;
+  // Read and stop the OLD backend before switching ATLAS_DATA_DIR: runtimeDir() is
+  // derived from the env var, so reading the pid afterwards looks in the new root
+  // and leaks the previous Python process.
   const pid = readRunningBackendPid();
   await stopManagedBackend('data_root_switch');
   if (pid !== null) await terminateBackendPid(pid, 'data_root_switch');
+  process.env.ATLAS_DATA_DIR = target;
   app.relaunch();
   app.exit(0);
   return { restarting: true };
@@ -1548,31 +1847,35 @@ ipcMain.handle('platform:open-file-in-editor', async (event, editor: unknown, wo
   await openFileInEditor(editor as PlatformEditorId, workspacePath, filePath);
 });
 
-ipcMain.on('window:minimize', () => windowRef?.minimize());
-ipcMain.on('window:maximize', () => {
-  if (!windowRef) return;
-  if (windowRef.isMaximized()) windowRef.unmaximize();
-  else windowRef.maximize();
+ipcMain.on('window:minimize', (event) => senderWindow(event)?.minimize());
+ipcMain.on('window:maximize', (event) => {
+  const win = senderWindow(event);
+  if (!win) return;
+  if (win.isMaximized()) win.unmaximize();
+  else win.maximize();
 });
 ipcMain.handle('window:set-fullscreen', (event, enabled: unknown) => {
   assertTrustedAppSender(event);
   if (typeof enabled !== 'boolean') throw new Error('全屏状态必须为布尔值。');
-  if (!windowRef || windowRef.isDestroyed()) return false;
-  if (windowRef.isFullScreen() !== enabled) windowRef.setFullScreen(enabled);
-  return windowRef.isFullScreen();
+  const win = senderWindow(event);
+  if (!win || win.isDestroyed()) return false;
+  if (win.isFullScreen() !== enabled) win.setFullScreen(enabled);
+  return win.isFullScreen();
 });
 ipcMain.on('window:set-title', (event, value: unknown) => {
   assertTrustedAppSender(event);
-  if (typeof value !== 'string' || !windowRef || windowRef.isDestroyed()) return;
-  windowRef.setTitle(value.trim().slice(0, 180) || 'Atlas');
+  const win = senderWindow(event);
+  if (typeof value !== 'string' || !win || win.isDestroyed()) return;
+  win.setTitle(value.trim().slice(0, 180) || 'Atlas');
 });
-ipcMain.on('window:close', () => windowRef?.close());
+ipcMain.on('window:close', (event) => senderWindow(event)?.close());
 // Source mode (running from a git checkout without the Vite dev server): updates are
 // pulled and rebuilt by scripts/atlas-update.mjs instead of reinstalling a package.
 const updateRoot = () => (!app.isPackaged && !process.env.VITE_DEV_SERVER_URL ? sourceRoot(app.getAppPath()) : null);
 let releaseInstallerPath = '';
-ipcMain.handle('update:check', () => checkSourceUpdate(updateRoot()));
-ipcMain.handle('update:apply', async () => {
+ipcMain.handle('update:check', (event) => { assertTrustedAppSender(event); return checkSourceUpdate(updateRoot()); });
+ipcMain.handle('update:apply', async (event) => {
+  assertTrustedAppSender(event);
   const root = updateRoot();
   if (!root) return false;
   await stopManagedBackend();
@@ -1580,39 +1883,62 @@ ipcMain.handle('update:apply', async () => {
   setImmediate(() => { explicitQuit = true; app.quit(); });
   return true;
 });
-ipcMain.handle('update:release-check', (_event, source: unknown) => checkReleaseUpdate(typeof source === 'string' ? source : '', app.getVersion(), app.getPath('userData')));
-ipcMain.handle('update:release-download', async (_event, source: unknown, version: unknown) => {
+ipcMain.handle('update:release-check', (event, source: unknown) => {
+  assertTrustedAppSender(event);
+  return checkReleaseUpdate(typeof source === 'string' ? source : '', app.getVersion(), app.getPath('userData'));
+});
+ipcMain.handle('update:release-download', async (event, source: unknown, version: unknown) => {
+  assertTrustedAppSender(event);
   if (typeof source !== 'string' || typeof version !== 'string') throw new Error('更新源和版本号不能为空。');
   releaseInstallerPath = await downloadVerifiedInstaller(source, version, app.getPath('userData'), (percent) => {
     if (windowRef && !windowRef.isDestroyed()) windowRef.webContents.send('update:release-progress', percent);
   });
   return releaseInstallerPath;
 });
-ipcMain.handle('update:release-install', async () => {
+ipcMain.handle('update:release-install', async (event) => {
+  assertTrustedAppSender(event);
   if (!releaseInstallerPath) throw new Error('请先下载并验证更新包。');
   await stopManagedBackend();
   launchVerifiedInstaller(releaseInstallerPath, app.getPath('exe'), () => { explicitQuit = true; app.quit(); }, (error) => console.error(`Release installer failed to start: ${error.message}`));
   return true;
 });
-ipcMain.handle('update:release-skip', (_event, version: unknown) => {
+ipcMain.handle('update:release-skip', (event, version: unknown) => {
+  assertTrustedAppSender(event);
   if (typeof version !== 'string' || !/^v?\d+\.\d+\.\d+/.test(version)) throw new Error('版本号无效。');
   setReleasePreference(app.getPath('userData'), { skipped: version });
 });
-ipcMain.handle('update:release-snooze', () => setReleasePreference(app.getPath('userData'), { remindAfter: Date.now() + 24 * 60 * 60 * 1000 }));
-ipcMain.on('window:theme', (_event, theme: unknown) => {
+ipcMain.handle('update:release-snooze', (event) => {
+  assertTrustedAppSender(event);
+  return setReleasePreference(app.getPath('userData'), { remindAfter: Date.now() + 24 * 60 * 60 * 1000 });
+});
+ipcMain.on('window:theme', (event, theme: unknown) => {
   const icon = typeof theme === 'string' ? themeIcon(theme) : undefined;
-  if (icon && windowRef && !windowRef.isDestroyed()) windowRef.setIcon(icon);
+  const win = senderWindow(event);
+  if (icon && win && !win.isDestroyed()) win.setIcon(icon);
 });
 ipcMain.handle('dialog:open-directory', async (event, defaultPath?: unknown) => {
+  assertTrustedAppSender(event);
   const owner = BrowserWindow.fromWebContents(event.sender);
   const options = { title: '选择工作目录', properties: ['openDirectory' as const], defaultPath: typeof defaultPath === 'string' ? defaultPath : undefined };
   const result = owner ? await dialog.showOpenDialog(owner, options) : await dialog.showOpenDialog(options);
   return result.canceled ? null : result.filePaths[0] ?? null;
 });
 // Anything Windows would execute on double-click. Opening these from the renderer would let a
-// compromised page run programs, so they are shown in Explorer instead.
-const RUNNABLE = /\.(exe|com|bat|cmd|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|msi|msp|scr|lnk|url|hta|cpl|jar|reg|appref-ms)$/i;
+// compromised page run programs, so they are shown in Explorer instead. Scripts and disk images
+// are included even though they are not always double-click-executed: .py/.sh are run by their
+// handlers, .iso/.img/.msix/.appx can auto-run, and .chm/.scf/.inf/.library-ms are loader tricks.
+const RUNNABLE = /\.(exe|com|bat|cmd|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|msi|msp|scr|lnk|url|hta|cpl|jar|reg|appref-ms|py|pyw|sh|chm|iso|img|msix|appx|scf|inf|library-ms)$/i;
 const savedScreenRecordings = new Set<string>();
+// HTTPS-only link opening with explicit host/port/query support. Parsing with URL keeps
+// `https://example.com:8443/path?q=1` working without the old regex's port/query holes.
+function isSafeExternalHttpsUrl(target: string): boolean {
+  if (/[\u0000-\u001f\u007f\\]/.test(target)) return false;
+  try {
+    const parsed = new URL(target);
+    return parsed.protocol === 'https:' && !parsed.username && !parsed.password
+      && /^[a-z0-9.-]+$/i.test(parsed.hostname) && !parsed.hostname.startsWith('.') && !parsed.hostname.endsWith('.');
+  } catch { return false; }
+}
 ipcMain.handle('diagnostics:heap-snapshot', async (event) => {
   assertTrustedAppSender(event);
   const owner = BrowserWindow.fromWebContents(event.sender);
@@ -1699,7 +2025,11 @@ ipcMain.handle('screen-recording:delete', (event, target: unknown) => {
   rmSync(savedPath, { force: true }); savedScreenRecordings.delete(savedPath); return true;
 });
 ipcMain.handle('shell:open-path', async (event, target?: unknown) => {
-  if (event.sender !== windowRef?.webContents || typeof target !== 'string' || !path.isAbsolute(target)) return 'invalid path';
+  if (event.sender !== windowRef?.webContents || event.senderFrame !== event.sender.mainFrame
+      || typeof target !== 'string' || !path.isAbsolute(target)) return 'invalid path';
+  // UNC paths make Explorer contact an attacker-controlled SMB host (NTLM leak / remote
+  // code execution via search connectors). Refuse them outright.
+  if (target.startsWith('\\\\') || target.startsWith('//')) return 'invalid path';
   if (RUNNABLE.test(target)) { shell.showItemInFolder(target); return 'revealed'; }
   const error = await shell.openPath(target);
   return error || 'opened';
@@ -1714,7 +2044,7 @@ ipcMain.handle('shell:open-external', async (event, target?: unknown) => {
       && /^[A-Za-z0-9_-]{32,256}$/.test(parsed.hash.slice(1));
   } catch { /* other explicitly supported schemes are checked below */ }
   if (!dashboardUrl && !['chrome://extensions', 'edge://extensions', 'ms-settings:network-proxy'].includes(target)
-      && !/^https:\/\/[a-z0-9.-]+(?:\/[^\s]*)?$/i.test(target)) return false;
+      && !isSafeExternalHttpsUrl(target)) return false;
   await shell.openExternal(target);
   return true;
 });
@@ -1819,6 +2149,10 @@ app.whenReady().then(async () => {
   prepareSharedApiToken();
   attachBackendToken();
   lockDownWebviews();
+  // PDF CJK assets must be served before the first renderer navigates; the
+  // redirect keeps the existing file:// asset URLs working.
+  registerPdfAssetProtocol();
+  installPdfAssetRedirect(session.defaultSession);
   createTray();
   createWindow();
   if (platformPreferences.safeModeOnNextStart) void restartBackendNow('safe_mode_preference_start', true);

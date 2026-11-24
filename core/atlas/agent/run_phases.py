@@ -446,6 +446,8 @@ class _RunState:
     # without one). A turn that produced no model output because the provider
     # terminally failed must end as a run failure, never as success (H10.2-2).
     turn_error: str = ""
+    # Structured copy of the terminal engine error event, when one was seen.
+    turn_error_detail: dict[str, Any] = field(default_factory=dict)
     abort: bool = False
     cancelled: bool = False
     tool_steps: list[dict[str, Any]] = field(default_factory=list)
@@ -1399,6 +1401,7 @@ async def _engine_turn(agent, state: _RunState) -> dict[str, Any]:
             if request.image_attachments else None
         )
         last_automatic_title: str | None = None
+        terminal_error: dict[str, Any] | None = None
         automatic_title_candidates = {
             "", "New Conversation", "New conversation",
             state.message.strip()[:40],
@@ -1501,6 +1504,11 @@ async def _engine_turn(agent, state: _RunState) -> dict[str, Any]:
             if event.get("type") == "atlas.result":
                 final_result = event.get("result", {})
                 continue
+            if event.get("type") == "error":
+                # Kernel.run reports a terminal failure as this event and then
+                # ends the stream WITHOUT an atlas.result. Remember it here so
+                # the outer turn does not fall through to the success finalizer.
+                terminal_error = dict(event)
             if event.get("type") == "run.status":
                 await runtime.event_queue.put({
                     "type": "run_status", "status": event.get("status"),
@@ -1528,11 +1536,28 @@ async def _engine_turn(agent, state: _RunState) -> dict[str, Any]:
         # it as a run error so the engine reports run.failed and `atlas run`
         # exits 1, instead of a success with no output (H10.2-DEFECT-2).
         turn_error = _terminal_failure_detail(final_result)
+        error_already_published = False
+        if terminal_error is not None:
+            # The kernel's terminal error event is authoritative; it already
+            # went through the queue at the default branch below.
+            state.turn_error_detail = dict(terminal_error)
+            if not final_result:
+                category = str(terminal_error.get("category") or "runtime")
+                detail = str(
+                    terminal_error.get("detail")
+                    or terminal_error.get("reason")
+                    or ""
+                ).strip()
+                turn_error = f"[{category}] {detail or _FAILURE_NO_DETAIL}"
+                error_already_published = True
+            elif turn_error:
+                error_already_published = True
         if turn_error:
             state.turn_error = turn_error
-            await runtime.event_queue.put({
-                "type": "error", "category": "model", "detail": turn_error,
-            })
+            if not error_already_published:
+                await runtime.event_queue.put({
+                    "type": "error", "category": "model", "detail": turn_error,
+                })
         from atlas.usage import deduplicate_run_usage
 
         final_usage = final_result.get("usage", [])
@@ -1743,7 +1768,7 @@ async def _phase_finalize(agent, state: _RunState) -> AsyncIterator[dict[str, An
 
         msg_id = await asyncio.to_thread(
             latest_session_message_id, DATA_ROOT / "engine", request.conversation_id,
-            role="assistant",
+            role="assistant", run_id=getattr(runtime, "run_id", None) or None,
         )
         if msg_id and (cited_refs or streamed_response != full_response):
             from atlas.engine.session_sync import update_session_assistant_message

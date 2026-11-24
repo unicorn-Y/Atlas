@@ -23,6 +23,9 @@ Design notes:
 * **Bounded.** The cache refuses to grow past ``max_entries`` per projection and
   evicts the least-recently-used key instead of leaking. An unbounded derived-view
   cache is a memory leak with extra steps.
+* **Snapshots are self-describing.** ``get_snapshot`` carries a snapshot format
+  version and a SHA-256 of the canonical payload, so a serialized snapshot can
+  be verified after a restart instead of trusted blindly.
 * **Failures are not cached.** An exception propagates and leaves no entry, so a
   transient DB error cannot pin an error value in place until some unrelated event
   happens to fire.
@@ -40,6 +43,8 @@ Typical wiring::
 
 from __future__ import annotations
 
+import hashlib
+import json
 import threading
 import copy
 from collections import OrderedDict
@@ -48,6 +53,22 @@ from dataclasses import dataclass, field
 from typing import Any
 
 __all__ = ["SessionProjections", "ProjectionStats", "Projection"]
+
+#: Snapshot payload format. A reader that does not know this number must not
+#: trust ``contentChecksum``; bump it when the snapshot shape changes.
+PROJECTION_SNAPSHOT_VERSION = 1
+
+
+def _content_checksum(value: Any) -> str:
+    """SHA-256 over the canonical JSON form of a derived projection value.
+
+    The in-memory cache is versioned by ``stateVersion``; the checksum is the
+    content half of that pair, so a serialized snapshot can be verified after a
+    process restart instead of trusted blindly.
+    """
+    encoded = json.dumps(value, ensure_ascii=False, sort_keys=True,
+                         separators=(",", ":"), default=str)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
 @dataclass
@@ -277,6 +298,8 @@ class SessionProjections:
             state_version = self._state_version
         return {
             "stateVersion": state_version,
+            "cacheVersion": PROJECTION_SNAPSHOT_VERSION,
+            "contentChecksum": _content_checksum(data),
             "asOfSeq": as_of_seq,
             "schema": copy.deepcopy(projection.view_schema),
             "data": data,

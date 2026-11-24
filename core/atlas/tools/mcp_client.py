@@ -1,7 +1,19 @@
-"""MCP Client — manage MCP server processes and call their tools.
+"""MCP Client — legacy compatibility shell for MCP server processes.
 
-Designed for Atlas to connect to multiple MCP servers simultaneously,
-each providing a set of tools the agent can call.
+.. deprecated:: Wave 8 (2026-11-21)
+    Production startup no longer connects configured servers through this
+    module. ``atlas.mcp.startup.autostart_mcp_manager`` owns the default path
+    (``McpManager`` + ``atlas.mcp.client``): it validates specs, starts each
+    server once, registers tools, and bridges resource notifications. This
+    module remains importable and explicitly usable — ``connect_server()``,
+    ``_connect_server()``, ``restart_server()`` and
+    ``start(connect_configured=True)`` still connect — but its *automatic*
+    path is retired once a manager claims the default path, so one process
+    never spawns the same configured MCP server twice.
+
+    New code should use :mod:`atlas.mcp.manager` / :mod:`atlas.mcp.client`;
+    existing callers at the ``/api/mcp/servers`` management routes and expert
+    mode keep working unchanged.
 """
 
 from __future__ import annotations
@@ -41,6 +53,22 @@ _SENSITIVE_ARGUMENT_KEYS = frozenset({
     "api_key", "apikey", "access_token", "refresh_token", "authorization",
     "password", "secret", "client_secret", "private_key", "token",
 })
+
+
+def _manager_owns_default_path() -> bool:
+    """Whether a live ``McpManager`` already owns the configured server table.
+
+    Imported lazily so the legacy module never pulls the manager (or its MCP
+    resource chain) into a cold path that only reads config. A broken manager
+    import must not block an explicit legacy connect: failure means "not
+    claimed", which preserves the pre-Wave-8 behaviour.
+    """
+    try:
+        from atlas.mcp.manager import default_path_owned_by_manager
+
+        return bool(default_path_owned_by_manager())
+    except Exception:  # noqa: BLE001 - an optional claim probe cannot break legacy use
+        return False
 
 
 def _mcp_rule_matches(rule: str, server_name: str, tool_name: str) -> bool:
@@ -441,10 +469,16 @@ def resolve_mcp_env(env: dict[str, Any]) -> tuple[dict[str, str], list[str]]:
 class MCPClient:
     """Manages multiple MCP server connections.
 
+    .. deprecated:: Wave 8
+        Use :class:`atlas.mcp.manager.McpManager` for the default startup
+        path. This class is kept as an explicit compatibility shell; its
+        automatic ``start()`` is skipped once a manager owns the configured
+        table (pass ``connect_configured=True`` to force it).
+
     Lifecycle::
 
         client = MCPClient()
-        await client.start()       # connects all configured servers
+        await client.start()       # legacy auto-connect (see deprecation note)
         tools = client.list_tools() # get all available tools
         result = await client.call_tool("server__tool", {"arg": "val"})
         await client.stop()        # shuts down all servers
@@ -503,28 +537,60 @@ class MCPClient:
 
     # -- lifecycle -----------------------------------------------------------
 
-    async def start(self) -> None:
-        """Connect to all configured & enabled MCP servers."""
+    async def start(self, *, connect_configured: bool | None = None) -> None:
+        """Connect to all configured & enabled MCP servers.
+
+        ``connect_configured=None`` (the old call shape) keeps the legacy
+        auto-connect only while no :class:`~atlas.mcp.manager.McpManager` owns
+        the configured table. Once the production auto-mount claims it, this
+        method records each server as ``external`` and connects nothing;
+        ``connect_configured=True`` is the explicit escape hatch that forces
+        the old behaviour, and direct ``connect_server()`` calls always work.
+        """
         self._stopping = False
         configs = _parse_server_configs()
         self._configured_configs = {config.name: config for config in configs}
+        suppressed = (
+            connect_configured is False
+            or (connect_configured is None and _manager_owns_default_path())
+        )
         for config in configs:
+            if config.enabled and suppressed:
+                state = "external"
+            elif config.enabled:
+                state = "starting"
+            else:
+                state = "disabled"
             self._server_status[config.name] = {
                 "name": config.name, "configured": True, "enabled": config.enabled,
                 "transport": config.transport, "connected": False,
-                "state": "starting" if config.enabled else "disabled",
-                "tool_discovery": "pending" if config.enabled else "not_started",
+                "state": state,
+                "tool_discovery": (
+                    "pending" if config.enabled and not suppressed
+                    else "delegated" if config.enabled and suppressed
+                    else "not_started"
+                ),
                 "tool_count": 0,
                 "blocking_reason": (
-                    None if config.enabled
+                    "managed by McpManager; legacy auto-connect retired"
+                    if config.enabled and suppressed
+                    else None if config.enabled
                     else config.blocking_reason or "server is disabled"
                 ),
             }
-            if config.enabled:
+            if config.enabled and not suppressed:
                 self._progress(config.name, "connecting", "正在连接 MCP 服务", config.transport)
         enabled = [c for c in configs if c.enabled]
         if not enabled:
             log.info("mcp.no_servers_configured")
+            return
+        if suppressed:
+            log.info(
+                "mcp.legacy_autoconnect_retired",
+                count=len(enabled),
+                names=[c.name for c in enabled],
+                owner="McpManager",
+            )
             return
 
         log.info("mcp.starting", count=len(enabled),

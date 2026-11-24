@@ -61,16 +61,21 @@ def test_s29_mention_content_is_wrapped_untrusted():
 
 
 def test_s29_run_start_merges_mentions_into_context_conversations():
-    """The merge statement in _handle_run_start: mentions append after explicit
-    ids, total cap of three is enforced. Verified on the source AST because the
-    handler itself needs a live websocket to exercise."""
+    """The merge statement in the run-start handler: mentions append after
+    explicit ids, total cap of three is enforced. Verified on the source AST
+    because the handler itself needs a live websocket to exercise.
+
+    R1-1 moved the run-start body into ``_handle_run_start_inner`` (the outer
+    ``_handle_run_start`` is now the single-flight guard), so the structural
+    check follows the body instead of the guard.
+    """
     import ast as _ast
 
     source = open("atlas/api/run_drive.py", encoding="utf-8").read()
     tree = _ast.parse(source)
     handler = next(
         node for node in tree.body
-        if isinstance(node, _ast.AsyncFunctionDef) and node.name == "_handle_run_start"
+        if isinstance(node, _ast.AsyncFunctionDef) and node.name == "_handle_run_start_inner"
     )
     body_text = _ast.get_source_segment(source, handler) or ""
     assert "_parse_session_references(content)" in body_text

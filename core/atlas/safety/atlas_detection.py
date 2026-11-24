@@ -33,6 +33,13 @@ _HERMES_CONFIG_PATH = (
 )
 _PROJECT_ENV_PATH = r'(?:(?:/|\.{1,2}/)?(?:[^\s/"\'`]+/)*\.env(?:\.[^/\s"\'`]+)*)'
 _PROJECT_CONFIG_PATH = r'(?:(?:/|\.{1,2}/)?(?:[^\s/"\'`]+/)*config\.yaml)'
+# Atlas' own credential material. The encrypted blob is useless without its key,
+# but ``runtime/api-token`` is the bearer for every local API route and
+# ``trusted-workspaces.json`` decides whether workspace rules execute, so a write
+# to any of these is equivalent to handing over the install.
+_ATLAS_SECRET_DATA_PATH = (
+    r'(?:[^\s"\'`]*[\\/])?data[\\/](?:secrets\.(?:key|enc)|runtime[\\/]api-token|trusted-workspaces\.json)'
+)
 _SHELL_RC_FILES = r'(?:~|\$home|\$\{home\})/\.' r'(?:bashrc|zshrc|profile|bash_profile|zprofile)\b'
 _CREDENTIAL_FILES = r'(?:~|\$home|\$\{home\})/\.' r'(?:netrc|pgpass|npmrc|pypirc)\b'
 # macOS: /etc, /var, /tmp, /home are symlinks to /private/*, so /private/etc/sudoers would bypass a plain
@@ -41,10 +48,14 @@ _MACOS_PRIVATE_SYSTEM_PATH = r'/private/(?:etc|var|tmp|home)/'
 _SYSTEM_CONFIG_PATH = rf'(?:/etc/|{_MACOS_PRIVATE_SYSTEM_PATH})'
 _SENSITIVE_WRITE_TARGET = (
     rf'(?:{_SYSTEM_CONFIG_PATH}|/dev/sd|{_SSH_SENSITIVE_PATH}|{_HERMES_ENV_PATH}|{_HERMES_CONFIG_PATH}|'
-    rf'{_SHELL_RC_FILES}|{_CREDENTIAL_FILES})'
+    rf'{_SHELL_RC_FILES}|{_CREDENTIAL_FILES}|{_ATLAS_SECRET_DATA_PATH})'
 )
-_USER_SENSITIVE_WRITE_TARGET = rf'(?:{_SSH_SENSITIVE_PATH}|{_SHELL_RC_FILES}|{_CREDENTIAL_FILES})'
-_PROJECT_SENSITIVE_WRITE_TARGET = rf'(?:{_PROJECT_ENV_PATH}|{_PROJECT_CONFIG_PATH})'
+_USER_SENSITIVE_WRITE_TARGET = (
+    rf'(?:{_SSH_SENSITIVE_PATH}|{_SHELL_RC_FILES}|{_CREDENTIAL_FILES}|{_ATLAS_SECRET_DATA_PATH})'
+)
+_PROJECT_SENSITIVE_WRITE_TARGET = (
+    rf'(?:{_PROJECT_ENV_PATH}|{_PROJECT_CONFIG_PATH}|{_ATLAS_SECRET_DATA_PATH})'
+)
 # cp/mv/install: the sensitive path is a write target only as the LAST argument (destination), so
 # `cp config.yaml backup.yaml` (config.yaml as SOURCE) stays out.
 _COMMAND_TAIL = r'(?:\s*(?:&&|\|\||;).*)?$'
@@ -123,6 +134,19 @@ HARDLINE_PATTERNS = [
     (_CMDPOS + r'init\s+[06]\b', "init 0/6 (shutdown/reboot)"),
     (_CMDPOS + r'systemctl\s+(poweroff|reboot|halt|kexec)\b', "systemctl poweroff/reboot"),
     (_CMDPOS + r'telinit\s+[06]\b', "telinit 0/6 (shutdown/reboot)"),
+    # Windows volume/disk/boot destruction has no undo path once committed, so it
+    # belongs on the floor rather than in the approvable DANGEROUS tier.
+    (_CMDPOS + r'(?:format-volume|clear-disk)\b', "format or wipe a disk/volume"),
+    (_CMDPOS + r'diskpart(?:\.exe)?\b', "raw disk partitioning (diskpart)"),
+    (_CMDPOS + r'format(?:\.com)?\s+[a-z]:', "format a drive (format.com)"),
+    (_CMDPOS + r'vssadmin(?:\.exe)?\b[^\n]*\bdelete\s+shadows\b', "delete volume shadow copies"),
+    (_CMDPOS + r'bcdedit(?:\.exe)?\b', "modify the boot configuration"),
+    # rd/rmdir /s /q aimed at a drive root or a Windows system tree. Deleting a
+    # project subfolder stays in DANGEROUS_PATTERNS (recoverable, approvable).
+    (_CMDPOS + r'(?:rd|rmdir)(?:\.exe)?\s+(?:/[sq]\s+)*["\']?'
+     r'(?:[a-z]:[\\/]?(?:\*)?|%systemroot%|%windir%|%programfiles(?:\(x86\))?%|'
+     r'[a-z]:[\\/]windows(?:[\\/][^\s"\']*)?)'
+     r'["\']?(?=\s|$|[)`;|&])', "recursive delete of a drive root or Windows system directory"),
 ]
 
 # Pre-compiled at module load so the hot-path matcher never pays the cold re.compile fan-out
@@ -231,14 +255,14 @@ DANGEROUS_PATTERNS = [
     # PowerShell runs the verb as default positional arg (no -Command needed); anchor the verb to command
     # position (after leading -Flag switches and optional -Command/-c) so `-File c:\del-logs\run.ps1` is not caught.
     (r'\b(?:powershell|pwsh)(?:\.exe)?\b(?:\s+-\S+)*\s+(?:-(?:command|c)\s+)?["\']?(?:remove-item|rmdir|erase|del|rd|ri|rm)\b', "Windows PowerShell destructive delete"),
-    (r'\b(?:powershell|pwsh)(?:\.exe)?\b.*\s-(?:encodedcommand|enc|e)\b', "PowerShell encoded command execution"),
+    (r'\b(?:powershell|pwsh)(?:\.exe)?\b.*\s-(?:encodedcommand|enco|enc|en|ec|e)\b', "PowerShell encoded command execution"),
     # ── Windows destructive tier: native Windows EXEs/cmdlets reachable from ANY backend on a
     # Windows host (incl. git-bash). Input is lowercased by the variant loop, so patterns are
     # lowercase. Each requires the destructive flag/verb so benign usage (`taskkill /IM app.exe`,
     # `reg query`, `icacls file`) does NOT prompt. Bare Remove-Item form (ACP clients, pwsh-default
     # SSH hosts, or compound commands where `powershell` appeared earlier).
     # See #69472.
-    (r'\bremove-item\b[^\n;|&]*\s-(?:recurse|force)\b', "PowerShell destructive delete (Remove-Item)"),
+    (r'\bremove-item\b[^\n;|&]*\s-(?:recurse|force|rec|fo|r)\b', "PowerShell destructive delete (Remove-Item)"),
     # Bare cmd builtins with /s (recurse) or /q (quiet); plain `del file.txt` is covered only by the prefixed rule.
     (r'\b(?:del|erase|rd|rmdir)\s+(?:/[a-z]\s+)*/[sq]\b', "Windows destructive delete (recursive/quiet switch)"),
     # Remote content piped to Invoke-Expression — PowerShell's `curl | sh`.

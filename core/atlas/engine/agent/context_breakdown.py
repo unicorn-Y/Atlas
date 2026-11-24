@@ -9,6 +9,7 @@ provenance; category estimates are not exact tokenizer counts or gate authority.
 from __future__ import annotations
 
 import json
+import os
 import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -57,6 +58,68 @@ _CONTEXT_SOURCES = frozenset({"local_estimate", "provider_usage", "provider_usag
 _GRID_COLUMNS = 20
 _GRID_ROWS = 5  # 100 cells → 1 cell per percent of the context window
 _DETAILS_TABLE_LIMIT = 15  # display cap only; the underlying data keeps everything
+
+# Local rendering strings. This module started as a port from an upstream tree
+# whose ``t()`` translation helper was never wired into Atlas, so every renderer
+# raised NameError the moment the CLI / gateway asked for /context output. Keep
+# the table templates here (Atlas has no runtime translation catalogue) and pick
+# the language from the usual env knobs, defaulting to Atlas' Chinese UI.
+_CONTEXT_STRINGS: dict[str, dict[str, str]] = {
+    "zh": {
+        "gateway.context.category_header": "按类别估算的上下文占用",
+        "gateway.context.no_data_yet": "暂无数据。",
+        "gateway.context.free_space": "剩余空间",
+        "gateway.context.category_row": "{glyph} {label} {tokens} tokens {pct}%",
+        "gateway.context.toolset_row": "{toolset} {count} 个工具 {tokens} tokens",
+        "gateway.context.not_available": "不可用",
+        "gateway.context.skill_row": "{name} {index_tokens} tokens {md_tokens} tokens",
+        "gateway.context.and_more": "… 另有 {count} 项",
+        "gateway.context.toolsets_title": "工具集",
+        "gateway.context.skills_title": "技能",
+        "gateway.context.window_line": "{mark}{used} / {max}（{pct}%）",
+        "gateway.context.source_line": "来源：{source}",
+        "gateway.context.hint_all": "运行 /context all 查看明细。",
+        "gateway.context.source.local_estimate": "本地估算",
+        "gateway.context.source.provider_usage": "提供方用量",
+        "gateway.context.source.provider_usage_plus_estimate": "提供方用量 + 估算",
+    },
+    "en": {
+        "gateway.context.category_header": "Estimated usage by category",
+        "gateway.context.no_data_yet": "No data yet.",
+        "gateway.context.free_space": "Free space",
+        "gateway.context.category_row": "{glyph} {label} {tokens} tokens {pct}%",
+        "gateway.context.toolset_row": "{toolset} {count} tools {tokens} tokens",
+        "gateway.context.not_available": "n/a",
+        "gateway.context.skill_row": "{name} {index_tokens} tokens {md_tokens} tokens",
+        "gateway.context.and_more": "… and {count} more",
+        "gateway.context.toolsets_title": "Toolsets",
+        "gateway.context.skills_title": "Skills",
+        "gateway.context.window_line": "{mark}{used} / {max} ({pct}%)",
+        "gateway.context.source_line": "Source: {source}",
+        "gateway.context.hint_all": "Run /context all for details.",
+        "gateway.context.source.local_estimate": "local estimate",
+        "gateway.context.source.provider_usage": "provider usage",
+        "gateway.context.source.provider_usage_plus_estimate": "provider usage + estimate",
+    },
+}
+
+
+def _context_language() -> str:
+    for name in ("ATLAS_LANG", "LC_ALL", "LC_MESSAGES", "LANG"):
+        value = os.environ.get(name, "").strip().lower()
+        if value:
+            return "en" if value.startswith("en") else "zh"
+    return "zh"
+
+
+def t(key: str, **values: Any) -> str:
+    """Format one local /context string; unknown keys fall back to the key."""
+    catalogue = _CONTEXT_STRINGS[_context_language()]
+    template = catalogue.get(key, _CONTEXT_STRINGS["en"].get(key, key))
+    try:
+        return template.format(**values)
+    except (KeyError, IndexError, ValueError):
+        return template
 
 
 def _chars_to_tokens(text: str) -> int:

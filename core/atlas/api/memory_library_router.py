@@ -428,14 +428,15 @@ async def _dream_scheduler() -> None:
             log.warning("memory.library.dream_scheduler_failed", error=str(exc))
 
 
-@router.on_event("startup")
+# Called explicitly from ``application.app_lifespan``. As router ``on_event``
+# handlers these two never ran: FastAPI skips router startup/shutdown events
+# whenever the app is built with a lifespan, so the daily dream loop was dead.
 async def start_dream_scheduler() -> None:
     global _dream_task
     if _dream_task is None or _dream_task.done():
         _dream_task = asyncio.create_task(_dream_scheduler())
 
 
-@router.on_event("shutdown")
 async def stop_dream_scheduler() -> None:
     global _dream_task
     if _dream_task:

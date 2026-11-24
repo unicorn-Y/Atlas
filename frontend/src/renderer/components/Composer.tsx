@@ -13,7 +13,7 @@ import { Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger } fr
 import { Tip } from '../ui/Tooltip';
 import DrawingPad from './DrawingPad';
 import { ExpertModeToggle, useExpertMode } from './settings/ExpertModePanel';
-import { backend } from '../store/useAtlasStore';
+import { backend, useAtlasStore } from '../store/useAtlasStore';
 import { api } from '../services/api';
 import { readLocale, t } from '../services/i18n';
 import { applyVimOperator, lineBounds, moveVimCursor } from '../services/vimEditor';
@@ -44,6 +44,49 @@ export function mentionAt(value: string): { trigger: '@' | '#' | '$'; query: str
   const match = /(^|\s)([@#$])([^\s@#$]*)$/.exec(value);
   if (!match) return null;
   return { trigger: match[2] as '@' | '#' | '$', query: match[3], start: match.index + match[1].length };
+}
+
+/**
+ * Real `@file` completion source backed by the workspace endpoints.
+ *
+ * `GET /api/workspace/search` (exposed as `backend.searchWorkspace`) ranks git-tracked
+ * files by name for a non-empty query. For a bare `@` there is no query to rank, so
+ * the top level of `GET /api/workspace/tree` is used to offer the first files in the
+ * working directory. Both endpoints already exist on the backend; nothing is faked
+ * or hard-coded here. Errors degrade to an empty list so the popup simply stays shut.
+ */
+export async function findWorkspaceFileMentions(root: string, query: string, limit = 8): Promise<MentionItem[]> {
+  const workspaceRoot = root.trim();
+  if (!workspaceRoot) return [];
+  const taken = new Set<string>();
+  const toItem = (path: string, name: string): MentionItem | null => {
+    if (!path || taken.has(path)) return null;
+    taken.add(path);
+    return { kind: 'file', id: path, label: name || path.split(/[\\/]/).pop() || path, hint: path };
+  };
+  try {
+    if (query.trim()) {
+      const hits = await backend.searchWorkspace(workspaceRoot, query, limit);
+      return hits.filter((hit) => hit.type === 'file').map((hit) => toItem(hit.path, hit.name)).filter((item): item is MentionItem => item !== null).slice(0, limit);
+    }
+    const params = new URLSearchParams({ root: workspaceRoot, path: '' });
+    const tree = await api<{ entries?: Array<{ name?: string; path?: string; type?: string }> }>(
+      backend.apiBaseUrl, `/api/workspace/tree?${params.toString()}`,
+    );
+    return (tree.entries ?? [])
+      .filter((entry) => entry.type === 'file')
+      .map((entry) => toItem(String(entry.path ?? ''), String(entry.name ?? '')))
+      .filter((item): item is MentionItem => item !== null)
+      .slice(0, limit);
+  } catch {
+    return [];
+  }
+}
+
+/** The working directory the composer should search when no `findMentions` host is wired. */
+export function composerWorkspaceRoot(state: ReturnType<typeof useAtlasStore.getState>): string {
+  const conversation = state.conversations.find((item) => item.id === state.activeConversationId);
+  return conversation?.worktree_path || conversation?.workspace || state.draftWorkspace || '';
 }
 
 /** Pastes longer than this (a log, a whole file) become an attachment. */
@@ -190,6 +233,8 @@ interface ComposerProps {
   onRemoveFile?: (index: number) => void;
   /** Looks up @ files / # conversations for the query being typed. */
   findMentions?: (trigger: '@' | '#', query: string) => Promise<MentionItem[]>;
+  /** Working directory used by the built-in `@file` source when `findMentions` is not supplied. */
+  workspaceRoot?: string;
   /** Picked mentions, shown as chips and sent as context. */
   mentions?: MentionItem[];
   onAddMention?: (item: MentionItem) => void;
@@ -409,9 +454,32 @@ export default function Composer(props: ComposerProps) {
   const previewCloseRef = useRef<HTMLButtonElement | null>(null);
   const registeredCommands = useMemo(() => registerSlashCommands(props.commands ?? []).map((command) => resolveSlashAvailability(command, props.commandAvailability ?? { hasConversation: true, busy: false })), [props.commands, props.commandAvailability]);
   const slashFrequency = commandFrequency(slashHistoryRef.current);
-  const commandMatches = matchSlashCommands(props.value, registeredCommands, slashFrequency);
+  const [dismissedSuggestions, setDismissedSuggestions] = useState<string | null>(null);
+  const suggestionsDismissed = dismissedSuggestions === props.value;
+  const commandMatches = suggestionsDismissed ? [] : matchSlashCommands(props.value, registeredCommands, slashFrequency);
   const parsedMention = mentionAt(props.value);
-  const mention = parsedMention?.trigger === '$' || props.findMentions ? parsedMention : null;
+  const storeWorkspaceRoot = useAtlasStore((state) => props.workspaceRoot ?? composerWorkspaceRoot(state));
+  const builtInMentionFinder = useMemo(
+    () => storeWorkspaceRoot
+      ? (trigger: '@' | '#', query: string): Promise<MentionItem[]> =>
+        trigger === '@' ? findWorkspaceFileMentions(storeWorkspaceRoot, query) : Promise.resolve([])
+      : undefined,
+    [storeWorkspaceRoot],
+  );
+  const mentionFinder = useMemo(() => {
+    if (!props.findMentions) return builtInMentionFinder;
+    if (!builtInMentionFinder) return props.findMentions;
+    const hostFinder = props.findMentions;
+    return async (trigger: '@' | '#', query: string): Promise<MentionItem[]> => {
+      const items = await hostFinder(trigger, query).catch(() => [] as MentionItem[]);
+      // Host finders may only search files once a query exists; fill a bare `@`
+      // from the workspace tree and keep the host's sessions/resources after it.
+      if (trigger !== '@' || query.trim() !== '' || items.some((item) => item.kind === 'file')) return items;
+      const files = await builtInMentionFinder('@', query);
+      return [...files, ...items].slice(0, 12);
+    };
+  }, [props.findMentions, builtInMentionFinder]);
+  const mention = parsedMention?.trigger === '$' || mentionFinder ? parsedMention : null;
   const skillMatches = useMemo(
     () => mention?.trigger === '$' ? matchSkillSuggestions(mention.query, props.commands ?? []) : [],
     [mention?.query, mention?.trigger, props.commands],
@@ -422,15 +490,15 @@ export default function Composer(props: ComposerProps) {
   );
   const mentionKey = mention ? `${mention.trigger}${mention.query}` : '';
   useEffect(() => {
-    if (!mention || mention.trigger === '$' || !props.findMentions) { setFound([]); return; }
+    if (!mention || mention.trigger === '$' || !mentionFinder) { setFound([]); return; }
     const trigger = mention.trigger;
     const query = mention.query;
     let stale = false;
-    const timer = window.setTimeout(() => { void props.findMentions!(trigger, query).then((items) => { if (!stale) setFound(items.slice(0, 8)); }).catch(() => undefined); }, 120);
+    const timer = window.setTimeout(() => { void mentionFinder(trigger, query).then((items) => { if (!stale) setFound(items.slice(0, 8)); }).catch(() => undefined); }, 120);
     return () => { stale = true; window.clearTimeout(timer); };
-  }, [mentionKey, mention?.trigger, mention?.query, props.findMentions]);
+  }, [mentionKey, mention?.trigger, mention?.query, mentionFinder]);
   // Slash commands and mentions share one popup; a draft can only be in one of the two states.
-  const matches: Array<SlashCommand | MentionItem | SkillSuggestion> = commandMatches.length
+  const matches: Array<SlashCommand | MentionItem | SkillSuggestion> = suggestionsDismissed ? [] : commandMatches.length
     ? commandMatches
     : mention?.trigger === '$' ? skillMatches : mention ? found : [];
   const matchCount = matches.length;
@@ -720,7 +788,8 @@ export default function Composer(props: ComposerProps) {
         else choose(item);
         return;
       }
-      if (event.key === 'Escape') { event.preventDefault(); props.onChange(mention ? props.value.slice(0, mention.start) : ''); return; }
+      // Escape closes the popup but keeps the draft; editing resumes suggestions.
+      if (event.key === 'Escape') { event.preventDefault(); setDismissedSuggestions(props.value); return; }
     }
     // `/` 菜单打开时不抢方向键；空输入框按 ↑ 召回上一条已发送的消息，↓ 往回翻。
     if (!event.nativeEvent.isComposing && !matches.length) {

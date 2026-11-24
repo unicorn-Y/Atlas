@@ -122,7 +122,10 @@ def parse_inbound(
             Attachment(
                 kind=MessageType(raw_kind),
                 url=str(item.get("url", "")),
-                local_path=str(item.get("local_path", "")),
+                # An inbound webhook is untrusted input.  A local path from the
+                # sender would let it name any file on the Atlas host (and the
+                # audio transcriber would read it), so it is discarded.
+                local_path="",
                 filename=str(item.get("filename", "")),
                 mime_type=str(item.get("mime_type", "")),
                 size=int(item["size"]) if isinstance(item.get("size"), int) else None,
@@ -171,7 +174,15 @@ class WebhookAdapter(ChannelAdapter):
         return self.account
 
     async def start(self) -> None:
-        self._client = self._client_factory(timeout=20.0)
+        self._client = self._make_client()
+
+    def _make_client(self) -> httpx.AsyncClient:
+        """Create the outbound client with connect-time SSRF validation."""
+        if self._client_factory is httpx.AsyncClient:
+            from atlas.engine.tools.url_safety import create_ssrf_safe_async_client
+
+            return create_ssrf_safe_async_client(timeout=20.0)
+        return self._client_factory(timeout=20.0)
 
     async def stop(self) -> None:
         client, self._client = self._client, None
@@ -208,7 +219,19 @@ class WebhookAdapter(ChannelAdapter):
                 for item in (attachments or [])
             ],
         }
-        client = self._client or self._client_factory(timeout=20.0)
+        client = self._client
+        temporary = False
+        if client is None:
+            from atlas.engine.tools.url_safety import async_is_safe_url
+
+            if not await async_is_safe_url(self.url):
+                return SendResult(
+                    ok=False,
+                    error="webhook 出站 URL 被 SSRF 策略拒绝（内网/回环/元数据地址）。",
+                    retryable=False,
+                )
+            client = self._make_client()
+            temporary = True
         try:
             body = json.dumps(envelope, ensure_ascii=False).encode("utf-8")
             headers = dict(self.extra_headers)
@@ -222,6 +245,9 @@ class WebhookAdapter(ChannelAdapter):
             raise
         except httpx.RequestError as exc:
             return SendResult(ok=False, error=f"webhook 请求失败：{exc}", retryable=True)
+        finally:
+            if temporary:
+                await client.aclose()
         if 200 <= response.status_code < 300:
             message_id = str(response.headers.get("x-atlas-message-id", ""))
             return SendResult(ok=True, message_id=message_id)

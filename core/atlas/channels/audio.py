@@ -72,10 +72,19 @@ async def _read_audio(attachment: Attachment) -> bytes:
         raise ValueError("渠道没有提供音频下载地址或本地文件")
     if urlsplit(url).scheme.lower() != "https":
         raise ValueError("音频下载地址必须使用 HTTPS")
+    from atlas.engine.tools.url_safety import (
+        async_is_safe_url,
+        create_ssrf_safe_async_client,
+    )
+
+    if not await async_is_safe_url(url):
+        raise ValueError("音频下载地址被 SSRF 策略拒绝（内网/回环/元数据地址）")
     output = bytearray()
     timeout = httpx.Timeout(20.0, connect=8.0)
     try:
-        async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+        async with create_ssrf_safe_async_client(
+            timeout=timeout, follow_redirects=False,
+        ) as client:
             async with client.stream("GET", url) as response:
                 if response.status_code >= 400:
                     raise ValueError(f"音频附件下载失败 HTTP {response.status_code}")

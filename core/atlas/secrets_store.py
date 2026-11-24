@@ -245,6 +245,21 @@ def mask(value: Any) -> str:
     return f"{text[:4]}…***（{len(text)} 字符）"
 
 
+_MASKED_TEXT = re.compile(r"^\*{3}$|^.{4}…\*\*\*（\d+ 字符）$")
+
+
+def is_masked(value: Any) -> bool:
+    """True for a value produced by :func:`mask` (a placeholder, not a secret).
+
+    The config editor returns masked text to the browser. On save that text
+    must not overwrite the real file value, so the write path has to recognise
+    its own placeholder. The format is deliberately narrow: a user who really
+    wants a value containing ``***`` can still type it, because only the exact
+    shapes :func:`mask` emits match.
+    """
+    return isinstance(value, str) and _MASKED_TEXT.match(value) is not None
+
+
 def scrub(value: Any, key: str = "") -> Any:
     """Redact a value for display: by content when possible, by key name always.
 
@@ -258,9 +273,18 @@ def scrub(value: Any, key: str = "") -> Any:
     *count* is not a token.
     """
     if isinstance(value, dict):
-        return {str(k): scrub(v, str(k)) for k, v in value.items()}
+        # Carry the parent path down. Dropping it (`scrub(v, str(k))`) made the
+        # leaf name the whole key, so ``web.keys.bocha`` arrived as ``bocha`` and
+        # ``is_secret_key`` never saw the "key" segment: the real plaintext value
+        # was echoed unchanged while a harmless neighbouring key got masked.
+        return {
+            str(k): scrub(v, f"{key}.{k}" if key else str(k))
+            for k, v in value.items()
+        }
     if isinstance(value, (list, tuple)):
-        return [scrub(item) for item in value]
+        # A token in a list has no leaf name of its own; the list's full dotted
+        # path is the only thing that can identify it, so it must be inherited.
+        return [scrub(item, key) for item in value]
     if isinstance(value, str):
         if value and not _NUMERIC.match(value) and is_secret_key(key):
             return mask(value)
@@ -272,6 +296,7 @@ __all__ = [
     "StreamingRedactor",
     "delete_secret",
     "is_secret_key",
+    "is_masked",
     "list_secrets",
     "mask",
     "redact",

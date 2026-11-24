@@ -83,12 +83,25 @@ function coalesce(deltas: AgentEvent[]): AgentEvent[] {
         timestamp: previous.timestamp,
         data: { ...previous.data, text: String(previous.data.text ?? '') + String(event.data.text ?? '') },
       };
-    } else if (previous && previous.type === 'message.delta' && event.type === 'message.delta') {
+    } else if (previous && previous.type === 'message.delta' && event.type === 'message.delta'
+        && previous.data.attempt_id === event.data.attempt_id) {
+      // Different attempts are different regenerations of the same reply: merging them
+      // concatenates old partial text into the new one and makes rollback impossible.
+      // Keep the [first, last] sequence interval so replay after a disconnect can drop
+      // the already-merged chunks instead of appending them a second time.
+      const range = Array.isArray(previous.data.merged_sequence_range)
+        ? previous.data.merged_sequence_range as [unknown, unknown] : [];
+      const first = typeof range[0] === 'number' ? range[0] : previous.sequence;
+      const last = typeof range[1] === 'number' ? Math.max(range[1], event.sequence) : event.sequence;
       merged[merged.length - 1] = {
         ...previous,
         sequence: event.sequence,
         timestamp: event.timestamp,
-        data: { ...previous.data, content: String(previous.data.content ?? '') + String(event.data.content ?? '') },
+        data: {
+          ...previous.data,
+          content: String(previous.data.content ?? '') + String(event.data.content ?? ''),
+          merged_sequence_range: [first, last],
+        },
       };
     } else {
       merged.push(event);

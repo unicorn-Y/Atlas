@@ -149,7 +149,7 @@ ALIASES: dict[str, str] = {
     "file-conversion": "office-docs", "social-publishing": "communication", "api-scaffolding": "coding",
     "dotnet-contribution": "coding", "agent-orchestration": "agent-meta", "llm": "ai-ml",
     "ai-maestro": "agent-meta", "conductor": "agent-meta", "skill-forge-essentials": "agent-meta",
-    "dgx-spark-ops": "ai-ml", "blockchain-web3": "business-finance", "git": "git-platform",
+    "dgx-spark-ops": "ai-ml", "blockchain-web3": "business-finance",
 }
 
 

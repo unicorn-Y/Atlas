@@ -25,6 +25,14 @@ import logging
 
 logger = logging.getLogger(__name__)
 
+#: A remote command that never returns must not pin the caller forever.
+DEFAULT_REMOTE_COMMAND_TIMEOUT_SECONDS = 120.0
+_READ_ONLY_REMOTE_COMMAND = re.compile(
+    r"^\s*(?:cd\s+\S+\s*&&\s*)?"
+    r"(?:git\s+(?:status|diff|log|show|branch)|pwd|ls|cat|stat|grep|find|echo|wc|head|tail)\b",
+    re.IGNORECASE,
+)
+
 
 @dataclass(frozen=True)
 class SSHAuthority:
@@ -776,11 +784,28 @@ class SSHWorkspaceManager:
             raise RuntimeError(result["stderr"] or f"remote command exited {result['exit_code']}")
         return result["stdout"]
 
-    async def run_result(self, host: str, command: str) -> dict[str, Any]:
+    async def run_result(
+        self, host: str, command: str,
+        *, timeout: float = DEFAULT_REMOTE_COMMAND_TIMEOUT_SECONDS,
+    ) -> dict[str, Any]:
+        """Run one remote command with a deadline.
+
+        A connection failure is retried once (nothing was executed).  A failure
+        *after* the command started is retried only when the command is one of
+        the known read-only shapes: replaying a write (git push, rm, a script)
+        can duplicate its side effects, and a timeout leaves the remote state
+        unknown.
+        """
+        retry_command = bool(_READ_ONLY_REMOTE_COMMAND.match(command))
         for attempt in range(2):
-            conn = await self._connect(host)
             try:
-                result = await conn.client.run(command, check=False)
+                conn = await self._connect(host)
+            except Exception as exc:
+                if not self._retryable_ssh_error(exc) or attempt:
+                    raise
+                continue
+            try:
+                result = await conn.client.run(command, check=False, timeout=timeout)
                 conn.last_used = time.monotonic()
                 return {
                     "exit_code": int(result.exit_status or 0),
@@ -788,19 +813,20 @@ class SSHWorkspaceManager:
                     "stderr": result.stderr,
                 }
             except Exception as exc:
-                try:
-                    import asyncssh
-
-                    retryable = isinstance(exc, (TimeoutError, OSError, asyncssh.Error))
-                except ImportError:
-                    retryable = isinstance(exc, (TimeoutError, OSError))
-                if not retryable:
+                if not self._retryable_ssh_error(exc) or not retry_command or attempt:
                     raise
                 self._pool.pop(conn.authority_id, None)
                 conn.client.close()
-                if attempt:
-                    raise
         raise RuntimeError("SSH connection failed")
+
+    @staticmethod
+    def _retryable_ssh_error(exc: BaseException) -> bool:
+        try:
+            import asyncssh
+
+            return isinstance(exc, (TimeoutError, OSError, asyncssh.Error))
+        except ImportError:
+            return isinstance(exc, (TimeoutError, OSError))
 
     @staticmethod
     def _remote_path(root: str, path: Any) -> str:
@@ -857,6 +883,12 @@ class SSHWorkspaceManager:
             conn = await self._connect(host)
             async with conn.client.start_sftp_client() as sftp:
                 if action == "read":
+                    _canonical_root, path = await self._canonical_workspace_target(
+                        sftp, root, path,
+                    )
+                    attrs = await sftp.stat(path)
+                    if attrs.permissions is not None and not stat.S_ISREG(attrs.permissions):
+                        raise ValueError("SSH read target must be a regular file")
                     async with sftp.open(path, "rb") as stream:
                         raw = await stream.read()
                     encoding = (
@@ -876,7 +908,7 @@ class SSHWorkspaceManager:
                         "encoding": encoding,
                     }
                 elif action in {"write", "append"}:
-                    await sftp.makedirs(posixpath.dirname(path), exist_ok=True)
+                    path = await self._canonical_create_target(sftp, root, path)
                     async with sftp.open(path, "ab" if action == "append" else "wb") as stream:
                         await stream.write(
                             str(arguments.get("content", "")).encode(
@@ -885,9 +917,13 @@ class SSHWorkspaceManager:
                         )
                     data = {"path": path, "size": (await sftp.stat(path)).size}
                 elif action == "mkdir":
+                    path = await self._canonical_create_target(sftp, root, path)
                     await sftp.makedirs(path, exist_ok=True)
                     data = {"path": path, "is_dir": True}
                 elif action == "list":
+                    _canonical_root, path = await self._canonical_workspace_target(
+                        sftp, root, path,
+                    )
                     entries = await sftp.readdir(path)
                     data = {
                         "path": path,
@@ -905,11 +941,22 @@ class SSHWorkspaceManager:
                     }
                 elif action == "move":
                     destination = self._remote_path(root, arguments.get("destination"))
+                    _canonical_root, path = await self._canonical_workspace_target(
+                        sftp, root, path,
+                    )
+                    destination = await self._canonical_create_target(
+                        sftp, root, destination,
+                    )
                     await sftp.rename(path, destination)
                     data = {"path": path, "destination": destination}
                 elif action == "copy":
                     destination = self._remote_path(root, arguments.get("destination"))
-                    await sftp.makedirs(posixpath.dirname(destination), exist_ok=True)
+                    _canonical_root, path = await self._canonical_workspace_target(
+                        sftp, root, path,
+                    )
+                    destination = await self._canonical_create_target(
+                        sftp, root, destination,
+                    )
                     async with (
                         sftp.open(path, "rb") as source,
                         sftp.open(destination, "wb") as target,
@@ -919,30 +966,67 @@ class SSHWorkspaceManager:
                 elif action == "delete":
 
                     async def remove_tree(target: str) -> None:
+                        attrs = await self._lstat_or_none(sftp, target)
+                        if attrs is not None and self._attrs_is_symlink(attrs):
+                            # A symlink is removed as a link only. Recursing
+                            # through it would delete whatever it points at,
+                            # which may live outside the workspace.
+                            await sftp.remove(target)
+                            return
+                        if attrs is not None and attrs.permissions is not None and stat.S_ISREG(
+                            attrs.permissions
+                        ):
+                            await sftp.remove(target)
+                            return
                         try:
                             entries = await sftp.readdir(target)
-                        except Exception:
+                        except Exception as exc:
+                            if not self._missing_remote_path_error(exc):
+                                raise
                             await sftp.remove(target)
                             return
                         for entry in entries:
                             if entry.filename in {".", ".."}:
                                 continue
                             child = posixpath.join(target, entry.filename)
-                            if entry.attrs.permissions and entry.attrs.permissions & 0o040000:
+                            child_attrs = await self._lstat_or_none(sftp, child)
+                            if child_attrs is None:
+                                continue
+                            permissions = child_attrs.permissions
+                            if permissions is not None and stat.S_ISLNK(permissions):
+                                await sftp.remove(child)
+                            elif permissions is not None and stat.S_ISDIR(permissions):
                                 await remove_tree(child)
                             else:
                                 await sftp.remove(child)
                         await sftp.rmdir(target)
 
-                    await remove_tree(path)
+                    top_attrs = await self._lstat_or_none(sftp, path)
+                    if top_attrs is not None and self._attrs_is_symlink(top_attrs):
+                        await sftp.remove(path)
+                    else:
+                        _canonical_root, path = await self._canonical_workspace_target(
+                            sftp, root, path,
+                        )
+                        await remove_tree(path)
                     data = {"path": path, "deleted": True}
                 elif action == "stat":
                     try:
-                        attrs = await sftp.stat(path)
-                        data = {"path": path, "exists": True, "size": attrs.size}
-                    except OSError:
+                        _canonical_root, canonical_path = await self._canonical_workspace_target(
+                            sftp, root, path,
+                        )
+                        attrs = await sftp.stat(canonical_path)
+                        data = {"path": canonical_path, "exists": True, "size": attrs.size}
+                    except PermissionError:
+                        raise
+                    except Exception as exc:
+                        if not self._missing_remote_path_error(exc):
+                            raise
                         data = {"path": path, "exists": False}
                 elif action in {"glob", "search"}:
+                    _canonical_root, path = await self._canonical_workspace_target(
+                        sftp, root, path,
+                    )
                     if await self.remote_os(host) == "windows":
                         quoted_path = self._powershell_quote(path)
                         if action == "glob":
@@ -963,7 +1047,10 @@ class SSHWorkspaceManager:
                         pattern = shlex.quote(str(arguments.get("pattern", "*")))
                         command = f"find {shlex.quote(path)} -type f -name {pattern}"
                     else:
-                        command = f"grep -R -n {shlex.quote(str(arguments.get('query', '')))} {shlex.quote(path)}"
+                        command = (
+                            f"grep -R -n -- {shlex.quote(str(arguments.get('query', '')))} "
+                            f"{shlex.quote(path)}"
+                        )
                     output = await self.run(host, command)
                     data = {"path": path, "matches": output.splitlines()}
                 else:
@@ -1023,7 +1110,7 @@ class SSHWorkspaceManager:
                 "diff": "diff",
                 "log": "log -10 --oneline --decorate",
                 "branch": "branch --show-current",
-                "add": "add " + add_args,
+                "add": "add -- " + add_args,
                 "commit": "commit -m " + shlex.quote(str(arguments.get("message", "Atlas change"))),
                 "pull": "pull",
                 "fetch": "fetch",
@@ -1038,7 +1125,7 @@ class SSHWorkspaceManager:
                     "diff": ["diff"],
                     "log": ["log", "-10", "--oneline", "--decorate"],
                     "branch": ["branch", "--show-current"],
-                    "add": ["add", *arguments.get("paths", ["."])],
+                    "add": ["add", "--", *[str(item) for item in arguments.get("paths", ["."])]],
                     "commit": ["commit", "-m", str(arguments.get("message", "Atlas change"))],
                     "pull": ["pull"],
                     "fetch": ["fetch"],
@@ -1316,6 +1403,68 @@ class SSHWorkspaceManager:
         if common_root != canonical_root:
             raise PermissionError("File is outside the active SSH workspace")
         return canonical_root, canonical_target
+
+    @staticmethod
+    def _attrs_is_symlink(attrs: Any) -> bool:
+        permissions = getattr(attrs, "permissions", None)
+        return bool(permissions is not None and stat.S_ISLNK(permissions))
+
+    @staticmethod
+    def _missing_remote_path_error(exc: BaseException) -> bool:
+        """AsyncSSH reports a missing path as an SFTP status, not OSError."""
+        if isinstance(exc, FileNotFoundError):
+            return True
+        return exc.__class__.__name__ in {
+            "SFTPNoSuchFile", "SFTPNoSuchPath",
+        }
+
+    async def _lstat_or_none(self, sftp: Any, path: str) -> Any:
+        try:
+            return await sftp.lstat(path)
+        except Exception as exc:
+            if self._missing_remote_path_error(exc):
+                return None
+            raise
+
+    async def _canonical_create_target(
+        self, sftp: Any, root: str, target: str, *, create_parent: bool = True,
+    ) -> str:
+        """Canonicalize the first existing ancestor, then build the rest.
+
+        ``realpath`` cannot check a path that does not exist yet, so a plain
+        ``makedirs`` on the model's spelling would follow any symlink in an
+        intermediate component and create the file outside the workspace.
+        Walk up to the deepest existing ancestor, prove it is inside the
+        workspace, create the remaining directories under that canonical
+        directory, and refuse a final target that is itself a symlink.
+        """
+        existing = await self._lstat_or_none(sftp, target)
+        if existing is not None and self._attrs_is_symlink(existing):
+            raise PermissionError("Refusing to write through a symbolic link")
+        parent = posixpath.dirname(target) or "/"
+        probe = parent
+        while probe not in {"", "/"}:
+            if await self._lstat_or_none(sftp, probe) is not None:
+                break
+            probe = posixpath.dirname(probe) or "/"
+        canonical_root, canonical_existing = await self._canonical_workspace_target(
+            sftp, root, probe,
+        )
+        relative = posixpath.relpath(parent, probe)
+        canonical_parent = (
+            canonical_existing if relative in {".", ""}
+            else posixpath.normpath(posixpath.join(canonical_existing, relative))
+        )
+        if (canonical_parent != canonical_root
+                and not canonical_parent.startswith(canonical_root.rstrip("/") + "/")):
+            raise PermissionError("File is outside the active SSH workspace")
+        if create_parent:
+            await sftp.makedirs(canonical_parent, exist_ok=True)
+        canonical_target = posixpath.join(canonical_parent, posixpath.basename(target))
+        final = await self._lstat_or_none(sftp, canonical_target)
+        if final is not None and self._attrs_is_symlink(final):
+            raise PermissionError("Refusing to write through a symbolic link")
+        return canonical_target
 
     async def read_workspace_file(
         self, workspace: str, raw_path: str, *, offset: int = 0,

@@ -16,6 +16,7 @@ from atlas.api.app_services import AppServices
 from atlas.api.dependencies import get_app_services
 from atlas.dashboard_access import read_control, token_valid
 from atlas.config import PROJECT_ROOT
+from atlas.origin_guard import TOKEN_HEADER, is_trusted
 
 router = APIRouter()
 
@@ -30,6 +31,19 @@ async def create_dashboard_access(request: Request) -> dict[str, Any]:
     """
     if not _is_loopback(request):
         raise HTTPException(status_code=403, detail="Dashboard is available only from loopback")
+    # The token-issuing endpoint is the one route a cross-site page would love to
+    # reach: a simple POST needs no preflight and would mint a live token. The
+    # OriginGuard already refuses it before this point; this second gate keeps the
+    # property even if the route is ever mounted without that middleware.
+    if not is_trusted(
+        request.headers.get("origin"), request.headers.get(TOKEN_HEADER),
+        fetch_site=request.headers.get("sec-fetch-site"),
+        client_host=request.client.host if request.client else None,
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Dashboard token may only be issued to a trusted local Atlas client",
+        )
     from atlas.dashboard_access import create_access
 
     host = request.url.hostname or "127.0.0.1"

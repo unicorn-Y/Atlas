@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
     getAllWindows: vi.fn(() => []), getFocusedWindow: vi.fn(), fromWebContents: vi.fn(),
   }),
   ipcMain: { on: vi.fn(), handle: vi.fn() },
+  protocol: { registerSchemesAsPrivileged: vi.fn(), handle: vi.fn(), unhandle: vi.fn() },
   Menu: { buildFromTemplate: vi.fn((items: unknown[]) => items), setApplicationMenu: vi.fn() },
   Tray: vi.fn(function () {
     return { on: vi.fn(), setContextMenu: vi.fn(), setImage: vi.fn(), setToolTip: vi.fn() };
@@ -28,7 +29,7 @@ const mocks = vi.hoisted(() => ({
   dialog: { showMessageBox: vi.fn(async () => ({ response: 0 })), showErrorBox: vi.fn() },
   shell: { openExternal: vi.fn(async () => undefined) },
   globalShortcut: { register: vi.fn(() => true), unregister: vi.fn(), unregisterAll: vi.fn() },
-  session: { defaultSession: { webRequest: { onBeforeSendHeaders: vi.fn() } } },
+  session: { defaultSession: { webRequest: { onBeforeSendHeaders: vi.fn(), onBeforeRequest: vi.fn() } } },
   powerSaveBlocker: { isStarted: vi.fn(() => false), start: vi.fn(() => 1), stop: vi.fn() },
   screen: { getAllDisplays: vi.fn(() => []), getPrimaryDisplay: vi.fn(() => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } })), on: vi.fn() },
   backend: {

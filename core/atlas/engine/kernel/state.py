@@ -34,6 +34,7 @@ class RunTerminalStatus(StrEnum):
     USER_INTERRUPTED = "user_interrupted"
     ERROR = "error"
     BUDGET_EXCEEDED = "budget_exceeded"
+    TIMEOUT = "timeout"
 
 
 class TurnEndReason(StrEnum):
@@ -42,6 +43,7 @@ class TurnEndReason(StrEnum):
     COMPLETED = "completed"
     USER_INTERRUPTED = "user_interrupted"
     BUDGET_EXCEEDED = "budget_exceeded"
+    TIMEOUT = "timeout"
     FAILED = "failed"
 
     @classmethod
@@ -52,6 +54,8 @@ class TurnEndReason(StrEnum):
             return cls.USER_INTERRUPTED
         if status is RunTerminalStatus.BUDGET_EXCEEDED:
             return cls.BUDGET_EXCEEDED
+        if status is RunTerminalStatus.TIMEOUT:
+            return cls.TIMEOUT
         return cls.FAILED
 
 
@@ -155,6 +159,30 @@ _TRANSITIONS: dict[RunPhase, frozenset[RunPhase]] = {
 }
 
 
+@dataclass(frozen=True, slots=True)
+class RunTermination:
+    """Structured reason a run stopped, carried by the result/error events.
+
+    ``status`` is the canonical terminal status; ``code`` is a stable machine
+    code so a consumer can distinguish, for example, a model timeout from a
+    tool timeout without parsing prose. ``category`` mirrors the
+    ``ModelCallError`` category when one caused the stop.
+    """
+
+    status: RunTerminalStatus
+    code: str
+    reason: str
+    category: str | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status.value,
+            "code": self.code,
+            "reason": self.reason,
+            "category": self.category,
+        }
+
+
 @dataclass(slots=True)
 class RunState:
     run_id: str
@@ -171,6 +199,7 @@ class RunState:
     usage: dict[str, Any] = field(default_factory=dict)
     error: str | None = None
     terminal_status: RunTerminalStatus | None = None
+    termination: RunTermination | None = None
 
     def transition(self, phase: RunPhase) -> None:
         if phase not in _TRANSITIONS[self.phase]:

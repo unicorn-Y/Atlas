@@ -9,6 +9,7 @@ inputs. User input resets the detection window; summaries do not count as speech
 """
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import json
 import re
@@ -17,6 +18,24 @@ from dataclasses import dataclass
 from typing import Any
 
 MAX_EVENTS_TO_SCAN_FOR_STUCK_DETECTION = 20
+
+#: Keys that carry call/receipt identity or timing rather than the request.
+_VOLATILE_KEYS = frozenset({
+    "id", "call_id", "tool_call_id", "request_id", "nonce", "timestamp", "started_at",
+    "duration_ms", "duration_seconds", "created_at", "updated_at", "attempt", "retry",
+    "execution_id", "pid", "output_path", "log_path", "receipt", "output_ref",
+})
+
+_VOLATILE_PATTERNS = (
+    # UUIDs, content-addressed hashes, and epoch stamps identify one run, not the goal.
+    (re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"), "<uuid>"),
+    (re.compile(r"\b[0-9a-fA-F]{16,}\b"), "<hex>"),
+    (re.compile(r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?"), "<timestamp>"),
+    # Any remaining number is a candidate "tweak": line=41 -> line=42, offset 0 -> 10,
+    # timeout 5 -> 6. They collapse to one shape so a chain of near-misses is visible.
+    (re.compile(r"(?<![A-Za-z_])\d+(?:\.\d+)?"), "#"),
+    (re.compile(r"\s+"), " "),
+)
 
 
 def _error_observation(value: Any) -> Any:
@@ -45,28 +64,133 @@ def _fingerprint(value: Any) -> str:
     return hashlib.sha256(json.dumps(stable(value), sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
 
 
-@dataclass(frozen=True, slots=True)
-class StuckDecision:
-    action: str
-    reason: str
-    message: str
+def _normalized_value(value: Any, key: str = "") -> Any:
+    """Structural shape of one argument value, with volatile values collapsed.
+
+    Two calls that differ only in a line number, an offset, a temp path suffix or
+    a receipt id normalize to the same shape. That is exactly the "changed the
+    arguments slightly and tried again" loop an exact-argument check misses.
+    """
+    if key in _VOLATILE_KEYS:
+        return "<volatile>"
+    if isinstance(value, dict):
+        return {
+            str(name): _normalized_value(item, str(name))
+            for name, item in sorted(value.items())
+            if str(name) not in _VOLATILE_KEYS
+        }
+    if isinstance(value, (list, tuple)):
+        return [_normalized_value(item) for item in value]
+    if isinstance(value, bool) or value is None:
+        return value
+    if isinstance(value, (int, float)):
+        return "#"
+    if isinstance(value, str):
+        text = value
+        for pattern, replacement in _VOLATILE_PATTERNS:
+            text = pattern.sub(replacement, text)
+        return text
+    return str(value)
+
+
+def _normalized_arguments(name: str, arguments: Any) -> str:
+    return _fingerprint([name, _normalized_value(arguments)])
+
+
+def _preview_arguments(arguments: Any, cap: int) -> str:
+    """Bounded one-line rendering of the real arguments for a correction notice."""
+    try:
+        text = json.dumps(arguments, sort_keys=True, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        text = str(arguments)
+    text = " ".join(text.split())
+    return text if len(text) <= cap else f"{text[:cap]}… (+{len(text) - cap} chars)"
+
+
+def _result_signature(result: Any, is_error: bool) -> str:
+    """What the call produced, ignoring identities and timing.
+
+    A tool loop is only unproductive when the result did not change. Keeping the
+    result in the near-miss key is what protects legitimate retries and paging
+    reads: a different page or a different error is progress, not a loop.
+    """
+    observation = _error_observation(result) if is_error else result
+    return _fingerprint(observation)
 
 
 class RepeatToolReminder:
-    """Advisory reminder for a tool called repeatedly with identical arguments.
+    """Advisory reminders for repeated and near-repeated tool calls.
 
-    Results are intentionally excluded from the key: a changing error or output
-    must not hide the fact that the agent is issuing the same request again.
+    ``observe`` advances two independent chains, matching DSH's escalation while
+    adding a fingerprint tier:
+
+    * exact: the same tool + byte-identical canonical arguments, at configured
+      thresholds (gentle at the first threshold, detailed afterwards);
+    * near-miss: the same tool, structurally identical arguments and an
+      identical result, where the exact arguments differed at least twice. This
+      is the "tweaked one number and got the same answer" loop.
+
+    Both are advisory: a call is never blocked here. ``reset`` is called when
+    the user interjects, because repetition across new instructions is not a
+    loop.
     """
 
     THRESHOLDS = (3, 5, 8)
+    NEAR_MISS_THRESHOLD = 4
 
-    def __init__(self) -> None:
+    def __init__(self, *, thresholds: tuple[int, ...] | list[int] | None = None,
+                 include: tuple[str, ...] | list[str] = (),
+                 exclude: tuple[str, ...] | list[str] = (),
+                 arguments_preview_chars: int = 500,
+                 near_miss_threshold: int = NEAR_MISS_THRESHOLD) -> None:
+        values = [int(value) for value in (thresholds if thresholds is not None else self.THRESHOLDS)]
+        if not values or any(value < 2 for value in values) or len(set(values)) != len(values):
+            raise ValueError("repeat-tool-reminder thresholds must be unique integers >= 2")
+        if arguments_preview_chars < 1:
+            raise ValueError("arguments_preview_chars must be an integer >= 1")
+        if near_miss_threshold < 2:
+            raise ValueError("near_miss_threshold must be an integer >= 2")
+        self.thresholds = tuple(sorted(values))
+        self.include = tuple(str(item) for item in include if str(item).strip())
+        self.exclude = tuple(str(item) for item in exclude if str(item).strip())
+        self.arguments_preview_chars = int(arguments_preview_chars)
+        self.near_miss_threshold = int(near_miss_threshold)
         self._last_key: str | None = None
         self._count = 0
         self._notified: set[int] = set()
+        self._near_key: str | None = None
+        self._near_count = 0
+        self._near_exact: list[str] = []
+        self._near_previews: list[str] = []
+        self._near_notified = False
 
-    def observe(self, name: str, arguments: dict[str, Any]) -> str | None:
+    def tracked(self, name: str) -> bool:
+        if self.include and not any(fnmatch.fnmatchcase(name, pattern) for pattern in self.include):
+            return False
+        return not any(fnmatch.fnmatchcase(name, pattern) for pattern in self.exclude)
+
+    def reset(self) -> None:
+        self._last_key = None
+        self._count = 0
+        self._notified.clear()
+        self._reset_near()
+
+    def _reset_near(self) -> None:
+        self._near_key = None
+        self._near_count = 0
+        self._near_exact = []
+        self._near_previews = []
+        self._near_notified = False
+
+    def observe(self, name: str, arguments: dict[str, Any], result: Any = None, *,
+                is_error: bool = False) -> str | None:
+        if not self.tracked(name):
+            return None
+        exact = self._observe_exact(name, arguments)
+        near = self._observe_near_miss(name, arguments, result, is_error)
+        return exact or near
+
+    def _observe_exact(self, name: str, arguments: dict[str, Any]) -> str | None:
         key = _fingerprint([str(name), arguments])
         if key == self._last_key:
             self._count += 1
@@ -74,14 +198,82 @@ class RepeatToolReminder:
             self._last_key = key
             self._count = 1
             self._notified.clear()
-        if self._count not in self.THRESHOLDS or self._count in self._notified:
+        if self._count not in self.thresholds or self._count in self._notified:
             return None
         self._notified.add(self._count)
+        if self._count == self.thresholds[0]:
+            return (
+                f"You are repeating the exact same tool call ({name}) with identical "
+                "arguments. Analyze the previous result before calling again: if the task "
+                "is not complete, try a different approach or different arguments instead "
+                "of repeating the call. This is a reminder; the call is not blocked."
+            )
+        preview = _preview_arguments(arguments, self.arguments_preview_chars)
         return (
-            f"You have called {name} with the same arguments {self._count} times in a row. "
-            "Review the results and change the request if needed. This is a reminder; "
-            "the call is not blocked."
+            "Repeated tool call detected:\n"
+            f"- tool: {name}\n"
+            f"- consecutive_calls: {self._count}\n"
+            f"- arguments: {preview}\n"
+            "The repeated calls are not making progress. Do not call this tool with these "
+            "exact arguments again. Inspect the latest result and choose a different "
+            "action, different arguments, or finish the task if enough evidence has been "
+            "gathered."
         )
+
+    def _observe_near_miss(self, name: str, arguments: dict[str, Any], result: Any,
+                           is_error: bool) -> str | None:
+        if result is None and not is_error:
+            # Without the outcome there is no evidence that the tweaks changed
+            # nothing, so near-identical arguments alone are not a loop.
+            self._reset_near()
+            return None
+        near_key = _fingerprint([
+            str(name), _normalized_arguments(name, arguments), _result_signature(result, is_error),
+        ])
+        exact = _fingerprint([str(name), arguments])
+        if near_key == self._near_key:
+            self._near_count += 1
+        else:
+            self._near_key = near_key
+            self._near_count = 1
+            self._near_exact = []
+            self._near_previews = []
+            self._near_notified = False
+        self._near_exact.append(exact)
+        self._near_previews.append(_preview_arguments(arguments, self.arguments_preview_chars))
+        distinct = len(set(self._near_exact))
+        # Identical arguments are the exact chain's job, and a single changed
+        # call is normal adaptation. Two or more distinct shapes with one
+        # unchanged result is the tweak-in-place loop.
+        if self._near_notified or self._near_count < self.near_miss_threshold or distinct < 2:
+            return None
+        self._near_notified = True
+        tried: list[str] = []
+        for preview in self._near_previews:
+            if preview not in tried:
+                tried.append(preview)
+        lines = [
+            "Repeated near-identical tool call detected:",
+            f"- tool: {name}",
+            f"- consecutive_calls: {self._near_count}",
+            "- only volatile values changed between these arguments, and the result was identical",
+            "- tried arguments:",
+            *[f"  {index}. {preview}" for index, preview in enumerate(tried[-4:], 1)],
+            "Another minor variation of this call is not making progress. Do not repeat it "
+            "with the same shape or with one number changed.",
+            "Change strategy instead: inspect the latest result for the specific "
+            "precondition that is still unmet, change the target or scope, use a different "
+            "tool, or stop and report the concrete blocker. This is a reminder; the call is "
+            "not blocked.",
+        ]
+        return "\n".join(lines)
+
+
+@dataclass(frozen=True, slots=True)
+class StuckDecision:
+    action: str
+    reason: str
+    message: str
 
 
 class StuckDetector:

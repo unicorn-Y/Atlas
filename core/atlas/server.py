@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import inspect
 import json
 import os
 import subprocess  # noqa: F401 — compat: tests patch ``atlas.server.subprocess.run``
@@ -196,6 +197,10 @@ asr_manager: ASRManager | None = None
 channel_manager: ChannelManager | None = None
 gateway_bridge: GatewayBridge | None = None
 heartbeat_service: HeartbeatService | None = None
+# Approval seam: one service per lifespan, backed by the JSONL audit trail in
+# the data directory. Tool gates and the HTTP/WS surfaces share this instance.
+approval_service: Any = None
+approval_audit: Any = None
 
 
 # ---------------------------------------------------------------------------
@@ -395,6 +400,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     global projects, durable, plugin_runtime, notifications, web_runtime, custom_tools, telegram_service
     # W10 persistent-always-on singletons (module-level, reset per lifespan).
     global channel_manager, gateway_bridge, heartbeat_service
+    global approval_service, approval_audit
 
     # S1: fresh per-lifespan component registry (restarts must not inherit a
     # previous run's states); created before anything can mark.
@@ -410,6 +416,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         "cua_backend", "browser_use", "agent_backend_host", "web_runtime", "custom_tools",
         "telegram_service", "skill_mgr", "skill_registry", "scheduler", "usage_ledger",
         "channel_manager", "gateway_bridge", "heartbeat_service",
+        "approval_service", "approval_audit",
     ):
         globals()[resource_name] = None
     deferred_startup: asyncio.Task[None] | None = None
@@ -421,6 +428,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     mail_trigger_task: asyncio.Task[None] | None = None
     busy_summary_task: asyncio.Task[None] | None = None
     kanban_dispatch_task: asyncio.Task[None] | None = None
+    # Wave 6 F09 extension workers. They own real app-local state; the schedule
+    # driver is a polling task stopped in the lifespan's finally block.
+    schedule_engine: Any | None = None
+    job_engine: Any | None = None
+    connector_service: Any | None = None
+    mcp_manager: Any | None = None
+    mcp_autostart_task: asyncio.Task[None] | None = None
+    schedule_stop: asyncio.Event | None = None
+    schedule_driver_task: asyncio.Task[None] | None = None
     cancelled = False
     try:
         model_mgr = ModelManager()
@@ -441,6 +457,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         import atlas.engine.local_runtime_adapter  # noqa: F401  # W6 integration touchpoint
 
         await manager.init(cfg.db_path)
+
+        # Approval seam: constructed on the critical path because the first tool
+        # call can ask for a decision before the deferred components finish. The
+        # audit trail lives beside the main database, never in data/memory.
+        from atlas.safety.approval_audit import ApprovalAuditLog
+        from atlas.safety.approval_service import ApprovalService
+
+        approval_audit = ApprovalAuditLog(cfg.db_path.parent / "approval-audit.jsonl")
+        approval_service = ApprovalService(audit=approval_audit)
+        services.approval_audit = approval_audit
+        services.approval_service = approval_service
 
         # S2.2: the real MCPClient is constructed + started by the deferred ``mcp``
         # component (the heavy mcp import chain is paid after uvicorn binds). The
@@ -675,6 +702,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             [PROJECT_ROOT / "plugins", get_config().db_path.parent / "plugins"],
             get_config().db_path.parent / "plugins" / "state.json",
         )
+        # Install-time build decisions use the same approval seam as tool calls:
+        # one pending list, one audit trail, one settle path. Without this the
+        # runtime degrades to an isolated service and records that on the
+        # operation, so a missing wire is visible instead of silent.
+        plugin_runtime.set_approval_service(approval_service)
         if orchestrator is not None:
             orchestrator._plugin_runtime = plugin_runtime
         # S2.4: plugin_runtime.load_all(...) + _refresh_extension_sources() are the
@@ -840,6 +872,224 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # Office live-control state belongs to this app lifespan and must be
         # available before the first task-pane request arrives.
         services.office_live_sessions = {}
+        # Wave 6 F09 extension services: constructed synchronously (no I/O) so
+        # their tools can be registered before the first turn. The schedule
+        # driver dispatches through the same agent-turn seam the durable
+        # automation engine uses.
+        from atlas.automation.schedule_engine import ScheduleEngine, drive_schedule_engine
+        from atlas.automation.schedule_store import default_schedule_state_path
+        from atlas.connectors.service import ConnectorService
+        from atlas.jobs.engine import JobEngine
+        from atlas.mcp.integration import build_manager
+        from atlas.mcp.manager import McpOwnerContext
+
+        try:
+            schedule_timezone = cfg.user_timezone
+        except Exception:  # noqa: BLE001 - a bad timezone must not block startup
+            log.warning("schedule.timezone_fallback", value=str(cfg.get("scheduler.timezone", "")))
+            schedule_timezone = "UTC"
+        # Wave 7 A4: a service pre-populated by the caller/test is authoritative.
+        # Reuse it instead of silently building a second engine over the same
+        # state file or ledger.
+        schedule_engine = getattr(services, "schedule_engine", None) or ScheduleEngine(
+            default_schedule_state_path(), default_timezone=schedule_timezone,
+        )
+
+        async def _dispatch_scheduled_turn(payload: dict[str, Any]) -> dict[str, Any]:
+            from atlas.api.run_drive import _automation_dispatch_turn, _goal_session_id
+
+            message = str(payload.get("message") or "")
+            task_id = str(payload.get("task_id") or "schedule")
+            # Engine goal rows keep action="goal" for API compatibility; their
+            # objective lives in the engine goal state (the same authority the
+            # old scheduler's _run_scheduled_goal used), never in the literal
+            # action string.
+            if str(payload.get("action") or "") == "goal" or str(
+                payload.get("action") or ""
+            ).startswith("agent:__atlas_goal__:"):
+                try:
+                    from atlas.config import DATA_ROOT
+                    from atlas.engine.session_sync import goal_state
+
+                    state = await asyncio.to_thread(
+                        goal_state, DATA_ROOT / "engine", _goal_session_id(task_id),
+                    )
+                    if state and str(state.get("status") or "") != "active":
+                        # A paused/completed goal must not run just because the
+                        # schedule cadence is still active (old goal runner had
+                        # the same guard).
+                        return {"text": "", "skipped": "goal_not_active"}
+                    objective = str((state or {}).get("goal") or "").strip()
+                    if objective:
+                        message = objective
+                except Exception:  # noqa: BLE001 - a missing goal row keeps the old message
+                    log.warning("schedule.goal_state_unavailable", task_id=task_id)
+            return await _automation_dispatch_turn({
+                "automation_id": task_id,
+                "conversation_id": (
+                    str(payload.get("session_id") or "")
+                    or f"schedule-{task_id}"
+                ),
+                "message": message,
+                "workspace": str(payload.get("workspace") or "") or None,
+            })
+
+        schedule_engine.set_dispatch(_dispatch_scheduled_turn)
+
+        # Wave 8 W8-3: a goal row runs the execute → judge → continue loop from
+        # the engine dispatch. The old AtlasScheduler callback remains reachable
+        # only for embedded apps/tests that never wire this runner.
+        if hasattr(schedule_engine, "set_goal_dispatch"):
+            from atlas.automation.goal_judge import (
+                GoalCycleRunner,
+                GoalTurnNotReadyError,
+                SessionSyncGoalApi,
+                build_model_judge,
+            )
+
+            async def _run_goal_turn(request: Any) -> str:
+                active = globals().get("orchestrator")
+                if active is None:
+                    # The schedule driver starts before deferred startup finishes;
+                    # a retry keeps the goal active instead of pausing it.
+                    raise GoalTurnNotReadyError("orchestrator is not ready")
+
+                async def deny_unapproved(
+                    _event_id: str, _tool_name: str, _payload: dict[str, Any],
+                ) -> str:
+                    return "deny"
+
+                text: list[str] = []
+                message_id = ""
+                async for event in active.run(
+                    message=request.prompt,
+                    conversation_id=request.session_id,
+                    approval_callback=deny_unapproved,
+                    source_run_id=request.run_id,
+                ):
+                    event_type = event.get("type")
+                    if event_type == "error":
+                        raise RuntimeError(
+                            str(event.get("detail") or "Goal execution failed.")
+                        )
+                    if event_type == "chunk":
+                        piece = event.get("content", "")
+                        if isinstance(piece, str):
+                            text.append(piece)
+                    elif event_type in {"token", "text", "response_delta"}:
+                        piece = event.get(
+                            "content", event.get("text", event.get("delta", ""))
+                        )
+                        if isinstance(piece, str):
+                            text.append(piece)
+                    if event_type == "done":
+                        message_id = str(event.get("message_id") or "")
+                body = "".join(text)
+                if not body and message_id and globals().get("memory") is not None:
+                    # Same fallback as the retired callback: a turn that only
+                    # persisted its assistant message still feeds the judge.
+                    from atlas.api.run_drive import _session_messages
+
+                    messages = await _session_messages(request.session_id)
+                    saved = next(
+                        (
+                            item.get("content", "")
+                            for item in reversed(messages)
+                            if item.get("id") == message_id
+                            and item.get("role") == "assistant"
+                        ),
+                        "",
+                    )
+                    if isinstance(saved, str):
+                        body = saved
+                return body
+
+            def _goal_judge(goal: str, response: str, state: Any):
+                judge = build_model_judge(globals().get("model_mgr"))
+                if judge is None:
+                    raise RuntimeError("goal judge model is not wired")
+                return judge(goal, response, state)
+
+            schedule_engine.set_goal_dispatch(
+                GoalCycleRunner(
+                    turn_runner=_run_goal_turn,
+                    judge=_goal_judge,
+                    goal_api=SessionSyncGoalApi(),
+                )
+            )
+
+        job_engine = getattr(services, "job_engine", None) or JobEngine(cfg.db_path.parent / "jobs")
+        connector_service = getattr(services, "connector_service", None) or ConnectorService()
+        # The manager owns per-profile MCP servers. Wave 7 A2 auto-mounts the
+        # configured tables below; an existing manager is reused verbatim.
+        mcp_manager = getattr(services, "mcp_manager", None)
+        if mcp_manager is None:
+            mcp_manager = build_manager(
+                context=McpOwnerContext(owner="local"),
+                approval_service=approval_service,
+            )
+        services.schedule_engine = schedule_engine
+        services.job_engine = job_engine
+        # JobEngine.start() is what loads the ledger and verifies/interrupts
+        # orphan processes left by the previous process. It also flips the
+        # ``started`` flag the teardown below checks, so skipping it made every
+        # restart keep stale ``running`` rows and skipped shutdown entirely.
+        starter = getattr(job_engine, "start", None)
+        if callable(starter):
+            try:
+                result = starter()
+                if inspect.isawaitable(result):
+                    await result
+            except Exception:  # noqa: BLE001 — a broken job ledger must not block the API
+                log.exception("jobs.engine_start_failed")
+        services.connector_service = connector_service
+        services.mcp_manager = mcp_manager
+        # W8-2/W8-5: claim the legacy default path before deferred startup can
+        # construct its own client, so the same tools.servers table is never
+        # spawned twice. Disabled/safe-mode manager keeps the old opt-out.
+        try:
+            from atlas.mcp.startup import manager_autostart_enabled
+
+            if manager_autostart_enabled(cfg):
+                claim_default = getattr(mcp_manager, "claim_default_path", None)
+                if callable(claim_default):
+                    claim_default()
+        except Exception:  # noqa: BLE001 - a broken config must not block startup
+            log.warning("mcp.default_path_claim_failed")
+        from atlas.w6_extension_tools import register_extension_tools
+
+        register_extension_tools(services)
+        schedule_stop = asyncio.Event()
+        schedule_driver_task = asyncio.create_task(
+            drive_schedule_engine(schedule_engine, stop_event=schedule_stop),
+            name="atlas-schedule-driver",
+        )
+
+        async def _autostart_mcp_manager() -> None:
+            global mcp_client
+            from atlas.mcp.startup import autostart_mcp_manager
+
+            try:
+                report = await autostart_mcp_manager(services, config=cfg)
+            except Exception:  # noqa: BLE001 - MCP must never block the lifespan
+                log.exception("mcp.manager_autostart_failed")
+                return
+            payload = report.as_dict()
+            # W8-5: the manager-backed view is the canonical legacy-shaped seam
+            # for skill snapshots, expert mode and the tools/resources routes.
+            bound = getattr(services, "mcp_client", None)
+            if bound is not None and getattr(bound, "legacy_client", None) is not None:
+                mcp_client = bound
+            if report.failed or report.error:
+                log.warning("mcp.manager_autostart_degraded", **payload)
+            else:
+                log.info("mcp.manager_autostart_ready", **payload)
+
+        # Config reading/connection happens after the critical path: the API is
+        # already serving when a slow third-party MCP server starts.
+        mcp_autostart_task = asyncio.create_task(
+            _autostart_mcp_manager(), name="atlas-mcp-manager-autostart",
+        )
         # Give every wired service a registered owner without changing a single
         # read site: the fields stay authoritative for `services.<field>`, and
         # the registry records who provided each one so a teardown can remove
@@ -847,6 +1097,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # already bound, so resolve() can never build a second copy.
         _register_lifespan_services(services)
         manager.services = services
+
+        # W7-4: one app-owned PTY manager. The installer registers the shutdown
+        # event so every session's whole process tree is reaped on app exit.
+        from atlas.api.terminal_pty_router import install_terminal_pty_lifecycle
+
+        install_terminal_pty_lifecycle(app)
 
         # At this point config/model managers, the orchestrator, and built-in
         # tool capabilities are wired. Optional integrations continue in the
@@ -856,7 +1112,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # S2: everything deferred starts from here — after uvicorn binds, so
         # /api/health answers while the components come up.
         deferred_startup, routes_before_lifespan_extensions = start_lifespan_components(
-            app, services, startup,
+            app, services, startup, mcp_autostart_task=mcp_autostart_task,
         )
 
         # Runs a previous shutdown interrupted resume here: after the core is
@@ -883,20 +1139,26 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                         continue
                     last_poll[conversation_id] = now
 
-                    def run_fix(conversation: str, prompt: str) -> None:
+                    link_root = str(link.get("root", "") or "")
+                    link_conversation = conversation_id
+
+                    def run_fix(conversation: str, prompt: str, root: str = link_root) -> None:
                         def start() -> None:
                             asyncio.create_task(_handle_run_start("pr-autofix", {
                                 "conversation_id": conversation, "content": prompt,
-                                "workspace": str(link["root"]), "source": "pr-autofix",
+                                "workspace": root, "source": "pr-autofix",
                             }, manager))
                         loop.call_soon_threadsafe(start)
+
+                    def save_link(value: dict[str, Any], conv: str = link_conversation) -> None:
+                        store.save(conv, value)
 
                     def archive(conversation: str) -> None:
                         loop.call_soon_threadsafe(lambda: asyncio.create_task(memory.update_conversation(conversation, archived=True)))
 
                     try:
                         await asyncio.to_thread(poll_once, link, run_fix=run_fix, archive=archive,
-                                                save=lambda value: store.save(conversation_id, value))
+                                                save=save_link)
                     except (OSError, RuntimeError, ValueError, json.JSONDecodeError) as exc:
                         log.warning("pr_monitor.poll_failed", conversation_id=conversation_id,
                                     error_type=type(exc).__name__)
@@ -1114,6 +1376,21 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             kanban_dispatch_task.cancel()
             with suppress(asyncio.CancelledError, Exception):
                 await kanban_dispatch_task
+        if schedule_driver_task is not None:
+            if schedule_stop is not None:
+                schedule_stop.set()
+            with suppress(asyncio.CancelledError, Exception):
+                await asyncio.wait_for(schedule_driver_task, timeout=5.0)
+        if mcp_autostart_task is not None:
+            mcp_autostart_task.cancel()
+            with suppress(asyncio.CancelledError, Exception):
+                await mcp_autostart_task
+        if mcp_manager is not None:
+            with suppress(Exception):
+                await asyncio.wait_for(mcp_manager.shutdown(), timeout=10.0)
+        if job_engine is not None and getattr(job_engine, "started", False):
+            with suppress(Exception):
+                await job_engine.shutdown()
         if deferred_startup is not None:
             # Let deferred startup settle before reverse teardown; a stuck step is bounded.
             try:

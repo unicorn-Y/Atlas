@@ -122,7 +122,9 @@ def test_running_backend_creates_dashboard_token_in_its_data_root(monkeypatch, t
     assert access["url"].rsplit("#", 1)[1] not in json.dumps(record)
     headers = {"x-atlas-dashboard-token": access["url"].rsplit("#", 1)[1]}
     assert client.get("/api/dashboard/status", headers=headers).json()["status"] == "ready"
-    assert client.post("/api/dashboard/access", headers={"Origin": "https://evil.example"}).status_code == 200
+    # R1-1: the issuance endpoint must reject a cross-site browser origin. This
+    # assertion used to accept 200, which was the zero-interaction theft vector.
+    assert client.post("/api/dashboard/access", headers={"Origin": "https://evil.example"}).status_code == 403
     remote = TestClient(dashboard_app(), client=("192.0.2.5", 50000), base_url="http://127.0.0.1:18765")
     assert remote.post("/api/dashboard/access").status_code == 403
 

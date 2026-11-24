@@ -30,6 +30,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import signal
 import subprocess
 import uuid
 import zoneinfo
@@ -41,8 +42,39 @@ from typing import Any, Awaitable, Callable
 import structlog
 
 from atlas.automation.store import AutomationStore, normalize_record
+from atlas.engine.tools.child_process_env import child_process_env
 
 log = structlog.get_logger()
+
+
+async def _terminate_process_tree(proc: Any) -> None:
+    """Kill the script *and* everything it spawned.
+
+    ``proc.kill()`` only reaps the shell; a child started by the automation
+    script would keep running after its timeout.  Windows needs ``taskkill /T``
+    and POSIX needs the process group created for the child.
+    """
+    pid = int(getattr(proc, "pid", 0) or 0)
+    if pid:
+        try:
+            if os.name == "nt":
+                await asyncio.to_thread(
+                    subprocess.run,
+                    ["taskkill", "/T", "/F", "/PID", str(pid)],
+                    capture_output=True, text=True, timeout=10,
+                )
+            else:
+                os.killpg(os.getpgid(pid), signal.SIGKILL)
+        except (OSError, subprocess.SubprocessError, ProcessLookupError):
+            pass
+    try:
+        proc.kill()
+    except (OSError, ProcessLookupError):
+        pass
+    try:
+        await asyncio.wait_for(proc.wait(), timeout=5)
+    except (TimeoutError, asyncio.TimeoutError):
+        pass
 
 
 def _message_with_webhook_payload(
@@ -826,17 +858,27 @@ class AutomationEngine:
     ) -> dict[str, Any]:
         script = str(payload.get("script", ""))
         timeout = float(payload.get("timeout_seconds") or 60.0)
+        # The webhook payload travels as a JSON-encoded environment value, not
+        # interpolated into the command line, so untrusted event fields cannot
+        # become shell syntax.  Inherited model credentials are scrubbed.
+        env = child_process_env({
+            "ATLAS_WEBHOOK_PAYLOAD": json.dumps(trigger_payload or {}, ensure_ascii=False),
+        })
+        spawn_kwargs: dict[str, Any] = (
+            {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+            if os.name == "nt" else {"start_new_session": True}
+        )
         proc = await asyncio.create_subprocess_shell(
             script,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            env={**os.environ, "ATLAS_WEBHOOK_PAYLOAD": json.dumps(trigger_payload or {}, ensure_ascii=False)},
+            env=env,
+            **spawn_kwargs,
         )
         try:
             stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
         except (asyncio.TimeoutError, TimeoutError):
-            proc.kill()
-            await proc.wait()
+            await _terminate_process_tree(proc)
             raise
         text = (stdout or b"").decode("utf-8", "replace").strip()
         err = (stderr or b"").decode("utf-8", "replace").strip()

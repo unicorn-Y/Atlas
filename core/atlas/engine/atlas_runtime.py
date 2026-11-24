@@ -92,7 +92,7 @@ async def _route_wire_model(model_manager: Any, model_id: str, purpose: str) -> 
         from atlas.models.router import _model_for_provider
 
         return str(_model_for_provider(model, native=True) or model_id)
-        route = await router.resolve(model_id, purpose)
+    route = await router.resolve(model_id, purpose)
     return str(route.wire_model or route.model)
 
 

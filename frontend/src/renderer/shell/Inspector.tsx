@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import { useEffect, useMemo, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { Download, FileText, FolderOpen, GitBranch, GitMerge, LayoutGrid, Minimize2, Trash2, X } from 'lucide-react';
 import type { ConversationMessage, WorktreeInfo } from '@atlas/backend-adapter';
 import type { AgentEvent, AgentRun } from '../../types/runtime';
@@ -24,8 +24,17 @@ import LspDiagnosticsPanel from './panels/LspDiagnosticsPanel';
 import RolloutPanel from './panels/RolloutPanel';
 import AndroidEmulatorPanel from './panels/AndroidEmulatorPanel';
 import RepoTreemapPanel from './panels/RepoTreemapPanel';
+import TrajectoryPanel from './panels/TrajectoryPanel';
+import GoalPlanPanel from './panels/GoalPlanPanel';
+import '../theme/theme.css';
+import { inspectorCssVars, inspectorSlotAttributes } from '../theme/tokens';
 import { inspectorLayoutKey, moveInspectorFloat, readInspectorLayout, writeInspectorLayout } from './inspectorLayout';
-import { getInspectorTab, listInspectorTabs } from './inspectorTabs';
+import { composeInspectorTabs, getInspectorTab, getInspectorTabOwner, getInspectorTabSlot, listInspectorTabs } from './inspectorTabs';
+import { SlotContent, SlotErrorBoundary } from './slots';
+import FeedbackAuditPanel from '../components/message-actions/FeedbackAuditPanel';
+import { StatsView, projectStats } from '../components/stats';
+import { ApprovalInspectorPanel } from '../components/approval';
+import InspectorApprovalLinks from '../components/InspectorApprovalLinks';
 
 export type InspectorTab = string;
 
@@ -42,7 +51,7 @@ function commandForConversation(command: { id: string; text: string } | null, co
   return command;
 }
 // Diffs, file trees and a shell need room; the reading tabs keep the narrow column.
-const WIDE: InspectorTab[] = ['changes', 'rollout', 'android', 'files', 'treemap', 'preview', 'canvas', 'specs', 'terminal', 'browser'];
+const WIDE: InspectorTab[] = ['changes', 'rollout', 'android', 'files', 'treemap', 'preview', 'canvas', 'specs', 'terminal', 'browser', 'stats', 'approvals'];
 const WIDTH_KEY = 'atlas.preference.inspector-width';
 const readWidth = (conversationId: string) => { try { const value = Number(localStorage.getItem(`${WIDTH_KEY}.${encodeURIComponent(conversationId)}`)); return value >= 180 ? value : null; } catch { return null; } };
 const widthLimits = () => {
@@ -104,7 +113,7 @@ function useResizableWidth(conversationId: string) {
   return { width, dragging, start, reset, resizeByKeyboard };
 }
 
-export default function Inspector({ tab, onTab, onClose, fullScreenDiff = false, onFullScreenDiffChange, run, canvasEvents, artifacts, conversationTitle, modelName, tools, skills, activeSkills, capabilities, apiBaseUrl, connected, onToast, workspace, onChooseWorkspace, browserUrl, onBrowserUrl, browserSuggestions, onPick, terminalCommand, onSendToAtlas, onPreview, conversationId, worktree, onWorktreeChanged, onAsk, previewPath = '' }: {
+export default function Inspector({ tab, onTab, onClose, fullScreenDiff = false, onFullScreenDiffChange, run, canvasEvents, artifacts, conversationTitle, modelName, tools, skills, activeSkills, capabilities, apiBaseUrl, connected, onToast, workspace, onChooseWorkspace, browserUrl, onBrowserUrl, browserSuggestions, onPick, terminalCommand, onSendToAtlas, onCiteToChat, onPreview, conversationId, worktree, onWorktreeChanged, onAsk, previewPath = '' }: {
   tab: InspectorTab;
   onTab: (tab: InspectorTab) => void;
   onClose: () => void;
@@ -130,6 +139,8 @@ export default function Inspector({ tab, onTab, onClose, fullScreenDiff = false,
   onPick: (picked: PickedElement) => void;
   terminalCommand: { id: string; text: string } | null;
   onSendToAtlas: (text: string) => void;
+  /** 预览一键引用到对话；由 App 接到输入框。 */
+  onCiteToChat?: (citation: import('./panels/document-preview').DocumentCitation) => void;
   onPreview: (url: string) => void;
   conversationId: string;
   worktree: { path: string; branch: string; base: string } | null;
@@ -168,6 +179,9 @@ export default function Inspector({ tab, onTab, onClose, fullScreenDiff = false,
   const conversationRuns = useAtlasStore((state) => state.runs);
   const events: AgentEvent[] = run?.events ?? [];
   const steps = useMemo(() => buildTimeline(events).flatMap((item) => item.kind === 'steps' ? item.steps : []), [events]);
+  // Read-only projection of the props already in hand: transcript, current run steps, and its raw
+  // events (token usage / compaction reports). No fetch, no IPC, no new runtime event.
+  const statsSnapshot = useMemo(() => projectStats({ messages, steps, events: run?.events }), [messages, steps, run?.events]);
   const dashboardSteps = useMemo(() => conversationRuns.filter((item) => item.conversationId === conversationId)
     .flatMap((item) => buildTimeline(item.events).flatMap((entry) => entry.kind === 'steps' ? entry.steps : [])), [conversationRuns, conversationId]);
   const current = artifacts.find((item) => item.id === selected);
@@ -186,14 +200,20 @@ export default function Inspector({ tab, onTab, onClose, fullScreenDiff = false,
   };
 
   const resize = useResizableWidth(conversationId);
-  const tabs: Array<[InspectorTab, string]> = [
-    ['overview', '任务概览'], ['artifacts', `产物${artifacts.length ? ` ${artifacts.length}` : ''}`], ['activity', '步骤'], ['changes', '改动'], ['rollout', '运行记录'], ['android', 'Android'], ['files', '文件'], ['treemap', '树图'], ['preview', '预览'], ['canvas', '画布'], ['specs', '规格'], ['terminal', '终端'], ['browser', '浏览器'], ['context', '上下文'], ['processes', '进程'], ['dashboard', '看板'],
-  ];
-  for (const extension of listInspectorTabs()) tabs.push([extension.id, extension.label]);
+  const tabs: Array<[InspectorTab, string]> = composeInspectorTabs([
+    ['overview', '任务概览'], ['artifacts', `产物${artifacts.length ? ` ${artifacts.length}` : ''}`], ['activity', '步骤'], ['trajectory', '轨迹'], ['stats', '统计'], ['goals', '计划目标'], ['approvals', '审批审计'], ['changes', '改动'], ['rollout', '运行记录'], ['android', 'Android'], ['files', '文件'], ['treemap', '树图'], ['preview', '预览'], ['canvas', '画布'], ['specs', '规格'], ['terminal', '终端'], ['browser', '浏览器'], ['context', '上下文'], ['processes', '进程'], ['dashboard', '看板'],
+  ], listInspectorTabs());
   const extensionTab = getInspectorTab(tab);
-  return <aside aria-label={fullScreenDiff ? '全屏差异查看器' : '任务面板'} style={!fullScreenDiff && resize.width ? { width: resize.width, ...(floating && floatPosition ? { left: floatPosition.left, top: floatPosition.top, right: 'auto', bottom: 'auto' } : {}) } : floating && floatPosition ? { left: floatPosition.left, top: floatPosition.top, right: 'auto', bottom: 'auto' } : undefined}
-    className={cn('anim-fade relative flex shrink-0 flex-col bg-canvas shadow-[inset_1px_0_0_var(--line)]', fullScreenDiff ? 'fixed inset-3 z-40 min-w-0' : floating ? 'fixed bottom-4 right-4 top-14 z-40 min-w-0 w-[min(620px,82vw)] shadow-xl' : 'min-w-0', !resize.dragging && 'transition-[width] duration-200', !fullScreenDiff && !floating && !resize.width && (WIDE.includes(tab) || extensionTab?.wide ? 'w-[min(480px,62vw)]' : 'w-[min(340px,62vw)]'))}>
-    {!fullScreenDiff && <div role="separator" aria-orientation="vertical" aria-label="拖动或使用方向键调整任务面板宽度，双击恢复自动" aria-valuemin={widthLimits().min} aria-valuemax={widthLimits().max} aria-valuenow={Math.min(widthLimits().max, Math.max(widthLimits().min, resize.width ?? (WIDE.includes(tab) ? 480 : 340)))} tabIndex={0} title="拖动或用方向键调整宽度，双击恢复自动"
+  const splitExtension = splitTab ? getInspectorTab(splitTab) : undefined;
+  const wide = WIDE.includes(tab) || Boolean(extensionTab?.wide) || Boolean(getInspectorTabSlot(tab)?.wide);
+  const frameStyle = {
+    ...inspectorCssVars(tab),
+    ...(!fullScreenDiff && resize.width ? { width: resize.width } : {}),
+    ...(floating && floatPosition ? { left: floatPosition.left, top: floatPosition.top, right: 'auto', bottom: 'auto' } : {}),
+  } as CSSProperties;
+  return <aside {...inspectorSlotAttributes(tab)} data-atlas-inspector="" aria-label={fullScreenDiff ? '全屏差异查看器' : '任务面板'} style={frameStyle}
+    className={cn('anim-fade relative flex shrink-0 flex-col bg-canvas shadow-[inset_1px_0_0_var(--line)]', fullScreenDiff ? 'fixed inset-3 z-40 min-w-0' : floating ? 'fixed bottom-4 right-4 top-14 z-40 min-w-0 w-[min(620px,82vw)] shadow-xl' : 'min-w-0', !resize.dragging && 'transition-[width] duration-200', !fullScreenDiff && !floating && !resize.width && (wide ? 'w-[min(480px,62vw)]' : 'w-[min(340px,62vw)]'))}>
+    {!fullScreenDiff && <div role="separator" aria-orientation="vertical" aria-label="拖动或使用方向键调整任务面板宽度，双击恢复自动" aria-valuemin={widthLimits().min} aria-valuemax={widthLimits().max} aria-valuenow={Math.min(widthLimits().max, Math.max(widthLimits().min, resize.width ?? (wide ? 480 : 340)))} tabIndex={0} title="拖动或用方向键调整宽度，双击恢复自动"
       onPointerDown={resize.start} onDoubleClick={resize.reset} onKeyDown={resize.resizeByKeyboard}
       className={cn('absolute inset-y-0 -left-1 z-10 w-2 cursor-col-resize after:absolute after:inset-y-0 after:left-[3px] after:w-0.5 after:rounded-full after:transition-colors hover:after:bg-brand/50', resize.dragging && 'after:bg-brand')} />}
     {/* While dragging, keep the embedded browser from swallowing the pointer. */}
@@ -247,14 +267,23 @@ export default function Inspector({ tab, onTab, onClose, fullScreenDiff = false,
         {raw && <ul className="mt-2 grid list-none gap-1 p-0 font-mono text-[11.5px] text-fg-3">{events.map((event) => <li key={event.id} className="truncate">{new Date(event.timestamp).toLocaleTimeString()} {event.type} {String(event.data.name ?? event.data.phase ?? event.data.status ?? '')}</li>)}</ul>}
       </> : <Empty title="还没有开始" body="发出一个任务后，Atlas 做的每一步都会记在这里。" />)}
 
+      {tab === 'trajectory' && <TrajectoryPanel events={events} messages={messages} conversationId={conversationId} runStatus={run?.status}
+        eventsTruncated={run?.eventsTruncated} droppedEventCount={run?.droppedEventCount} />}
+
+      {tab === 'stats' && <StatsView snapshot={statsSnapshot} />}
+
+      {tab === 'goals' && <GoalPlanPanel apiBaseUrl={apiBaseUrl} connected={connected} conversationId={conversationId} events={events} onToast={onToast} refreshKey={refreshKey} />}
+
+      {tab === 'approvals' && <div className="grid gap-4"><InspectorApprovalLinks apiBaseUrl={apiBaseUrl} connected={connected} /><ApprovalInspectorPanel apiBaseUrl={apiBaseUrl} connected={connected} /><FeedbackAuditPanel apiBaseUrl={apiBaseUrl} connected={connected} refreshKey={refreshKey} /></div>}
+
       {tab === 'changes' && <ChangesPanel runId={run?.id} runStatus={run?.status} apiBaseUrl={apiBaseUrl} connected={connected} onToast={onToast} onAsk={onAsk} workspace={worktree?.path ?? workspace} fullscreen={fullScreenDiff} onOpenFullscreen={() => onFullScreenDiffChange?.(true)} />}
       {tab === 'rollout' && <RolloutPanel runId={run?.id} apiBaseUrl={apiBaseUrl} conversationId={conversationId} />}
       {tab === 'android' && <AndroidEmulatorPanel apiBaseUrl={apiBaseUrl} workspace={worktree?.path ?? workspace} connected={connected} />}
 
       {tab === 'specs' && <SpecsPanel workspace={worktree?.path ?? workspace} onChooseWorkspace={onChooseWorkspace} refreshKey={refreshKey} onAsk={onAsk} />}
-      {tab === 'files' && <FilesPanel workspace={worktree?.path ?? workspace} onChooseWorkspace={onChooseWorkspace} refreshKey={refreshKey} onPreview={onPreview} runEvents={run?.events} onShowChanges={() => onTab('changes')} initialFilePath={previewPath} />}
+      {tab === 'files' && <FilesPanel workspace={worktree?.path ?? workspace} onChooseWorkspace={onChooseWorkspace} refreshKey={refreshKey} onPreview={onPreview} runEvents={run?.events} onShowChanges={() => onTab('changes')} initialFilePath={previewPath} onCiteToChat={onCiteToChat} />}
       {tab === 'treemap' && <RepoTreemapPanel workspace={worktree?.path ?? workspace} onChooseWorkspace={onChooseWorkspace} onOpenFile={(path) => { useAtlasStore.getState().requestFileOpen(path); onTab('files'); }} />}
-      {tab === 'preview' && <FilesPanel workspace={worktree?.path ?? workspace} onChooseWorkspace={onChooseWorkspace} refreshKey={refreshKey} onPreview={onPreview} previewOnly previewPath={previewPath} />}
+      {tab === 'preview' && <FilesPanel workspace={worktree?.path ?? workspace} onChooseWorkspace={onChooseWorkspace} refreshKey={refreshKey} onPreview={onPreview} previewOnly previewPath={previewPath} onCiteToChat={onCiteToChat} />}
       {tab === 'canvas' && <AgentCanvasPanel events={canvasEvents} />}
 
       {terminalOpened && <div className={cn('h-full', tab !== 'terminal' && 'hidden')}>
@@ -280,7 +309,13 @@ export default function Inspector({ tab, onTab, onClose, fullScreenDiff = false,
       {tab === 'context' && <ContextTab conversationTitle={conversationTitle} modelName={modelName} run={run} tools={tools} skills={skills} activeSkills={activeSkills}
         capabilities={capabilities} workspace={workspace} onChooseWorkspace={onChooseWorkspace} connected={connected}
         conversationId={conversationId} worktree={worktree} onWorktreeChanged={onWorktreeChanged} onToast={onToast} onPreview={onPreview} onAsk={onAsk} />}
-      {extensionTab && extensionTab.render({ conversationId, apiBaseUrl, connected, workspace, onToast })}
+      {extensionTab && tab !== 'stats' && <SlotErrorBoundary
+        slotName={extensionTab.label}
+        owner={getInspectorTabOwner(extensionTab.id)}
+        compact
+      >
+        <SlotContent render={extensionTab.render} context={{ conversationId, apiBaseUrl, connected, workspace, onToast }} />
+      </SlotErrorBoundary>}
     </div>
     {splitTab && <section aria-label="分屏面板" className="flex min-h-0 flex-col">
       <div className="flex items-center gap-2 border-b border-line px-3 py-2">
@@ -291,7 +326,9 @@ export default function Inspector({ tab, onTab, onClose, fullScreenDiff = false,
         <button type="button" aria-label="关闭分屏" onClick={() => setSplitTab(null)} className="rounded px-1 text-fg-3 hover:bg-hover">×</button>
       </div>
       <div className="min-h-0 flex-1 overflow-auto p-4">
-        {getInspectorTab(splitTab)?.render({ conversationId, apiBaseUrl, connected, workspace, onToast }) ?? <div className="grid gap-2 text-[12px] text-fg-2">
+        {splitExtension ? <SlotErrorBoundary slotName={`分屏 · ${splitExtension.label}`} owner={getInspectorTabOwner(splitExtension.id)} compact>
+          <SlotContent render={splitExtension.render} context={{ conversationId, apiBaseUrl, connected, workspace, onToast }} />
+        </SlotErrorBoundary> : <div className="grid gap-2 text-[12px] text-fg-2">
           <strong>{tabs.find(([id]) => id === splitTab)?.[1] ?? splitTab}</strong>
           <p className="m-0 text-fg-3">此标签已加入分屏布局。</p>
           <button type="button" onClick={() => onTab(splitTab)} className="justify-self-start rounded-lg bg-sunken px-2.5 py-1.5 hover:bg-hover">在主面板打开</button>

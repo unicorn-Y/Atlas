@@ -99,7 +99,12 @@ def save_user_settings(data: dict[str, Any], path: Path | None = None) -> None:
     settings_path.parent.mkdir(parents=True, exist_ok=True)
     temporary = settings_path.with_suffix(settings_path.suffix + ".tmp")
     temporary.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    temporary.replace(settings_path)
+    # Windows scanners/IDE watchers transiently hold the destination handle;
+    # the shared retry policy turns that into a bounded wait instead of a
+    # WinError 5 that would drop an otherwise successful credential rotation.
+    from atlas import atomic_io
+
+    atomic_io.atomic_replace(temporary, settings_path)
 
 
 # ---------------------------------------------------------------------------
@@ -196,7 +201,9 @@ class AtlasConfig:
 
     @property
     def server_host(self) -> str:
-        return str(self.get("server.host", "0.0.0.0"))
+        # Loopback by default: the API token and the dashboard live on this host,
+        # and an accidental LAN bind publishes both to every machine on the network.
+        return str(self.get("server.host", "127.0.0.1"))
 
     @property
     def server_port(self) -> int:

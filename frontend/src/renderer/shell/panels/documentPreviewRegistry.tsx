@@ -5,6 +5,10 @@ export interface DocumentPreviewProps {
   file: WorkspaceFile;
   workspace: string;
   fallback: ReactNode;
+  /** 一键引用到对话；渲染器不提供按钮就不传。 */
+  onCiteToChat?: (citation: import('./document-preview/document/contract').DocumentCitation) => void;
+  /** 旧格式交给本机程序打开。 */
+  onOpenExternal?: (path: string) => void;
 }
 
 export interface DocumentPreviewDefinition {

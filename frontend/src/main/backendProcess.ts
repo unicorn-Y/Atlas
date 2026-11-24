@@ -308,6 +308,10 @@ async function waitUntilReady(
         `${stderr() ? `\n${logTail(stderr())}` : ''}\n日志文件：${getBackendLogPath()}`,
       );
     }
+    // No contact and no process outcome: the probe failed fast (connection refused while
+    // the backend is still binding its port). Without this pace the loop spins at 0 ms,
+    // burning a core and flooding the health endpoint. Process death still cuts it short.
+    if (result === null) await Promise.race([sleep(PROBE_INTERVAL_MS), outcome]);
   }
   emit('failed', `no healthy backend within ${STARTUP_MAX_WAIT_MS / 1000}s${stderr() ? `\n${logTail(stderr())}` : ''}\n日志文件：${getBackendLogPath()}`);
   throw new Error(
@@ -679,11 +683,18 @@ async function ensureBackendRunningImpl(options?: EnsureBackendOptions): Promise
   throw new Error(`${message}\n日志文件：${getBackendLogPath()}`);
 }
 
+// Single-flight: two windows (or boot + retry) calling ensureBackendRunning at the
+// same time used to spawn two Python processes; the second overwrote managedChild
+// and the first became an orphan that kept the port. Concurrent callers share one
+// attempt (and its progress stream).
+let ensureBackendInFlight: Promise<BackendLaunchResult> | null = null;
+
 /** Start or attach to the backend. Calling again after rejection is the retry API. */
-export async function ensureBackendRunning(options?: EnsureBackendOptions): Promise<BackendLaunchResult> {
+export function ensureBackendRunning(options?: EnsureBackendOptions): Promise<BackendLaunchResult> {
+  if (ensureBackendInFlight) return ensureBackendInFlight;
   const startedAt = Date.now();
   let lastPhase: BackendStartupProgress['phase'] | undefined;
-  try {
+  const run = (async () => {
     return await ensureBackendRunningImpl({
       ...options,
       onProgress: (progress) => {
@@ -691,7 +702,7 @@ export async function ensureBackendRunning(options?: EnsureBackendOptions): Prom
         options?.onProgress?.(progress);
       },
     });
-  } catch (error) {
+  })().catch((error: unknown) => {
     if (lastPhase !== 'failed') {
       const message = error instanceof Error ? error.message : String(error);
       options?.onProgress?.({
@@ -702,7 +713,15 @@ export async function ensureBackendRunning(options?: EnsureBackendOptions): Prom
       });
     }
     throw error;
-  }
+  });
+  // Keep the same promise for every in-flight caller, and clear the slot only when
+  // this attempt settles (a later call must be able to retry).
+  let tracked!: Promise<BackendLaunchResult>;
+  tracked = run.finally(() => {
+    if (ensureBackendInFlight === tracked) ensureBackendInFlight = null;
+  });
+  ensureBackendInFlight = tracked;
+  return tracked;
 }
 
 export function stopManagedBackend(reason = 'app_quit'): Promise<void> {

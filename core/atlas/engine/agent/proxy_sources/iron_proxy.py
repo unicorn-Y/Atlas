@@ -821,18 +821,6 @@ def _refresh_secrets_from_bitwarden(env: dict[str, str], needed: set, bitwarden_
     try:
         # Atlas does not currently own a Bitwarden secret-source integration.
         raise ImportError("Atlas Bitwarden secret refresh is unsupported")
-        access_token = os.environ.get(bitwarden_config.get("access_token_env", "BWS_ACCESS_TOKEN"), "").strip()
-        project_id = bitwarden_config.get("project_id", "")
-        if not (access_token and project_id):
-            # Don't interpolate access_token_name — CodeQL treats config values as tainted.
-            _bitwarden_shortfall(
-                allow_env_fallback,
-                "credential_source=bitwarden but the access-token env or project_id is empty.  Either set both, switch to "
-                "credential_source: env, or set `proxy.allow_env_fallback: true` to opt into the legacy fallback behaviour.",
-                "credential_source=bitwarden but access-token env or project_id is empty — proxy will fall back to parent env (allow_env_fallback=true).",
-            )
-            return
-        secrets, warnings = bw.fetch_bitwarden_secrets(access_token=access_token, project_id=project_id, cache_ttl_seconds=0, use_cache=False)
     except ImportError as exc:
         # A dependency vanishing between setup and restart must not silently degrade.
         _bitwarden_shortfall(
@@ -843,18 +831,6 @@ def _refresh_secrets_from_bitwarden(env: dict[str, str], needed: set, bitwarden_
             "Bitwarden refresh module unavailable at proxy start, falling back to parent env (allow_env_fallback=true): %s", exc, cause=exc,
         )
         return
-    missing = sorted(needed - set(secrets))
-    env.update((n, secrets[n]) for n in needed if n in secrets)
-    if missing:
-        _bitwarden_shortfall(
-            allow_env_fallback,
-            f"Bitwarden refresh did not return secrets for {missing}.  Either add the secrets to your BWS project, switch to "
-            f"credential_source: env via `hermes egress setup --no-bitwarden`, or set `proxy.allow_env_fallback: true` in "
-            f"config.yaml to opt into the legacy host-env fallback.",
-            "Bitwarden refresh did not return secrets for %s — falling back to host env for those names (allow_env_fallback=true).", missing,
-        )
-    if warnings:  # log only the count: the taint analyzer can't tell bws status text is non-secret
-        logger.warning("Bitwarden refresh produced %d warning(s); run `hermes secrets bitwarden status` for detail.", len(warnings))
 
 
 def _forget_daemon() -> None:

@@ -36,7 +36,10 @@ def _show(mgr, arg, render):
 
 
 def _pause(mgr, arg, render):
-    state = mgr.pause(reason="user-paused")
+    try:
+        state = mgr.pause(reason="user-paused")
+    except RuntimeError as exc:
+        return GoalCommandResult(f"/goal pause: {exc}", error=True)
     return GoalCommandResult(
         render("gateway.goal.paused", "⏸ Goal paused: {goal}", goal=state.goal) if state
         else render("gateway.goal.no_goal_set", "No goal set."),
@@ -45,7 +48,10 @@ def _pause(mgr, arg, render):
 
 
 def _resume(mgr, arg, render):
-    state = mgr.resume()
+    try:
+        state = mgr.resume()
+    except (RuntimeError, ValueError) as exc:
+        return GoalCommandResult(f"/goal resume: {exc}", error=True)
     if state is None:
         return GoalCommandResult(render("gateway.goal.no_resume", "No goal to resume."))
     return GoalCommandResult(render("gateway.goal.resumed", "▶ Goal resumed: {goal}", goal=state.goal),

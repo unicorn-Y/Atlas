@@ -12,6 +12,7 @@ import MermaidBlock from './MermaidBlock';
 import ClipboardAction from './message-actions/ClipboardAction';
 import CodeBlock, { AccessibleContextMenu, CsvMarkdownTable, type ContextAction } from './message-actions/CodeBlock';
 import ImagePreview from './message-actions/ImagePreview';
+import FeedbackActions from './message-actions/FeedbackActions';
 import { useAtlasStore } from '../store/useAtlasStore';
 import { api } from '../services/api';
 
@@ -400,6 +401,7 @@ const ConversationMessage = memo(function ConversationMessage({ id, role, conten
     ? <pre data-message-content className="my-2 max-h-[70vh] overflow-auto whitespace-pre-wrap break-words rounded-lg bg-code p-3 font-mono text-[12px] leading-[1.6] text-fg-2">{content}</pre>
     : <MarkdownBody content={content} streaming={streaming} />;
   const assistantActions = <>
+    {id && content && !streaming && <FeedbackActions messageId={id} />}
     {content && <ClipboardAction text={content} />}
     {content && !streaming && <button type="button" aria-pressed={markdownSource}
       aria-label={markdownSource ? '查看渲染预览' : '查看 Markdown 源码'}

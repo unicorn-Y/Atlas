@@ -640,3 +640,92 @@ describe('BackendAdapter C6 init, diagnostics and lsp status', () => {
     expect(fetchMock.mock.calls[2][0]).toBe('http://localhost:8765/api/lsp/status?workspace=C%3A%2Fws');
   });
 });
+
+describe('BackendAdapter connection health and window-restart recovery', () => {
+  it('probes health, records latency, and recovers after an outage without rebuilding', async () => {
+    const { BackendAdapter: Adapter, reconnectDelay: delay } = await import('../src/client');
+    let healthy = false;
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      if (!String(input).endsWith('/api/health')) throw new Error('not health');
+      if (!healthy) throw new Error('offline');
+      return { ok: true, json: async () => ({ protocol_version: '1.3' }) } as Response;
+    }));
+    const adapter = new Adapter({ baseUrl: 'http://localhost:8765', healthTimeoutMs: 800 });
+    await expect(adapter.initialize()).resolves.toBe('mock');
+    expect(adapter.lastHealth?.ok).toBe(false);
+    expect(adapter.consecutiveHealthFailures).toBe(1);
+
+    healthy = true;
+    const health = await adapter.healthProbe();
+    expect(health.ok).toBe(true);
+    expect(health.protocol).toBe('1.3');
+    expect(health.latencyMs).toBeGreaterThanOrEqual(0);
+    expect(adapter.mode).toBe('backend');
+    expect(adapter.consecutiveHealthFailures).toBe(0);
+    expect(adapter.availabilityError).toBeNull();
+
+    // The exported backoff function is deterministic under an injected random.
+    const policy = { baseDelayMs: 1000, maxDelayMs: 8000, maxAttempts: 5, jitterRatio: 0.2 };
+    expect(delay(1, policy, () => 0.5)).toBe(1000);
+    expect(delay(2, policy, () => 0.5)).toBe(2000);
+    expect(delay(4, policy, () => 0.5)).toBe(8000);
+    expect(delay(9, policy, () => 0.5)).toBe(8000);
+    const jittered = delay(2, policy, () => 0);
+    expect(jittered).toBeGreaterThanOrEqual(1800);
+    expect(jittered).toBeLessThanOrEqual(2000);
+  });
+
+  it('restores every live run after a window restart and filters by conversation', async () => {
+    const { BackendAdapter: Adapter } = await import('../src/client');
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/health')) return { ok: true, json: async () => ({}) } as Response;
+      if (url.includes('/api/conversation-activity')) {
+        return {
+          ok: true,
+          json: async () => ({ items: [
+            { conversation_id: 'conv-1', run_id: 'run-a', status: 'running', waiting_for: null },
+            { conversation_id: 'conv-1', run_id: 'run-b', status: 'waiting', waiting_for: 'approval' },
+            { conversation_id: 'conv-2', run_id: 'run-c', status: 'running', waiting_for: null },
+            { conversation_id: 'conv-1', run_id: 'run-done', status: 'completed', waiting_for: null },
+          ] }),
+        } as Response;
+      }
+      return { ok: true, json: async () => ({}) } as Response;
+    }));
+    vi.stubGlobal('WebSocket', MockWebSocket);
+    vi.stubGlobal('window', new EventTarget());
+    vi.stubGlobal('localStorage', {
+      values: new Map<string, string>(),
+      getItem(key: string) { return this.values.get(key) ?? null; },
+      setItem(key: string, value: string) { this.values.set(key, value); },
+      removeItem(key: string) { this.values.delete(key); },
+    });
+    const adapter = new Adapter({ baseUrl: 'http://localhost:8765' });
+    await adapter.initialize();
+    const restored = await adapter.restoreLiveRuns(() => undefined, { conversationId: 'conv-1' });
+    expect(restored.runIds).toEqual(['run-a', 'run-b']);
+    while (MockWebSocket.instances.length < 2) await flushAsync();
+    expect(MockWebSocket.instances.map((socket) => socket.url)).toEqual([
+      'ws://localhost:8765/ws/chat', 'ws://localhost:8765/ws/chat',
+    ]);
+    for (const socket of MockWebSocket.instances) {
+      socket.open();
+      const sent = JSON.parse(socket.sent[0]);
+      expect(sent.type).toBe('resume');
+      expect(sent.after_sequence).toBe(0);
+    }
+  });
+
+  it('does not restore or reconnect when the backend probe fails', async () => {
+    const { BackendAdapter: Adapter } = await import('../src/client');
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('offline'); }));
+    vi.stubGlobal('WebSocket', MockWebSocket);
+    const adapter = new Adapter({ baseUrl: 'http://localhost:8765', healthTimeoutMs: 400 });
+    await adapter.initialize();
+    const restored = await adapter.restoreLiveRuns(() => undefined);
+    expect(restored.runIds).toEqual([]);
+    expect(MockWebSocket.instances).toHaveLength(0);
+    expect(adapter.lastHealth?.ok).toBe(false);
+  });
+});

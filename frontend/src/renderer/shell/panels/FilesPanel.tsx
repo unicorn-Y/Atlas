@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
-import { ChevronLeft, ChevronRight, Code2, Copy, Download, Eye, ExternalLink, File, Folder, FolderOpen, History, LoaderCircle, RefreshCw, RotateCcw, Search, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Code2, Copy, Download, Eye, ExternalLink, File, Folder, FolderOpen, History, LoaderCircle, Quote, RefreshCw, RotateCcw, Search, X, ZoomIn, ZoomOut } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import type { WorkspaceEntry, WorkspaceFile, WorkspaceVersion } from '@atlas/backend-adapter';
@@ -11,6 +11,8 @@ import { cn } from '../../ui/cn';
 import { Empty } from './Empty';
 import FileHistoryMenu, { type ViewedVersion } from './FileHistoryMenu';
 import { canPreviewDocument, DocumentPreview, useDocumentPreviewRegistryVersion } from './documentPreviewRegistry';
+import { registerFilesPanelTextPreviews, type DocumentCitation } from './document-preview';
+import { registerFilesPanelDocumentPreviews } from './document-preview/filesPanelDocuments';
 
 const GIT: Record<string, { label: string; tone: string }> = {
   M: { label: 'M', tone: 'text-brand' }, A: { label: 'A', tone: 'text-ok' }, D: { label: 'D', tone: 'text-danger' }, '?': { label: 'U', tone: 'text-ok' },
@@ -102,12 +104,20 @@ export const ancestorPaths = (file: string): string[] => {
   return out;
 };
 
-export default function FilesPanel({ workspace, onChooseWorkspace, refreshKey, onPreview, runEvents = [], onShowChanges, previewOnly = false, previewPath = '', initialFilePath = '' }: {
+export default function FilesPanel({ workspace, onChooseWorkspace, refreshKey, onPreview, runEvents = [], onShowChanges, previewOnly = false, previewPath = '', initialFilePath = '', onCiteToChat }: {
   workspace?: string | null; onChooseWorkspace: () => void; refreshKey: string; onPreview: (url: string) => void;
   runEvents?: AgentEvent[]; onShowChanges?: () => void;
   previewOnly?: boolean; previewPath?: string; initialFilePath?: string;
+  /** 一键引用到对话；不传就不显示引用按钮。 */
+  onCiteToChat?: (citation: DocumentCitation) => void;
 }) {
   useDocumentPreviewRegistryVersion();
+  // Phase 1 文本预览 + Phase 2 PDF/表格/Office 原生预览；按引用计数注册，StrictMode 安全。
+  useEffect(() => {
+    const releaseText = registerFilesPanelTextPreviews();
+    const releaseDocuments = registerFilesPanelDocumentPreviews();
+    return () => { releaseDocuments(); releaseText(); };
+  }, []);
   const [dirs, setDirs] = useState<Record<string, WorkspaceEntry[]>>({});
   const [expanded, setExpanded] = useState<string[]>([]);
   const [loading, setLoading] = useState<string[]>([]);
@@ -593,6 +603,10 @@ export default function FilesPanel({ workspace, onChooseWorkspace, refreshKey, o
       <div className="flex items-center gap-2 px-3 py-2 text-[12px] text-fg-2 shadow-[inset_0_-1px_0_var(--line)]">
         {previewOnly && <><button type="button" aria-label="返回上一个预览文件" title="上一个文件" disabled={previewHistoryIndex <= 0} onClick={() => movePreviewHistory(-1)} className="rounded px-1.5 py-1 text-fg-3 hover:bg-hover disabled:opacity-40"><ChevronLeft size={14} /></button><button type="button" aria-label="前进到下一个预览文件" title="下一个文件" disabled={previewHistoryIndex >= previewHistory.length - 1} onClick={() => movePreviewHistory(1)} className="rounded px-1.5 py-1 text-fg-3 hover:bg-hover disabled:opacity-40"><ChevronRight size={14} /></button></>}
         <File size={13} className="shrink-0 text-fg-3" /><code className="min-w-0 flex-1 truncate font-mono">{file.path}</code>
+        {onCiteToChat !== undefined && mode === 'preview' && <button type="button" title="引用当前文件到对话" aria-label="引用当前文件到对话"
+          onClick={() => { onCiteToChat({ kind: 'file', path: file.path }); }}
+          className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-1 text-[11px] text-fg-3 hover:bg-hover hover:text-fg">
+          <Quote size={12} />引用</button>}
         {previewOnly && <button type="button" onClick={() => window.dispatchEvent(new CustomEvent('atlas:reveal-file-in-tree', { detail: { path: file.path } }))} className="shrink-0 text-[11.5px] text-brand hover:underline">在文件树中定位</button>}
         {sandboxEnabled && OFFICE.test(file.path) || (sandboxEnabled && PDF.test(file.path)) ? <button type="button" disabled={sandboxBusy} onClick={() => void runSandboxPreview()} className="shrink-0 text-[11.5px] text-brand hover:underline disabled:opacity-50">{sandboxBusy ? 'Windows Sandbox 渲染中…' : '虚拟机隔离预览'}</button> : null}
         <FileHistoryMenu workspace={workspace} path={file.path} onView={setVersion} onRestore={(item) => void restoreHistoryVersion(item.id)} onError={setError} />
@@ -632,7 +646,8 @@ export default function FilesPanel({ workspace, onChooseWorkspace, refreshKey, o
       </div>}
       {showVersionDiff && version && file ? (() => { const diff = diffLines(version.file.content, file.content); return <pre aria-label="当前文件与选中历史版本的差异" className="m-0 min-h-0 flex-1 overflow-auto bg-code p-3 font-mono text-[12px] leading-[1.6]">{diff.truncated && <span className="block text-fg-3">只比较前 600 行；文件后续内容未显示。</span>}{diff.lines.map((line, index) => <span key={index} className={`block whitespace-pre-wrap break-all ${line.kind === 'add' ? 'bg-ok-soft text-fg' : line.kind === 'remove' ? 'bg-danger-soft text-fg' : 'text-fg-2'}`}>{line.kind === 'add' ? '+ ' : line.kind === 'remove' ? '− ' : '  '}{line.text || ' '}</span>)}</pre>; })()
         : shown && previewing
-        ? <DocumentPreview file={shown} workspace={workspace} fallback={MARKDOWN.test(shown.path)
+        ? <DocumentPreview file={shown} workspace={workspace} onCiteToChat={onCiteToChat}
+          onOpenExternal={(path) => { void openExternal(path); }} fallback={MARKDOWN.test(shown.path)
           ? <div className="prose-atlas min-h-0 flex-1 overflow-auto px-4 py-3 text-[13.5px]"><ReactMarkdown remarkPlugins={[remarkGfm]}>{shown.content}</ReactMarkdown></div>
           : OFFICE.test(file.path)
             ? XLSX.test(file.path)

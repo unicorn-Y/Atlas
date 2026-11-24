@@ -74,7 +74,18 @@ _GIT_LOCAL_ENV_NAMES = frozenset({
     "GIT_PREFIX", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM",
     "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
     "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM",
+    # Transport/helper overrides are a command-execution surface even when the
+    # subcommand looks read-only; a local_git call must not inherit them.
+    "GIT_SSH_COMMAND", "GIT_SSH", "GIT_EXTERNAL_DIFF", "GIT_ASKPASS",
+    "SSH_ASKPASS",
 })
+#: Options that turn an innocuous git subcommand into arbitrary code execution
+#: or a write outside the repository. Rejected before any child starts.
+_GIT_FORBIDDEN_OPTIONS = (
+    "--upload-pack", "--receive-pack", "--ext-diff", "--config",
+    "--exec-path", "--git-dir", "--work-tree", "--output", "--no-index",
+)
+_GIT_READ_ONLY_ACTIONS = frozenset({"status", "diff", "log", "branch", "show"})
 
 
 class SearchCancelledError(Exception):
@@ -602,6 +613,7 @@ LOCAL_TOOLS = [
                     "read",
                     "write",
                     "append",
+                    "patch",
                     "mkdir",
                     "copy",
                     "move",
@@ -618,6 +630,14 @@ LOCAL_TOOLS = [
             "destination": {"type": "string"},
             "cwd": {"type": "string"},
             "content": {"type": "string"},
+            "patch": {
+                "type": "string",
+                "description": (
+                    "patch only: unified-diff hunks ('@@ -a,b +c,d @@'). Applied "
+                    "atomically; a context mismatch or a second candidate match is "
+                    "refused and the file is left untouched."
+                ),
+            },
             "encoding": {"type": "string"},
             "offset": {"type": "integer", "minimum": 1},
             "limit": {"type": "integer", "minimum": 1, "maximum": _MAX_READ_LINES},
@@ -818,6 +838,17 @@ class LocalProcess:
     watch_patterns: list[str] = field(default_factory=list)
     watch_tail: str = ""
     stdin_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    #: Windows kill-on-close Job Object holding this process tree, when the
+    #: host could create one.  ``None`` on POSIX/assignment failure; the
+    #: process-group fallback still applies.
+    job_handle: Any = None
+    #: Sandbox facts for a confined child: the mode that ran and whether the
+    #: argv was actually wrapped by a provider.  ``None`` for unconfined runs.
+    sandbox_mode: str | None = None
+    sandbox_confined: bool = False
+    sandbox_workdir: str = ""
+    #: Why a confining mode ran without kernel confinement (capability boundary).
+    sandbox_note: str = ""
 
     def summary(self) -> dict[str, Any]:
         return {
@@ -993,6 +1024,7 @@ class LocalExecutionRuntime:
         event_callback: Any = None,
         cancel_event: Any = None,
         terminal_owner_id: str | None = None,
+        approval: Any = None,
     ) -> dict[str, Any]:
         from atlas import secrets_store
         args = dict(arguments or {})
@@ -1028,7 +1060,13 @@ class LocalExecutionRuntime:
             output_callback = safe_output
         result = await self._call_tool_unredacted(name, args, run_id=run_id, output_callback=output_callback,
             event_callback=event_callback, cancel_event=cancel_event,
-            terminal_owner_id=terminal_owner_id)
+            terminal_owner_id=terminal_owner_id, approval=approval)
+        result = await self._maybe_escalate(
+            name, args, result,
+            run_id=run_id, output_callback=output_callback,
+            event_callback=event_callback, cancel_event=cancel_event,
+            approval=approval,
+        )
         if sandbox_request is not None and isinstance(result.get("data"), dict):
             result["data"]["sandbox_permissions"] = sandbox_request["sandbox_permissions"]
             result["data"]["sandbox_enforced"] = True
@@ -1044,6 +1082,7 @@ class LocalExecutionRuntime:
         event_callback: Any = None,
         cancel_event: Any = None,
         terminal_owner_id: str | None = None,
+        approval: Any = None,
     ) -> dict[str, Any]:
         args = dict(arguments or {})
         output_callback = output_callback or self.output_callback
@@ -1062,7 +1101,7 @@ class LocalExecutionRuntime:
                 except ImportError:
                     return self._error("Atlas local terminals require pywinpty.")
                 return await self._terminal_operation(
-                    name, args, terminal_owner_id=terminal_owner_id,
+                    name, args, terminal_owner_id=terminal_owner_id, approval=approval,
                 )
             # Match CLI agents: use the session's declared workspace when one
             # exists, otherwise use Atlas's configured/launch working directory.
@@ -1089,6 +1128,9 @@ class LocalExecutionRuntime:
                 else:
                     args["cwd"] = str(self._default_cwd())
             self._validate_execution_args(name, args)
+            precheck_denial = await self._precheck_gate(name, args, approval)
+            if precheck_denial is not None:
+                return precheck_denial
             if name == "local_file" and args.get("action") == "read" and args.get("paths"):
                 data = await asyncio.to_thread(self._read_many, args)
                 return {
@@ -1138,11 +1180,15 @@ class LocalExecutionRuntime:
         except SearchCancelledError:
             raise asyncio.CancelledError
         except Exception as exc:
+            structured = self._structured_sandbox_failure(exc, args)
+            if structured is not None:
+                return structured
             log.warning("local_execution.tool_failed", tool=name, error=str(exc))
             return self._error(f"{type(exc).__name__}: {exc}")
 
     async def _terminal_operation(
         self, name: str, args: dict[str, Any], *, terminal_owner_id: str | None,
+        approval: Any = None,
     ) -> dict[str, Any]:
         if not terminal_owner_id:
             raise PermissionError("Terminal tools require a trusted conversation owner.")
@@ -1162,6 +1208,20 @@ class LocalExecutionRuntime:
             cwd = Path(os.path.expandvars(os.path.expanduser(raw_cwd))).resolve()
             if not cwd.is_dir():
                 raise NotADirectoryError(f"Terminal workspace does not exist: {cwd}")
+            policy = self._sandbox_policy(args)
+            if policy.mode == "read-only":
+                # A PTY is an unrestricted interactive shell; it cannot carry a
+                # read-only token in this executor, so opening one would hand the
+                # model a write path the policy says it must not have.
+                raise PermissionError(
+                    "terminal_open is not available under read-only: an interactive "
+                    "PowerShell cannot enforce the read-only policy."
+                )
+            if policy.mode != "danger-full-access":
+                # A PTY child cannot carry a restricted token; the one check the
+                # terminal path can apply is that its start directory is inside
+                # the writable grant, so a `cd` away cannot silently widen it.
+                self._shell_executor("powershell").validate_workdir(str(cwd), policy)
             executable = shutil.which("pwsh.exe") or shutil.which("powershell.exe") or "powershell.exe"
             session_id = f"pty-{uuid.uuid4().hex}"
             spawn = asyncio.create_task(self._spawn(
@@ -1214,6 +1274,34 @@ class LocalExecutionRuntime:
             text = args.get("text")
             if not isinstance(text, str) or len(text) > 16000:
                 raise ValueError("terminal_send text must be at most 16000 characters.")
+            policy = self._sandbox_policy(args)
+            if policy.mode == "read-only":
+                raise PermissionError(
+                    "terminal_send is not available under read-only: the session's "
+                    "interactive shell is not confined."
+                )
+            from atlas.safety.shell_sandbox import precheck_command
+
+            advisory = precheck_command(text, shell="pwsh", workdir=record.cwd)
+            # Check regardless of ``submit``: the text itself may contain a
+            # newline, which the PTY executes without a separate submit.
+            if advisory.requires_approval and str(
+                advisory.severity or "high"
+            ) in {"high", "critical"}:
+                denial = await self._precheck_gate(
+                    "terminal_send",
+                    {
+                        "command": text,
+                        "cwd": record.cwd,
+                        "shell": "powershell",
+                        "_atlas_sandbox_mode": policy.mode,
+                    },
+                    approval,
+                )
+                if denial is not None:
+                    denial["data"]["terminal_session_id"] = session_id
+                    denial["data"]["terminal_blocked"] = True
+                    return denial
             before = record.stdout_size
             action = "submit_stdin" if args.get("submit", True) else "write_stdin"
             await self._write_process_stdin(record, action, text)
@@ -1230,14 +1318,17 @@ class LocalExecutionRuntime:
                     break
                 await asyncio.sleep(min(0.05, remaining))
             output = self._read_log(record, "stdout", before, 65536)
-            return self._terminal_result({
+            data = {
                 "sessionId": session_id, "state": record.state,
                 "offset": before, "nextOffset": output["next_offset"],
                 "text": output["text"], "waitReason": (
                     "output" if output["next_offset"] > before else
                     "session_exit" if record.state != "running" else "timeout"
                 ),
-            })
+            }
+            if advisory is not None and advisory.requires_approval:
+                data["sandbox_precheck"] = advisory.as_payload()
+            return self._terminal_result(data)
         if name == "terminal_signal":
             if args.get("signal") != "interrupt":
                 raise ValueError("Only the interrupt signal is supported.")
@@ -1381,10 +1472,254 @@ class LocalExecutionRuntime:
             "is_error": True,
         }
 
+    @staticmethod
+    def _denial_result(diagnosis: Any, detail: str, subject: str = "command") -> dict[str, Any]:
+        """A tool-result-shaped refusal carrying the structured diagnosis."""
+        from atlas.safety.sandbox_escalation import (
+            escalation_hint_marker,
+            sandbox_denial_marker,
+        )
+
+        mode = diagnosis.mode or "workspace-write"
+        text = f"{detail}\n{sandbox_denial_marker(mode)}"
+        if diagnosis.can_escalate:
+            text += f"\n{escalation_hint_marker(subject)}"
+        data = {
+            "error": detail,
+            "sandbox_denied": True,
+            "sandbox_permissions": mode,
+            "sandbox_enforced": mode != "danger-full-access",
+            "sandbox_diagnosis": diagnosis.as_dict(),
+            "can_escalate": bool(diagnosis.can_escalate),
+            "escalation_target": diagnosis.escalation_target,
+        }
+        return {
+            "data": data,
+            "content": [{"type": "text", "text": text}],
+            "is_error": True,
+        }
+
+    def _structured_sandbox_failure(
+        self, error: BaseException, args: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        """Convert a raised sandbox refusal into a structured result, or ``None``."""
+        from atlas.safety.fs_sandbox import FsSandboxDenied
+        from atlas.safety.sandbox_escalation import (
+            SandboxPreparationError,
+            denial_diagnosis,
+            diagnose_acl_preparation_failure,
+            runner_unavailable_diagnosis,
+        )
+        from atlas.safety.shell_sandbox import SandboxUnavailableError, SandboxWorkdirDenied
+
+        if isinstance(error, FsSandboxDenied):
+            diagnosis = denial_diagnosis(
+                mode=error.mode,
+                blocked_path=error.blocked_path,
+                detail=str(error),
+                subject="operation",
+            )
+            return self._denial_result(diagnosis, str(error), subject="operation")
+        if isinstance(error, SandboxWorkdirDenied):
+            diagnosis = denial_diagnosis(
+                mode=error.mode,
+                blocked_path=error.workdir,
+                detail=error.detail,
+                subject="command",
+            )
+            return self._denial_result(diagnosis, str(error))
+        if isinstance(error, SandboxPreparationError):
+            mode = str(args.get("_atlas_sandbox_mode") or "workspace-write")
+            diagnosis = diagnose_acl_preparation_failure(
+                error, mode=mode, blocked_path=str(self._workspace_root(args) or "")
+            )
+            return self._denial_result(diagnosis, str(error))
+        if isinstance(error, SandboxUnavailableError):
+            diagnosis = runner_unavailable_diagnosis(
+                str(error), mode=error.mode, blocked_path=str(self._workspace_root(args) or "")
+            )
+            return self._denial_result(diagnosis, str(error))
+        return None
+
+    async def _precheck_gate(
+        self, name: str, args: dict[str, Any], approval: Any,
+    ) -> dict[str, Any] | None:
+        """Run the static high-risk precheck and route a hit to approval.
+
+        The precheck is static (no child exists yet), so a ``high``/``critical``
+        label is asked about *before* anything executes.  Without an approval
+        channel the call fails closed: silence is not consent.
+        """
+        from atlas.approval_outcome import normalize
+        from atlas.safety.sandbox_escalation import sandbox_denial_marker
+        from atlas.safety.shell_sandbox import precheck_command
+
+        if name in {"local_shell", "local_process", "terminal_send"}:
+            command = str(args.get("command") or "")
+            shell = str(args.get("shell") or "auto")
+        elif name == "local_exec":
+            command = " ".join(
+                [str(args.get("executable") or ""), *[str(item) for item in args.get("args", [])]]
+            )
+            shell = "pwsh" if os.name == "nt" else "bash"
+        else:
+            return None
+        if name == "local_process" and args.get("action") != "start":
+            return None
+        workdir = str(self._path(args.get("cwd")) if args.get("cwd") else Path.cwd())
+        result = precheck_command(command, shell=shell, workdir=workdir)
+        if not result.requires_approval:
+            return None
+        severity = str(result.severity or "high")
+        if severity not in {"high", "critical"}:
+            return None
+        labels = ", ".join(result.labels)
+        reason = (
+            f"High-risk {name} command precheck flagged: {labels}. "
+            "Approve only if this exact command is intended."
+        )
+        outcome = "unavailable"
+        if approval is not None:
+            try:
+                outcome = await approval(
+                    "precheck", name, dict(args), reason, severity, "sandbox_precheck",
+                )
+            except Exception as exc:  # noqa: BLE001 - approval failure is a denial
+                log.warning("local_execution.precheck_approval_failed",
+                            error=f"{type(exc).__name__}: {exc}")
+                outcome = "unavailable"
+        normalized = normalize(outcome)
+        if normalized == "allowed-once":
+            return None
+        mode = str(args.get("_atlas_sandbox_mode") or "workspace-write")
+        detail = (
+            f"High-risk command blocked by static precheck ({labels}); "
+            f"approval outcome: {normalized}."
+        )
+        payload = {
+            "error": detail,
+            "sandbox_precheck": result.as_payload(),
+            "sandbox_approval_outcome": normalized,
+            "sandbox_permissions": mode,
+            "sandbox_enforced": mode != "danger-full-access",
+        }
+        return {
+            "data": payload,
+            "content": [{
+                "type": "text",
+                "text": detail + "\n" + sandbox_denial_marker(mode),
+            }],
+            "is_error": True,
+        }
+
+    async def _maybe_escalate(
+        self,
+        name: str,
+        args: dict[str, Any],
+        result: dict[str, Any],
+        *,
+        run_id: str | None,
+        output_callback: OutputCallback | None,
+        event_callback: Any,
+        cancel_event: Any,
+        approval: Any,
+    ) -> dict[str, Any]:
+        """One sanctioned escalation retry after a policy denial.
+
+        The retry is a *new call* with a wider policy and its own one-shot
+        approval; a rejection is embedded in the original refusal rather than
+        executed.
+        """
+        data = result.get("data") if isinstance(result, dict) else None
+        if not isinstance(data, dict) or not data.get("sandbox_denied"):
+            return result
+        if not data.get("can_escalate") or approval is None:
+            return result
+        target = data.get("escalation_target")
+        if target not in {"workspace-write", "danger-full-access"}:
+            return result
+        mode = str(data.get("sandbox_permissions") or args.get("_atlas_sandbox_mode")
+                   or "workspace-write")
+        subject = "operation" if name.startswith(("local_file", "local_edit")) else "command"
+        from atlas.safety.sandbox_escalation import (
+            EscalationRequest,
+            SandboxEscalationError,
+            approve_escalation,
+        )
+
+        request = EscalationRequest(
+            requested_mode=target,
+            justification=(
+                f"The sandbox denied this {subject} under {mode} mode; retry it once "
+                f"with {target} after approval."
+            ),
+            effective_mode=mode,
+            subject=subject,
+        )
+
+        class _CallableApprover:
+            async def request(self, payload: dict[str, Any]) -> Any:
+                return await approval(
+                    "escalation",
+                    payload["tool_name"],
+                    payload["arguments"],
+                    payload["reason"],
+                    payload["risk"],
+                    "sandbox_escalation",
+                )
+
+        try:
+            granted = await approve_escalation(
+                request,
+                approver=_CallableApprover(),
+                agent=approval,
+                call_id=f"sandbox:{name}",
+                tool_name=name,
+            )
+        except SandboxEscalationError as exc:
+            data["escalation_error"] = exc.code
+            data["escalation_detail"] = str(exc)
+            return result
+        retry_args = dict(args)
+        retry_args["_atlas_sandbox_mode"] = granted
+        retried = await self._call_tool_unredacted(
+            name,
+            retry_args,
+            run_id=run_id,
+            output_callback=output_callback,
+            event_callback=event_callback,
+            cancel_event=cancel_event,
+            approval=None,
+        )
+        if isinstance(retried.get("data"), dict):
+            retried["data"]["escalated_from"] = mode
+            retried["data"]["sandbox_permissions"] = granted
+            retried["data"]["escalated"] = True
+        return retried
+
+    @staticmethod
+    def _shell_executor(shell: str):
+        """The bash/pwsh executor for this shell family."""
+        from atlas.safety.shell_sandbox import SandboxBashExecutor, SandboxPwshExecutor
+
+        if shell in {"powershell", "pwsh"}:
+            return SandboxPwshExecutor(allow_unconfined=True)
+        return SandboxBashExecutor(allow_unconfined=True)
+
+    @staticmethod
+    def _runner_env() -> dict[str, str]:
+        """Extra env a confined runner child needs (module import path)."""
+        from atlas.safety.sandbox_provider import core_pythonpath
+
+        core = core_pythonpath()
+        return {"PYTHONPATH": core} if core else {}
+
     def _edit_operation(self, args: dict[str, Any]) -> dict[str, Any]:
         """Precise string-replacement edit: read-before-edit + uniqueness."""
         path = self._path(args.get("path"), args.get("cwd"))
         self._ensure_workspace_path(path, self._workspace_root(args))
+        fenced = self._filesystem(args)
+        path = Path(fenced.check_target(path, operation="edit").target_key)
         old_string = str(args.get("old_string", ""))
         new_string = str(args.get("new_string", ""))
         replace_all = bool(args.get("replace_all", False))
@@ -1432,6 +1767,7 @@ class LocalExecutionRuntime:
             raise ValueError("edits must contain between 1 and 32 changes")
         workspace = self._workspace_root(args)
         cwd = workspace or Path(args.get("cwd") or Path.cwd())
+        fenced = self._filesystem(args)
         staged: list[tuple[Path, bytes, bytes, dict[str, Any]]] = []
         seen: set[Path] = set()
         for edit in edits:
@@ -1439,6 +1775,7 @@ class LocalExecutionRuntime:
                 raise ValueError("Each edit must be an object")
             path = self._path(edit.get("path"), str(cwd))
             self._ensure_workspace_path(path, workspace)
+            path = Path(fenced.check_target(path, operation="edit").target_key)
             if path in seen:
                 raise ValueError(f"Duplicate edit target: {path}")
             seen.add(path)
@@ -1503,6 +1840,44 @@ class LocalExecutionRuntime:
             return None
         return Path(raw).expanduser().resolve()
 
+    def _sandbox_policy(self, args: dict[str, Any]):
+        """The per-call policy: mode + workspace root + explicit grants.
+
+        A call without a selected workspace keeps Atlas' historical full-access
+        behaviour (the approval layer still gates writes); a call with one runs
+        ``workspace-write`` unless the caller passes an explicit mode.  This is
+        the same mode mapping the permission presets use, so a session's
+        sandbox setting and its file fence cannot disagree.
+        """
+        from atlas.safety.sandbox_policy import resolve_execution_policy
+
+        workspace = self._workspace_root(args)
+        mode = str(args.get("_atlas_sandbox_mode") or "").strip()
+        if not mode:
+            mode = "workspace-write" if workspace is not None else "danger-full-access"
+        root = str(workspace) if workspace is not None else str(Path.cwd().resolve())
+        additional = args.get("_atlas_additional_roots") or ()
+        return resolve_execution_policy(mode, root, additional)
+
+    def _filesystem(self, args: dict[str, Any]):
+        """A policy-fenced filesystem for this call."""
+        from atlas.safety.fs_sandbox import SandboxedFileSystem
+
+        temp_roots = args.get("_atlas_temp_roots")
+        return SandboxedFileSystem(
+            policy=self._sandbox_policy(args),
+            base=str(args.get("cwd") or "") or None,
+            temp_roots=None if temp_roots is None else tuple(str(item) for item in temp_roots),
+        )
+
+    def _confine_provider(self, policy):
+        """Resolve this host's confinement provider for *policy*, or ``None``."""
+        if policy.mode == "danger-full-access":
+            return None
+        from atlas.safety.sandbox_provider import resolve_sandbox_provider
+
+        return resolve_sandbox_provider(policy)
+
     @staticmethod
     def _default_cwd() -> Path:
         """Return Atlas's configured cwd or launch cwd, refusing an implicit home cwd."""
@@ -1562,9 +1937,17 @@ class LocalExecutionRuntime:
         action = args["action"]
         if not str(args.get("path") or "").strip():
             raise ValueError("local_file requires path (or paths for a multi-file read)")
-        path = self._path(args.get("path"), args.get("cwd"))
+        raw_path = self._path(args.get("path"), args.get("cwd"))
         encoding = str(args.get("encoding", "utf-8"))
         workspace = self._workspace_root(args)
+        fenced = self._filesystem(args)
+        # Reads are unfenced by policy but still canonicalized, so the path the
+        # caller spelled and the path the observation/metadata is recorded for
+        # are the same physical target (junction aliases collapse).
+        if action in {"read", "list", "glob", "search", "stat"}:
+            path = Path(fenced.canonical_target(raw_path).target_key)
+        else:
+            path = Path(fenced.check_target(raw_path, operation=action).target_key)
         if action == "read":
             if not path.exists():
                 self._record_observation(path, args, {"exists": False})
@@ -1661,6 +2044,10 @@ class LocalExecutionRuntime:
             elif not args.get("binary") and truncated:
                 result.update({"offset": 1, "next_offset": next_offset})
             return result
+        if action == "patch":
+            report = fenced.patch_text(path, str(args.get("patch") or ""), encoding=encoding)
+            self._record_observation(path, args, self._file_version(path))
+            return report.as_payload()
         if action in ("write", "append"):
             self._ensure_workspace_path(path, workspace)
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -1701,7 +2088,12 @@ class LocalExecutionRuntime:
             path.mkdir(parents=True, exist_ok=True)
             return {"path": str(path), "is_dir": True}
         if action in ("copy", "move"):
-            destination = self._path(args.get("destination"), args.get("cwd"))
+            destination = Path(
+                fenced.check_target(
+                    self._path(args.get("destination"), args.get("cwd")),
+                    operation="copy-destination" if action == "copy" else "move-destination",
+                ).target_key
+            )
             self._ensure_workspace_path(path, workspace)
             self._ensure_workspace_path(destination, workspace)
             destination.parent.mkdir(parents=True, exist_ok=True)
@@ -1769,11 +2161,48 @@ class LocalExecutionRuntime:
         callback: OutputCallback | None,
     ) -> dict[str, Any]:
         action = args["action"]
+        policy = self._sandbox_policy(args)
+        workspace = self._workspace_root(args)
+        if policy.mode == "read-only" and action not in _GIT_READ_ONLY_ACTIONS:
+            raise PermissionError(
+                f"local_git action {action!r} is not allowed under read-only; "
+                "only status/diff/log/branch/show are available."
+            )
+        if workspace is not None:
+            repo_candidate = self._path(args["repo"]).resolve()
+            workspace_candidate = workspace.resolve()
+            same = os.path.normcase(str(repo_candidate)) == os.path.normcase(
+                str(workspace_candidate)
+            )
+            if not same and not repo_candidate.is_relative_to(workspace_candidate):
+                raise PermissionError(
+                    f"Git repository {repo_candidate} is outside the active workspace "
+                    f"{workspace_candidate}."
+                )
+        raw_extra = args.get("args", [])
+        raw_paths = args.get("paths", [])
+        if not isinstance(raw_extra, (list, tuple)):
+            raise ValueError("Git args must be an array of strings")
+        if not isinstance(raw_paths, (list, tuple)):
+            raise ValueError("Git paths must be an array of strings")
+        extra_args = [str(item) for item in raw_extra]
+        path_args = [str(item) for item in raw_paths]
+        for token in [*extra_args, *path_args]:
+            lowered = token.casefold()
+            if lowered.startswith(tuple(_GIT_FORBIDDEN_OPTIONS)) or lowered.startswith("-c"):
+                raise ValueError(
+                    f"Git option {token!r} is refused: it can redirect Git into "
+                    "executing code or writing outside the repository."
+                )
         base_args: dict[str, list[str]] = {
             "status": ["status", "--short", "--branch"],
             "diff": ["diff"],
             "log": ["log", "-10", "--oneline", "--decorate"],
-            "branch": ["branch", "--show-current"],
+            "branch": (
+                ["branch", "--list"] if policy.mode == "read-only"
+                else ["branch", "--show-current"]
+            ),
+            "show": ["show"],
             "add": ["add"],
             "commit": ["commit", "-m", str(args.get("message", "Atlas change"))],
             "pull": ["pull"],
@@ -1784,8 +2213,10 @@ class LocalExecutionRuntime:
             raise ValueError(f"Unsupported Git action: {action}")
         command = base_args[action]
         if action == "add":
-            command.extend([str(item) for item in args.get("paths", ["."])])
-        command.extend([str(item) for item in args.get("args", [])])
+            # ``--`` terminates option parsing so a path that looks like a
+            # switch (or was produced from an untrusted name) cannot inject one.
+            command.extend(["--", *path_args] if path_args else ["--", "."])
+        command.extend(extra_args)
         repo = self._path(args["repo"])
         timeout = git_command_timeout(action, args.get("timeout"))
         if action == "push":
@@ -1828,6 +2259,25 @@ class LocalExecutionRuntime:
     ) -> LocalProcess:
         shell = str(args.get("shell") or "auto").strip().lower()
         command = str(args["command"])
+        use_pty = bool(args.get("pty"))
+        cwd = self._path(args.get("cwd")) if args.get("cwd") else Path.cwd()
+        policy = self._sandbox_policy(args)
+        confining = policy.mode != "danger-full-access"
+        if os.name == "nt" and confining:
+            # A restricted-token child cannot host MSYS/Git Bash (it needs a
+            # writable BaseNamedObjects shared-memory section).  Under a
+            # confining policy "auto" therefore resolves to the shell the
+            # kernel boundary actually supports instead of silently falling
+            # back to an unconfined Git Bash.
+            if shell == "auto":
+                shell = "powershell"
+            elif shell in {"bash", "zsh"}:
+                raise ValueError(
+                    f"shell={shell!r} cannot run under the Windows restricted-token "
+                    f"sandbox (mode={policy.mode}). Use shell=\"powershell\" or "
+                    "\"cmd\" for a confined command, or request a danger-full-access "
+                    "escalation explicitly."
+                )
         shell, resolved_bash = _effective_shell(
             shell, _find_git_bash(), windows=os.name == "nt",
         )
@@ -1871,21 +2321,58 @@ class LocalExecutionRuntime:
             argv = [executable, "-lc", command]
         else:
             raise ValueError(f"Unsupported shell: {shell}")
+        prepared = None
+        provider = self._confine_provider(policy)
+        unconfined_reason = ""
+        spawn_env = (
+            {**(args.get("env") or {}), "SHELL": shell_path}
+            if shell in {"bash", "zsh"} else args.get("env")
+        )
+        if provider is not None or policy.mode != "danger-full-access":
+            if provider is not None and use_pty:
+                raise ValueError(
+                    "PTY-backed processes cannot run under a confining sandbox; "
+                    "use pty=false, or danger-full-access explicitly."
+                )
+            from atlas.safety.shell_sandbox import ShellExecSpec
+
+            prepared = await self._shell_executor(shell).prepare(
+                ShellExecSpec(
+                    command=command,
+                    workdir=str(cwd),
+                    sandbox_policy=policy,
+                    env=dict(spawn_env) if isinstance(spawn_env, dict) else None,
+                ),
+                confine=provider.confine if provider is not None else None,
+                argv=argv,
+            )
+            if prepared.confined:
+                argv = list(prepared.argv)
+                spawn_env = {**self._runner_env(), **dict(prepared.env or {})}
+                cwd = Path(prepared.workdir)
         record = await self._spawn(
             argv,
-            self._path(args.get("cwd")) if args.get("cwd") else Path.cwd(),
-            ({**(args.get("env") or {}), "SHELL": shell_path}
-             if shell in {"bash", "zsh"} else args.get("env")),
+            cwd,
+            spawn_env,
             args.get("stdin"),
             bool(args.get("detached")),
             run_id,
             callback,
             bool(args.get("keep_stdin")),
-            bool(args.get("pty")),
+            use_pty and prepared is None,
         )
         record.exit_code_command = command
         record.shell_name = shell
         record.shell_path = str(Path(shell_path).resolve()) if Path(shell_path).exists() else shell_path
+        if prepared is not None:
+            record.sandbox_mode = policy.mode
+            record.sandbox_confined = prepared.confined
+            record.sandbox_workdir = prepared.workdir
+        elif policy.mode != "danger-full-access":
+            record.sandbox_mode = policy.mode
+            record.sandbox_confined = False
+            record.sandbox_workdir = str(cwd)
+        record.sandbox_note = unconfined_reason
         return record
 
     async def _start_from_exec(
@@ -1899,18 +2386,40 @@ class LocalExecutionRuntime:
             argv = self._windows_batch_argv(resolved, command_args)
         else:
             argv = [resolved, *command_args]
+        cwd = self._path(args.get("cwd")) if args.get("cwd") else Path.cwd()
+        policy = self._sandbox_policy(args)
+        provider = self._confine_provider(policy)
+        spawn_env = args.get("env")
+        confined = False
+        if provider is not None:
+            use_pty = bool(args.get("pty"))
+            if use_pty:
+                raise ValueError(
+                    "PTY-backed processes cannot run under a confining sandbox; "
+                    "use pty=false, or danger-full-access explicitly."
+                )
+            workdir = self._shell_executor("bash").validate_workdir(str(cwd), policy)
+            confined_argv = await provider.confine(tuple(argv), policy)
+            argv = list(confined_argv.argv)
+            spawn_env = {**self._runner_env(), **(args.get("env") or {})}
+            cwd = Path(workdir)
+            confined = True
         record = await self._spawn(
             argv,
-            self._path(args.get("cwd")) if args.get("cwd") else Path.cwd(),
-            args.get("env"),
+            cwd,
+            spawn_env,
             args.get("stdin"),
             bool(args.get("detached")),
             run_id,
             callback,
             bool(args.get("keep_stdin")),
-            bool(args.get("pty")),
+            bool(args.get("pty")) and not confined,
         )
         record.exit_code_command = " ".join([executable, *command_args])
+        if policy.mode != "danger-full-access":
+            record.sandbox_mode = policy.mode
+            record.sandbox_confined = confined
+            record.sandbox_workdir = str(cwd)
         return record
 
     @staticmethod
@@ -2018,6 +2527,8 @@ class LocalExecutionRuntime:
             stderr_path=stderr_path,
         )
         self._processes[execution_id] = record
+        if os.name == "nt":
+            record.job_handle = self._attach_job(record)
         record.pump_tasks = [
             asyncio.create_task(self._pump(record, "stdout", proc.stdout, callback)),
             asyncio.create_task(self._pump(record, "stderr", proc.stderr, callback)),
@@ -2046,6 +2557,45 @@ class LocalExecutionRuntime:
             detached=detached,
         )
         return record
+
+    @staticmethod
+    def _attach_job(record: LocalProcess) -> Any:
+        """Put a freshly started process tree in a kill-on-close Job Object.
+
+        Best effort by design: a host where the job cannot be created (or the
+        process already belongs to a non-breakaway job) still gets the existing
+        ``taskkill /T /F`` fallback, but the caller can see the degradation in
+        the log instead of believing containment is guaranteed.
+        """
+        try:
+            from atlas.windows_job_sandbox import create_job_object
+
+            job = create_job_object(f"atlas-{record.execution_id}")
+            try:
+                job.assign(record.process.pid)
+            except Exception:
+                job.close()
+                raise
+            return job
+        except Exception as exc:  # noqa: BLE001 - fallback is the taskkill path
+            log.debug(
+                "local_execution.job_assignment_unavailable",
+                execution_id=record.execution_id,
+                error=f"{type(exc).__name__}: {exc}",
+            )
+            return None
+
+    @staticmethod
+    def _release_job(record: LocalProcess) -> None:
+        job, record.job_handle = record.job_handle, None
+        if job is None:
+            return
+        try:
+            from atlas.windows_job_sandbox import close_job
+
+            close_job(job)
+        except Exception:  # noqa: BLE001 - cleanup must not mask the result
+            log.debug("local_execution.job_close_failed", execution_id=record.execution_id)
 
     async def _pump(
         self,
@@ -2162,6 +2712,9 @@ class LocalExecutionRuntime:
         except Exception:
             record.state = "failed"
             raise
+        finally:
+            if record.state != "running":
+                self._release_job(record)
 
     async def _wait_result(
         self, record: LocalProcess, timeout: float | None = None,
@@ -2259,10 +2812,47 @@ class LocalExecutionRuntime:
                 ),
             }
         )
+        if record.sandbox_confined and record.sandbox_mode:
+            data["sandbox_permissions"] = record.sandbox_mode
+            data["sandbox_enforced"] = True
+            diagnosis = self._confined_diagnosis(record, stderr["text"])
+            if diagnosis is not None:
+                payload = self._denial_result(
+                    diagnosis,
+                    f"Sandbox denied the command under {record.sandbox_mode} mode: "
+                    f"{diagnosis.detail or 'exit ' + str(record.exit_code)}",
+                )
+                payload["data"].update({
+                    "exit_code": record.exit_code,
+                    "stdout": stdout["text"],
+                    "stderr": stderr["text"],
+                })
+                return payload
+        elif record.sandbox_mode:
+            # A confining mode ran without a restricted token: report the
+            # requested mode, the actual enforcement, and why.  Never claim
+            # enforcement that did not happen.
+            data["sandbox_permissions"] = record.sandbox_mode
+            data["sandbox_enforced"] = False
+            if record.sandbox_note:
+                data["sandbox_note"] = record.sandbox_note
         failed = record.cancelled or command_exit_is_error(
             record.exit_code_command or record.command, record.exit_code,
         )
         return {"data": data, "content": [{"type": "text", "text": str(data)}], "is_error": failed}
+
+    @staticmethod
+    def _confined_diagnosis(record: LocalProcess, stderr: str):
+        """Classify a settled confined child using the escalation vocabulary."""
+        from atlas.safety.sandbox_escalation import diagnose_process_result
+
+        return diagnose_process_result(
+            record.exit_code,
+            stderr,
+            mode=record.sandbox_mode or "workspace-write",
+            blocked_path=record.sandbox_workdir or record.cwd,
+            subject="command",
+        )
 
     async def _execute_or_detach(
         self, record: LocalProcess, args: dict[str, Any]
@@ -2418,6 +3008,7 @@ class LocalExecutionRuntime:
 
     async def _cancel_process(self, record: LocalProcess) -> None:
         if record.state != "running":
+            self._release_job(record)
             return
         record.cancelled = True
         record.cancel_note = (
@@ -2426,7 +3017,14 @@ class LocalExecutionRuntime:
         )
         try:
             if os.name == "nt":
-                record.process.send_signal(signal.CTRL_BREAK_EVENT)
+                if record.job_handle is not None:
+                    from atlas.windows_job_sandbox import terminate_job
+
+                    # KILL_ON_JOB_CLOSE makes this the whole tree, including
+                    # grandchildren that already left the process group.
+                    terminate_job(record.job_handle, 1)
+                else:
+                    record.process.send_signal(signal.CTRL_BREAK_EVENT)
             else:
                 os.killpg(record.process.pid, signal.SIGTERM)
         except (ProcessLookupError, OSError):
@@ -2464,6 +3062,7 @@ class LocalExecutionRuntime:
                 except ProcessLookupError:
                     pass
             await record.wait_task
+        self._release_job(record)
         record.state = "cancelled"
 
     async def cancel_run(self, run_id: str) -> None:

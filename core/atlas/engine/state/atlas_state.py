@@ -81,6 +81,7 @@ from atlas.engine.state.atlas_state_maintenance import SessionMaintenanceMixin
 from atlas.engine.state.atlas_state_gateway import SessionGatewayMixin
 from atlas.engine.state.atlas_state_compression import SessionCompressionMixin
 from atlas.engine.state.atlas_state_search import SessionSearchMixin
+from atlas.engine.state.atlas_state_paging import SessionPagingMixin
 from atlas.engine.state.atlas_state_timeline import SessionTimelineMixin
 
 try:  # Hard dependency, but tolerate scaffold-phase imports before pip install.
@@ -466,7 +467,7 @@ class SessionDB(
     SessionPortabilityMixin, SessionTelegramTopicsMixin, SessionCompressionMixin,
     SessionGatewayMixin, SessionMaintenanceMixin, SessionUsageMixin, SessionTitlesMixin,
     SessionMessagesMixin, SessionCoverageMixin, SessionRewindMixin, SessionProfileRepairMixin, SessionToolRetriesMixin,
-    SessionTimelineMixin,
+    SessionTimelineMixin, SessionPagingMixin,
 ):
     """SQLite-backed session storage with FTS5 search; many reader threads, one writer (WAL)."""
 

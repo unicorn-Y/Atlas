@@ -1383,11 +1383,29 @@ async function reattachActiveRun(conversationId: string) {
         : { runs: [...state.runs, run] });
       const buffer = createEventBuffer((events) => { for (const event of events) get().appendEvent(event); });
       const handleEvent = (envelope: RuntimeEventEnvelope) => {
+        // attachRun now forwards protocol.error frames; surface them like a fresh run does
+        // instead of dropping them at the isRuntimeEvent check.
+        const protocolError = envelope as unknown as { type?: string; error?: unknown };
+        if (protocolError?.type === 'protocol.error') {
+          const detail = typeof protocolError.error === 'string' ? protocolError.error : '未知协议错误';
+          set({ error: `发送失败：${detail}`, errorDetail: detail });
+          return;
+        }
         if (!isRuntimeEvent(envelope)) return;
         const event = normalizeRuntimeEvent(envelope);
         if (event) buffer.push(event);
       };
-      void backend.attachRun(item.run_id, handleEvent).finally(() => buffer.dispose());
+      void backend.attachRun(item.run_id, handleEvent).catch((error: unknown) => {
+        // A rejected follow must not leave the run pinned as busy forever: mark it failed
+        // and, when it is the visible run, clear busy and surface the reason.
+        set((state) => {
+          const runs = state.runs.map((run) => run.id === item.run_id
+            ? { ...run, status: 'failed' as const, updatedAt: new Date().toISOString() }
+            : run);
+          if (state.activeRunId !== item.run_id) return { runs };
+          return { runs, busy: false, ...errorPatch(error, '恢复运行中的任务失败') };
+        });
+      }).finally(() => buffer.dispose());
     }
   } finally {
     reattaching.delete(conversationId);

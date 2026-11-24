@@ -194,6 +194,16 @@ def _install_boot_watchdog(port: int) -> None:
         limit = 90.0
     if limit <= 0:
         return
+    # Under pytest the process runs other tests after this one.  A daemon
+    # watchdog armed by desktop_entry.main() would outlive its test and call
+    # os._exit(75) 90 seconds later, killing the whole pytest session without
+    # any test-level traceback.  The watchdog is a real-process supervisor, so
+    # tests must not arm it; production behaviour is unchanged.
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        logging.getLogger("atlas.boot").info(
+            "boot.watchdog_suppressed reason=pytest_current_test",
+        )
+        return
 
     def watch() -> None:
         started = time.monotonic()

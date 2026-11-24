@@ -11,12 +11,13 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import inspect
+import ipaddress
 import json
 import threading
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
@@ -28,6 +29,11 @@ from atlas.models.network_transport import (
     assert_transport_supported,
     build_model_httpx_client,
     load_model_network_settings,
+)
+from atlas.models.stream_resilience import (
+    StreamResiliencePolicy,
+    get_stream_resilience_manager,
+    resilient_stream,
 )
 
 _MEMORY_AUXILIARY_TIMEOUT_SECONDS = 120.0
@@ -83,6 +89,10 @@ class RouteSpec:
     credential_pool: Any | None = field(default=None, repr=False, compare=False)
     purpose: str = "conversation"
     fallback_reason: str | None = None
+    # True when the resolved route carries no credential and the endpoint is not
+    # a loopback/private anonymous server. model_call fails such a route fast
+    # instead of sending a request that can only end in a provider 401.
+    missing_credential: bool = False
     # The model id the provider endpoint expects on the wire.
     # ``model`` keeps the registry's litellm-style id (``openai/deepseek-...``);
     # the wire never sees that routing prefix — relays 404 it — so every request
@@ -171,6 +181,23 @@ def _model_for_provider(model: dict[str, Any], native: bool) -> str:
         return native_model
     litellm_model = str(model.get("litellm_model") or model.get("id") or "")
     return litellm_model.split("/", 1)[1] if "/" in litellm_model else litellm_model
+
+
+def _anonymous_endpoint(base_url: str | None) -> bool:
+    """Whether an endpoint may legitimately serve requests without a key."""
+    try:
+        host = urlsplit(str(base_url or "")).hostname or ""
+    except ValueError:
+        return False
+    if not host:
+        return False
+    if host in {"localhost", "::1"} or host.endswith(".local"):
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return address.is_loopback or address.is_private or address.is_link_local
 
 
 class ModelRouter:
@@ -360,6 +387,9 @@ class ModelRouter:
         return RouteSpec(
             provider=provider, api_mode=api_mode, model=model, base_url=base_url,
             key=key, credential_pool=pool, purpose=purpose, fallback_reason=fallback_reason,
+            missing_credential=bool(
+                not key and not direct_local and not _anonymous_endpoint(base_url)
+            ),
             wire_model=wire_model or model, model_id=str(model_data.get("id") or ""),
             capabilities=dict(model_data.get("capabilities") or {})
             if isinstance(model_data.get("capabilities"), dict) else {},
@@ -455,15 +485,42 @@ class ModelRouter:
         allow_transport_retries = kwargs.pop("_atlas_allow_transport_retries", True)
 
         managed: _ManagedBlockingStream
+        policy = _stream_policy(allow_transport_retries)
+        circuit_key = _stream_circuit_key(route)
+
+        def open_stream():
+            return _stream_completion(
+                route, messages, kwargs, network,
+                allow_transport_retries=allow_transport_retries,
+                on_response=managed._set_response,
+                retry_allowed=managed.retry_allowed,
+            )
+
+        def fallback():
+            # The response body of a broken stream is useless; ask the same
+            # route once for a non-stream completion. Strip SSE-only options so
+            # relays that validate the payload do not 400 the fallback.
+            fallback_kwargs = {
+                key: value for key, value in kwargs.items()
+                if key not in {"stream", "stream_options", "sdk_betas"}
+            }
+            return _post_completion(
+                route, messages, fallback_kwargs, network,
+                allow_transport_retries=False,
+            )
 
         def queued_stream():
             semaphore.acquire()
             try:
-                yield from _stream_completion(
-                    route, messages, kwargs, network,
-                    allow_transport_retries=allow_transport_retries,
-                    on_response=managed._set_response,
+                yield from resilient_stream(
+                    open_stream,
+                    fallback if allow_transport_retries else None,
+                    policy,
+                    key=circuit_key,
+                    provider=route.provider,
+                    model=route.wire_model or route.model,
                     retry_allowed=managed.retry_allowed,
+                    manager=get_stream_resilience_manager(),
                 )
             finally:
                 semaphore.release()
@@ -532,6 +589,28 @@ class ModelRouter:
                 "trust_env": route.network_trust_env,
             },
         }
+
+
+def _stream_policy(allow_transport_retries: bool) -> StreamResiliencePolicy:
+    """Respect the caller's "no transport retries" switch (e.g. a spend budget).
+
+    The kernel passes ``_atlas_allow_transport_retries=False`` when an usage
+    budget is active; a stream retry or a non-stream fallback would issue a
+    second billable request behind the budget's back, so we turn both off but
+    keep the circuit breaker's fail-fast behaviour.
+    """
+    policy = get_stream_resilience_manager().policy
+    if allow_transport_retries:
+        return policy
+    return replace(policy, max_stream_attempts=1, enable_fallback=False)
+
+
+def _stream_circuit_key(route: RouteSpec) -> str:
+    """Breaker identity: one relay+model route, never the credential."""
+    return "|".join((
+        str(route.provider or ""), str(route.api_mode or ""),
+        str(route.base_url or ""), str(route.wire_model or route.model or ""),
+    ))
 
 
 def _response_text(response: Any) -> str:

@@ -48,6 +48,7 @@ const electronMocks = vi.hoisted(() => {
     dialog: { showOpenDialog: vi.fn(), showErrorBox: vi.fn(), showMessageBox: vi.fn(async () => ({ response: 0 })) },
     globalShortcut: { register: vi.fn(() => true), unregister: vi.fn(), unregisterAll: vi.fn() },
     ipcMain: { on: vi.fn(), handle: vi.fn() },
+  protocol: { registerSchemesAsPrivileged: vi.fn(), handle: vi.fn(), unhandle: vi.fn() },
     Menu: { buildFromTemplate: vi.fn((items: unknown[]) => items), setApplicationMenu: vi.fn() },
     nativeImage: {
       createFromPath: vi.fn(() => ({ isEmpty: () => true })),
@@ -56,7 +57,7 @@ const electronMocks = vi.hoisted(() => {
     },
     powerSaveBlocker: { isStarted: vi.fn(() => false), start: vi.fn(() => 1), stop: vi.fn() },
     Tray: vi.fn(function TrayMock() { return tray; }),
-    session: { defaultSession: { webRequest: { onBeforeSendHeaders: vi.fn() } } },
+    session: { defaultSession: { webRequest: { onBeforeSendHeaders: vi.fn(), onBeforeRequest: vi.fn() } } },
     shell: { openExternal: vi.fn(), openPath: vi.fn(), showItemInFolder: vi.fn() },
   };
 });

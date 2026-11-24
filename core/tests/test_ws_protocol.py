@@ -27,10 +27,11 @@ def test_protocol_version_is_declared():
 
 
 def test_every_router_message_type_is_described():
-    """The nine types the router dispatches on must all be in the contract."""
+    """Every type the router dispatches on must be in the contract."""
     expected = {"run.start", "resume", "rules.trust", "run.cancel", "run.steer",
                 "run.plan.approve", "approval.response", "input.response",
-                "subtask.message"}
+                "subtask.message", "run.pause", "run.resume", "run.background",
+                "run.foreground"}
     assert set(unknown_message_types()) == expected
 
 
@@ -41,10 +42,13 @@ def test_valid_frame_passes_through_unchanged():
 
 
 def test_missing_required_field_names_the_field():
-    payload, error = validate({"type": "run.start", "run_id": "r1"})
+    payload, error = validate({"type": "run.start"})
     assert payload is None
-    # The first required field that is absent is the one reported.
-    assert "conversation_id" in error and "run.start" in error
+    # run_id is the only required field; conversation_id/content have always had
+    # handler defaults and the desktop entry points send only run_id (R1-1).
+    assert "run_id" in error and "run.start" in error
+    payload, error = validate({"type": "run.start", "run_id": "r1"})
+    assert error is None and payload["run_id"] == "r1"
 
 
 def test_unknown_type_lists_the_known_ones():

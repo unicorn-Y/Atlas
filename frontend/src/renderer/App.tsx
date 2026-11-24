@@ -1,7 +1,7 @@
 import { lazy, startTransition, Suspense, useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import {
-  AudioLines, Bell, BookMarked, Brain, Copy, Cpu, Keyboard, Monitor, Radio, Smartphone, Wrench, Sparkles, Laptop, Webhook, Server, ShieldCheck, ShieldAlert as ShieldAsk, Lock, Download, FolderOpen, GitBranch, GitBranchPlus, MessagesSquare, UserCog, Image as ImageIcon, ListChecks, MessageCircle, MessageSquareX, Undo2, Minus, Moon, PanelRight, Pause, Pencil, Play, Plus, Puzzle, RotateCcw, Settings,
+  AudioLines, Bell, BookMarked, Brain, CalendarClock, Copy, Cpu, Keyboard, Monitor, Radio, Smartphone, Wrench, Sparkles, Laptop, Webhook, Server, ShieldCheck, ShieldAlert as ShieldAsk, Lock, Download, FolderOpen, GitBranch, GitBranchPlus, MessagesSquare, UserCog, Image as ImageIcon, ListChecks, MessageCircle, MessageSquareX, Undo2, Minus, Moon, PanelRight, Pause, Pencil, Play, Plus, Puzzle, RotateCcw, Settings,
   SlidersHorizontal, Square, Sun, Zap, FileCog, Volume2, X, Gauge, Search, Pin, HardDrive, File as FileIcon, ScanSearch,
 } from 'lucide-react';
 import { backend, useAtlasStore } from './store/useAtlasStore';
@@ -19,6 +19,7 @@ import { getSelectedInputStream } from './services/audioDevices';
 import { hasFileDropPayload, isBlockedFileDropTarget, readDroppedItems } from './services/fileDrop';
 import { loadStagedAttachment, stageAttachment, type StagedAttachment } from './services/attachmentStaging';
 import { readComposerDraft, serializeMentionContext, writeComposerDraft } from './services/composerDraft';
+import { appendCitation } from './shell/panels/document-preview/document/citation';
 import { PendingApprovalDock, pendingApprovalEvents } from './components/ConversationActivity';
 import { registerSlashCommands, useSlashCommandSourcesVersion } from './services/slashCommands';
 const MessageThread = lazy(() => import('./components/MessageThread'));
@@ -68,6 +69,7 @@ const LibraryPage = lazy(() => import('./pages/LibraryPage'));
 const EvolutionPage = lazy(() => import('./pages/EvolutionPage'));
 const MemoryPage = lazy(() => import('./pages/MemoryPage'));
 const AutomationPage = lazy(() => import('./pages/AutomationPage'));
+const SchedulesPage = lazy(() => import('./pages/schedules/TaskManagerPage'));
 const CodePage = lazy(() => import('./pages/CodePage'));
 const CreatePage = lazy(() => import('./pages/CreatePage'));
 const ThinkbackPage = lazy(() => import('./pages/ThinkbackPage'));
@@ -122,6 +124,15 @@ const LinearIntegrationPanel = lazy(() => import('./components/settings/LinearIn
 const ConnectorDirectory = lazy(() => import('./components/settings/ConnectorDirectory'));
 const OPEN_EXPERT_SETTINGS = 'atlas:open-expert-settings';
 import Sidebar, { MORE_NAV, NAV, type SidebarZoom, type View } from './shell/Sidebar';
+import Layout, { readLayoutState, type LayoutState } from './shell/Layout';
+import type { ActiveTaskKind } from './shell/SessionList';
+import { routeAtlasNavigate } from './shell/SessionList';
+import { useGlobalShortcuts } from './hooks/useShortcuts';
+/**
+ * 计划任务页是独立视图。`View` 联合类型住在只读的 Sidebar.tsx 里，这里不
+ * 改它，只在 App 内部拓宽一个值；命令面板给这个视图提供入口。
+ */
+const SCHEDULES_VIEW = 'schedules' as unknown as View;
 import UserSidebarPage, { readUserSidebarPages, USER_SIDEBAR_PAGES_KEY, type UserSidebarPageDefinition } from './pages/UserSidebarPage';
 import HomeView, { type Suggestion } from './shell/HomeView';
 import type { InspectorTab } from './shell/Inspector';
@@ -326,6 +337,8 @@ function AppContent() {
     return () => query.removeEventListener('change', update);
   }, []);
   const [sideMini, setSideMini] = useState(() => pref('sidebar-mini') === 'true');
+  const [layoutState, setLayoutState] = useState<LayoutState>(() => readLayoutState());
+  const updateLayout = (patch: Partial<LayoutState>) => setLayoutState((current) => ({ ...current, ...patch }));
   const [sidebarZoom, setSidebarZoom] = useState<SidebarZoom>(() => {
     const saved = pref('sidebar-zoom');
     return saved === 'compact' || saved === 'wide' ? saved : 'default';
@@ -1736,6 +1749,19 @@ function AppContent() {
   const updateUserSidebarPage = (updated: UserSidebarPageDefinition) => setUserSidebarPages((pages) => pages.map((page) => page.id === updated.id ? updated : page));
   const toggleInspector = (open?: boolean) => setInspectorOpen((current) => { const next = open ?? !current; setPref('canvas', String(next)); return next; });
   const showInspectorTab = (tab: InspectorTab) => { setInspectorTab(tab); toggleInspector(true); };
+  // W7-4 terminal shortcut host. Sidebar collapse (Ctrl+B) and composer focus
+  // (Ctrl+L) already live in the App shortcut dispatcher; only the terminal
+  // toggle is new here, and it must not fight the editor-focused guards.
+  useGlobalShortcuts({
+    id: 'terminal.toggle',
+    combo: ['Ctrl+`'],
+    description: '打开/关闭终端面板',
+    handler: () => {
+      if (view !== 'chat' || focusedLayout) return;
+      if (inspectorOpen && inspectorTab === 'terminal') toggleInspector(false);
+      else showInspectorTab('terminal');
+    },
+  });
   useEffect(() => {
     const onSelectionToDraft = (event: Event) => {
       const text = (event as CustomEvent<{ text?: unknown }>).detail?.text;
@@ -1815,6 +1841,89 @@ function AppContent() {
     go('chat');
     void store.openConversation(conversation);
   };
+  const openConversationRef = useRef(openConversation);
+  openConversationRef.current = openConversation;
+  // W7-2 navigation contract: W7-3 (and any panel) dispatches `atlas:navigate`.
+  // chat-turn resolves the Nth user message; file opens the Inspector file panel at a line.
+  useEffect(() => {
+    const flash = (messageId: string) => {
+      let attempts = 0;
+      const locate = () => {
+        let target: HTMLElement | null = null;
+        try { target = document.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(messageId)}"]`); } catch { target = null; }
+        if (!target) { if (attempts++ < 60) window.requestAnimationFrame(locate); return; }
+        target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        const prior = target.style.boxShadow;
+        target.style.boxShadow = '0 0 0 2px var(--brand), 0 0 0 6px color-mix(in srgb, var(--brand) 18%, transparent)';
+        window.setTimeout(() => { if (target!.style.boxShadow.includes('var(--brand)')) target!.style.boxShadow = prior; }, 1600);
+      };
+      locate();
+    };
+    const openTurn = async (conversationId: string, turnNumber?: number) => {
+      let conversation = useAtlasStore.getState().conversations.find((item) => item.id === conversationId);
+      // A cold deep link can arrive before the first conversation page has loaded.
+      for (let attempt = 0; attempt < 20 && !conversation; attempt += 1) {
+        await useAtlasStore.getState().refreshConversations().catch(() => undefined);
+        conversation = useAtlasStore.getState().conversations.find((item) => item.id === conversationId);
+        if (!conversation) await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+      if (!conversation) return;
+      await openConversationRef.current(conversation);
+      let messageId = '';
+      for (let guard = 0; guard < 40; guard += 1) {
+        const state = useAtlasStore.getState();
+        const messages = state.conversationMessages[conversationId] ?? [];
+        const userMessages = messages.filter((message) => message.role === 'user');
+        if (!turnNumber || userMessages.length >= turnNumber) {
+          messageId = String((turnNumber ? userMessages[turnNumber - 1] : userMessages[userMessages.length - 1])?.id ?? '');
+          break;
+        }
+        if (state.messagesHasEarlier[conversationId] === false || state.loadingEarlierConversationId) {
+          messageId = String(userMessages[userMessages.length - 1]?.id ?? '');
+          break;
+        }
+        const oldest = messages[0]?.id;
+        await state.loadEarlier(conversationId);
+        const updated = useAtlasStore.getState().conversationMessages[conversationId] ?? [];
+        if (updated[0]?.id === oldest) { messageId = String(userMessages[userMessages.length - 1]?.id ?? ''); break; }
+      }
+      if (!messageId) return;
+      window.dispatchEvent(new CustomEvent('atlas:jump-message', { detail: { conversationId, messageId } }));
+      flash(messageId);
+    };
+    const onNavigate = (event: Event) => {
+      const detail = (event as CustomEvent<unknown>).detail;
+      routeAtlasNavigate(detail, {
+        openTurn: (conversationId, turnNumber) => {
+          const id = conversationId || useAtlasStore.getState().activeConversationId;
+          if (!id) return;
+          void openTurn(id, turnNumber).catch(() => undefined);
+        },
+        // FilesPanel owns open-file requests and scrolls/highlights the requested line.
+        openFile: (path, line, column) => useAtlasStore.getState().requestFileOpen(path, line ?? null, column ?? null),
+      });
+    };
+    window.addEventListener('atlas:navigate', onNavigate);
+    return () => window.removeEventListener('atlas:navigate', onNavigate);
+  }, []);
+  // W7-1 tool-failure cards ask the shell to surface a sandbox escalation. The
+  // approval service creates asks inside a run (there is no standalone
+  // "pre-authorize this call" HTTP primitive), so the honest host opens the
+  // audit surface and states the one-call retry semantics instead of faking a
+  // decision. The request detail is documented in ToolFailureDiagnosis.tsx.
+  useEffect(() => {
+    const onRequestApproval = (event: Event) => {
+      const detail = (event as CustomEvent<{
+        kind?: string; category?: string; blockedPath?: string | null; runId?: string;
+      }>).detail;
+      if (!detail || detail.kind !== 'sandbox-escalation') return;
+      const where = detail.blockedPath ? `（${detail.blockedPath}）` : '';
+      setToast(`沙箱拒绝已记录：${detail.category || '未知原因'}${where}。提权按单次工具调用审批，请重新运行该任务并在审批卡中允许一次。`);
+      showInspectorTab('approvals');
+    };
+    window.addEventListener('atlas:request-approval', onRequestApproval);
+    return () => window.removeEventListener('atlas:request-approval', onRequestApproval);
+  }, []);
   const conversationWindowId = useMemo(() => new URLSearchParams(window.location.search).get('conversationId'), []);
   const newSessionWindow = useMemo(() => new URLSearchParams(window.location.search).get('newSession') === '1', []);
   const conversationWindowOpened = useRef(false);
@@ -2046,6 +2155,7 @@ function AppContent() {
     ...(activeConversation ? [{ id: 'export', group: '操作', label: '导出当前对话', icon: <Download />, run: () => void store.exportConversation(activeConversation.id) }] : []),
     ...(activeConversation ? [{ id: 'side', group: '操作', label: '旁问', hint: '/btw', icon: <MessagesSquare />, run: () => setSide({ open: true }) }] : []),
     ...store.recipes.map((recipe) => ({ id: `recipe-${recipe.id}`, group: '配方', label: recipe.name, icon: <BookMarked />, run: () => setRecipesOpen(true) })),
+    { id: 'go-schedules', group: '前往', label: '计划任务', icon: <CalendarClock />, run: () => go(SCHEDULES_VIEW) },
     ...NAV.map(({ view: target, label, icon: Icon }) => ({ id: `go-${target}`, group: '前往', label, icon: <Icon />, run: () => go(target) })),
     ...MORE_NAV.map(({ view: target, label, icon: Icon }) => ({ id: `go-${target}`, group: '前往', label, icon: <Icon />, run: () => go(target) })),
     ...store.conversations.slice(0, 30).map((conversation) => ({ id: `c-${conversation.id}`, group: '任务', label: conversation.title, hint: relativeTime(conversation.updated_at), run: () => openConversation(conversation) })),
@@ -3013,7 +3123,7 @@ function AppContent() {
       let fileIndex = -1;
       setStagedAttachments((items) => items.filter((item) => item.kind !== 'file' || ++fileIndex !== index));
     },
-    findMentions, mentions, onAddMention: (item: MentionItem) => { if (item.id) setMentions((current) => [...current, item]); },
+    findMentions, workspaceRoot: workspacePath || undefined, mentions, onAddMention: (item: MentionItem) => { if (item.id) setMentions((current) => [...current, item]); },
     onRemoveMention: (item: MentionItem) => setMentions((current) => current.filter((entry) => !(entry.kind === item.kind && entry.id === item.id))),
     onLongPaste: (text: string) => { addDocuments([new File([text], `粘贴的文本-${new Date().toLocaleTimeString().replace(/:/g, '')}.txt`, { type: 'text/plain' })]); setToast(`粘贴内容有 ${text.length} 个字，已转成附件`); },
     models: store.models, model: store.model, onSelectModel: (id: string) => void store.selectModel(id), onManageModels: () => setSheet('models'),
@@ -3308,11 +3418,49 @@ function AppContent() {
       ? <span className="inline-flex items-center gap-1.5 text-[12px] text-fg-2"><i className="size-1.5 animate-pulse rounded-full bg-fg-3" />后端启动中{store.startupDetail ? `（${store.startupDetail}）` : '…'}</span>
       : <ConnectionRecovery onRetry={() => store.initialize()} onRestart={window.atlasDesktop?.restartBackend ? () => window.atlasDesktop!.restartBackend!(false) : undefined} />
     : null;
+  // Active-task badges route to the panel that can actually act on them.
+  const openActiveTasks = (kind: ActiveTaskKind) => {
+    if (kind === 'schedules') { go(SCHEDULES_VIEW); return; }
+    if (kind === 'subagents') {
+      const target = store.runs.filter((run) => !TERMINAL.includes(run.status)).map((run) => run.conversationId)
+        .find((conversationId) => store.conversations.some((item) => item.id === conversationId));
+      const conversation = target ? store.conversations.find((item) => item.id === target) : undefined;
+      if (conversation) { openConversation(conversation); showInspectorTab('activity'); return; }
+    }
+    if (kind === 'jobs') { if (view !== 'chat') go('chat'); showInspectorTab('terminal'); return; }
+    if (view !== 'chat') go('chat');
+    showInspectorTab('activity');
+  };
+  const sandboxLabel = activeConversation?.sandbox?.type === 'docker' ? 'Docker 沙箱'
+    : activeConversation?.sandbox?.type === 'ssh-bwrap' ? 'SSH 沙箱' : '';
+  const inspectorPane = view === 'chat' && inspectorOpen && !focusedLayout
+    ? <ErrorBoundary label="任务面板"><Suspense fallback={null}><Inspector tab={inspectorTab} onTab={setInspectorTab} onClose={() => { setFullScreenDiff(false); toggleInspector(false); }} fullScreenDiff={fullScreenDiff} onFullScreenDiffChange={setFullScreenDiff} run={activeRun} canvasEvents={canvasEvents} artifacts={activeArtifacts}
+        conversationTitle={activeConversation?.title} modelName={modelName} tools={store.tools} skills={store.skills} activeSkills={store.activeSkills} capabilities={store.capabilities}
+        apiBaseUrl={store.apiBaseUrl} connected={store.connected} onToast={notify}
+        workspace={workspacePath || null} onChooseWorkspace={() => void chooseWorkspace()}
+        browserUrl={browserUrl} onBrowserUrl={setBrowserUrl} browserSuggestions={localUrls} onPick={pickElement}
+        onPreview={(url) => { setBrowserUrl(url); showInspectorTab('browser'); }} previewPath={previewFile} conversationId={store.activeConversationId}
+        worktree={activeConversation?.worktree_path ? { path: String(activeConversation.worktree_path), branch: String(activeConversation.worktree_branch ?? ''), base: String(activeConversation.base_branch ?? '') } : null}
+        onWorktreeChanged={() => void store.refreshConversations()}
+        onAsk={(text) => store.sendMessage(text)}
+        onCiteToChat={(citation) => { setInput((current) => appendCitation(current, citation)); setToast('已把预览引用放进输入框'); }}
+        terminalCommand={terminalCommand} onSendToAtlas={(text) => { setInput((current) => `${current.trim() ? `${current.trimEnd()}\n\n` : ''}终端输出：\n\`\`\`\n${text.trimEnd()}\n\`\`\`\n\n`); setToast('已把终端输出放进输入框'); }} /></Suspense></ErrorBoundary>
+    : null;
 
   return <TooltipProvider>
     <MarkDefs />
-    <div className="flex h-full">
-      {!focusedLayout && <Sidebar view={view} onGo={go} mini={sideMini || narrow} onToggleMini={toggleMini} zoom={sidebarZoom} onZoomChange={changeSidebarZoom}
+    <Layout
+      leftCollapsed={focusedLayout || layoutState.leftCollapsed}
+      rightCollapsed={focusedLayout || !inspectorOpen}
+      leftWidth={layoutState.leftWidth}
+      rightWidth={layoutState.rightWidth}
+      onLeftWidthChange={(width) => updateLayout({ leftWidth: width })}
+      onRightWidthChange={(width) => updateLayout({ rightWidth: width })}
+      onLeftCollapsedChange={(collapsed) => updateLayout({ leftCollapsed: collapsed })}
+      onRightCollapsedChange={(collapsed) => { if (view !== 'chat' || focusedLayout) return; setInspectorOpen(!collapsed); setPref('canvas', String(!collapsed)); }}
+      leftAvailable={!focusedLayout}
+      rightAvailable={view === 'chat' && !focusedLayout}
+      left={<Sidebar view={view} onGo={go} mini={sideMini || narrow} onToggleMini={toggleMini} zoom={sidebarZoom} onZoomChange={changeSidebarZoom}
         userPages={userSidebarPages} selectedUserPageId={selectedUserSidebarPageId} onSelectUserPage={(id) => { setSelectedUserSidebarPageId(id); go('user-page'); }}
         onCreateUserPage={createUserSidebarPage} onRenameUserPage={renameUserSidebarPage} onDeleteUserPage={deleteUserSidebarPage} onMoveUserPage={moveUserSidebarPage}
         conversations={store.conversations} conversationsLoading={store.conversationsLoading}
@@ -3351,7 +3499,11 @@ function AppContent() {
           store.apiBaseUrl, '/api/conversations/delete-archived', { method: 'POST', json: { conversation_ids: ids } },
         )).results}
         onDeletedMany={(ids) => store.removeDeletedConversations(ids)}
-        onTogglePinned={store.togglePinned} onToggleArchived={store.toggleArchived} onExport={(id, format) => void store.exportConversation(id, format)} onDuplicate={(id) => void store.duplicateConversation(id)} onOpenBeside={setBesideId} onOpenInWindow={(id) => window.atlasDesktop?.openConversationWindow?.(id)} />}
+        onTogglePinned={store.togglePinned} onToggleArchived={store.toggleArchived} onExport={(id, format) => void store.exportConversation(id, format)} onDuplicate={(id) => void store.duplicateConversation(id)} onOpenBeside={setBesideId} onOpenInWindow={(id) => window.atlasDesktop?.openConversationWindow?.(id)}
+        panelWidth={layoutState.leftWidth} connected={store.connected}
+        workspacePath={workspacePath || undefined} permissionLabel={activeConversation ? PERMISSION[permission].label : undefined} sandboxLabel={sandboxLabel || undefined}
+        onChooseWorkspace={() => void chooseWorkspace()} onDraftWorkspace={(workspace) => store.setDraftWorkspace(workspace)} onOpenActiveTasks={openActiveTasks} />}
+      right={inspectorPane}>
 
       <main className={cn('sheet relative flex min-w-0 flex-1 flex-col overflow-hidden', focusedLayout ? 'm-0 rounded-none' : 'my-1.5 mr-1.5 rounded-[12px]')}
         onDragOver={onWindowDragOver} onDragLeave={(event) => {
@@ -3484,16 +3636,6 @@ function AppContent() {
               </div>
             </div>
           </PaneWorkspace></Suspense></ErrorBoundary>
-          {inspectorOpen && !focusedLayout && <Inspector tab={inspectorTab} onTab={setInspectorTab} onClose={() => { setFullScreenDiff(false); toggleInspector(false); }} fullScreenDiff={fullScreenDiff} onFullScreenDiffChange={setFullScreenDiff} run={activeRun} canvasEvents={canvasEvents} artifacts={activeArtifacts}
-            conversationTitle={activeConversation?.title} modelName={modelName} tools={store.tools} skills={store.skills} activeSkills={store.activeSkills} capabilities={store.capabilities}
-            apiBaseUrl={store.apiBaseUrl} connected={store.connected} onToast={notify}
-            workspace={workspacePath || null} onChooseWorkspace={() => void chooseWorkspace()}
-            browserUrl={browserUrl} onBrowserUrl={setBrowserUrl} browserSuggestions={localUrls} onPick={pickElement}
-            onPreview={(url) => { setBrowserUrl(url); showInspectorTab('browser'); }} previewPath={previewFile} conversationId={store.activeConversationId}
-            worktree={activeConversation?.worktree_path ? { path: String(activeConversation.worktree_path), branch: String(activeConversation.worktree_branch ?? ''), base: String(activeConversation.base_branch ?? '') } : null}
-            onWorktreeChanged={() => void store.refreshConversations()}
-            onAsk={(text) => store.sendMessage(text)}
-            terminalCommand={terminalCommand} onSendToAtlas={(text) => { setInput((current) => `${current.trim() ? `${current.trimEnd()}\n\n` : ''}终端输出：\n\`\`\`\n${text.trimEnd()}\n\`\`\`\n\n`); setToast('已把终端输出放进输入框'); }} />}
         </div>}
 
     {view === 'board' && <BoardPage apiBaseUrl={store.apiBaseUrl} conversations={store.conversations} runs={store.runs} queue={store.queue} unread={store.unread} archived={store.archived}
@@ -3508,6 +3650,7 @@ function AppContent() {
     {view === 'code' && <CodePage apiBaseUrl={store.apiBaseUrl} connected={store.connected} onToast={notify} />}
         {view === 'create' && <CreatePage onDraft={draft} onVoice={startVoice} apiBaseUrl={store.apiBaseUrl} connected={store.connected} onToast={notify} initialPrompt={createPrompt} workspace={store.draftWorkspace ?? defaultWorkspace} />}
         {view === 'auto' && <AutomationPage apiBaseUrl={store.apiBaseUrl} connected={store.connected} onToast={notify} onOpenConversation={(id) => { const target = useAtlasStore.getState().conversations.find((item) => item.id === id); if (target) { go('chat'); void openConversation(target); } else notify('关联会话已不存在'); }} />}
+        {view === SCHEDULES_VIEW && <SchedulesPage apiBaseUrl={store.apiBaseUrl} connected={store.connected} onToast={notify} />}
         {view === 'memory' && <MemoryPage apiBaseUrl={store.apiBaseUrl} connected={store.connected} onToast={notify} />}
         {view === 'evolution' && <EvolutionPage apiBaseUrl={store.apiBaseUrl} onToast={notify} />}
         {view === 'annual-review' && <ThinkbackPage apiBaseUrl={store.apiBaseUrl} />}
@@ -3516,7 +3659,7 @@ function AppContent() {
           : <section className="mx-auto grid h-full max-w-3xl place-content-center p-8 text-center"><h1 className="text-xl font-semibold text-heading">选择或创建自定义页面</h1><p className="text-sm text-fg-3">页面会保存在本机，并显示在侧栏“我的页面”区域。</p></section>)}
         </Suspense></ErrorBoundary>
       </main>
-    </div>
+    </Layout>
 
     <ErrorBoundary label="设置"><Suspense fallback={<div aria-label="正在加载设置" className="fixed inset-0 z-50 grid place-items-center bg-black/20 text-[12px] text-fg-3" aria-busy="true">正在加载设置…</div>}>
     <Dialog open={Boolean(sheet)} onOpenChange={(open) => { if (!open) { setSheet(null); setSettingsQuery(''); } }} label="设置"

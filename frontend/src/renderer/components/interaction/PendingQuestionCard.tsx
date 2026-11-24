@@ -1,0 +1,195 @@
+import { Check, CircleAlert } from 'lucide-react';
+import { Button } from '../../ui/Button';
+import { Checkbox } from '../primitives/Checkbox';
+import { Input } from '../primitives/Input';
+import { Tag } from '../primitives/Tag';
+import {
+  answerText, isDraftComplete, type PendingQuestion, type PendingQuestionAction, type PendingQuestionState,
+} from './pendingQuestion';
+
+export interface PendingQuestionCardProps {
+  state: PendingQuestionState;
+  dispatch: (action: PendingQuestionAction) => void;
+  /** Called when the user submits a complete draft; the host serializes it. */
+  onSubmit?: () => void;
+  /** Called after the local draft has been cancelled and cleared. */
+  onCancel?: () => void;
+  /** Optional second action: stop the waiting run instead of leaving it parked. */
+  onStopRun?: () => void;
+  /** Title override, e.g. a plan-review flavor. */
+  title?: string;
+}
+
+const STATUS_TAG = {
+  idle: { tone: 'info' as const, label: '等待回答' },
+  submitting: { tone: 'neutral' as const, label: '提交中' },
+  submitted: { tone: 'success' as const, label: '已回答' },
+  failed: { tone: 'danger' as const, label: '提交失败' },
+  cancelled: { tone: 'quiet' as const, label: '已取消' },
+};
+
+/**
+ * Structured question card for `input.required`.
+ *
+ * Single-select questions use a native radio group, multi-select a checkbox
+ * group, and every question has a free-text answer and an explicit skip. The
+ * card renders three terminal states: an answered summary, a cancelled note
+ * with a fresh-draft action, and a failure alert with retry.
+ */
+export function PendingQuestionCard({
+  state, dispatch, onSubmit, onCancel, onStopRun, title = 'Atlas 需要你的回答',
+}: PendingQuestionCardProps) {
+  const completed = isDraftComplete(state);
+  const busy = state.status === 'submitting';
+  const tag = STATUS_TAG[state.status];
+
+  return <article
+    data-pending-question
+    data-status={state.status}
+    aria-label={title}
+    className="my-4 overflow-hidden rounded-xl card-surface"
+  >
+    <div className="flex gap-3.5 border-l-[3px] border-brand px-4 py-3.5">
+      <div className="min-w-0 flex-1">
+        <header className="flex flex-wrap items-center gap-2">
+          <h3 className="m-0 flex items-center gap-2 text-[14px] font-semibold text-heading"><CircleAlert aria-hidden className="size-4 text-brand" />{title}</h3>
+          <Tag tone={tag.tone}>{tag.label}</Tag>
+          {state.questions.length > 1 && <span className="text-[11.5px] text-fg-3">{state.questions.length} 个问题</span>}
+        </header>
+
+        {state.status === 'submitted'
+          ? <ul className="mt-3 grid list-none gap-1.5 p-0 text-[13px]">
+            {state.questions.map((question) => <li key={question.id} className="flex items-start gap-1.5 text-fg-2">
+              <Check aria-hidden className="mt-0.5 size-3.5 shrink-0 text-ok" />
+              <span><span className="text-fg-3">{question.header || question.question}：</span>{answerText(question, state.answers[question.id])}</span>
+            </li>)}
+          </ul>
+          : state.status === 'cancelled'
+            ? <div className="mt-3 grid gap-2">
+              <p className="m-0 text-[13px] text-fg-2">已取消回答，草稿已清理。任务仍在等待，重新打开即可继续填写。</p>
+              <div className="flex gap-2">
+                <Button size="sm" onClick={() => dispatch({ type: 'reset' })}>重新打开</Button>
+                {onStopRun && <Button size="sm" variant="ghost" onClick={onStopRun}>停止任务</Button>}
+              </div>
+            </div>
+            : <QuestionForm state={state} dispatch={dispatch} completed={completed} busy={busy}
+              onSubmit={onSubmit} onCancel={onCancel} onStopRun={onStopRun} />}
+      </div>
+    </div>
+  </article>;
+}
+
+function QuestionForm({
+  state, dispatch, completed, busy, onSubmit, onCancel, onStopRun,
+}: {
+  state: PendingQuestionState;
+  dispatch: (action: PendingQuestionAction) => void;
+  completed: boolean;
+  busy: boolean;
+  onSubmit?: () => void;
+  onCancel?: () => void;
+  onStopRun?: () => void;
+}) {
+  return <form
+    className="mt-3 grid gap-3"
+    onSubmit={(event) => { event.preventDefault(); if (completed && !busy) onSubmit?.(); }}
+  >
+    {state.status === 'failed' && state.error && <p role="alert" className="m-0 rounded-lg bg-danger-soft px-2.5 py-2 text-[12px] text-danger">{state.error}</p>}
+
+    {state.questions.map((question) => <QuestionField
+      key={question.id}
+      question={question}
+      state={state}
+      dispatch={dispatch}
+      focused={state.activeId === question.id}
+      disabled={busy}
+    />)}
+
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <span className="text-[11.5px] text-fg-3">{completed ? '已全部回答，可以提交' : '每题选择一项、填写补充，或明确跳过'}</span>
+      <span className="flex gap-2">
+        <Button type="button" variant="ghost" disabled={busy} onClick={() => onCancel?.()}>取消并清理草稿</Button>
+        {onStopRun && <Button type="button" variant="ghost" disabled={busy} onClick={onStopRun}>停止任务</Button>}
+        <Button type="submit" variant="primary" disabled={!completed || busy}>{busy ? '提交中…' : '提交回答'}</Button>
+      </span>
+    </div>
+  </form>;
+}
+
+function QuestionField({
+  question, state, dispatch, focused, disabled,
+}: {
+  question: PendingQuestion;
+  state: PendingQuestionState;
+  dispatch: (action: PendingQuestionAction) => void;
+  focused: boolean;
+  disabled: boolean;
+}) {
+  const answer = state.answers[question.id];
+  const groupName = `pending-${question.id}`;
+  const titleId = `pending-title-${question.id}`;
+  return <section
+    data-question-id={question.id}
+    aria-labelledby={titleId}
+    onFocus={() => dispatch({ type: 'focus', questionId: question.id })}
+    className={`grid gap-2 rounded-lg p-3 ${focused ? 'bg-sunken' : 'bg-sunken/60'}`}
+  >
+    {question.header && <span className="text-[11px] font-semibold uppercase tracking-wide text-brand">{question.header}</span>}
+    <p id={titleId} className="m-0 text-[14px] font-semibold whitespace-pre-wrap text-heading">{question.question}</p>
+
+    {question.options.length > 0 && <div
+      role={question.multiSelect ? 'group' : 'radiogroup'}
+      aria-labelledby={titleId}
+      className="grid gap-1.5"
+    >
+      {question.options.map((option) => {
+        const checked = answer?.selected.includes(option.label) ?? false;
+        return question.multiSelect
+          ? <Checkbox
+            key={option.label}
+            checked={checked}
+            disabled={disabled}
+            onChange={() => dispatch({ type: 'toggle', questionId: question.id, option: option.label })}
+            label={<span className="block font-medium text-heading">{option.label}</span>}
+            description={option.description || undefined}
+          />
+          : <label key={option.label} className="flex cursor-pointer items-start gap-2.5 rounded-lg px-2 py-1.5 text-[13px] text-fg-2 hover:bg-hover">
+            <input
+              type="radio"
+              name={groupName}
+              value={option.label}
+              checked={checked}
+              disabled={disabled}
+              onChange={() => dispatch({ type: 'select', questionId: question.id, option: option.label })}
+              className="mt-[3px] size-3.5 accent-[var(--brand)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+            />
+            <span className="min-w-0">
+              <span className="block font-medium text-heading">{option.label}</span>
+              {option.description && <span className="mt-0.5 block text-[11.5px] text-fg-3">{option.description}</span>}
+            </span>
+          </label>;
+      })}
+    </div>}
+
+    <Input
+      aria-label={`其他回答：${question.question}`}
+      placeholder={question.options.length ? '其他（自填）' : '写下你的回答'}
+      value={answer?.custom ?? ''}
+      disabled={disabled}
+      onChange={(event) => dispatch({ type: 'custom', questionId: question.id, text: event.currentTarget.value })}
+    />
+
+    <div className="flex items-center justify-between gap-2">
+      <button
+        type="button"
+        aria-pressed={answer?.skipped === true}
+        disabled={disabled}
+        onClick={() => dispatch({ type: answer?.skipped ? 'unskip' : 'skip', questionId: question.id })}
+        className="justify-self-start rounded-md px-1.5 py-0.5 text-[11.5px] text-fg-3 hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+      >{answer?.skipped ? '已跳过 · 点此撤销' : '跳过这题'}</button>
+      {answer?.skipped && <span className="text-[11px] text-fg-3">模型会收到“已跳过”</span>}
+    </div>
+  </section>;
+}
+
+export default PendingQuestionCard;

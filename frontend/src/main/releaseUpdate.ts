@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { createWriteStream, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
 import { execFileSync, spawn } from 'node:child_process';
@@ -61,15 +61,62 @@ const githubToken = (): string | null => {
   return cachedToken;
 };
 
+/** Re-validate where a redirect actually landed; `fetch` follows them by default. */
+function assertResponseStayedTrusted(response: Response, label: string): void {
+  if (typeof response.url === 'string' && response.url) assertTrustedReleaseUrl(response.url, label);
+}
+
 const jsonFetch = async (url: string) => {
+  let parsed: URL;
+  try { parsed = new URL(url); } catch { throw new Error('更新地址不是合法的 URL。'); }
+  if (parsed.protocol !== 'https:') throw new Error('更新地址必须使用 HTTPS。');
+  if (parsed.username || parsed.password) throw new Error('更新地址不能包含登录凭据。');
   const headers: Record<string, string> = { Accept: 'application/vnd.github+json', 'User-Agent': 'Atlas-Desktop-Updater' };
   const token = /^https:\/\/api\.github\.com\//.test(url) ? githubToken() : null;
   if (token) headers.Authorization = `Bearer ${token}`;
   const response = await fetch(url, { headers });
+  assertResponseStayedTrusted(response, '更新源重定向地址');
   if (response.status === 404) throw new Error('更新源没有找到发布版（仓库可能是私有的且未登录 gh，或还没有发布过 Release）');
   if (!response.ok) throw new Error(`更新服务返回 HTTP ${response.status}`);
   return response.json() as Promise<Record<string, any>>;
 };
+
+/**
+ * Release downloads execute a binary, so the transport must be HTTPS and the host must
+ * be one of the official GitHub release hosts. `ATLAS_RELEASE_HOSTS` (comma separated)
+ * is an explicit opt-in for tests/self-hosted mirrors; it is never set in production.
+ */
+const DEFAULT_RELEASE_HOSTS = new Set([
+  'api.github.com',
+  'github.com',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+  'codeload.github.com',
+]);
+function trustedReleaseHosts(): Set<string> {
+  const extra = String(process.env.ATLAS_RELEASE_HOSTS ?? '')
+    .split(',').map((host) => host.trim().toLowerCase()).filter(Boolean);
+  return new Set([...DEFAULT_RELEASE_HOSTS, ...extra]);
+}
+export function assertTrustedReleaseUrl(raw: string, label = '更新源'): URL {
+  let parsed: URL;
+  try { parsed = new URL(raw); } catch { throw new Error(`${label}不是合法的 URL。`); }
+  if (parsed.protocol !== 'https:') throw new Error(`${label}必须使用 HTTPS。`);
+  if (parsed.username || parsed.password) throw new Error(`${label}不能包含登录凭据。`);
+  if (!trustedReleaseHosts().has(parsed.hostname.toLowerCase())) {
+    throw new Error(`${label}域名不受信任：${parsed.hostname}`);
+  }
+  return parsed;
+}
+/** The installer name doubles as a file name on disk; reject separators and traversal. */
+function safeInstallerName(raw: unknown): string {
+  const name = typeof raw === 'string' ? raw : '';
+  if (!name || name !== path.basename(name) || name.includes('..') || name.includes('/') || name.includes('\\')
+      || !/^[A-Za-z0-9._-]+setup\.exe$/i.test(name)) {
+    throw new Error(`安装包文件名不合法，已拒绝安装：${name || '(空)'}`);
+  }
+  return name;
+}
 export async function checkReleaseUpdate(source: string, current: string, userData: string): Promise<ReleaseStatus> {
   if (!source.trim()) return { supported: false, available: false, current, error: '请在更新设置中配置 GitHub Releases 地址。' };
   try {
@@ -91,47 +138,77 @@ export async function checkReleaseUpdate(source: string, current: string, userDa
   } catch (error) { return { supported: true, available: false, current, error: error instanceof Error ? error.message : String(error) }; }
 }
 export async function downloadVerifiedInstaller(source: string, expectedVersion: string, userData: string, progress: (percent: number) => void): Promise<string> {
+  assertTrustedReleaseUrl(source.trim());
   const release = await jsonFetch(source.trim());
   const tag = String(release.tag_name ?? release.name ?? '');
   if (compareSemver(tag, expectedVersion) !== 0) throw new Error('Release 版本已变化，请重新检查后重试。');
   const assets = release.assets as Array<{ name: string; browser_download_url: string }> | undefined;
   const installer = assets?.find((item) => /setup\.exe$/i.test(item.name));
   if (!installer) throw new Error('Release 中没有 Windows Setup.exe 安装包。');
+  const installerName = safeInstallerName(installer.name);
   let expected = '';
-  const sidecar = assets?.find((item) => item.name.toLowerCase() === `${installer.name.toLowerCase()}.sha256` || item.name.toLowerCase() === `${installer.name.toLowerCase()}.sha256.txt`);
+  const sidecar = assets?.find((item) => item.name.toLowerCase() === `${installerName.toLowerCase()}.sha256` || item.name.toLowerCase() === `${installerName.toLowerCase()}.sha256.txt`);
   if (sidecar) {
+    assertTrustedReleaseUrl(sidecar.browser_download_url, 'SHA256 文件地址');
     const response = await fetch(sidecar.browser_download_url);
+    assertResponseStayedTrusted(response, 'SHA256 文件重定向地址');
     if (!response.ok) throw new Error(`SHA256 文件读取失败：HTTP ${response.status}`);
     expected = (await response.text()).match(/[a-f\d]{64}/i)?.[0] ?? '';
   }
   if (!expected) {
     const manifestAsset = assets?.find((item) => item.name === 'release-manifest.json');
     if (manifestAsset) {
+      assertTrustedReleaseUrl(manifestAsset.browser_download_url, '发布清单地址');
       const manifest = await jsonFetch(manifestAsset.browser_download_url);
       const record = manifest.installer as Record<string, unknown> | undefined;
-      if (record?.file === installer.name) expected = String(record.sha256 ?? '');
+      if (record?.file === installerName) expected = String(record.sha256 ?? '');
     }
   }
-  if (!expected) expected = String(release.body ?? '').match(new RegExp(`${installer.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[^\\n\\r]*?([a-f\\d]{64})`, 'i'))?.[1] ?? '';
+  if (!expected) expected = String(release.body ?? '').match(new RegExp(`${installerName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[^\\n\\r]*?([a-f\\d]{64})`, 'i'))?.[1] ?? '';
   if (!/^[a-f\d]{64}$/i.test(expected)) throw new Error('Release 没有提供安装包 SHA256，已拒绝安装。');
+  assertTrustedReleaseUrl(installer.browser_download_url, '安装包下载地址');
   const response = await fetch(installer.browser_download_url);
+  assertResponseStayedTrusted(response, '安装包重定向地址');
   if (!response.ok || !response.body) throw new Error(`安装包下载失败：HTTP ${response.status}`);
-  const targetDir = path.join(userData, 'updates'); mkdirSync(targetDir, { recursive: true });
-  const target = path.join(targetDir, installer.name);
+  const targetDir = path.resolve(path.join(userData, 'updates'));
+  mkdirSync(targetDir, { recursive: true });
+  const target = path.resolve(targetDir, installerName);
+  const relative = path.relative(targetDir, target);
+  if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)
+      || path.basename(target) !== installerName) {
+    throw new Error(`安装包目标路径越出下载目录，已拒绝安装：${installerName}`);
+  }
   const total = Number(response.headers.get('content-length') ?? 0); let received = 0;
   const stream = Readable.fromWeb(response.body as import('node:stream/web').ReadableStream);
   stream.on('data', (chunk: Buffer) => { received += chunk.length; if (total) progress(Math.min(99, Math.round(received * 100 / total))); });
   await pipeline(stream, createWriteStream(target));
   const installerBytes = readFileSync(target);
   const actual = createHash('sha256').update(installerBytes).digest('hex');
-  if (actual.toLowerCase() !== expected.toLowerCase()) throw new Error(`SHA256 不匹配：期望 ${expected}，实际 ${actual}；安装已拒绝。`);
-  if (process.platform === 'win32' && hasAuthenticodeSignature(installerBytes)) {
-    const quote = target.replace(/'/g, "''");
-    const verifier = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(Get-AuthenticodeSignature -LiteralPath '${quote}').Status`], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-    const output: Buffer[] = []; verifier.stdout.on('data', (chunk) => output.push(Buffer.from(chunk)));
-    const error: Buffer[] = []; verifier.stderr.on('data', (chunk) => error.push(Buffer.from(chunk)));
-    const status = await new Promise<string>((resolve, reject) => { verifier.once('error', reject); verifier.once('close', (code) => code === 0 ? resolve(Buffer.concat(output).toString('utf8').trim()) : reject(new Error(Buffer.concat(error).toString('utf8') || 'Authenticode 校验失败'))); });
-    if (status !== 'Valid') throw new Error(`Windows Authenticode 签名无效：${status}`);
+  if (actual.toLowerCase() !== expected.toLowerCase()) {
+    try { rmSync(target, { force: true }); } catch { /* best effort */ }
+    throw new Error(`SHA256 不匹配：期望 ${expected}，实际 ${actual}；安装已拒绝。`);
+  }
+  if (process.platform === 'win32') {
+    // An unsigned installer is executable code from the network: refuse it. The env
+    // override exists only for local development builds and is never set by the app.
+    const allowUnsigned = process.env.ATLAS_ALLOW_UNSIGNED_UPDATE === '1';
+    const signed = hasAuthenticodeSignature(installerBytes);
+    if (!signed) {
+      if (!allowUnsigned) {
+        try { rmSync(target, { force: true }); } catch { /* best effort */ }
+        throw new Error(`安装包没有 Windows Authenticode 签名，已拒绝执行：${installerName}`);
+      }
+    } else {
+      const quote = target.replace(/'/g, "''");
+      const verifier = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(Get-AuthenticodeSignature -LiteralPath '${quote}').Status`], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      const output: Buffer[] = []; verifier.stdout.on('data', (chunk) => output.push(Buffer.from(chunk)));
+      const error: Buffer[] = []; verifier.stderr.on('data', (chunk) => error.push(Buffer.from(chunk)));
+      const status = await new Promise<string>((resolve, reject) => { verifier.once('error', reject); verifier.once('close', (code) => code === 0 ? resolve(Buffer.concat(output).toString('utf8').trim()) : reject(new Error(Buffer.concat(error).toString('utf8') || 'Authenticode 校验失败'))); });
+      if (status !== 'Valid') {
+        try { rmSync(target, { force: true }); } catch { /* best effort */ }
+        throw new Error(`Windows Authenticode 签名无效：${status}`);
+      }
+    }
   }
   progress(100); return target;
 }

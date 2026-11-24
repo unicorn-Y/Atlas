@@ -56,6 +56,11 @@ class AppServices:
     gateway_bridge: Any = None
     heartbeat_service: Any = None
     sandbox_manager: Any = None
+    # Approval seam (DSH user-approval parity): per-session policy, pending
+    # asks, session/tool+path grants and risk grading. ``approval_audit`` is the
+    # JSONL sink the same service records into and the Inspector queries.
+    approval_service: Any = None
+    approval_audit: Any = None
     skill_catalog_provider: Any = None
     persistent_agents: Any = None
     agent_conversation_lookup: Any = None
@@ -68,6 +73,20 @@ class AppServices:
     group_orchestrator: Any = None
     local_runtime_adapter: Any = None
     skills_market_supplier: Any = None
+    # Wave 6 F09 extension ecosystem: the manager owns per-profile MCP servers
+    # and their ToolRegistry registrations; the schedule and job engines are
+    # app-local workers; connector_service owns connector account records over
+    # the same LocalCredentialStore discipline as the rest of the credential
+    # surface. Constructed on the critical path (cheap, no I/O) so the
+    # composition root can register their tools before the first turn.
+    mcp_manager: Any = None
+    schedule_engine: Any = None
+    job_engine: Any = None
+    # Wave 7 W7-4: the app-owned PTY manager. Kept here rather than in
+    # ``app.state`` so the shared-app pollution guard stays meaningful and the
+    # terminal routes resolve one manager per app composition.
+    terminal_pty_manager: Any = None
+    connector_service: Any = None
     # H8 S1/S2: per-component startup state (starting/ready/failed) reported by
     # /api/health and used by S3's bounded wait_ready gates on request paths.
     startup: Any = None

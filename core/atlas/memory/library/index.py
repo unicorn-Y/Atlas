@@ -24,6 +24,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import structlog
+
 from .store import (
     DIARY,
     EPISODES,
@@ -41,6 +43,7 @@ _CJK = r"぀-ゟ゠-ヿ㐀-䶿一-鿿가-힯"
 _CJK_RUN = re.compile(f"[{_CJK}]+")
 _WORD = re.compile(r"[^\W_][\w]*", re.UNICODE)
 HALF_LIFE_DAYS = 30.0
+log = structlog.get_logger(__name__)
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, sha TEXT NOT NULL);
@@ -120,10 +123,21 @@ class MemoryIndex:
         self._entities_cache: list[tuple[str, list[str]]] | None = None
 
     def _conn(self) -> sqlite3.Connection:
+        # Creation/migration touches the shared connection, so serialise it.
+        # RLock keeps the many ``with self._lock: ... self._conn()`` callers working.
+        with self._lock:
+            return self._open_conn_locked()
+
+    def _open_conn_locked(self) -> sqlite3.Connection:
         if self._db is None:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             db = sqlite3.connect(self.path, check_same_thread=False)
             db.row_factory = sqlite3.Row
+            # The index is written both by the foreground sync() and by the
+            # background embedding thread. WAL + a real busy timeout let those
+            # writers interleave instead of failing with "database is locked".
+            db.execute("PRAGMA journal_mode = WAL")
+            db.execute("PRAGMA busy_timeout = 5000")
             db.executescript(_SCHEMA)
             schema = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='items'").fetchone()[0]
             if "'episode'" not in schema:
@@ -194,8 +208,14 @@ class MemoryIndex:
     def rebuild(self) -> None:
         with self._lock:
             db = self._conn()
-            db.executescript("DELETE FROM items; DELETE FROM items_fts; DELETE FROM files;")
+            # Vectors are keyed by item id, not by path: without this a rebuild
+            # keeps embeddings for entries the user already forgot.
+            db.executescript(
+                "DELETE FROM items; DELETE FROM items_fts; DELETE FROM files; DELETE FROM vectors;"
+            )
             db.commit()
+            self._vector_cache.clear()
+            self._vector_matrix_cache = None
         self.sync()
 
     def _drop(self, db: sqlite3.Connection, rel: str) -> None:
@@ -420,35 +440,50 @@ class MemoryIndex:
 
         added = 0
         try:
-            db = self._conn()
-            rows = []
-            for row in db.execute("SELECT i.id,i.text,v.text_hash FROM items i LEFT JOIN vectors v ON i.id=v.id"):
-                row = dict(row)
-                digest = hashlib.sha256(row["text"].encode("utf-8")).hexdigest()
-                if row["text_hash"] != digest:
-                    rows.append(row)
-            rows = rows[:100000]
+            # Every DB read/write holds the same lock as sync(); only the
+            # embedding computation runs outside it.
+            with self._lock:
+                db = self._conn()
+                rows = []
+                for row in db.execute("SELECT i.id,i.text,v.text_hash FROM items i LEFT JOIN vectors v ON i.id=v.id"):
+                    row = dict(row)
+                    digest = hashlib.sha256(row["text"].encode("utf-8")).hexdigest()
+                    if row["text_hash"] != digest:
+                        rows.append(row)
+                rows = rows[:100000]
             for start in range(0, len(rows), 64):
                 batch = rows[start:start + 64]
                 vectors = embed_texts([row["text"] for row in batch])
                 if vectors is None:
                     self._embedding_state = "unavailable"
                     return added
+                written = 0
                 with self._lock:
+                    db = self._conn()
                     for row, vector in zip(batch, vectors):
+                        # rebuild()/forget may have removed or rewritten the item
+                        # while the vector was being computed; never revive an
+                        # absent entry or attach a stale vector to new text.
+                        current = db.execute(
+                            "SELECT text FROM items WHERE id = ?", (row["id"],),
+                        ).fetchone()
+                        if current is None or str(current[0] or "") != row["text"]:
+                            continue
                         packed = struct.pack(f"{len(vector)}f", *vector)
                         db.execute("INSERT OR REPLACE INTO vectors(id,dim,vec,text_hash) VALUES(?,?,?,?)",
                                    (row["id"], len(vector), packed,
                                     hashlib.sha256(row["text"].encode("utf-8")).hexdigest()))
+                        written += 1
                     db.commit()
-                added += len(batch)
+                added += written
             if added:
                 self._vector_cache.clear()
                 self._vector_matrix_cache = None
             self._embedding_state = "ready"
             return added
-        except Exception:  # noqa: BLE001 - vector failures must not take down lexical search.
+        except Exception as exc:  # noqa: BLE001 - vector failures must not take down lexical search.
             self._embedding_state = "unavailable"
+            log.warning("memory.index.embed_failed", error=str(exc), exc_info=True)
             return added
 
     @property

@@ -190,7 +190,8 @@ async def shutdown_lifespan_components(app: Any, state: dict[str, Any], route_co
 
 
 def start_lifespan_components(
-    app: Any, services: Any, components: StartupComponents,
+    app: Any, services: Any, components: StartupComponents, *,
+    mcp_autostart_task: asyncio.Task[None] | None = None,
 ) -> tuple[asyncio.Task[None], int]:
     """Open the migration barrier before scheduling any request-visible startup work."""
     from atlas.config import DATA_ROOT
@@ -199,7 +200,9 @@ def start_lifespan_components(
     begin_session_migration(DATA_ROOT / "engine")
     route_count = len(app.routes)
     task = asyncio.create_task(
-        run_deferred_startup(app, services, components),
+        run_deferred_startup(
+            app, services, components, mcp_autostart_task=mcp_autostart_task,
+        ),
         name="atlas-deferred-startup",
     )
     return task, route_count
@@ -220,7 +223,10 @@ async def _component(
         components.mark(name, "ready")
 
 
-async def run_deferred_startup(app: Any, services: Any, components: StartupComponents) -> None:
+async def run_deferred_startup(
+    app: Any, services: Any, components: StartupComponents, *,
+    mcp_autostart_task: asyncio.Task[None] | None = None,
+) -> None:
     """Start every deferred component; independent ones run concurrently."""
     branches = [
         asyncio.create_task(
@@ -228,11 +234,17 @@ async def run_deferred_startup(app: Any, services: Any, components: StartupCompo
             name="startup-dbos",
         ),
         asyncio.create_task(
-            _component(components, "mcp", lambda: _start_mcp(services)),
+            _component(
+                components, "mcp",
+                (lambda: _start_mcp(services, mcp_autostart_task))
+                if mcp_autostart_task is not None else (lambda: _start_mcp(services)),
+            ),
             name="startup-mcp",
         ),
         asyncio.create_task(
-            _start_skills_plugins(services, components),
+            _start_skills_plugins(services, components, mcp_autostart_task)
+            if mcp_autostart_task is not None
+            else _start_skills_plugins(services, components),
             name="startup-skills-plugins",
         ),
         asyncio.create_task(
@@ -348,7 +360,53 @@ def _mcp_servers_configured() -> bool:
     )
 
 
-async def _start_mcp(services: Any) -> None:
+async def _await_mcp_autostart(
+    task: asyncio.Task[Any] | None, *, timeout: float = 30.0,
+) -> None:
+    """Wait (bounded) until the lifespan's manager autostart settles.
+
+    ``autostart_mcp_manager`` binds the canonical ``services.mcp_client`` view
+    only at the very end of its run. A plugin loaded before that bind captures
+    the legacy client that is about to be displaced, and any servers it
+    connects are then orphaned by the manager taking ownership. Both consumers
+    here wait for the bind (or a bounded timeout) before touching the client.
+    """
+    if task is None:
+        return
+    if task.done():
+        if not task.cancelled():
+            try:
+                task.exception()
+            except Exception:  # noqa: BLE001 - the task already logged its failure
+                pass
+        return
+    try:
+        await asyncio.wait_for(asyncio.shield(task), timeout=max(0.1, float(timeout)))
+    except TimeoutError:
+        log.warning("startup.mcp_manager_autostart_wait_timeout", timeout=timeout)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - manager failures are non-fatal
+        log.warning(
+            "startup.mcp_manager_autostart_wait_failed",
+            error_type=type(exc).__name__,
+        )
+
+
+def _canonical_mcp_client(services: Any) -> Any:
+    """Return the client plugins must wire against after MCP startup settled."""
+    import atlas.server as server_module
+
+    module_client = getattr(server_module, "mcp_client", None)
+    deferred_type = getattr(server_module, "_DeferredMCPClient", None)
+    if module_client is not None and not (
+        deferred_type is not None and isinstance(module_client, deferred_type)
+    ):
+        return module_client
+    return getattr(services, "mcp_client", None) or module_client
+
+
+async def _start_mcp(services: Any, manager_task: asyncio.Task[Any] | None = None) -> None:
     """S2.2: bring MCP up.
 
     The heavy MCP import and optional server connections are paid after
@@ -356,6 +414,11 @@ async def _start_mcp(services: Any) -> None:
     component is settled without importing the SDK; the deferred proxy keeps
     dynamic add and first-use access compatible.
     """
+    # The manager task (critical path) owns the configured servers and binds
+    # ``services.mcp_client``. Starting the legacy client before that bind
+    # would give the process a second owner and leave plugin wiring on a
+    # client that is replaced moments later.
+    await _await_mcp_autostart(manager_task)
     import os
     if os.environ.get("ATLAS_SAFE_MODE") == "1":
         log.info("startup.safe_mode.skipped", component="mcp")
@@ -365,6 +428,15 @@ async def _start_mcp(services: Any) -> None:
         return
 
     import atlas.server as server_module
+
+    bound = getattr(services, "mcp_client", None)
+    if bound is not None and getattr(bound, "legacy_client", None) is not None:
+        # W8-5: the manager already owns the configured servers; keep the
+        # module-level seam on its compatibility view instead of building a
+        # second (empty) legacy client.
+        server_module.mcp_client = bound
+        log.info("mcp.legacy_view.reused")
+        return
 
     # Importing the MCP SDK from a worker thread can deadlock when its package
     # initialization overlaps the API's lazy mcp.types router import. The
@@ -412,7 +484,10 @@ async def _scan_and_register_skills(services: Any) -> None:
     )
 
 
-async def _start_skills_plugins(services: Any, components: StartupComponents) -> None:
+async def _start_skills_plugins(
+    services: Any, components: StartupComponents,
+    manager_task: asyncio.Task[Any] | None = None,
+) -> None:
     """S2.3 + S2.4: skill index scan, then plugin load + extension sources.
 
     Two components on one serial branch (the plugin index refresh must follow
@@ -437,9 +512,17 @@ async def _start_skills_plugins(services: Any, components: StartupComponents) ->
     await _component(components, "skills", lambda: _scan_and_register_skills(services))
 
     async def _load_plugins() -> None:
+        # The plugin runtime stores the client it receives. Wait for the MCP
+        # component to settle and use the canonical (manager-backed) client so
+        # per-plugin servers are never connected to a soon-displaced legacy
+        # client (that is the orphan this ordering fix removes).
+        await _await_mcp_autostart(manager_task)
+        if not await components.wait_ready("mcp", timeout=30.0):
+            log.warning("startup.plugins_mcp_not_ready")
+        mcp_client = _canonical_mcp_client(services)
         plugin_load_report = await services.plugin_runtime.load_all(
             hook_bus=services.orchestrator.hooks,
-            mcp_client=services.mcp_client,
+            mcp_client=mcp_client,
             capabilities=services.orchestrator.capabilities,
         )
         _refresh_extension_sources()

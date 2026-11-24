@@ -194,11 +194,16 @@ const REGION = `new Promise((resolve) => {
 const normalize = (value: string) => {
   const text = value.trim();
   if (!text) return '';
-  if (/^(https?|file):/i.test(text)) return text;
+  // `file:` is deliberately not accepted here: the panel renders untrusted pages in a
+  // <webview>, and a local file URL would expose the user's filesystem to that guest.
+  if (/^https?:/i.test(text)) return text;
   if (/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/i.test(text)) return `http://${text}`;
   if (/^[\w-]+(\.[\w-]+)+(:\d+)?(\/|$)/.test(text)) return `https://${text}`;
   return `https://www.bing.com/search?q=${encodeURIComponent(text)}`;
 };
+
+/** The only schemes a browser <webview> may load: web pages and the blank page. */
+const isWebviewUrl = (value: string) => /^(https?:|about:blank(?:[?#]|$))/i.test(value);
 
 function localDocumentKind(file: File): 'html' | 'pdf' | 'image' | 'video' | null {
   if (/\.html?$/i.test(file.name)) return 'html';
@@ -235,7 +240,12 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
   runId?: string;
   events?: AgentEvent[];
 }) {
-  const [tabs, setTabs] = useState<BrowserTab[]>(() => [{ id: 0, initialUrl: url, url, address: url, title: tabTitle(url), zoom: 1 }]);
+  const [tabs, setTabs] = useState<BrowserTab[]>(() => {
+    // Never seed a <webview> with file:/javascript:/data: even if a stale or hostile
+    // caller supplied one; an empty initialUrl renders the blank tab instead.
+    const initialUrl = isWebviewUrl(url) ? url : '';
+    return [{ id: 0, initialUrl, url: initialUrl, address: initialUrl, title: tabTitle(initialUrl), zoom: 1 }];
+  });
   const [activeTabId, setActiveTabId] = useState(0);
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
   const [loadingTabs, setLoadingTabs] = useState<Set<number>>(() => new Set());
@@ -460,7 +470,7 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
   const navigateTabRef = useRef<(id: number, raw: string, notify?: boolean) => void>(() => undefined);
   navigateTabRef.current = (id, raw, notify = true) => {
     const next = normalize(raw);
-    if (!next) return;
+    if (!next || !isWebviewUrl(next)) return;
     const tab = tabsRef.current.find((item) => item.id === id);
     if (!tab) return;
     setLocalFile(null);
@@ -493,7 +503,9 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
     const latest = syncs[syncs.length - 1];
     for (const event of syncs) lastPanelSyncRef.current.sequence = event.sequence;
     const nextUrl = typeof latest.data.url === 'string' ? latest.data.url : '';
-    if (!nextUrl) return;
+    // Backend-driven panel sync must be a real web page: file:/javascript:/about:blank
+    // are never loaded from an untrusted event.
+    if (!nextUrl || !/^https?:/i.test(nextUrl)) return;
 
     const activeId = activeTabIdRef.current;
     const tab = tabsRef.current.find((item) => item.id === activeId);

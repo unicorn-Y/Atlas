@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextvars
 from contextlib import contextmanager
 import functools
@@ -29,7 +30,23 @@ import structlog
 
 from atlas.agent.enrichment import HOOK_POINTS
 from atlas.plugins import patch_layer
+from atlas.plugins.build_approval import (
+    LIFECYCLE_SCRIPTS,
+    InvalidInstallSpecError,
+    blocked_build_names,
+    carries_credential,
+    parse_install_spec,
+    profile_slug,
+    read_policy,
+    record_pending_builds,
+    with_next_step,
+)
 from atlas.plugins.compatibility import ATLAS_VERSION, evaluate_plugin_compatibility
+from atlas.safety.approval_service import (
+    ApprovalOutcome,
+    ApprovalRequest,
+    ApprovalService,
+)
 
 log = structlog.get_logger(__name__)
 
@@ -269,7 +286,20 @@ class PluginRuntime:
         self._install_processes: dict[str, asyncio.subprocess.Process] = {}
         self._install_cancel_events: dict[str, asyncio.Event] = {}
         self._install_done_events: dict[str, asyncio.Event] = {}
-        self._install_approval_events: dict[str, asyncio.Event] = {}
+        #: request_id -> build name -> native approval request id. The installer
+        #: waits on ApprovalService alone; this mapping only lets the legacy
+        #: decision surfaces (approve_builds / grant_script_approval) deliver a
+        #: pre-authorization into the ask a running install is waiting on.
+        self._install_approval_requests: dict[str, dict[str, str]] = {}
+        #: Bound by the server lifespan through :meth:`set_approval_service`.
+        self._approval_service: Any = None
+        #: Isolated fallback used when no process-wide service was injected
+        #: (see :meth:`_approval_surface`); never a second wait surface.
+        self._isolated_approval_service: Any = None
+        self._approval_loop: asyncio.AbstractEventLoop | None = None
+        #: How long one install waits for a build decision. ``None`` waits until
+        #: a decision or a cancellation arrives. Expiry cancels the install.
+        self.install_approval_timeout: float | None = 1800.0
         self._install_transaction_lock = asyncio.Lock()
         self._install_request_args: dict[str, tuple[Any, ...]] = {}
         self._runtime_epoch = uuid.uuid4().hex
@@ -351,9 +381,10 @@ class PluginRuntime:
                     "running" if not self._install_operations[request_id]["approvalRequired"] else "awaiting_approval"
                 )
                 self._install_operations[request_id]["updatedAt"] = datetime.now(timezone.utc).isoformat()
-                event = self._install_approval_events.get(request_id)
-                if event is not None:
-                    event.set()
+        # The expiring grant is a pre-authorization; the running install waits
+        # on its ApprovalService ask, so forward the decision there.
+        profile = str(pending.get("profile") or "default")
+        self._settle_native_build_approvals(profile, [package_name], decision="allow")
         return {"packageName": package_name, "expiresAt": record["expires_at"]}
 
     def script_approval_status(self, package_name: str, *, now: str | None = None) -> str:
@@ -367,16 +398,317 @@ class PluginRuntime:
             return "not_approved"
         return "approved" if expiry > current else "expired"
 
+    def _build_approval_dir(self, profile: str | None = None) -> Path:
+        """Per-profile policy directory, beside but outside the install roots."""
+        return Path(self._state_path).parent / "build-approval" / profile_slug(profile)
+
+    def build_approval_policy(self, profile: str | None = None):
+        """The install-script policy for one profile (read-only until a write)."""
+        return read_policy(self._build_approval_dir(profile))
+
+    def pending_builds(self, profile: str | None = None) -> dict[str, Any]:
+        """Names in this profile's policy that still await a build decision."""
+        slug = profile_slug(profile)
+        policy = self.build_approval_policy(slug)
+        return {
+            "profile": slug,
+            "pendingBuilds": policy.pending,
+            "approvedBuilds": policy.approved,
+        }
+
+    def _build_approved(self, profile: str | None, package_name: str) -> bool:
+        """Approved through the per-profile policy or the legacy expiring grant."""
+        if self.script_approval_status(package_name) == "approved":
+            return True
+        return self.build_approval_policy(profile).is_approved(package_name)
+
+    def approve_builds(self, names: list[str], *, profile: str | None = None) -> dict[str, Any]:
+        """Approve exact pending build names for one profile and wake waiting installs."""
+        slug = profile_slug(profile)
+        policy = self.build_approval_policy(slug)
+        approved = policy.approve_builds(names)
+        pending = policy.pending
+        for request_id, operation in self._install_operations.items():
+            if operation.get("profile") != slug or operation.get("status") != "awaiting_approval":
+                continue
+            missing = [
+                name for name in operation.get("approvalRequired", [])
+                if not self._build_approved(slug, name)
+            ]
+            operation["approvalRequired"] = missing
+            operation["pendingBuilds"] = missing
+            operation["updatedAt"] = datetime.now(timezone.utc).isoformat()
+            if not missing:
+                operation["status"] = "running"
+                operation["phase"] = "approved_build"
+                operation.pop("nextStep", None)
+        # The policy write is the pre-authorization; the running install waits on
+        # its ApprovalService ask, so the decision has to land there too.
+        self._settle_native_build_approvals(slug, list(names), decision="allow")
+        return {
+            "profile": slug,
+            "approvedBuilds": approved,
+            "pendingBuilds": pending,
+        }
+
+    def set_approval_service(self, service: ApprovalService | Any | None) -> None:
+        """Bind the process-wide approval seam used for install-time decisions.
+
+        Called once from the server lifespan with ``AppServices.approval_service``.
+        Passing ``None`` unbinds it again (tests, hot reload); the runtime then
+        degrades as described in :meth:`_approval_surface`.
+        """
+        self._approval_service = service
+        if service is not None:
+            self._isolated_approval_service = None
+
+    @property
+    def approval_service(self) -> ApprovalService | Any | None:
+        """The injected service, or ``None`` before the lifespan binds one."""
+        return self._approval_service
+
+    def _approval_surface(self) -> tuple[ApprovalService | Any, str]:
+        """Return the service that settles build asks and how it was obtained.
+
+        An injected service is authoritative. Without one the runtime degrades
+        to an isolated :class:`ApprovalService` so a waiting install still has
+        exactly one decision source (never a second, private wait loop). The
+        operation records ``approvalService: degraded`` so the caller can see
+        the missing wiring; ``ATLAS_REQUIRE_APPROVAL_SERVICE=1`` turns that
+        degradation into an explicit refusal instead.
+        """
+        if self._approval_service is not None:
+            return self._approval_service, "injected"
+        if os.environ.get("ATLAS_REQUIRE_APPROVAL_SERVICE", "").strip().lower() in {
+            "1", "true", "yes", "on",
+        }:
+            raise RuntimeError("approval_service_unavailable")
+        if self._isolated_approval_service is None:
+            self._isolated_approval_service = ApprovalService()
+            log.warning(
+                "plugin_install_approval_service_unbound",
+                remedy="call PluginRuntime.set_approval_service() from the server lifespan",
+            )
+        return self._isolated_approval_service, "degraded"
+
+    @staticmethod
+    def _install_approval_session(profile: str) -> str:
+        """Approval session shared by every install in one profile.
+
+        ``allow-session`` therefore authorizes later build scripts of the same
+        profile for this process, and matches the profile scope of the policy
+        file. Install operations are serialized, so cancelling one never
+        withdraws another install's ask.
+        """
+        return f"plugin-install:{profile}"
+
+    @staticmethod
+    def _build_approval_call_id(profile: str, name: str) -> str:
+        """Call id shared with the build mirror in ``/api/approvals``.
+
+        The approval router reuses a pending ask that already carries this id,
+        so one build decision never produces two competing approval cards.
+        """
+        token = base64.urlsafe_b64encode(name.encode("utf-8")).decode("ascii").rstrip("=")
+        return f"build:{profile}:{token}"
+
+    def _publish_build_approval(
+        self, request_id: str, operation: dict[str, Any], name: str,
+        request: ApprovalRequest,
+    ) -> None:
+        """Record the issued request id before the install starts waiting."""
+        self._install_approval_requests.setdefault(request_id, {})[name] = str(request.id)
+        ids = operation.setdefault("approvalRequestIds", {})
+        ids[name] = str(request.id)
+        operation["approvalRequestId"] = str(request.id)
+        operation["approvalRisk"] = request.risk.value
+        operation["updatedAt"] = datetime.now(timezone.utc).isoformat()
+        # A pre-authorization that landed between the pre-check and this
+        # registration must still settle the ask; otherwise it would wait out
+        # the timeout for a decision that already exists.
+        profile = str(request.arguments.get("profile") or "")
+        if profile and self._build_approved(profile, name):
+            service = self._approval_service or self._isolated_approval_service
+            if service is not None:
+                self._decide_approval_later(service, str(request.id), "allow")
+
+    def _settle_native_build_approvals(
+        self, profile: str, names: list[str], *, decision: str,
+    ) -> None:
+        """Deliver a pre-authorization decision to the native ask it satisfies.
+
+        ``approve_builds`` and ``grant_script_approval`` stay decision producers
+        for the existing HTTP surfaces; the installer itself never waits on
+        them, so their approval is forwarded to the ApprovalService request.
+        """
+        service = self._approval_service or self._isolated_approval_service
+        if service is None:
+            return
+        approved = set(names)
+        for request_id, asks in tuple(self._install_approval_requests.items()):
+            operation = self._install_operations.get(request_id) or {}
+            if operation.get("profile") != profile:
+                continue
+            for name, approval_request_id in tuple(asks.items()):
+                if name not in approved or not self._build_approved(profile, name):
+                    continue
+                self._decide_approval_later(service, approval_request_id, decision)
+
+    def _decide_approval_later(
+        self, service: Any, approval_request_id: str, decision: str,
+    ) -> None:
+        """Schedule an idempotent decision on the runtime's event loop."""
+        loop = self._approval_loop
+        if loop is None or loop.is_closed():
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                return  # no install can be waiting without a loop
+
+        async def settle() -> None:
+            try:
+                await service.decide(
+                    approval_request_id, decision, actor="user", source="plugin_runtime",
+                )
+            except Exception:  # noqa: BLE001 - a stale ask is reported by the install
+                return
+
+        def schedule() -> None:
+            loop.create_task(settle())
+
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is loop:
+            schedule()
+        else:
+            loop.call_soon_threadsafe(schedule)
+
+    async def _request_build_approval(
+        self, request_id: str, operation: dict[str, Any], names: list[str], profile: str,
+        *, source: str, build_scripts: list[str], phase: str,
+    ) -> None:
+        """Wait for one native approval ask per build name still undecided.
+
+        A name already approved by the profile policy (or the legacy expiring
+        grant) is a pre-authorization and skips the ask. Everything else waits
+        on :meth:`ApprovalService.request`; timeout, session cancellation and a
+        rejection all cancel the install through the same path.
+        """
+        service, mode = self._approval_surface()
+        operation["approvalService"] = mode
+        session = self._install_approval_session(profile)
+        self._install_approval_requests.setdefault(request_id, {})
+        for name in names:
+            if self._build_approved(profile, name):
+                self._install_approval_requests[request_id].pop(name, None)
+                continue
+            missing = [item for item in names if not self._build_approved(profile, item)]
+            operation.update(
+                status="awaiting_approval", phase=phase,
+                approvalRequired=missing, pendingBuilds=missing,
+                updatedAt=datetime.now(timezone.utc).isoformat(),
+            )
+            outcome = await service.request(
+                tool_name="plugin_install",
+                session_id=session,
+                call_id=self._build_approval_call_id(profile, name),
+                reason=f"插件安装需要在 {profile} 配置中运行构建脚本：{name}",
+                timeout=self.install_approval_timeout,
+                on_pending=functools.partial(self._publish_build_approval, request_id, operation, name),
+                operation="plugin_install",
+                risk="high",
+                arguments={
+                    "plugin": str(operation.get("pluginName") or ""),
+                    "buildScripts": list(build_scripts),
+                    "source": source,
+                    "build": name,
+                    "profile": profile,
+                },
+            )
+            if outcome is ApprovalOutcome.ALLOWED_ONCE:
+                continue
+            if outcome is ApprovalOutcome.REJECTED:
+                operation["approvalOutcome"] = "rejected"
+                self._install_approval_requests[request_id].pop(name, None)
+                raise RuntimeError("build_approval_denied")
+            operation["approvalOutcome"] = "cancelled"
+            self._install_approval_requests[request_id].pop(name, None)
+            await self._withdraw_install_for_approval(request_id)
+            raise asyncio.CancelledError
+        operation.update(approvalRequired=[], pendingBuilds=[])
+        operation.pop("nextStep", None)
+        operation["updatedAt"] = datetime.now(timezone.utc).isoformat()
+
+    async def _withdraw_install_for_approval(self, request_id: str) -> None:
+        """Stop the install whose ask was cancelled or timed out."""
+        operation = self._install_operations.get(request_id)
+        if operation is not None and operation.get("status") not in {
+            "completed", "failed", "cancelled", "too_late",
+        }:
+            operation["status"] = "cancelling"
+            operation["updatedAt"] = datetime.now(timezone.utc).isoformat()
+        event = self._install_cancel_events.get(request_id)
+        if event is not None:
+            event.set()
+        process = self._install_processes.get(request_id)
+        if process is not None and process.returncode is None:
+            try:
+                await self._terminate_install_process_tree(process)
+            except (asyncio.TimeoutError, ProcessLookupError):
+                pass
+
+    async def _clear_install_approval_state(self, request_id: str) -> None:
+        """Withdraw a leftover ask and forget the mapping after an install ends."""
+        asks = self._install_approval_requests.pop(request_id, {})
+        if not asks:
+            return
+        service = self._approval_service or self._isolated_approval_service
+        if service is None:
+            return
+        operation = self._install_operations.get(request_id) or {}
+        profile = str(operation.get("profile") or "default")
+        try:
+            await service.cancel_session(self._install_approval_session(profile))
+        except asyncio.CancelledError:
+            # The install task is unwinding from a cancellation; the ask was
+            # already settled by cancel_install_operation, so cleanup is done.
+            return
+        except Exception:  # noqa: BLE001 - cleanup must not fail the install result
+            return
+
+    @staticmethod
+    def _validate_install_spec(source: str, source_type: str) -> None:
+        """Refuse malformed remote specs and credentials before any fetch starts."""
+        if source_type not in {"git", "npm"}:
+            return
+        value = source.strip()
+        if source_type == "npm":
+            value = value.removeprefix("npm:")
+        if carries_credential(value):
+            raise InvalidInstallSpecError(
+                value, "credentials in an install spec are not allowed",
+            )
+        parsed = parse_install_spec(value)
+        if parsed.kind in {"git", "tarball"} and carries_credential(parsed.spec):
+            raise InvalidInstallSpecError(
+                parsed.spec, "credentials in an install spec are not allowed",
+            )
+
     async def start_install_operation(
         self, source: str, *, ref: str | None = None, registry: str | None = None, request_id: str | None = None,
         on_complete: Any = None, source_type: str | None = None, marketplace: str | None = None,
-        plugin_name: str | None = None,
+        plugin_name: str | None = None, approval_profile: str | None = None,
     ) -> dict[str, Any]:
+        source = str(source)
+        source_type = source_type or self._infer_install_source_type(source)
+        self._validate_install_spec(source, source_type)
+        approval_profile = profile_slug(approval_profile)
         request_id = request_id or uuid.uuid4().hex
         if not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", request_id):
             raise ValueError("requestId is invalid")
-        source_type = source_type or self._infer_install_source_type(source)
-        args = (source, ref, registry, source_type, marketplace, plugin_name)
+        args = (source, ref, registry, source_type, marketplace, plugin_name, approval_profile)
         previous = self._install_request_args.get(request_id)
         if previous is not None:
             if previous != args:
@@ -397,14 +729,16 @@ class PluginRuntime:
         self._install_operations[request_id] = {
             "requestId": request_id, "source": source, "status": "queued",
             "createdAt": datetime.now(timezone.utc).isoformat(), "updatedAt": datetime.now(timezone.utc).isoformat(),
-            "approvalRequired": [],
+            "approvalRequired": [], "profile": approval_profile,
         }
         self._install_cancel_events[request_id] = asyncio.Event()
         self._install_done_events[request_id] = asyncio.Event()
-        self._install_approval_events[request_id] = asyncio.Event()
+        self._install_approval_requests[request_id] = {}
+        self._approval_loop = loop
         self._install_request_args[request_id] = args
         task = loop.create_task(self._run_install_operation(
             request_id, source, ref, registry, on_complete, source_type, marketplace, plugin_name,
+            approval_profile,
         ))
         self._install_tasks[request_id] = task
         return self._install_snapshot(request_id)
@@ -479,8 +813,18 @@ class PluginRuntime:
             return {"requestId": request_id, "status": "too_late"}
         operation["status"] = "cancelling"
         operation["updatedAt"] = datetime.now(timezone.utc).isoformat()
+        # Withdraw the native ask first: the waiting install task wakes on it,
+        # then sees this cancel event and tears its process tree down. Either
+        # wake-up alone is enough, which is what keeps the task from hanging.
+        service = self._approval_service or self._isolated_approval_service
+        if service is not None:
+            try:
+                await service.cancel_session(
+                    self._install_approval_session(str(operation.get("profile") or "default")),
+                )
+            except Exception:  # noqa: BLE001 - cancellation must still proceed
+                pass
         self._install_cancel_events[request_id].set()
-        self._install_approval_events[request_id].set()
         try:
             await asyncio.wait_for(self._install_done_events[request_id].wait(), timeout=30)
         except asyncio.TimeoutError:
@@ -683,6 +1027,7 @@ class PluginRuntime:
     async def _run_git_clone_operation(
         self, request_id: str, url: str, target: Path, *, ref: str | None = None,
     ) -> tuple[int, str]:
+        self._validate_install_spec(str(url), "git")
         git = shutil.which("git")
         if not git:
             raise FileNotFoundError("Git is required for this plugin source")
@@ -753,26 +1098,23 @@ class PluginRuntime:
 
     @staticmethod
     def _blocked_build_packages(output: str) -> list[str]:
-        packages: set[str] = set()
-        for line in output.splitlines():
-            value = line.strip().lstrip("├└─* ").strip("`'\" ")
-            match = re.search(r"(@[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+|[a-zA-Z0-9._-]+)@[^\s]+", value)
-            if match:
-                packages.add(match.group(1))
-        return sorted(packages)
+        return sorted(blocked_build_names(output))
 
     async def _run_install_operation(
         self, request_id: str, source: str, ref: str | None, registry: str | None, on_complete: Any,
         source_type: str, marketplace: str | None, requested_plugin_name: str | None,
+        approval_profile: str,
     ) -> None:
         async with self._install_transaction_lock:
             await self._run_install_operation_locked(
                 request_id, source, ref, registry, on_complete, source_type, marketplace, requested_plugin_name,
+                approval_profile,
             )
 
     async def _run_install_operation_locked(
         self, request_id: str, source: str, ref: str | None, registry: str | None, on_complete: Any,
         source_type: str, marketplace: str | None, requested_plugin_name: str | None,
+        approval_profile: str,
     ) -> None:
         operation = self._install_operations[request_id]
         cancel_event = self._install_cancel_events[request_id]
@@ -899,7 +1241,45 @@ class PluginRuntime:
             shutil.copytree(source_root, stage, ignore=shutil.ignore_patterns(".git"))
             package_file = stage / "package.json"
             package = _read_json(package_file) if package_file.is_file() else {}
-            if package_file.is_file() and any(package.get(field) for field in ("dependencies", "optionalDependencies", "devDependencies")):
+            policy = self.build_approval_policy(approval_profile)
+            scripts = package.get("scripts") if isinstance(package.get("scripts"), dict) else {}
+            lifecycle = {
+                name: command for name, command in scripts.items()
+                if name in LIFECYCLE_SCRIPTS and isinstance(command, str) and command.strip()
+            }
+            package_build_name = str(package.get("name") or plugin_name)
+            operation["pluginName"] = plugin_name
+            lifecycle_approved = False
+            if package_file.is_file() and lifecycle:
+                if not self._build_approved(approval_profile, package_build_name):
+                    record_pending_builds(policy.profile_dir, names=[package_build_name])
+                    approval = with_next_step({
+                        "status": "awaiting_approval", "profile": approval_profile,
+                        "pendingBuilds": [package_build_name],
+                        "buildScripts": sorted(lifecycle),
+                    })
+                    operation.update(
+                        status="awaiting_approval", phase="build_approval",
+                        approvalRequired=[package_build_name],
+                        pendingBuilds=[package_build_name],
+                        buildScripts=sorted(lifecycle),
+                        nextStep=approval.get("nextStep"),
+                        updatedAt=datetime.now(timezone.utc).isoformat(),
+                    )
+                    await self._request_build_approval(
+                        request_id, operation, [package_build_name], approval_profile,
+                        source=source, build_scripts=sorted(lifecycle), phase="build_approval",
+                    )
+                lifecycle_approved = True
+                operation.update(
+                    status="running", phase="approved_build",
+                    approvalRequired=[], pendingBuilds=[],
+                    updatedAt=datetime.now(timezone.utc).isoformat(),
+                )
+            has_dependencies = package_file.is_file() and any(
+                package.get(field) for field in ("dependencies", "optionalDependencies", "devDependencies")
+            )
+            if package_file.is_file() and (has_dependencies or lifecycle_approved):
                 import yaml
 
                 operation.update(status="running", phase="dependencies", approvalRequired=[])
@@ -925,7 +1305,8 @@ class PluginRuntime:
                     nested_pnpm["dangerouslyAllowAllBuilds"] = False
                     safe_workspace["pnpm"] = nested_pnpm
                 safe_package = dict(package)
-                safe_package.pop("scripts", None)
+                if not lifecycle_approved:
+                    safe_package.pop("scripts", None)
                 pnpm_config = safe_package.get("pnpm")
                 if isinstance(pnpm_config, dict):
                     pnpm_config = dict(pnpm_config)
@@ -945,21 +1326,35 @@ class PluginRuntime:
                     if cancel_event.is_set():
                         raise asyncio.CancelledError
                     blocked = self._blocked_build_packages(install_output)
+                    if blocked:
+                        record_pending_builds(policy.profile_dir, names=blocked)
                     if code != 0 and not ("ERR_PNPM_IGNORED_BUILDS" in install_output and blocked):
                         raise RuntimeError("package_manager_failed")
                     if code == 0 and blocked:
                         raise RuntimeError("unexpected_blocked_build_report")
                     operation["blockedPackages"] = blocked
-                    missing = [name for name in blocked if self.script_approval_status(name) != "approved"]
-                    while missing:
-                        if cancel_event.is_set():
-                            raise asyncio.CancelledError
-                        operation.update(status="awaiting_approval", phase="script_approval", approvalRequired=missing,
-                                         updatedAt=datetime.now(timezone.utc).isoformat())
-                        event = self._install_approval_events[request_id]
-                        await event.wait()
-                        event.clear()
-                        missing = [name for name in blocked if self.script_approval_status(name) != "approved"]
+                    missing = [
+                        name for name in blocked
+                        if not self._build_approved(approval_profile, name)
+                    ]
+                    if missing:
+                        approval = with_next_step({
+                            "status": "awaiting_approval", "profile": approval_profile,
+                            "pendingBuilds": missing,
+                        })
+                        operation.update(
+                            status="awaiting_approval", phase="script_approval",
+                            approvalRequired=missing, pendingBuilds=missing,
+                            nextStep=approval.get("nextStep"),
+                            updatedAt=datetime.now(timezone.utc).isoformat(),
+                        )
+                        # One native ask per undecided name; a one-shot approval
+                        # authorizes this install only, so nothing is re-read
+                        # from the policy afterwards (that would loop forever).
+                        await self._request_build_approval(
+                            request_id, operation, missing, approval_profile,
+                            source=source, build_scripts=[], phase="script_approval",
+                        )
                     if blocked:
                         operation.update(status="running", phase="approved_build", approvalRequired=[])
                         safe_workspace["allowBuilds"] = {name: True for name in blocked}
@@ -974,6 +1369,10 @@ class PluginRuntime:
                         operation["executedBuildPackages"] = blocked
                         if "ERR_PNPM_IGNORED_BUILDS" in approved_output:
                             raise RuntimeError("approved_build_failed")
+                    executed = list(operation.get("executedBuildPackages") or [])
+                    if lifecycle_approved and package_build_name not in executed:
+                        executed.append(package_build_name)
+                        operation["executedBuildPackages"] = executed
                 finally:
                     package_file.write_bytes(original_package)
                     if original_workspace is None:
@@ -1030,6 +1429,7 @@ class PluginRuntime:
                 str(exc) if isinstance(exc, RuntimeError) and str(exc) in {
                     "package_manager_failed", "approved_build_failed", "package_manager_timeout",
                     "package_manager_output_limit", "source_fetch_failed",
+                    "build_approval_denied", "approval_service_unavailable",
                 } else "package_manager_failed" if isinstance(exc, RuntimeError) else type(exc).__name__
             )
             terminal_phase = "failed"
@@ -1077,6 +1477,7 @@ class PluginRuntime:
                 await asyncio.to_thread(self._rmtree, source_workspace)
             if claimed_target:
                 self._release_install_target(plugin_name, owner=target_owner)
+            await self._clear_install_approval_state(request_id)
             operation["updatedAt"] = datetime.now(timezone.utc).isoformat()
             operation["status"] = terminal_status
             operation["phase"] = terminal_phase
@@ -1713,7 +2114,14 @@ class PluginRuntime:
                   else _path_values(declared) if declared is not None else [default])
         paths: list[Path] = []
         for value in values:
-            path = _inside(root, value)
+            try:
+                path = _inside(root, value)
+            except (OSError, ValueError):
+                log.warning(
+                    "plugin.component_path_outside_root",
+                    field=field, value=str(value),
+                )
+                continue
             if directories and path.is_dir():
                 if (path / "SKILL.md").is_file():
                     paths.append(path)
@@ -1738,7 +2146,11 @@ class PluginRuntime:
             return [{"name": path.stem, "path": str(path), "content": None, "metadata": {}} for path in paths]
         result: list[dict[str, Any]] = []
         for value in _path_values(declared):
-            path = _inside(root, value)
+            try:
+                path = _inside(root, value)
+            except (OSError, ValueError):
+                log.warning("plugin.command_path_outside_root", value=str(value))
+                continue
             paths = [path] if path.is_file() else sorted(path.glob("*.md")) if path.is_dir() else []
             result.extend({"name": item.stem, "path": str(item), "content": None, "metadata": {}} for item in paths if item.is_file() and item.suffix.lower() == ".md")
         if isinstance(declared, dict):
@@ -1747,7 +2159,11 @@ class PluginRuntime:
                     continue
                 content = value.get("content")
                 source = value.get("source")
-                path = _inside(root, source) if isinstance(source, str) else None
+                try:
+                    path = _inside(root, source) if isinstance(source, str) else None
+                except (OSError, ValueError):
+                    log.warning("plugin.command_path_outside_root", value=str(source))
+                    continue
                 result.append({"name": str(name), "path": str(path) if path else None, "content": content if isinstance(content, str) else None, "metadata": value})
         return result
 
@@ -1900,8 +2316,17 @@ class PluginRuntime:
             if isinstance(declared_commands, dict):
                 command_values = ["commands"]
             for value in command_values:
-                path = Path(value)
-                path = path if path.is_absolute() else root / path
+                try:
+                    # ``commands`` is manifest-controlled input; a path outside
+                    # the plugin root must not become a command source (and then
+                    # a user-visible slash command) for this plugin.
+                    path = _inside(root, value)
+                except (OSError, ValueError):
+                    log.warning(
+                        "plugin.command_path_outside_root",
+                        plugin=plugin["name"], value=str(value),
+                    )
+                    continue
                 if path.is_dir():
                     command_sources.append(str(path))
                 elif path.is_file() and path.suffix.lower() == ".md":
@@ -1988,6 +2413,7 @@ class PluginRuntime:
 
     @staticmethod
     def _git_clone(url: str, target: Path, ref: str | None = None) -> None:
+        PluginRuntime._validate_install_spec(str(url), "git")
         target.parent.mkdir(parents=True, exist_ok=True)
         args = ["git", "clone", "--depth", "1"]
         if ref:
@@ -2480,6 +2906,15 @@ class PluginRuntime:
                     "error": f"清单无法解析（{manifest_path.name}）：{exc}",
                 }
 
+        try:
+            self._validate_reload(Path(plugin["path"]))
+        except (OSError, UnicodeError, ValueError, KeyError) as exc:
+            return {
+                "ok": False, "name": name,
+                "error": f"插件重新加载校验失败：{type(exc).__name__}: {exc}",
+                "rolled_back": True,
+            }
+
         removed, hooks_cleared = await self._forget_plugin(
             name, capabilities=capabilities, hook_bus=hook_bus,
         )
@@ -2491,11 +2926,28 @@ class PluginRuntime:
                 mcp_client=mcp_client, capabilities=capabilities,
             )
         except Exception as exc:  # noqa: BLE001 - a bad edit must not kill the app
-            # Restore the previous entry so a broken edit leaves the runtime in the
-            # state it was in, rather than dropping the plugin entirely.
+            # The old generation was unregistered before the load.  Try to
+            # rebuild it from disk; a plugin whose files changed since the last
+            # load will legitimately fail here, and the report says so.
+            restored = False
+            restore_error = ""
             if previous is not None:
-                self._loaded[name] = previous
-            return {"ok": False, "name": name, "error": f"{type(exc).__name__}: {exc}"}
+                try:
+                    restored_loaded = await self._load_one(
+                        Path(plugin["path"]), plugin_name=name, hook_bus=hook_bus,
+                        mcp_client=mcp_client, capabilities=capabilities,
+                    )
+                    self._loaded[name] = restored_loaded
+                    restored = True
+                except Exception as restore_exc:  # noqa: BLE001
+                    self._loaded[name] = previous
+                    restore_error = f"{type(restore_exc).__name__}: {restore_exc}"
+            return {
+                "ok": False, "name": name,
+                "error": f"{type(exc).__name__}: {exc}",
+                "rolled_back": restored,
+                "rollback_error": restore_error or None,
+            }
 
         self._loaded[name] = loaded
         return {
@@ -2505,6 +2957,39 @@ class PluginRuntime:
             "hooks_cleared": hooks_cleared,
             "loaded": loaded,
         }
+
+    def _validate_reload(self, root: Path) -> None:
+        """Read every newly contributed file before the old generation is dropped.
+
+        The destructive part of ``reload`` happens before loading; validating
+        the new tree first turns the common failure (a broken edit) into a
+        no-op instead of a plugin that vanished from every registry.
+        """
+        _, manifest = _manifest(root)
+        manifest = self._effective_manifest(root, manifest, self._source_for_root(root, manifest))
+        self._require_compatible_manifest(manifest)
+        for skill in self._component_paths(
+            root, manifest, "skills", root / "skills", directories=True,
+        ):
+            (skill / "SKILL.md").read_text(encoding="utf-8", errors="replace")
+        for command in self._commands(root, manifest):
+            if command["content"] is None and command["path"]:
+                Path(command["path"]).read_text(encoding="utf-8", errors="replace")
+
+    def _plugin_hook_trusted(self, plugin_name: str) -> bool:
+        """Whether this plugin's command hooks may run.
+
+        A hook is executable code shipped by the plugin.  The runtime's trust
+        decision is the explicit ``hook_trust`` state entry when present;
+        otherwise only a plugin that is currently enabled (the user's install
+        decision) is admitted.  A disabled/removed plugin can therefore never
+        keep executing hooks through a stale reload.
+        """
+        overrides = self._state.get("hook_trust")
+        if isinstance(overrides, dict) and plugin_name in overrides:
+            return overrides[plugin_name] is True
+        row = next((item for item in self.discover() if item["name"] == plugin_name), None)
+        return bool(row and row.get("enabled", True))
 
     async def _load_one(
         self, root: Path, *, plugin_name: str, hook_bus: Any,
@@ -2517,70 +3002,108 @@ class PluginRuntime:
         loaded: dict[str, Any] = {
             "skills": [], "commands": [], "hooks": 0, "mcp": [],
         }
-        if capabilities is not None:
-            for skill in self._component_paths(root, manifest, "skills", root / "skills", directories=True):
-                content = (skill / "SKILL.md").read_text(encoding="utf-8", errors="replace")
-                loaded["skills"].append(skill.name)
-                capability_name = f"plugin.{plugin_name}.skill.{skill.name}"
-                capabilities.register(
-                    capability_name, description=f"Skill from plugin {plugin_name}.",
-                    handler=lambda _inputs, _content=content: {"content": _content}, source=f"plugin:{plugin_name}",
-                )
-                disposers.add(lambda _name=capability_name: capabilities.unregister(_name))
-            for command in self._commands(root, manifest):
-                loaded["commands"].append(command["name"])
-                content = command["content"]
-                if content is None and command["path"]:
-                    content = Path(command["path"]).read_text(encoding="utf-8", errors="replace")
-                capability_name = f"plugin.{plugin_name}.command.{command['name']}"
-                capabilities.register(
-                    capability_name, description=str(command["metadata"].get("description") or f"Command prompt from plugin {plugin_name}."),
-                    handler=lambda _inputs, _content=content: {"prompt": _content}, source=f"plugin:{plugin_name}",
-                )
-                disposers.add(lambda _name=capability_name: capabilities.unregister(_name))
-        for spec in [*self._legacy_hook_specs(root), *self._codex_hook_specs(root)]:
-            point = str(spec.get("point", ""))
-            command = spec.get("command")
-            if point not in HOOK_POINTS or not isinstance(command, list) or not command:
-                continue
-            argv = [str(arg) for arg in command]
-            matcher = str(spec.get("matcher") or "").strip()
+        try:
+            if capabilities is not None:
+                for skill in self._component_paths(root, manifest, "skills", root / "skills", directories=True):
+                    content = (skill / "SKILL.md").read_text(encoding="utf-8", errors="replace")
+                    loaded["skills"].append(skill.name)
+                    capability_name = f"plugin.{plugin_name}.skill.{skill.name}"
+                    capabilities.register(
+                        capability_name, description=f"Skill from plugin {plugin_name}.",
+                        handler=lambda _inputs, _content=content: {"content": _content}, source=f"plugin:{plugin_name}",
+                    )
+                    disposers.add(lambda _name=capability_name: capabilities.unregister(_name))
+                for command in self._commands(root, manifest):
+                    loaded["commands"].append(command["name"])
+                    content = command["content"]
+                    if content is None and command["path"]:
+                        content = Path(command["path"]).read_text(encoding="utf-8", errors="replace")
+                    capability_name = f"plugin.{plugin_name}.command.{command['name']}"
+                    capabilities.register(
+                        capability_name, description=str(command["metadata"].get("description") or f"Command prompt from plugin {plugin_name}."),
+                        handler=lambda _inputs, _content=content: {"prompt": _content}, source=f"plugin:{plugin_name}",
+                    )
+                    disposers.add(lambda _name=capability_name: capabilities.unregister(_name))
+            if self._plugin_hook_trusted(plugin_name):
+                for spec in [*self._legacy_hook_specs(root), *self._codex_hook_specs(root)]:
+                    point = str(spec.get("point", ""))
+                    command = spec.get("command")
+                    if point not in HOOK_POINTS or not isinstance(command, list) or not command:
+                        continue
+                    argv = [str(arg) for arg in command]
+                    matcher = str(spec.get("matcher") or "").strip()
 
-            def _handler(_argv: list[str] = argv, _matcher: str = matcher,
-                         **payload: Any) -> None:
-                if _matcher:
-                    tool_name = payload.get("tool_name", payload.get("toolName", payload.get("tool")))
-                    if tool_name != _matcher:
-                        return
-                subprocess.run(_argv, input=json.dumps(payload, ensure_ascii=False, default=str), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, check=False)
+                    async def _handler(_argv: list[str] = argv, _matcher: str = matcher,
+                                       **payload: Any) -> None:
+                        if _matcher:
+                            tool_name = payload.get(
+                                "tool_name", payload.get("toolName", payload.get("tool")),
+                            )
+                            if tool_name != _matcher:
+                                return
+                        from atlas.engine.tools.child_process_env import child_process_env
 
-            # Tagged so ``reload`` can clear exactly this plugin's previous
-            # generation: the closure is a new object each load, and its
-            # ``__qualname__`` is identical across plugins.
-            _handler.__atlas_owner__ = f"plugin:{plugin_name}"
-            if hook_bus is not None:
-                hook_bus.register(point, _handler)
-                disposers.add(lambda _point=point, _handler=_handler: hook_bus.unregister(_point, _handler))
-            loaded["hooks"] += 1
-        if mcp_client is not None:
-            from atlas.tools.mcp_client import MCPServerConfig
+                        # Hook commands run off the event loop: a 30s child used
+                        # to block every other run in the process.  The
+                        # environment is scrubbed like any other child process.
+                        try:
+                            await asyncio.to_thread(
+                                subprocess.run,
+                                _argv,
+                                input=json.dumps(
+                                    payload, ensure_ascii=False, default=str,
+                                ),
+                                capture_output=True,
+                                text=True,
+                                encoding="utf-8",
+                                errors="replace",
+                                timeout=30,
+                                check=False,
+                                cwd=str(root),
+                                env=child_process_env(),
+                            )
+                        except (OSError, subprocess.SubprocessError) as exc:
+                            log.warning(
+                                "plugin.hook_command_failed",
+                                plugin=plugin_name, error=f"{type(exc).__name__}: {exc}",
+                            )
 
-            for server_name, server in self._mcp_configs(root, manifest).items():
-                if server_name in mcp_client.get_server_names():
+                    # Tagged so ``reload`` can clear exactly this plugin's previous
+                    # generation: the closure is a new object each load, and its
+                    # ``__qualname__`` is identical across plugins.
+                    _handler.__atlas_owner__ = f"plugin:{plugin_name}"
+                    if hook_bus is not None:
+                        hook_bus.register(point, _handler)
+                        disposers.add(lambda _point=point, _handler=_handler: hook_bus.unregister(_point, _handler))
+                    loaded["hooks"] += 1
+            else:
+                log.warning("plugin.hooks_untrusted_skipped", plugin=plugin_name)
+            if mcp_client is not None:
+                from atlas.tools.mcp_client import MCPServerConfig
+
+                for server_name, server in self._mcp_configs(root, manifest).items():
+                    if server_name in mcp_client.get_server_names():
+                        loaded["mcp"].append(server_name)
+                        continue
+                    transport = str(server.get("transport", server.get("type", "stdio")))
+                    config = MCPServerConfig(
+                        name=server_name, transport=transport,
+                        command=server.get("command"), args=[str(arg) for arg in server.get("args", [])],
+                        env={str(k): str(v) for k, v in (server.get("env") or {}).items()},
+                        cwd=str(server.get("cwd") or root), url=server.get("url"), enabled=True,
+                    )
+                    await mcp_client._connect_server(config)
                     loaded["mcp"].append(server_name)
-                    continue
-                transport = str(server.get("transport", server.get("type", "stdio")))
-                config = MCPServerConfig(
-                    name=server_name, transport=transport,
-                    command=server.get("command"), args=[str(arg) for arg in server.get("args", [])],
-                    env={str(k): str(v) for k, v in (server.get("env") or {}).items()},
-                    cwd=str(server.get("cwd") or root), url=server.get("url"), enabled=True,
-                )
-                await mcp_client._connect_server(config)
-                loaded["mcp"].append(server_name)
-                async def _disconnect(_name: str = server_name) -> None:
-                    await mcp_client.disconnect_server(_name)
-                disposers.add(_disconnect)
-        loaded["disposer_count"] = len(disposers)
-        self._disposers[plugin_name] = disposers
-        return loaded
+                    async def _disconnect(_name: str = server_name) -> None:
+                        await mcp_client.disconnect_server(_name)
+                    disposers.add(_disconnect)
+            loaded["disposer_count"] = len(disposers)
+            self._disposers[plugin_name] = disposers
+            return loaded
+        except Exception:
+            # A failed load must leave no half-registered capability, hook or
+            # MCP connection behind: reload() relies on a clean slate when it
+            # restores the previous generation.
+            await disposers.dispose()
+            self._disposers.pop(plugin_name, None)
+            raise

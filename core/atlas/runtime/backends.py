@@ -180,6 +180,10 @@ class ACPBackend:
                 await new_state["manager"].__aexit__(None, None, None)
                 raise
             session.id = session_id
+            # The ACP session id that owns the transcript is the resumed id, not
+            # the throwaway id minted by start_session(); send()/cancel() address
+            # the peer by session.metadata["acp_session_id"].
+            session.metadata["acp_session_id"] = session_id
             self._states[session_id] = new_state
             return session
         return AgentSession(id=session_id, cwd=cwd, metadata={"acp_session_id": session_id})

@@ -21,6 +21,7 @@ from atlas.engine.agent.message_metadata import (
 from atlas.engine.agent.message_sanitization import _sanitize_surrogates, coalesce_tool_call_id
 from atlas.engine.state.timefmt import coerce_epoch
 from atlas.engine.state.atlas_state_common import (
+    SCHEMA_VERSION,
     _COMPRESSION_LOCK_ROW_SQL, _ENDED_ROW_SQL, _RESET_END_REASONS, _RESET_END_REASONS_SQL, _ended_by_compression,
     _json_or, _legacy_reset_child_sql, _placeholders, _sql_json_extract)
 from atlas.engine.state.atlas_state_identity import (
@@ -73,6 +74,46 @@ _SHADOWED_CHECKPOINT_ROWS_SQL = ("SELECT id, codex_reasoning_items FROM messages
     "AND role = 'assistant' AND id < ? AND codex_reasoning_items LIKE '%\"compaction\"%'")
 _SET_CODEX_REASONING_SQL = "UPDATE messages SET codex_reasoning_items = ? WHERE id = ?"
 _INVALID = object()  # _json_or sentinel where the fallback must be distinguishable from JSON null
+
+# Durable projection-cache rows are self-describing: the envelope carries a
+# format generation and a SHA-256 of the canonical payload. A row whose bytes
+# were truncated by a power loss, or tampered with, is a cache miss (the caller
+# recomputes from canonical messages) rather than a wrong answer served once.
+_PROJECTION_CACHE_MARKER = "__atlas_projection_cache__"
+_PROJECTION_CACHE_FORMAT = 2
+
+
+def _canonical_projection_json(value: Any) -> str:
+    """Stable JSON text for checksumming (sorted keys, no incidental whitespace)."""
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+
+
+def _projection_cache_status(raw: Any) -> tuple[str, Any, dict[str, Any] | None]:
+    """Classify one stored ``session_projcache.val`` row -> (status, value, lifecycle identity).
+
+    ``legacy`` rows predate the envelope and are plain JSON: they are still
+    readable, and the next write upgrades them. ``corrupt`` covers invalid JSON,
+    an unknown envelope generation, and a checksum mismatch. A recreated session
+    id carries a different ``startedAt``/``source`` identity, so its old cache
+    row is not served as if it belonged to the new lifecycle.
+    """
+    if not isinstance(raw, str):
+        return "corrupt", None, None
+    try:
+        decoded = json.loads(raw)
+    except (TypeError, ValueError):
+        return "corrupt", None, None
+    if not isinstance(decoded, dict) or _PROJECTION_CACHE_MARKER not in decoded:
+        return "legacy", decoded, None
+    if decoded.get(_PROJECTION_CACHE_MARKER) != _PROJECTION_CACHE_FORMAT:
+        return "corrupt", None, None
+    value = decoded.get("value")
+    expected = decoded.get("sha256")
+    actual = hashlib.sha256(_canonical_projection_json(value).encode("utf-8")).hexdigest()
+    if not isinstance(expected, str) or expected != actual:
+        return "corrupt", None, None
+    identity = decoded.get("identity")
+    return "valid", value, identity if isinstance(identity, dict) else None
 
 
 def _coerce_timestamp(value: Any, default: float) -> float:
@@ -131,24 +172,91 @@ class SessionMessagesMixin:
             "SELECT c.val FROM session_projcache c LEFT JOIN session_projection_revisions r "
             "ON r.session_id = c.session_id WHERE c.session_id = ? AND c.key = ? "
             "AND c.ver = ? AND c.seq = COALESCE(r.revision, 0)", (session_id, key, version))
-        return json.loads(row[0]) if row else None
+        if row is None:
+            return None
+        status, value, identity = _projection_cache_status(row[0])
+        if status == "valid" and identity is not None:
+            session_row = self._read_one(
+                "SELECT started_at, source, cwd FROM sessions WHERE id = ?", (session_id,))
+            if (session_row is None
+                    or identity.get("formatVersion") != SCHEMA_VERSION
+                    or float(session_row[0]) != identity.get("startedAt")
+                    or str(session_row[1] or "") != str(identity.get("source") or "")
+                    or str(session_row[2] or "") != str(identity.get("cwd") or "")):
+                # Same id, different lifecycle (recreated session, moved workspace,
+                # or a store upgraded across schema generations): the cache row is
+                # a fold shortcut for a log this caller no longer holds.
+                status = "corrupt"
+        if status == "corrupt":
+            # Derived data only: drop the damaged/unrelated row so the caller's
+            # recompute can persist a clean entry. Other keys are untouched.
+            logger.warning("Dropping corrupt projection-cache row %s/%s", session_id, key)
+            try:
+                self._write_sql(
+                    "DELETE FROM session_projcache WHERE session_id = ? AND key = ?", (session_id, key))
+            except Exception:  # noqa: BLE001 - a read must not fail because cleanup could not write
+                logger.debug("Projection-cache row cleanup skipped", exc_info=True)
+            return None
+        return value
 
     def write_projection_cache(self, session_id: str, key: str, version: int,
                                revision: int, value: Any) -> bool:
-        encoded = json.dumps(value, ensure_ascii=False)
+        payload = json.dumps({
+            "sha256": hashlib.sha256(_canonical_projection_json(value).encode("utf-8")).hexdigest(),
+            "value": value,
+        }, ensure_ascii=False, default=str)
 
         def _write(conn):
             row = conn.execute("SELECT revision FROM session_projection_revisions WHERE session_id = ?",
                                (session_id,)).fetchone()
             if (int(row[0]) if row else 0) != revision:
                 return False
+            session_row = conn.execute(
+                "SELECT started_at, source, cwd FROM sessions WHERE id = ?", (session_id,)).fetchone()
+            identity = None
+            if session_row is not None:
+                identity = {
+                    "formatVersion": SCHEMA_VERSION,
+                    "startedAt": float(session_row[0]),
+                    "source": str(session_row[1] or ""),
+                    "cwd": str(session_row[2] or ""),
+                }
+            envelope = json.loads(payload)
+            envelope[_PROJECTION_CACHE_MARKER] = _PROJECTION_CACHE_FORMAT
+            envelope["identity"] = identity
             conn.execute(
                 "INSERT INTO session_projcache(session_id, key, ver, seq, val) VALUES (?, ?, ?, ?, ?) "
                 "ON CONFLICT(session_id, key) DO UPDATE SET ver=excluded.ver, seq=excluded.seq, val=excluded.val",
-                (session_id, key, version, revision, encoded))
+                (session_id, key, version, revision, json.dumps(envelope, ensure_ascii=False)))
             return True
 
         return bool(self._execute_write(_write))
+
+    def repair_projection_cache(self, session_id: str | None = None) -> dict[str, int]:
+        """Verify stored projection rows and drop only the damaged ones.
+
+        Entry-granular repair: after an interrupted write, one corrupt row costs
+        its own recompute, not the session's remaining cache entries. Returns
+        ``scanned / repaired (dropped) / legacy / valid`` counts.
+        """
+        where = " WHERE session_id = ?" if session_id is not None else ""
+        rows = self._read_all(
+            "SELECT session_id, key, val FROM session_projcache" + where,
+            (session_id,) if session_id is not None else ())
+        damaged = [(str(row["session_id"]), str(row["key"]))
+                   for row in rows if _projection_cache_status(row["val"])[0] == "corrupt"]
+        legacy = sum(1 for row in rows if _projection_cache_status(row["val"])[0] == "legacy")
+        if damaged:
+            def _do(conn):
+                conn.executemany(
+                    "DELETE FROM session_projcache WHERE session_id = ? AND key = ?", damaged)
+                return len(damaged)
+
+            self._execute_write(_do)
+            for sid, key in damaged:
+                logger.warning("Dropped corrupt projection-cache row %s/%s", sid, key)
+        return {"scanned": len(rows), "repaired": len(damaged), "legacy": legacy,
+                "valid": len(rows) - len(damaged) - legacy}
 
     def _bump_conversation_generation(self, conn, session_id: str, end_reason: str) -> None:
         """Advance the peer's conversation generation past a boundary, in the txn that writes it. Only

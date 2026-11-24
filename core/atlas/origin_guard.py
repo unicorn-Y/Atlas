@@ -40,28 +40,39 @@ DEV_ORIGINS = frozenset({
 })
 
 
+def _expected_api_token() -> str:
+    expected = os.environ.get("ATLAS_API_TOKEN", "")
+    if expected:
+        return expected
+    data_dir = Path(os.environ.get("ATLAS_DATA_DIR")) / "data" if os.environ.get("ATLAS_DATA_DIR") else Path(__file__).resolve().parents[2] / "data"
+    try:
+        return (data_dir / "runtime" / "api-token").read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def _token_matches(token: str | None) -> bool:
+    """True when *token* is the per-launch API token or a valid remote-access token."""
+    if not token:
+        return False
+    expected = _expected_api_token()
+    if expected and secrets.compare_digest(token, expected):
+        return True
+    try:
+        from atlas.remote_access import remote_token_valid
+
+        return bool(remote_token_valid(token))
+    except Exception:
+        return False
+
+
 def is_trusted(
     origin: str | None, token: str | None, extra_origins: Iterable[str] = (),
     fetch_site: str | None = None,
     client_host: str | None = None,
 ) -> bool:
-    expected = os.environ.get("ATLAS_API_TOKEN", "")
-    if not expected:
-        data_dir = Path(os.environ.get("ATLAS_DATA_DIR")) / "data" if os.environ.get("ATLAS_DATA_DIR") else Path(__file__).resolve().parents[2] / "data"
-        try:
-            expected = (data_dir / "runtime" / "api-token").read_text(encoding="utf-8").strip()
-        except OSError:
-            expected = ""
-    if expected and token and secrets.compare_digest(token, expected):
+    if _token_matches(token):
         return True
-    if token:
-        try:
-            from atlas.remote_access import remote_token_valid
-
-            if remote_token_valid(token):
-                return True
-        except Exception:
-            pass
     if client_host is not None:
         try:
             if not ipaddress.ip_address(client_host).is_loopback:
@@ -71,11 +82,115 @@ def is_trusted(
             # 网络层无法判定就退回 Origin/Token 规则，而不是一律拒绝——否则任何非 IP
             # 对端（含全部 TestClient 请求）都会被判 403，技能等 HTTP 接口整片不可用。
             pass
-    if fetch_site == "same-origin":
+    if fetch_site in {"same-origin", "cross-site"}:
+        # Browser metadata, not a local process: a cross-site navigation/subresource
+        # has no Origin on safe GETs, so without this a hostile page's top-level
+        # navigation to a GET endpoint looks exactly like the CLI.
         return False
     if origin is None:
         return True
     return origin in DEV_ORIGINS or origin in set(extra_origins)
+
+
+def _same_origin(origin: str | None, scheme: str, host: str | None) -> bool:
+    if origin is None:
+        return True
+    if origin == "null" or not host:
+        return False
+    return origin.rstrip("/") == f"{scheme}://{host}".rstrip("/")
+
+
+def _dashboard_surface_allowed(
+    path: str, origin: str | None, fetch_site: str | None,
+    headers: Headers, scheme: str, host: str | None,
+) -> bool:
+    """The bundled console is same-origin HTML; it never needs cross-site reads.
+
+    ``/api/dashboard/access`` is deliberately excluded: it *issues* the token, so
+    it must pass the full :func:`is_trusted` gate. A cross-site page could
+    otherwise POST a simple request here and obtain a live dashboard token.
+    """
+    if fetch_site == "cross-site":
+        return False
+    if origin == "null":
+        return False
+    if _same_origin(origin, scheme, host):
+        return True
+    if path.startswith("/api/dashboard/"):
+        # A non-same-origin caller may read only with a live dashboard token, and
+        # the OriginGuard's job is to keep saying no to the cross-site cases above.
+        from atlas.dashboard_access import token_valid
+
+        return token_valid(headers.get("x-atlas-dashboard-token"))
+    return False
+
+
+class NullOriginTokenCors:
+    """Narrow CORS shim for the packaged Electron renderer (``file://``).
+
+    ``allow_origins=["null"]`` plus ``allow_credentials=True`` let *any* sandboxed
+    iframe read token-bearing responses, so the blanket entry is gone. The
+    packaged renderer still loads from ``file://`` and therefore sends
+    ``Origin: null``; the Electron main process attaches ``X-Atlas-Api-Token`` to
+    its requests. This middleware restores exactly that pair:
+
+    * preflight: answered for the naked ``null`` origin (it carries no request
+      data and causes no side effects — Electron injects the token only at the
+      network layer, too late for Chromium to list it in the preflight);
+    * actual response: ``Access-Control-Allow-Origin: null`` is added only when
+      the request proves the API token, and never with credentials.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        headers = Headers(scope=scope)
+        if headers.get("origin") != "null":
+            await self.app(scope, receive, send)
+            return
+        method = str(scope.get("method", "")).upper()
+        requested_method = headers.get("access-control-request-method")
+        if method == "OPTIONS" and requested_method:
+            # The renderer never names the token header itself — Electron's
+            # webRequest layer adds it after Chromium has built the preflight, so
+            # the token cannot be required *here*. A preflight has no side
+            # effects; the actual request still has to pass OriginGuard with a
+            # valid token, and only then does the shim grant a readable response.
+            requested_headers = headers.get("access-control-request-headers", "")
+            await send({
+                "type": "http.response.start",
+                "status": 200,
+                "headers": [
+                    (b"access-control-allow-origin", b"null"),
+                    (b"access-control-allow-methods", requested_method.encode("latin-1")),
+                    (b"access-control-allow-headers", requested_headers.encode("latin-1")),
+                    (b"access-control-max-age", b"600"),
+                    (b"vary", b"Origin"),
+                ],
+            })
+            await send({"type": "http.response.body", "body": b""})
+            return
+        if not _token_matches(headers.get(TOKEN_HEADER)):
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_cors(message: dict) -> None:
+            if message["type"] == "http.response.start":
+                message = dict(message)
+                message["headers"] = [
+                    item for item in message.get("headers", [])
+                    if item[0].lower() not in (b"access-control-allow-origin", b"vary")
+                ] + [
+                    (b"access-control-allow-origin", b"null"),
+                    (b"vary", b"Origin"),
+                ]
+            await send(message)
+
+        await self.app(scope, receive, send_with_cors)
 
 
 class OriginGuard:
@@ -128,14 +243,19 @@ class OriginGuard:
         loopback_dashboard_surface = False
         if scope["type"] == "http" and client_host:
             try:
-                loopback_dashboard_surface = (
-                    ipaddress.ip_address(client_host).is_loopback
-                    and (scope.get("path") == "/dashboard"
-                         or str(scope.get("path", "")).startswith("/dashboard/assets/")
-                         or str(scope.get("path", "")).startswith("/api/dashboard/"))
-                )
+                is_loopback_client = ipaddress.ip_address(client_host).is_loopback
             except ValueError:
-                loopback_dashboard_surface = False
+                is_loopback_client = False
+            dashboard_path = (
+                path == "/dashboard"
+                or path.startswith("/dashboard/assets/")
+                or path.startswith("/api/dashboard/")
+            )
+            if is_loopback_client and dashboard_path and path != "/api/dashboard/access":
+                loopback_dashboard_surface = _dashboard_surface_allowed(
+                    path, origin, fetch_site, headers,
+                    str(scope.get("scheme") or "http"), headers.get("host"),
+                )
         if (is_preflight or public_remote_document or public_share_surface or loopback_dashboard_surface or device_pairing_protocol
                 or is_trusted(origin, token, self.extra_origins(), fetch_site, client_host)):
             await self.app(scope, receive, send)

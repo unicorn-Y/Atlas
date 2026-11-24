@@ -266,6 +266,11 @@ class AgentRunContext:
     cancel_event: asyncio.Event | None = None
     pause_event: asyncio.Event | None = None
     approval_callback: Callable[[str, str, dict], Any] | None = None
+    # ApprovalService is the preferred approval source whenever a caller can
+    # provide it and a session id; the callback remains the legacy/transport
+    # fallback (gateway, telegram, CLI). Tool gates check the service first.
+    approval_service: Any | None = None
+    approval_session_id: str | None = None
     event_queue: asyncio.Queue[Any] = field(default_factory=asyncio.Queue)
     run_id: str | None = None
     goal: str | None = None

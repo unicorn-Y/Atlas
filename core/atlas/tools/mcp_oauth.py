@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import socket
 import webbrowser
 from contextlib import asynccontextmanager
@@ -14,6 +15,19 @@ from urllib.parse import parse_qs, urlsplit
 
 from mcp.client.auth import OAuthClientProvider
 from mcp.shared.auth import AuthorizationCodeResult, OAuthClientMetadata, OAuthClientInformationFull, OAuthToken
+
+_SAFE_SERVER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
+
+
+def _safe_server_name(server_name: str) -> str:
+    """Reject names that could traverse out of the OAuth token directory."""
+    name = str(server_name or "")
+    if not _SAFE_SERVER_NAME.fullmatch(name) or name in {".", ".."}:
+        raise ValueError(
+            "MCP OAuth server_name must be a simple identifier "
+            "(letters, digits, dot, underscore, hyphen; no path separators)"
+        )
+    return name
 
 
 class FileTokenStorage:
@@ -121,11 +135,15 @@ class BrowserOAuthCallback:
 async def oauth_provider(server_name: str, server_url: str, *, scope: str | None = None):
     """Yield SDK OAuth auth and its storage context for an HTTP MCP server."""
     from atlas.config import DATA_ROOT
-    from mcp.shared.auth import OAuthClientMetadata
 
+    safe_name = _safe_server_name(server_name)
+    storage_dir = (DATA_ROOT / "data" / "mcp-oauth").resolve()
+    storage_path = (storage_dir / f"{safe_name}.json").resolve()
+    if not storage_path.is_relative_to(storage_dir):
+        raise ValueError("MCP OAuth token path escapes the token directory")
     callback = BrowserOAuthCallback()
     await callback.start()
-    storage = FileTokenStorage(DATA_ROOT / "data" / "mcp-oauth" / f"{server_name}.json")
+    storage = FileTokenStorage(storage_path)
     metadata = OAuthClientMetadata(
         client_name="Atlas", redirect_uris=[callback.redirect_uri], scope=scope,
         token_endpoint_auth_method="none",

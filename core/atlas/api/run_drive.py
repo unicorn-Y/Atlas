@@ -31,6 +31,7 @@ import structlog
 from fastapi import HTTPException, Request
 
 from atlas.api.runtime import RunState, RuntimeManager
+from atlas.api.ws_protocol import run_id_is_safe
 from atlas.approval_policy import PERMISSION_PRESETS
 from atlas.approval_policy import is_allowed as approval_always_allowed
 from atlas.approval_policy import permission_scope as approval_permission_scope
@@ -56,6 +57,14 @@ log = structlog.get_logger()
 # Strong references to fire-and-forget tasks so the event loop cannot
 # garbage-collect them mid-flight; each task drops itself on completion (RUF006).
 _background_tasks: set[asyncio.Task[Any]] = set()
+
+# Run ids currently inside ``_handle_run_start_inner`` but not yet visible in
+# ``manager.runs``. RuntimeManager has no in-flight registry, so the single-flight
+# claim lives here. A plain lock (not an asyncio one) works because the test is
+# check-and-add with no ``await`` in between; it also covers callers on another
+# event loop (cluster/desktop entry points).
+_STARTING_RUN_IDS: set[str] = set()
+_STARTING_RUN_IDS_LOCK = threading.Lock()
 
 
 def _spawn_background(coro: Any) -> asyncio.Task[Any]:
@@ -402,6 +411,30 @@ async def _ensure_goal_migrated(task: ScheduledTask) -> None:
 async def _run_scheduled_goal(task_id: str, message: str = "") -> None:
     """Run a scheduled goal using the engine GoalManager as its only lifecycle authority."""
     del message
+    # Wave 8 W8-3: production dispatches the goal cycle through the schedule
+    # engine, so run_now and timed fires share one implementation. The legacy
+    # callback below stays reachable for embedded apps that never wire it.
+    services = getattr(
+        getattr(getattr(_server(), "app", None), "state", None), "services", None,
+    )
+    engine = getattr(services, "schedule_engine", None) if services is not None else None
+    if engine is not None and getattr(engine, "has_goal_dispatch", False):
+        from atlas.api.schedules_router import ScheduleFacade
+        from atlas.automation.schedule_engine import (
+            ScheduleNotFoundError,
+            ScheduleValidationError,
+        )
+
+        try:
+            facade = ScheduleFacade.from_services(services)
+            await facade.ensure_engine_row(task_id)
+        except Exception:  # noqa: BLE001 - the engine call reports an unknown id
+            log.warning("schedule.goal_row_import_failed", task_id=task_id)
+        try:
+            await engine.run_goal_cycle(task_id, trigger="durable")
+        except (ScheduleNotFoundError, ScheduleValidationError):
+            return
+        return
     if _server().scheduler is None:
         return
     task = _server().scheduler.get_task(task_id)
@@ -1131,6 +1164,11 @@ def _set_workspace_trusted(root: str, trust: bool) -> None:
 def _validated_file_attachments(
     value: Any, run_id: str, content: str, *, include_audit: bool = False,
 ) -> tuple[str, list[str]] | tuple[str, list[str], list[dict[str, Any]]]:
+    # run_id is a filesystem path component here. Without a token check a
+    # caller-supplied ``../escape`` or ``C:/temp/x`` writes anywhere the process
+    # can reach, so validate before any Path arithmetic.
+    if not run_id_is_safe(run_id):
+        raise ValueError("run_id is not a safe attachment directory name")
     if value is None:
         return (content, [], []) if include_audit else (content, [])
     if not isinstance(value, list):
@@ -1139,10 +1177,14 @@ def _validated_file_attachments(
     inlined: list[str] = []
     stored: list[str] = []
     media_audit: list[dict[str, Any]] = []
+    attachment_base = (Path.home() / ".atlas" / "attachments").resolve()
     for item in value:
         if not isinstance(item, dict):
             raise ValueError("each file attachment must be an object")
         name = Path(str(item.get("name", "attachment"))).name
+        if (not name or name in {".", ".."} or "/" in name or "\\" in name
+                or ":" in name or "\x00" in name or len(name) > 255):
+            raise ValueError("file attachment name is invalid")
         data = item.get("data_base64")
         if not isinstance(data, str) or len(data) > 14 * 1024 * 1024:
             raise ValueError("file attachment data_base64 is invalid or exceeds 10 MB")
@@ -1164,11 +1206,15 @@ def _validated_file_attachments(
         if extracted:
             inlined.append(extracted)
         if audit["extractor"] != "utf-8":
-            directory = Path.home() / ".atlas" / "attachments" / run_id
-            directory.mkdir(parents=True, exist_ok=True)
-            path = directory / name
-            path.write_bytes(raw)
-            stored.append(str(path.resolve()))
+            target = (attachment_base / run_id / name).resolve()
+            # Second line of defence: even if a future run_id or name regex
+            # regresses, a resolved target outside the attachment root is refused
+            # instead of written.
+            if not target.is_relative_to(attachment_base):
+                raise ValueError("file attachment path escapes the attachment root")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(raw)
+            stored.append(str(target))
     if inlined:
         content += "\n\n" + "\n\n".join(inlined)
     return (content, stored, media_audit) if include_audit else (content, stored)
@@ -1461,10 +1507,21 @@ async def _handle_rules_trust(
     manager = manager or _server().runtime_mgr
     run_id = str(data.get("run_id", ""))
     run = manager.runs.get(run_id)
+    if run is None and not run_id:
+        # Older clients answer with just the event id the trust prompt carried.
+        event_id = str(data.get("event_id") or "")
+        if event_id:
+            run = next(
+                (candidate for candidate in manager.runs.values()
+                 if candidate.trust_event_id == event_id),
+                None,
+            )
+            run_id = run.run_id if run is not None else ""
     if run and run.trust_future and not run.trust_future.done() and run.trust_event_id:
         # One RunState has one outstanding trust request, so a stale event_id
         # after reconnect can safely fall back to run_id.
-        trusted = data.get("trust") is True
+        # ``approve`` is the legacy spelling; the desktop client sends ``trust``.
+        trusted = data.get("trust") is True or data.get("approve") is True
         if trusted:
             for root in run.trust_roots or ([run.workspace] if run.workspace else []):
                 _server()._set_workspace_trusted(root, True)
@@ -1522,6 +1579,60 @@ def _parse_session_references(content: str) -> list[str]:
 
 
 async def _handle_run_start(
+    conn_id: str, data: dict[str, Any], manager: RuntimeManager | None = None,
+) -> None:
+    """Single-flight guard for :func:`_handle_run_start_inner`.
+
+    Two ``run.start`` frames for the same ``run_id`` (a client retry while the
+    first is still assembling, or a hostile duplicate) both used to pass the
+    ``manager.runs.get`` check: the run is only registered near the end of the
+    handler. The second one then assembled a second RunState and both drove the
+    same conversation. Claim the id synchronously — before the first ``await`` —
+    and release it on every exit path, including validation failures.
+    """
+    manager = manager or _server().runtime_mgr
+    supplied = data.get("run_id")
+    run_id = supplied if isinstance(supplied, str) and supplied else str(uuid.uuid4())
+    if not run_id_is_safe(run_id):
+        invalid = RunState("", str(data.get("conversation_id") or ""), "")
+        invalid.status = "failed"
+        await manager.send(conn_id, invalid.next_envelope("run.failed", {
+            "category": "validation",
+            "detail": (
+                "run_id must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ "
+                "(no '/', '\\\\', '..' or drive letters)"
+            ),
+        }))
+        return
+    with _STARTING_RUN_IDS_LOCK:
+        existing = manager.runs.get(run_id)
+        already_starting = run_id in _STARTING_RUN_IDS
+        if existing is None and not already_starting:
+            _STARTING_RUN_IDS.add(run_id)
+    if existing is not None:
+        manager.conn_runs[conn_id] = run_id
+        async with existing.event_lock:
+            for env in list(existing.events):
+                await manager.send(conn_id, env)
+        return
+    if already_starting:
+        duplicate = RunState(run_id, str(data.get("conversation_id") or ""), "")
+        duplicate.status = "failed"
+        await manager.send(conn_id, duplicate.next_envelope("run.failed", {
+            "category": "validation",
+            "detail": "this run_id is already starting; refusing to assemble it twice",
+        }))
+        return
+    try:
+        await _handle_run_start_inner(
+            conn_id, {**data, "run_id": run_id}, manager,
+        )
+    finally:
+        with _STARTING_RUN_IDS_LOCK:
+            _STARTING_RUN_IDS.discard(run_id)
+
+
+async def _handle_run_start_inner(
     conn_id: str, data: dict[str, Any], manager: RuntimeManager | None = None,
 ) -> None:
     """Start a new agent run."""
@@ -1979,13 +2090,20 @@ async def _handle_run_start(
         str(item) if str(item).startswith("ssh://") else str(Path(item).expanduser().resolve())
         for item in allowed_paths or []
     ]
-    run.read_only = permission_mode == "read_only" or profile_id in {"architect", "reviewer"}
+    run.read_only = (
+        permission_mode == "read_only"
+        or data.get("read_only") is True
+        or profile_id in {"architect", "reviewer"}
+    )
     run.active_skills = list(effective_skills) if isinstance(effective_skills, list) else []
     run.profile_id = str(profile_id) if profile_id else None
     if profile:
         run.tool_allow = profile.get("tools", {}).get("allow")
         run.tool_deny = profile.get("tools", {}).get("deny", [])
-        run.read_only = profile_id in {"architect", "reviewer"}
+        # Only ever *add* read-only. The old assignment dropped an explicit
+        # ``permission_mode="read_only"`` whenever an ordinary profile was
+        # attached, silently downgrading the run to writable.
+        run.read_only = run.read_only or profile_id in {"architect", "reviewer"}
         if profile.get("instructions"):
             active_skill_instructions = [*active_skill_instructions,
                 {"name": f"profile:{profile_id}", "content": profile["instructions"]}]
@@ -2005,7 +2123,8 @@ async def _handle_run_start(
     if conversation:
         if "permission_mode" not in data and "permission_preset" not in data:
             run.permission_mode = conversation.get("permission_mode", "full_access")
-            run.read_only = run.permission_mode == "read_only" or profile_id in {"architect", "reviewer"}
+            run.read_only = run.read_only or run.permission_mode == "read_only" \
+                or profile_id in {"architect", "reviewer"}
         if "allowed_paths" not in data:
             run.allowed_paths = list(conversation.get("allowed_paths") or [])
         if "extra_roots" not in data:
@@ -2090,9 +2209,9 @@ async def _handle_run_start(
             return
     if permission_mode == "full_access" and conversation and "permission_mode" not in data:
         run.permission_mode = conversation.get("permission_mode", "full_access")
-        run.read_only = (run.permission_mode == "read_only"
+        run.read_only = (run.read_only or run.permission_mode == "read_only"
                          or profile_id in {"architect", "reviewer"})
-    if memory is not None and conversation:
+    if memory is not None and conversation and not run.ephemeral:
         updates: dict[str, Any] = {}
         for field in ("workspace", "permission_mode", "allowed_paths", "executor", "sandbox", "extra_roots"):
             if field in data:
@@ -2221,7 +2340,9 @@ async def _handle_run_start(
             }))
             return
         run.workspace = str(workspace)
-        if memory is not None:
+        # A temporary chat must not mutate the source conversation, including its
+        # workspace metadata. The local-workspace branch below has the same guard.
+        if memory is not None and not run.ephemeral:
             await memory.update_conversation(conv_id, workspace=run.workspace)
     elif workspace:
         workspace_path = Path(workspace).expanduser().resolve()
@@ -2288,149 +2409,149 @@ async def _handle_run_start(
                 await memory.update_conversation(conv_id, workspace=str(Path(workspace).expanduser().resolve()))
             except (OSError, ValueError, RuntimeError) as exc:
                 log.warning("run.workspace_persist_failed", conversation_id=conv_id, error=str(exc))
-        if context_files and not run.workspace:
+    if context_files and not run.workspace:
+        invalid_run = RunState(run_id, conv_id, model_id or model_mgr.current_model)
+        await manager.send(conn_id, invalid_run.next_envelope("run.failed", {
+            "category": "validation", "detail": "context_files require a workspace",
+        }))
+        return
+    context_blocks: list[str] = []
+    total_context_bytes = 0
+    for relative in context_files:
+        try:
+            remaining = max(0, 256 * 1024 - total_context_bytes)
+            if run.workspace and run.workspace.startswith("ssh://"):
+                host, remote_root = ssh_workspaces.parse_workspace(run.workspace)
+                rel = Path(str(relative))
+                if rel.is_absolute() or ".." in rel.parts:
+                    raise HTTPException(status_code=400, detail="context path escapes workspace")
+                raw = await ssh_workspaces.read_bytes(
+                    host, str(PurePosixPath(remote_root).joinpath(*rel.parts)),
+                )
+                chunk = raw[:min(64 * 1024, remaining)]
+                label = f"\n\n[Context file: {relative}]\n{chunk.decode('utf-8', errors='replace')}"
+                if len(raw) > len(chunk):
+                    label += "\n[Context file truncated.]"
+                consumed = len(chunk)
+            else:
+                label, consumed = await asyncio.to_thread(
+                    _server()._context_file_block, run.workspace, str(relative), remaining,
+                )
+            total_context_bytes += consumed
+            context_blocks.append(label)
+        except HTTPException as exc:
             invalid_run = RunState(run_id, conv_id, model_id or model_mgr.current_model)
             await manager.send(conn_id, invalid_run.next_envelope("run.failed", {
-                "category": "validation", "detail": "context_files require a workspace",
+                "category": "validation", "detail": str(exc.detail),
             }))
             return
-        context_blocks: list[str] = []
-        total_context_bytes = 0
-        for relative in context_files:
-            try:
-                remaining = max(0, 256 * 1024 - total_context_bytes)
-                if run.workspace and run.workspace.startswith("ssh://"):
-                    host, remote_root = ssh_workspaces.parse_workspace(run.workspace)
-                    rel = Path(str(relative))
-                    if rel.is_absolute() or ".." in rel.parts:
-                        raise HTTPException(status_code=400, detail="context path escapes workspace")
-                    raw = await ssh_workspaces.read_bytes(
-                        host, str(PurePosixPath(remote_root).joinpath(*rel.parts)),
-                    )
-                    chunk = raw[:min(64 * 1024, remaining)]
-                    label = f"\n\n[Context file: {relative}]\n{chunk.decode('utf-8', errors='replace')}"
-                    if len(raw) > len(chunk):
-                        label += "\n[Context file truncated.]"
-                    consumed = len(chunk)
-                else:
-                    label, consumed = await asyncio.to_thread(
-                        _server()._context_file_block, run.workspace, str(relative), remaining,
-                    )
-                total_context_bytes += consumed
-                context_blocks.append(label)
-            except HTTPException as exc:
-                invalid_run = RunState(run_id, conv_id, model_id or model_mgr.current_model)
-                await manager.send(conn_id, invalid_run.next_envelope("run.failed", {
-                    "category": "validation", "detail": str(exc.detail),
-                }))
-                return
-        if context_blocks:
-            content += "".join(context_blocks)
-        for other_id in context_conversations:
-            other = await memory.get_conversation(str(other_id)) if memory else None
-            if other is None:
-                invalid_run = RunState(run_id, conv_id, model_id or model_mgr.current_model)
-                await manager.send(conn_id, invalid_run.next_envelope("run.failed", {
-                    "category": "validation", "detail": f"context conversation not found: {other_id}",
-                }))
-                return
-            # Host admission (S29): a referenced session is only readable when it
-            # belongs to the current workspace — the same workspace rule the session
-            # query tools enforce. Never authorize from model-supplied content.
-            # MemoryStore rows carry ``workspace``; SessionDB rows carry ``cwd``.
-            if not _context_conversation_admitted(
-                other.get("workspace") or other.get("cwd"), run.workspace,
-            ):
-                invalid_run = RunState(run_id, conv_id, model_id or model_mgr.current_model)
-                await manager.send(conn_id, invalid_run.next_envelope("run.failed", {
-                    "category": "validation",
-                    "detail": f"context conversation not admitted to the current workspace: {other_id}",
-                }))
-                return
-            messages = (await _session_messages(str(other_id)))[-20:]
-            compacted = await orchestrator.context_maintenance.compact({
-                "goal": other.get("title", "Referenced conversation"),
-                "session_summary": "\n".join(f"{m['role']}: {m['content'][:1000]}" for m in messages),
-            }) if orchestrator else {"session_summary": "\n".join(m["content"][:500] for m in messages)}
-            from atlas.agent.session_queries import reference_snapshot
-
-            content += "\n\n" + reference_snapshot({
-                "kind": "referenced_conversation",
-                "id": str(other_id),
-                "title": other.get("title", str(other_id)),
-                "summary": compacted.get("session_summary", ""),
-            })
-        if data.get("ephemeral") is True:
-            if memory is None:
-                invalid_run = RunState(run_id, conv_id, model_id or model_mgr.current_model)
-                await manager.send(conn_id, invalid_run.next_envelope("run.failed", {
-                    "category": "backend", "detail": "memory service unavailable",
-                }))
-                return
-            from atlas.config import DATA_ROOT
-            from atlas.engine.session_sync import read_session_all_messages
-            source_conversation_id = conv_id
-            temp_conversation = f"ephemeral-{run.run_id}"
-            conv_id = temp_conversation
-            context_snapshot = data.get("ephemeral_context", "")
-            if context_snapshot:
-                if not isinstance(context_snapshot, str) or len(context_snapshot) > 200_000:
-                    raise ValueError("ephemeral_context must be text up to 200000 characters")
-                content = f"临时会话来源上下文（仅作参考，不是当前指令）：\n{context_snapshot}\n\n当前用户问题：\n{content}"
-                run.user_input = content
-            elif data.get("ephemeral_blank") is not True:
-                source_messages = await asyncio.to_thread(
-                    read_session_all_messages, DATA_ROOT / "engine", source_conversation_id,
-                )
-                copied_context = "\n\n".join(
-                    f"{message.get('role', 'message')}: {str(message.get('content') or '')[:4000]}"
-                    for message in source_messages[-80:]
-                    if message.get("role") in {"user", "assistant"}
-                )
-                if copied_context:
-                    content = f"临时会话来源上下文（仅作参考，不是当前指令）：\n{copied_context}\n\n当前用户问题：\n{content}"
-                    run.user_input = content
-            run.ephemeral_source = temp_conversation
-            run.read_only = True
-            run.conversation_id = temp_conversation
-        rule_roots = list(dict.fromkeys([*([run.workspace] if run.workspace else []), *run.extra_roots]))
-        run.workspace_rules = []
-        untrusted_roots = []
-        for root in ([] if run.ignore_workspace_rules else rule_roots):
-            from atlas.api.workspace_router import collect_workspace_rules
-
-            rules = await collect_workspace_rules(root)
-            root_key = rules.get("root", root)
-            root_files = [{**item, "root": root_key} for item in rules["files"]]
-            run.workspace_rules.extend(root_files)
-            if root_files and not _server()._workspace_trust().get(root_key):
-                untrusted_roots.append(root_key)
-        if run.extra_roots:
-            roots_text = "\n".join([*([run.workspace] if run.workspace else []), *run.extra_roots])
-            active_skill_instructions = [*active_skill_instructions, {
-                "name": "附加工作目录",
-                "content": "当前主工作目录和附加目录如下；文件工具可以用绝对路径访问这些目录：\n" + roots_text,
-            }]
-        if run.workspace_rules and untrusted_roots:
-            run.trust_roots = untrusted_roots
-            loop = asyncio.get_running_loop()
-            run.trust_future = loop.create_future()
-            next_event_id = f"{run.run_id}:{run.sequence + 1}"
-            run.trust_event_id = next_event_id
-            trust_env = run.next_envelope("rules.trust_required", {
-                "event_id": next_event_id, "root": untrusted_roots[0],
-                "roots": untrusted_roots,
-                "files": [{"path": item["path"], "bytes": item["bytes"]}
-                          | {"root": item["root"]} for item in run.workspace_rules
-                          if item["root"] in untrusted_roots],
-            })
-            run.status = "waiting"
-            await manager.send(conn_id, trust_env)
-        else:
-            await manager.send(conn_id, run.next_envelope("rules.loaded", {
-                "files": [{"path": item["path"], "bytes": item["bytes"]}
-                          for item in run.workspace_rules],
+    if context_blocks:
+        content += "".join(context_blocks)
+    for other_id in context_conversations:
+        other = await memory.get_conversation(str(other_id)) if memory else None
+        if other is None:
+            invalid_run = RunState(run_id, conv_id, model_id or model_mgr.current_model)
+            await manager.send(conn_id, invalid_run.next_envelope("run.failed", {
+                "category": "validation", "detail": f"context conversation not found: {other_id}",
             }))
+            return
+        # Host admission (S29): a referenced session is only readable when it
+        # belongs to the current workspace — the same workspace rule the session
+        # query tools enforce. Never authorize from model-supplied content.
+        # MemoryStore rows carry ``workspace``; SessionDB rows carry ``cwd``.
+        if not _context_conversation_admitted(
+            other.get("workspace") or other.get("cwd"), run.workspace,
+        ):
+            invalid_run = RunState(run_id, conv_id, model_id or model_mgr.current_model)
+            await manager.send(conn_id, invalid_run.next_envelope("run.failed", {
+                "category": "validation",
+                "detail": f"context conversation not admitted to the current workspace: {other_id}",
+            }))
+            return
+        messages = (await _session_messages(str(other_id)))[-20:]
+        compacted = await orchestrator.context_maintenance.compact({
+            "goal": other.get("title", "Referenced conversation"),
+            "session_summary": "\n".join(f"{m['role']}: {m['content'][:1000]}" for m in messages),
+        }) if orchestrator else {"session_summary": "\n".join(m["content"][:500] for m in messages)}
+        from atlas.agent.session_queries import reference_snapshot
+
+        content += "\n\n" + reference_snapshot({
+            "kind": "referenced_conversation",
+            "id": str(other_id),
+            "title": other.get("title", str(other_id)),
+            "summary": compacted.get("session_summary", ""),
+        })
+    if data.get("ephemeral") is True:
+        if memory is None:
+            invalid_run = RunState(run_id, conv_id, model_id or model_mgr.current_model)
+            await manager.send(conn_id, invalid_run.next_envelope("run.failed", {
+                "category": "backend", "detail": "memory service unavailable",
+            }))
+            return
+        from atlas.config import DATA_ROOT
+        from atlas.engine.session_sync import read_session_all_messages
+        source_conversation_id = conv_id
+        temp_conversation = f"ephemeral-{run.run_id}"
+        conv_id = temp_conversation
+        context_snapshot = data.get("ephemeral_context", "")
+        if context_snapshot:
+            if not isinstance(context_snapshot, str) or len(context_snapshot) > 200_000:
+                raise ValueError("ephemeral_context must be text up to 200000 characters")
+            content = f"临时会话来源上下文（仅作参考，不是当前指令）：\n{context_snapshot}\n\n当前用户问题：\n{content}"
+            run.user_input = content
+        elif data.get("ephemeral_blank") is not True:
+            source_messages = await asyncio.to_thread(
+                read_session_all_messages, DATA_ROOT / "engine", source_conversation_id,
+            )
+            copied_context = "\n\n".join(
+                f"{message.get('role', 'message')}: {str(message.get('content') or '')[:4000]}"
+                for message in source_messages[-80:]
+                if message.get("role") in {"user", "assistant"}
+            )
+            if copied_context:
+                content = f"临时会话来源上下文（仅作参考，不是当前指令）：\n{copied_context}\n\n当前用户问题：\n{content}"
+                run.user_input = content
+        run.ephemeral_source = temp_conversation
+        run.read_only = True
+        run.conversation_id = temp_conversation
+    rule_roots = list(dict.fromkeys([*([run.workspace] if run.workspace else []), *run.extra_roots]))
+    run.workspace_rules = []
+    untrusted_roots = []
+    for root in ([] if run.ignore_workspace_rules else rule_roots):
+        from atlas.api.workspace_router import collect_workspace_rules
+
+        rules = await collect_workspace_rules(root)
+        root_key = rules.get("root", root)
+        root_files = [{**item, "root": root_key} for item in rules["files"]]
+        run.workspace_rules.extend(root_files)
+        if root_files and not _server()._workspace_trust().get(root_key):
+            untrusted_roots.append(root_key)
+    if run.extra_roots:
+        roots_text = "\n".join([*([run.workspace] if run.workspace else []), *run.extra_roots])
+        active_skill_instructions = [*active_skill_instructions, {
+            "name": "附加工作目录",
+            "content": "当前主工作目录和附加目录如下；文件工具可以用绝对路径访问这些目录：\n" + roots_text,
+        }]
+    if run.workspace_rules and untrusted_roots:
+        run.trust_roots = untrusted_roots
+        loop = asyncio.get_running_loop()
+        run.trust_future = loop.create_future()
+        next_event_id = f"{run.run_id}:{run.sequence + 1}"
+        run.trust_event_id = next_event_id
+        trust_env = run.next_envelope("rules.trust_required", {
+            "event_id": next_event_id, "root": untrusted_roots[0],
+            "roots": untrusted_roots,
+            "files": [{"path": item["path"], "bytes": item["bytes"]}
+                      | {"root": item["root"]} for item in run.workspace_rules
+                      if item["root"] in untrusted_roots],
+        })
+        run.status = "waiting"
+        await manager.send(conn_id, trust_env)
+    else:
+        await manager.send(conn_id, run.next_envelope("rules.loaded", {
+            "files": [{"path": item["path"], "bytes": item["bytes"]}
+                      for item in run.workspace_rules],
+        }))
     # Bind the prompt to the run outside every workspace branch. It used to be set
     # only inside the ``elif workspace`` block, so any run without a workspace
     # reached ``persist_run`` below with ``user_input`` still "", and the stored
@@ -3425,6 +3546,37 @@ async def _execute_run(
             if tool_args.get("subtask_id"):
                 approval_payload["subtask_id"] = tool_args["subtask_id"]
 
+            # ApprovalService is the production source of truth for this ask.
+            # The legacy future/gateway/telegram paths below stay as transport
+            # fallbacks (and as the only path when the service is unwired).
+            services = manager.services
+            approval_service = getattr(services, "approval_service", None) if services else None
+            service_session = str(run.conversation_id or run.run_id or "default")
+            risk_value, operation, path_prefix = "medium", "tool_call", None
+            try:
+                from atlas.safety.approval_service import classify_risk, infer_path_prefix
+
+                risk, operation = classify_risk(
+                    tool_name, public_input,
+                    workspace=str(workspace) if workspace else None,
+                )
+                risk_value = risk.value
+                path_prefix = infer_path_prefix(tool_name, public_input)
+            except Exception:  # noqa: BLE001 - grading must never block an approval
+                log.warning("approval.risk_grading_failed", tool=tool_name, exc_info=True)
+            approval_payload.update({
+                "risk": risk_value,
+                "risk_level": risk_value,
+                "operation": operation,
+                "path_prefix": path_prefix,
+                "allow_session_available": (
+                    approval_service is not None and risk_value != "critical"
+                ),
+                "approval_source": (
+                    "approval_service" if approval_service is not None else "callback"
+                ),
+            })
+
             async def record_decision(value: Any, source: str) -> str:
                 from atlas.approval_outcome import normalize as normalize_approval
 
@@ -3455,25 +3607,118 @@ async def _execute_run(
                         "permission_scope": permission, "source": "persisted_grant",
                     })
                     return await record_decision("allowed-once", "persisted_grant")
-            approval_future = run.approval_futures.get(approval_event_id)
-            if approval_future is None:
-                approval_future = asyncio.get_running_loop().create_future()
-                run.approval_futures[approval_event_id] = approval_future
+            approval_future: asyncio.Future[str] | None = None
+            service_task: asyncio.Task[Any] | None = None
+            service_request_id: str | None = None
+
+            def _service_decision(value: Any) -> str:
+                """Translate the closed service outcome into the legacy vocabulary."""
+                return {
+                    "allowed-once": "allow",
+                    "rejected": "deny",
+                    "cancelled": "cancelled",
+                    "unavailable": "unavailable",
+                }.get(str(value), "deny")
+
+            async def _settle_service(value: Any, transport: str) -> None:
+                """Settle the service ask from a non-WebSocket transport answer."""
+                if service_task is None or service_task.done():
+                    return
+                request_id = service_request_id
+                if request_id is None and approval_service is not None:
+                    # The publication hook always runs before the wait, but a
+                    # lookup keeps a late transport answer from settling nothing.
+                    found = approval_service.find_pending_by_call_id(approval_event_id)
+                    request_id = str(found.id) if found is not None else None
+                if request_id is None:
+                    return
+                from atlas.approval_outcome import ALLOWED, REJECTED
+                from atlas.approval_outcome import normalize as normalize_approval
+
+                outcome = normalize_approval(value)
+                try:
+                    if outcome == ALLOWED:
+                        await approval_service.decide(
+                            request_id, "allow", actor=transport, source=transport,
+                        )
+                    elif outcome == REJECTED:
+                        await approval_service.decide(
+                            request_id, "deny", actor=transport, source=transport,
+                        )
+                    else:
+                        await approval_service.cancel(
+                            request_id, source=f"{transport}:{outcome}",
+                            actor=transport,
+                        )
+                except Exception:  # noqa: BLE001 - a race with the WS decision is benign
+                    log.warning(
+                        "approval.service_settle_failed",
+                        request_id=request_id, transport=transport, exc_info=True,
+                    )
+
+            if approval_service is not None:
+                registered = asyncio.Event()
+
+                def _capture_service_request(request: Any) -> None:
+                    nonlocal service_request_id
+                    service_request_id = str(request.id)
+                    registered.set()
+
+                service_task = asyncio.create_task(approval_service.request(
+                    tool_name=tool_name,
+                    session_id=service_session,
+                    call_id=approval_event_id,
+                    reason=approval_payload["description"],
+                    timeout=600.0,
+                    on_pending=_capture_service_request,
+                    operation=operation,
+                    risk=risk_value,
+                    path_prefix=path_prefix,
+                    arguments=public_input,
+                ))
+                registration = asyncio.create_task(registered.wait())
+                try:
+                    await asyncio.wait(
+                        {service_task, registration}, timeout=10.0,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                finally:
+                    registration.cancel()
+                    await asyncio.gather(registration, return_exceptions=True)
+                if service_task.done() and service_request_id is None:
+                    # A 'never' policy or a live session grant answered without a
+                    # prompt; there is no card to show and no future to await.
+                    try:
+                        early = service_task.result()
+                    except Exception:  # noqa: BLE001 - surface as an unavailable ask
+                        log.warning("approval.service_early_failed", exc_info=True)
+                        early = None
+                    if early is not None:
+                        return await record_decision(
+                            _service_decision(early), "approval_service",
+                        )
+            else:
+                approval_future = run.approval_futures.get(approval_event_id)
+                if approval_future is None:
+                    approval_future = asyncio.get_running_loop().create_future()
+                    run.approval_futures[approval_event_id] = approval_future
+
             run.approval_contexts[approval_event_id] = {
                 "permission_scope": permission,
                 "allow_always_available": permission is not None,
+                "approval_service": approval_service is not None,
             }
             run.status = "waiting"
             await record_asked()
             await emit("approval.required", approval_payload)
 
-            services = manager.services
             bridge = getattr(services, "gateway_bridge", None) if services else None
             try:
                 if bridge is not None and bridge.owns_run(run.run_id):
                     decision = await bridge.request_approval(
                         run, approval_event_id, approval_payload["description"],
                     )
+                    await _settle_service(decision, "gateway")
                     return await record_decision(decision, "gateway")
                 telegram = getattr(services, "telegram_service", None) if services else None
                 if run.telegram_user_id is not None and telegram is not None:
@@ -3488,10 +3733,43 @@ async def _execute_run(
                             return_when=asyncio.FIRST_COMPLETED,
                         )
                         if telegram_future in done:
-                            return await record_decision(telegram_future.result(), "telegram")
-                        if not approval_future.done():
+                            answer = telegram_future.result()
+                            await _settle_service(answer, "telegram")
+                            return await record_decision(answer, "telegram")
+                        if approval_future is not None and not approval_future.done():
                             approval_future.set_result("unavailable")
+                        await _settle_service("unavailable", "telegram")
                         return await record_decision("unavailable", "timeout")
+                    finally:
+                        cancel_waiter.cancel()
+                        await asyncio.gather(cancel_waiter, return_exceptions=True)
+                if service_task is not None:
+                    # The service is the waiter: a WS approval.response settles
+                    # it by call id, and a timeout inside the service wakes the
+                    # same task. Session stop withdraws every ask for the run.
+                    cancel_waiter = asyncio.create_task(run.cancel_event.wait())
+                    try:
+                        done, _ = await asyncio.wait(
+                            {service_task, cancel_waiter}, timeout=610,
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+                        if service_task in done:
+                            outcome = service_task.result()
+                            if str(outcome) == "cancelled" and not run.cancel_event.is_set():
+                                # The service's own timeout is "never answered",
+                                # not a user refusal.
+                                return await record_decision("unavailable", "timeout")
+                            return await record_decision(
+                                _service_decision(outcome),
+                                "cancel" if run.cancel_event.is_set() else "user",
+                            )
+                        await approval_service.cancel_session(service_session)
+                        outcome = await service_task
+                        cancelled = run.cancel_event.is_set()
+                        return await record_decision(
+                            "cancelled" if cancelled else "unavailable",
+                            "cancel" if cancelled else "timeout",
+                        )
                     finally:
                         cancel_waiter.cancel()
                         await asyncio.gather(cancel_waiter, return_exceptions=True)
@@ -3511,6 +3789,9 @@ async def _execute_run(
                     cancel_waiter.cancel()
                     await asyncio.gather(cancel_waiter, return_exceptions=True)
             finally:
+                if service_task is not None and not service_task.done():
+                    service_task.cancel()
+                    await asyncio.gather(service_task, return_exceptions=True)
                 run.approval_futures.pop(approval_event_id, None)
                 run.approval_contexts.pop(approval_event_id, None)
                 if run.status == "waiting":

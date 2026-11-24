@@ -40,12 +40,16 @@ agent/credential_pool.py@e287231，hermes 侧调用点逐一核实如下：
 
 存储：密钥元数据（含池状态）在 settings 的 providers.<pid>.keys[i]；密钥原文在系统凭据库
 （KeyringCredentialStore，service="Atlas"，account=atlas.provider.<pid>.key.<key_id>）。
+构造时传入 ``local_store=LocalCredentialStore(...)`` 可把密钥原文改存本地凭据文档
+（``atlas.models.credential_store``，DSH credentials-local 端口），账户名到记录的映射见
+``LocalCredentialRecordStore``；显式传入 ``store=`` 时以它为准。
 settings 写入为 load+update 合并写（按 key id 合并，不覆盖其他键/其他服务商行）；
 密钥原文永不写入 settings/日志。
 """
 
 from __future__ import annotations
 
+import hashlib
 import re
 import time
 from collections.abc import Callable
@@ -55,6 +59,8 @@ from typing import Any
 import structlog
 
 from atlas.config import load_user_settings, save_user_settings
+from atlas.models.credential_grammar import redact_api_key
+from atlas.models.credential_store import GrantRecord, LocalCredentialStore
 
 log = structlog.get_logger()
 
@@ -315,6 +321,59 @@ def _clean_meta(meta: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in meta.items() if value is not None and value != {}}
 
 
+class LocalCredentialRecordStore:
+    """把 ``LocalCredentialStore`` 适配成 keyring 形状（get/set/delete）。
+
+    ``AtlasCredentialPool`` 按账户名（``atlas.provider.<pid>.key.<key_id>``）读写
+    密钥原文；本适配器把账户名映射成凭据文档 ``records`` 空间里的确定性地址
+    ``atlas-local/<sha256(account)[:24]>``（合法 segment、与账户一一对应），记录
+    载荷为 ``{"account": <account>, "secret": <value>}``。密钥原文只落在凭据文档，
+    不落 settings；``grant`` 载荷在写入前经 ``assert_json_value`` 校验，读取时可被
+    用户手工编辑。
+    """
+
+    SCOPE = "atlas-local"
+
+    def __init__(self, store: LocalCredentialStore) -> None:
+        self._store = store
+
+    @classmethod
+    def record_key(cls, account: str) -> str:
+        """账户名 → ``<scope>/<id>`` 记录地址（确定性、无碰撞实际风险）。"""
+        digest = hashlib.sha256(str(account).encode("utf-8")).hexdigest()[:24]
+        # Segment grammar 要求首字符为字母，摘要为十六进制，故加 "r-" 前缀。
+        return f"{cls.SCOPE}/r-{digest}"
+
+    def get(self, account: str) -> str | None:
+        record = self._store.read_record(self.record_key(account))
+        if isinstance(record, GrantRecord) and isinstance(record.payload, dict):
+            if record.payload.get("account") == account:
+                secret = record.payload.get("secret")
+                return secret if isinstance(secret, str) and secret else None
+        return None
+
+    def set(self, account: str, value: str) -> None:
+        if not isinstance(value, str) or not value:
+            # 账户名不含密钥原文；空值拒绝与 keyring 路径的约定一致。
+            raise ValueError(f"refusing to store an empty secret for {account}")
+        self._store.modify_record(
+            self.record_key(account),
+            lambda _current: GrantRecord(payload={"account": account, "secret": value}),
+        )
+        # 只记录指纹（首尾各 4 字符），密钥原文永不出现在日志里。
+        log.debug(
+            "credentials.local_record_stored",
+            account=account,
+            fingerprint=redact_api_key(value),
+        )
+
+    def delete(self, account: str) -> None:
+        self._store.delete_record(self.record_key(account))
+
+    def __repr__(self) -> str:
+        return f"<LocalCredentialRecordStore store={self._store!r}>"
+
+
 class AtlasCredentialPool:
     """同服务商多密钥轮换池：has_credentials/has_available/select/reclaim/mark_exhausted_and_rotate
     等方法与 hermes agent 的 ``_credential_pool`` 协议子集兼容（调用点见模块头注）。"""
@@ -325,6 +384,7 @@ class AtlasCredentialPool:
         *,
         store: Any | None = None,
         now: Callable[[], float] | None = None,
+        local_store: LocalCredentialStore | None = None,
     ) -> None:
         self._provider_id = str(provider_id or "").strip()
         # credential_pool_matches_provider 用 agent.provider（hermes provider id）比较；
@@ -333,8 +393,13 @@ class AtlasCredentialPool:
 
         catalog_entry = get_provider(self._provider_id)
         self.provider = str((catalog_entry or {}).get("atlas_provider") or self._provider_id)
+        self._local_store = local_store
         if store is not None:
+            # 显式 store 优先：调用方已决定密钥原文从哪里读写。
             self._store = store
+        elif local_store is not None:
+            # 本地凭据文档（credentials-local 端口）作为密钥原文的本地落点。
+            self._store = LocalCredentialRecordStore(local_store)
         else:
             from atlas.telegram import KeyringCredentialStore
 

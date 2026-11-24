@@ -11,6 +11,12 @@ from typing import Any, Callable, Mapping, Sequence
 
 from atlas.agent.planning import TaskPlan
 from atlas.agent.todo_state import TodoStore
+from atlas.engine.kernel.tools import EDIT_TOOL_NAMES, READ_ONLY_TOOLS as KERNEL_READ_ONLY_TOOLS
+
+#: Actions ``local_file`` may perform without changing user state. The same
+#: classifier ``ToolScheduler.supports_parallel`` uses for local_file, so plan
+#: mode, parallel scheduling and approval agree on what "read" means.
+READ_ONLY_FILE_ACTIONS = frozenset({"read", "list", "glob", "search", "stat"})
 
 READ_ONLY_TOOLS = frozenset({
     "read_file", "search_files", "glob", "grep", "Read", "Glob", "Grep",
@@ -23,6 +29,22 @@ READ_ONLY_TOOLS = frozenset({
     "ios_ui_describe", "view_image", "update_plan", "list_available_plugins_to_install",
     "TaskGet", "TaskList", "tool_search", "skill_search", "use_skill", "memory_search",
 })
+
+
+def tool_is_read_only(name: str, arguments: Mapping[str, Any] | None = None) -> bool:
+    """One answer for "may plan mode run this call?".
+
+    ``local_file`` is one tool whose safety depends on its action, so it is
+    classified here exactly as the scheduler classifies it: read-shaped actions
+    pass, anything else does not. Edit tools are never read-only even when the
+    name would otherwise appear in a set.
+    """
+    if name in EDIT_TOOL_NAMES:
+        return False
+    if name == "local_file":
+        action = str((arguments or {}).get("action") or "read").lower()
+        return action in READ_ONLY_FILE_ACTIONS
+    return name in READ_ONLY_TOOLS or name in KERNEL_READ_ONLY_TOOLS
 
 
 class PlanMode:
@@ -41,7 +63,20 @@ class PlanMode:
         self.persist = plan_update_callback
         self.todo_store = todo_store or self._get("todo_store", None)
         value = plan_state or self._get("plan_state", None)
-        self.plan = TaskPlan.from_dict(dict(value)) if value else None
+        self._restored_mode: str | None = None
+        self.plan = None
+        if value:
+            snapshot = dict(value)
+            stored_mode = str(snapshot.get("mode") or "")
+            # A mode-only snapshot is how EnterPlanMode survives a resume before
+            # the model has produced a plan; it is not a corrupt TaskPlan.
+            if stored_mode in {"act", "plan"}:
+                self._restored_mode = stored_mode
+                self._set("mode", stored_mode)
+            try:
+                self.plan = TaskPlan.from_dict(snapshot)
+            except ValueError:
+                self.plan = None
 
     def _get(self, key: str, default: Any = None) -> Any:
         return self.state.get(key, default) if isinstance(self.state, dict) else getattr(self.state, key, default)
@@ -64,20 +99,29 @@ class PlanMode:
             raise PermissionError("Execution requires user approval of the plan")
         self._set("mode", "act")
 
-    def require_tool(self, name: str, *, read_only: bool = False) -> None:
-        if self.active and name not in READ_ONLY_TOOLS and not read_only:
+    def require_tool(self, name: str, *, read_only: bool = False,
+                     arguments: Mapping[str, Any] | None = None) -> None:
+        if self.active and not tool_is_read_only(name, arguments) and not read_only:
             raise PermissionError(f"Tool {name} is unavailable in read-only plan mode")
 
     def filter_tools(self, tools: Sequence[Mapping[str, Any]], *,
                      read_only_names: Sequence[str] = ()) -> list[Mapping[str, Any]]:
         if not self.active:
             return list(tools)
-        names = READ_ONLY_TOOLS | frozenset(read_only_names)
-        return [tool for tool in tools if str((tool.get("function") or tool).get("name", "")) in names]
+        names = frozenset(read_only_names)
+        return [
+            tool for tool in tools
+            if tool_is_read_only(str((tool.get("function") or tool).get("name", "")))
+            or str((tool.get("function") or tool).get("name", "")) in names
+        ]
 
     async def update_plan(self, value: Mapping[str, Any]) -> dict[str, Any]:
         plan = TaskPlan.from_dict(dict(value))
         snapshot = plan.to_dict()
+        # Persist the live mode beside the plan: a resumed session must not come
+        # back in plan mode with execution tools, nor in act mode while the
+        # transcript still says "wait for approval".
+        snapshot["mode"] = str(self._get("mode", "act"))
         if self.persist is None:
             raise RuntimeError("Plan updates require the existing plan_update_callback")
         result = self.persist(snapshot)

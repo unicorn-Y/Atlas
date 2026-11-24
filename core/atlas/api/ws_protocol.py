@@ -17,13 +17,16 @@ place while the shape gains a name.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
-from typing import Any, Callable, Mapping
+from typing import Any, Mapping
 
 __all__ = [
     "InboundMessage",
     "INBOUND",
     "PROTOCOL_VERSION",
+    "RUN_ID_PATTERN",
+    "run_id_is_safe",
     "unknown_message_types",
     "validate",
 ]
@@ -31,6 +34,17 @@ __all__ = [
 #: Bumped when a required field or a message type changes meaning. Clients can
 #: read it from ``/api/health`` and refuse to talk to a build they do not know.
 PROTOCOL_VERSION = 2
+
+#: ``run_id`` reaches a filesystem path (``~/.atlas/attachments/<run_id>/``) and
+#: the runtime run table, so it is a token — never a path. The allowed alphabet
+#: excludes ``/``, ``\``, ``:`` (drive letters), ``..`` anywhere and control
+#: characters; the first character may not be a dot so ``.``/``..`` are out.
+RUN_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+def run_id_is_safe(value: Any) -> bool:
+    """True when *value* is an opaque run id that cannot escape its directory."""
+    return isinstance(value, str) and RUN_ID_PATTERN.fullmatch(value) is not None
 
 
 @dataclass(frozen=True)
@@ -42,6 +56,9 @@ class InboundMessage:
     optional: tuple[str, ...] = ()
     #: A field that must be one of a closed set.
     enums: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    #: Backward-compatible spellings, canonical name -> alternates. The first
+    #: alternate with a value is copied onto the canonical key before dispatch.
+    aliases: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     #: Reject fields this message does not declare. Off by default: a client may
     #: be newer than the server, and dropping extra fields is friendlier than
     #: refusing the whole frame.
@@ -51,26 +68,40 @@ class InboundMessage:
 #: Every frame the router accepts. Kept as data so the router, a test, and a
 #: client generator all read the same list.
 INBOUND: tuple[InboundMessage, ...] = (
-    InboundMessage("run.start", required=("run_id", "conversation_id", "content"),
-                   optional=("workspace", "model", "reasoning_effort", "mode",
+    # ``conversation_id`` and ``content`` were required here, but the runtime has
+# always defaulted both (new conversation id; empty prompt) and the desktop
+# entry points send only ``run_id``. Requiring them rejected frames the server
+# could serve, so they are optional; the handler still validates their types.
+    InboundMessage("run.start", required=("run_id",),
+                   optional=("conversation_id", "content", "workspace", "model",
+                             "reasoning_effort", "mode",
                              "permission_mode", "agent_preset_id", "images",
                              "documents", "read_only", "sandbox_permissions")),
     InboundMessage("resume", required=("run_id",),
                    optional=("after_sequence", "conversation_id")),
-    InboundMessage("rules.trust", required=("event_id",),
-                   optional=("approve", "scope", "rules")),
+    InboundMessage("rules.trust",
+                   optional=("event_id", "run_id", "approve", "trust", "scope", "rules")),
     InboundMessage("run.cancel", required=("run_id",)),
     InboundMessage("run.steer", required=("run_id", "content"),
                    optional=("immediate", "send_now", "yield_requested", "lane")),
-    InboundMessage("run.plan.approve", required=("run_id", "action"),
-                   optional=("feedback", "plan"),
+    InboundMessage("run.plan.approve", required=("run_id",),
+                   optional=("action", "feedback", "plan", "edits", "event_id"),
                    enums={"action": ("approve", "reject", "edit")}),
     InboundMessage("approval.response", required=("event_id", "choice"),
                    optional=("reason", "scope", "permission_scope")),
     InboundMessage("input.response", required=("event_id",),
-                   optional=("value", "answers")),
+                   optional=("value", "text", "answers"),
+                   aliases={"value": ("text", "answers")}),
+    # The desktop client has always sent ``text``; the typed contract required
+    # ``content``, so every subtask answer was rejected by validate() before the
+    # handler ran. Both spellings now map to the canonical field.
     InboundMessage("subtask.message", required=("subtask_id", "content"),
-                   optional=("run_id",)),
+                   optional=("run_id", "text"),
+                   aliases={"content": ("text",)}),
+    InboundMessage("run.pause", required=("run_id",)),
+    InboundMessage("run.resume", required=("run_id",)),
+    InboundMessage("run.background", required=("run_id",)),
+    InboundMessage("run.foreground", required=("run_id",)),
 )
 
 _BY_TYPE: dict[str, InboundMessage] = {m.type: m for m in INBOUND}
@@ -97,9 +128,22 @@ def validate(frame: Any) -> tuple[dict[str, Any] | None, str | None]:
         return None, f"unknown message type {msg_type!r}; known types: {known}"
 
     payload = dict(frame)
+    for canonical, alternates in spec.aliases.items():
+        if payload.get(canonical) is None:
+            for alternate in alternates:
+                if payload.get(alternate) is not None:
+                    payload[canonical] = payload[alternate]
+                    break
+    if payload.get("run_id") is not None and not run_id_is_safe(payload.get("run_id")):
+        return None, (
+            "run_id must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ "
+            "(no '/', '\\\\', '..' or drive letters)"
+        )
     for name in spec.required:
         if payload.get(name) is None:
-            return None, f"{msg_type}: missing required field {name!r}"
+            alternates = spec.aliases.get(name)
+            hint = f" (or {'/'.join(alternates)})" if alternates else ""
+            return None, f"{msg_type}: missing required field {name!r}{hint}"
     for name, allowed in spec.enums.items():
         value = payload.get(name)
         if value is not None and value not in allowed:
@@ -123,6 +167,7 @@ def describe() -> list[dict[str, Any]]:
             "required": list(spec.required),
             "optional": list(spec.optional),
             "enums": {k: list(v) for k, v in spec.enums.items()},
+            "aliases": {k: list(v) for k, v in spec.aliases.items()},
         }
         for spec in INBOUND
     ]

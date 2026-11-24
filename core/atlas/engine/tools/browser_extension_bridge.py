@@ -23,6 +23,50 @@ _SERVER_THREAD: threading.Thread | None = None
 _LAST_SEEN = 0.0
 _PORT = int(os.environ.get("ATLAS_BROWSER_EXTENSION_PORT", "8766"))
 
+#: Only browser extensions may drive the bridge.  A normal web page reaching
+#: the loopback port presents ``http(s)://`` and is refused before it can try a
+#: pairing code (DNS-rebinding / localhost-probing defence).
+_ALLOWED_ORIGIN_PREFIXES = (
+    "chrome-extension://",
+    "moz-extension://",
+    "edge-extension://",
+)
+_PAIR_FAILURE_LIMIT = 5
+_PAIR_LOCK_SECONDS = 30.0
+_PAIR_FAILURES = 0
+_PAIR_LOCK_UNTIL = 0.0
+
+
+def _socket_origin(socket: Any) -> str:
+    for holder in (getattr(socket, "request", None), socket):
+        headers = getattr(holder, "headers", None)
+        if headers is not None:
+            try:
+                return str(headers.get("Origin") or headers.get("origin") or "")
+            except Exception:  # noqa: BLE001 - malformed header containers are untrusted
+                return ""
+    headers = getattr(socket, "request_headers", None)
+    if headers is not None:
+        try:
+            return str(headers.get("Origin") or headers.get("origin") or "")
+        except Exception:  # noqa: BLE001
+            return ""
+    return ""
+
+
+def _origin_allowed(origin: str) -> bool:
+    if not origin:
+        # Native local clients (the bundled extension in a dev tools context)
+        # may omit Origin; that is not a web page and cannot be forged by one.
+        return True
+    return origin.lower().startswith(_ALLOWED_ORIGIN_PREFIXES)
+
+
+def _rotate_pairing_code() -> str:
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    _save_browser_settings({"extension_pairing_code": code, "extension_token": ""})
+    return code
+
 
 def _browser_settings() -> dict[str, Any]:
     from atlas.config import load_user_settings
@@ -104,7 +148,14 @@ def _server_main() -> None:
 
 
 async def _handle_socket(socket: Any, *_: Any) -> None:
-    global _SOCKET, _LAST_SEEN
+    global _SOCKET, _LAST_SEEN, _PAIR_FAILURES, _PAIR_LOCK_UNTIL
+    origin = _socket_origin(socket)
+    if not _origin_allowed(origin):
+        try:
+            await socket.close(code=4003, reason="origin not allowed")
+        except Exception:  # noqa: BLE001 - refusing is the point; close may race
+            pass
+        return
     try:
         async for raw in socket:
             try:
@@ -112,11 +163,33 @@ async def _handle_socket(socket: Any, *_: Any) -> None:
             except (TypeError, ValueError):
                 continue
             if message.get("type") == "pair":
+                now = time.monotonic()
+                with _LOCK:
+                    locked = now < _PAIR_LOCK_UNTIL
+                if locked:
+                    await socket.send(json.dumps({
+                        "type": "paired", "ok": False,
+                        "error": "配对尝试过多，请稍后再试",
+                    }))
+                    continue
                 supplied = str(message.get("code") or "")
                 expected = _ensure_code()
                 if not secrets.compare_digest(supplied, expected):
+                    with _LOCK:
+                        _PAIR_FAILURES += 1
+                        failures = _PAIR_FAILURES
+                        if failures >= _PAIR_FAILURE_LIMIT:
+                            _PAIR_FAILURES = 0
+                            _PAIR_LOCK_UNTIL = time.monotonic() + _PAIR_LOCK_SECONDS
+                    if failures >= _PAIR_FAILURE_LIMIT:
+                        # A guessed code consumed the whole budget: rotate the
+                        # secret and back off so guessing starts over.
+                        _rotate_pairing_code()
                     await socket.send(json.dumps({"type": "paired", "ok": False, "error": "配对码无效"}))
                     continue
+                with _LOCK:
+                    _PAIR_FAILURES = 0
+                    _PAIR_LOCK_UNTIL = 0.0
                 token = secrets.token_urlsafe(32)
                 _save_browser_settings({"extension_token": token, "extension_pairing_code": ""})
                 await socket.send(json.dumps({"type": "paired", "ok": True, "token": token}))
@@ -135,9 +208,17 @@ async def _handle_socket(socket: Any, *_: Any) -> None:
                     _LAST_SEEN = time.monotonic()
                 await socket.send(json.dumps({"type": "ready"}))
                 continue
-            if message.get("type") == "ping":
-                continue
             with _LOCK:
+                authenticated = _SOCKET is socket
+                if message.get("type") == "ping":
+                    # Only an authenticated extension may renew liveness;
+                    # otherwise any loopback client could keep the bridge
+                    # "connected" forever with a ping loop.
+                    if authenticated:
+                        _LAST_SEEN = time.monotonic()
+                    continue
+                if not authenticated:
+                    continue
                 _LAST_SEEN = time.monotonic()
                 pending = _PENDING.get(str(message.get("id") or ""))
             if pending is not None and not pending.done():

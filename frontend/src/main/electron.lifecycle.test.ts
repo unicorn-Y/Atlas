@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => {
     },
     BrowserWindow: { getAllWindows: vi.fn(() => []), getFocusedWindow: vi.fn() },
     ipcMain: { on: vi.fn(), handle: vi.fn() },
+  protocol: { registerSchemesAsPrivileged: vi.fn(), handle: vi.fn(), unhandle: vi.fn() },
     globalShortcut: { register: vi.fn(), unregister: vi.fn(), unregisterAll: vi.fn(), isRegistered: vi.fn(() => false) },
     Menu: { buildFromTemplate: vi.fn((items: unknown[]) => items), setApplicationMenu: vi.fn() },
     Tray: vi.fn(function () { return tray; }),

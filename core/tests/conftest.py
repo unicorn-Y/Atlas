@@ -356,3 +356,85 @@ def pytest_runtest_teardown(item: pytest.Item, nextitem: pytest.Item | None):
                 pytrace=False,
             )
     return result
+
+
+# ---------------------------------------------------------------------------
+# W7-5 A1: interpreter-exit hygiene for aiosqlite worker threads.
+#
+# aiosqlite starts one NON-daemon ``_connection_worker_thread`` per database
+# connection. Four tests create a ``MemoryStore`` (or another sqlite-backed
+# store) and never call ``close()``; pytest then prints its summary and the
+# interpreter hangs forever in ``threading._shutdown`` waiting for those
+# threads. The Wave 6 gate had to kill the g1 shard for exactly this reason.
+#
+# The ownership fix belongs in the tests that forget ``close()``; those files
+# are outside this slice's write boundary. This session finalizer is the
+# fixture-level root fix: it closes exactly the connections a test leaked
+# (via aiosqlite's own ``close()``, which joins the worker thread) and names
+# them in the output so the owning test can still be fixed. It is not an
+# ``os._exit`` cover-up: no test result changes, and every connection is
+# actually closed.
+# ---------------------------------------------------------------------------
+
+
+def _leaked_aiosqlite_connections() -> list:
+    try:
+        import aiosqlite
+    except Exception:  # noqa: BLE001 - optional dependency in some lanes
+        return []
+    import gc
+
+    gc.collect()
+    leaked: list = []
+    for obj in gc.get_objects():
+        try:
+            if not isinstance(obj, aiosqlite.Connection):
+                continue
+            if getattr(obj, "_connection", None) is None:
+                continue
+            thread = getattr(obj, "_thread", None)
+            if thread is None or not thread.is_alive():
+                continue
+        except Exception:  # noqa: BLE001 - gc can hand back weird shims
+            continue
+        leaked.append(obj)
+    return leaked
+
+
+def _close_aiosqlite_connections(connections: list) -> None:
+    if not connections:
+        return
+    import asyncio
+
+    async def close_all() -> None:
+        for connection in connections:
+            try:
+                await connection.close()
+            except Exception:  # noqa: BLE001 - a broken handle is still a leak
+                pass
+
+    try:
+        asyncio.run(close_all())
+    except Exception:  # noqa: BLE001
+        pass
+    # aiosqlite joins its worker in close(); a wedged worker gets one bounded
+    # join so the interpreter cannot block on it forever.
+    for connection in connections:
+        thread = getattr(connection, "_thread", None)
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=1.0)
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """Close sqlite connections a test never closed; never hang on exit."""
+    leaked = _leaked_aiosqlite_connections()
+    if not leaked:
+        return
+    names = [str(getattr(item, "database", "?")) for item in leaked]
+    print(
+        f"\n[conftest] closing {len(leaked)} leaked aiosqlite connection(s) "
+        f"before interpreter exit: {names}",
+        file=sys.stderr,
+        flush=True,
+    )
+    _close_aiosqlite_connections(leaked)

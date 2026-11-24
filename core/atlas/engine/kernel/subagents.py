@@ -41,6 +41,81 @@ class SubagentManager:
 
     def __init__(self, runner: Callable[..., Any]) -> None:
         self._runner = runner
+        self._active: set[asyncio.Task[Any]] = set()
+
+    @property
+    def active_count(self) -> int:
+        return sum(1 for task in self._active if not task.done())
+
+    async def cancel_all(self) -> int:
+        """Hard-cancel every child run this manager owns.
+
+        The cancellation event is the cooperative path; this is the teardown
+        path for a host that abandons the parent session without setting that
+        event. Awaiting the cancelled tasks gives the child's own ``finally``
+        blocks a chance to release capacity and stop processes, so no orphan
+        keeps running after its parent is gone.
+        """
+        tasks = [task for task in self._active if not task.done()]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        return len(tasks)
+
+    async def _run_guarded(
+        self, coroutine: Any, cancel_event: Any,
+    ) -> Any:
+        """Run one child, stopping it when its cancellation event fires.
+
+        Relaying an event only stops a child that reaches a checkpoint. A tool
+        blocked inside its own handler would survive the event; cancelling the
+        runner task stops it. The cancellation is *awaited* before returning, so
+        the child's own ``finally`` blocks (process shutdown, capacity release,
+        session hooks) complete instead of being truncated, and the caller gets
+        the established terminal contract — a ``status="cancelled"`` result —
+        rather than an uncaught ``CancelledError`` from an event the parent did
+        not raise on this task.
+        """
+        run_task: asyncio.Task[Any] = asyncio.create_task(coroutine)
+        self._active.add(run_task)
+        waiter: asyncio.Task[Any] | None = None
+        wait = getattr(cancel_event, "wait", None)
+        if cancel_event is not None and callable(wait):
+            waiter = asyncio.create_task(wait())
+        try:
+            if waiter is None:
+                return await run_task
+            done, _ = await asyncio.wait(
+                {run_task, waiter}, return_when=asyncio.FIRST_COMPLETED,
+            )
+            if waiter in done and not run_task.done():
+                run_task.cancel()
+                # Wait for finally/cleanup. The child may finish its cooperative
+                # cancellation path (returning its own result) or be unwound by
+                # the task cancellation; either way it settles here first.
+                settled = await asyncio.gather(run_task, return_exceptions=True)
+                outcome = settled[0] if settled else None
+                if isinstance(outcome, dict) and outcome.get("status") == "cancelled":
+                    return outcome
+                return {
+                    "status": "cancelled",
+                    "result": "子任务已取消。",
+                    "evidence": [],
+                }
+            return await run_task
+        except asyncio.CancelledError:
+            # This task itself was cancelled (user interrupt / cancel_all), not
+            # just the child event: unwind the child and relay the cancellation.
+            if not run_task.done():
+                run_task.cancel()
+            await asyncio.gather(run_task, return_exceptions=True)
+            raise
+        finally:
+            self._active.discard(run_task)
+            if waiter is not None and not waiter.done():
+                waiter.cancel()
+                await asyncio.gather(waiter, return_exceptions=True)
 
     async def run(
         self, *, goal: str, context: str | None, cwd: str | None,
@@ -97,14 +172,24 @@ class SubagentManager:
         # Approval callback, allow/deny lists, role/depth, cancellation and
         # sandbox/SSH callbacks are copied untouched into the native worker.
         try:
-            result = await self._runner(
-                goal=goal, context=context, cwd=cwd, subtask_id=subtask_id,
-                atlas_options=options, on_progress=on_progress,
+            result = await self._run_guarded(
+                self._runner(
+                    goal=goal, context=context, cwd=cwd, subtask_id=subtask_id,
+                    atlas_options=options, on_progress=on_progress,
+                ),
+                options.get("cancel_event"),
             )
         except asyncio.CancelledError:
             raise  # DelegationService must relay cancellation to its parent.
         except Exception as exc:
-            result = {"status": "failed", "result": f"{type(exc).__name__}: {exc}", "evidence": []}
+            # Render only the safe outer message. The exception class travels as
+            # a separate field instead of being spliced into model-visible text.
+            result = {
+                "status": "failed",
+                "result": str(exc) or "unknown subagent failure",
+                "error_type": type(exc).__name__,
+                "evidence": [],
+            }
 
         evidence = list(result.get("evidence") or [])
         token_rows = [row for row in evidence if isinstance(row, dict)]

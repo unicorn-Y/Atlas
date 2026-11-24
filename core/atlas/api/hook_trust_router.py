@@ -52,3 +52,84 @@ async def set_hook_trust(
         raise HTTPException(status_code=404, detail="Hook 不存在") from exc
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+# ---------------------------------------------------------------------------
+# Install-time build approval. Separate names, storage and verbs from runtime
+# hook trust: nothing here reads or writes HookStore's hooks.trust.json, and
+# the hook-trust routes above never touch a profile's allowBuilds policy.
+# ---------------------------------------------------------------------------
+
+
+class InstallBuildApprovalRequest(BaseModel):
+    builds: list[str] = Field(min_length=1, max_length=100)
+    profile: str | None = None
+    workspace: str | None = None
+
+
+def _service(name: str, services: AppServices) -> Any:
+    value = getattr(services, name, None)
+    if value is None:
+        value = getattr(_server(), name, None)
+    return value
+
+
+def _install_approval_profile(profile: str | None, workspace: str | None) -> str:
+    from atlas.plugins.build_approval import profile_slug, workspace_profile
+
+    if profile:
+        return profile_slug(profile)
+    return workspace_profile(workspace) or "default"
+
+
+@router.get("/api/plugins/build-approvals")
+async def list_install_build_approvals(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    profile: str | None = None,
+    workspace: str | None = None,
+) -> dict[str, Any]:
+    plugin_runtime = _service("plugin_runtime", services)
+    if plugin_runtime is None:
+        raise HTTPException(status_code=503, detail="插件服务尚未就绪")
+    try:
+        slug = _install_approval_profile(profile, workspace)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return plugin_runtime.pending_builds(slug)
+
+
+@router.post("/api/plugins/build-approvals/approve")
+async def approve_install_builds(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    request: InstallBuildApprovalRequest,
+) -> dict[str, Any]:
+    plugin_runtime = _service("plugin_runtime", services)
+    if plugin_runtime is None:
+        raise HTTPException(status_code=503, detail="插件服务尚未就绪")
+    from atlas.plugins.build_approval import (
+        PACKAGE_NAME_MAX_LENGTH,
+        StaleBuildApprovalError,
+        carries_credential,
+    )
+
+    try:
+        slug = _install_approval_profile(request.profile, request.workspace)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    names: list[str] = []
+    for raw in request.builds:
+        name = str(raw).strip()
+        if (not name or "*" in name or "?" in name or len(name) > PACKAGE_NAME_MAX_LENGTH
+                or carries_credential(name)):
+            raise HTTPException(status_code=422, detail="builds must be exact package names")
+        if name not in names:
+            names.append(name)
+    try:
+        return plugin_runtime.approve_builds(names, profile=slug)
+    except StaleBuildApprovalError as exc:
+        raise HTTPException(status_code=409, detail={
+            "code": "stale-approval", "names": exc.names,
+            "message": "build approval is stale; read pending builds again",
+        }) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc

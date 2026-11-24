@@ -1,7 +1,7 @@
 {
   "build": {
     "server_source": "atlas\\server.py",
-    "fastapi_version": "0.141.1"
+    "fastapi_version": "0.133.1"
   },
   "routes": [
     {
@@ -1226,6 +1226,353 @@
               "description": "Validation Error"
             }
           }
+        }
+      ]
+    },
+    {
+      "path": "/api/approvals",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "list_pending_approvals_api_approvals_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "session_id",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Session Id"
+              }
+            },
+            {
+              "in": "query",
+              "name": "profile",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Profile"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response List Pending Approvals Api Approvals Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/approvals/events",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "approval_events_api_approvals_events_get",
+          "parameters": [],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {}
+                }
+              },
+              "description": "Successful Response"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/approvals/grants",
+      "operations": [
+        {
+          "method": "DELETE",
+          "operation_id": "revoke_approval_grant_api_approvals_grants_delete",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "session_id",
+              "required": true,
+              "schema": {
+                "title": "Session Id",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "tool",
+              "required": true,
+              "schema": {
+                "title": "Tool",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "path_prefix",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Path Prefix"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Revoke Approval Grant Api Approvals Grants Delete",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/approvals/grants",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "list_grants_api_approvals_grants_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "session_id",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Session Id"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response List Grants Api Approvals Grants Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/approvals/history",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "approval_history_api_approvals_history_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "limit",
+              "required": false,
+              "schema": {
+                "default": 100,
+                "maximum": 500,
+                "minimum": 1,
+                "title": "Limit",
+                "type": "integer"
+              }
+            },
+            {
+              "in": "query",
+              "name": "request_id",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Request Id"
+              }
+            },
+            {
+              "in": "query",
+              "name": "session_id",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Session Id"
+              }
+            },
+            {
+              "in": "query",
+              "name": "event",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Event"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Approval History Api Approvals History Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/approvals/{request_id:path}",
+      "operations": [
+        {
+          "method": "DELETE",
+          "include_in_schema": false,
+          "parameters": [
+            {
+              "name": "request_id",
+              "in": "path",
+              "required": true,
+              "type": "None",
+              "default": null
+            }
+          ],
+          "request_body_model": null,
+          "response_model": "None"
+        }
+      ]
+    },
+    {
+      "path": "/api/approvals/{request_id:path}/decide",
+      "operations": [
+        {
+          "method": "POST",
+          "include_in_schema": false,
+          "parameters": [
+            {
+              "name": "request_id",
+              "in": "path",
+              "required": true,
+              "type": "None",
+              "default": null
+            }
+          ],
+          "request_body_model": "None",
+          "response_model": "None"
         }
       ]
     },
@@ -5880,6 +6227,52 @@
       ]
     },
     {
+      "path": "/api/commands/invoke",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "invoke_plugin_command_api_commands_invoke_post",
+          "parameters": [],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Req",
+                  "type": "object"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Invoke Plugin Command Api Commands Invoke Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
       "path": "/api/commands/render",
       "operations": [
         {
@@ -7361,6 +7754,172 @@
       ]
     },
     {
+      "path": "/api/conversations/{conversation_id}/explain",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "explain_conversation_message_api_conversations__conversation_id__explain_get",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "conversation_id",
+              "required": true,
+              "schema": {
+                "title": "Conversation Id",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "message_id",
+              "required": true,
+              "schema": {
+                "maxLength": 128,
+                "minLength": 1,
+                "title": "Message Id",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Explain Conversation Message Api Conversations  Conversation Id  Explain Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/conversations/{conversation_id}/export",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "export_conversation_api_conversations__conversation_id__export_get",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "conversation_id",
+              "required": true,
+              "schema": {
+                "title": "Conversation Id",
+                "type": "string"
+              }
+            },
+            {
+              "description": "Include turns that in-place compaction archived (what the user still sees).",
+              "in": "query",
+              "name": "include_compacted",
+              "required": false,
+              "schema": {
+                "default": false,
+                "description": "Include turns that in-place compaction archived (what the user still sees).",
+                "title": "Include Compacted",
+                "type": "boolean"
+              }
+            },
+            {
+              "description": "Include every stored row with its active/compacted flags (lossless backup shape).",
+              "in": "query",
+              "name": "include_inactive",
+              "required": false,
+              "schema": {
+                "default": false,
+                "description": "Include every stored row with its active/compacted flags (lossless backup shape).",
+                "title": "Include Inactive",
+                "type": "boolean"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Export Conversation Api Conversations  Conversation Id  Export Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/conversations/{conversation_id}/export.zip",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "export_conversation_zip_api_conversations__conversation_id__export_zip_get",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "conversation_id",
+              "required": true,
+              "schema": {
+                "title": "Conversation Id",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {}
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
       "path": "/api/conversations/{conversation_id}/fork",
       "operations": [
         {
@@ -8151,6 +8710,51 @@
       ]
     },
     {
+      "path": "/api/conversations/{conversation_id}/refresh-title",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "refresh_conversation_title_api_conversations__conversation_id__refresh_title_post",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "conversation_id",
+              "required": true,
+              "schema": {
+                "title": "Conversation Id",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Refresh Conversation Title Api Conversations  Conversation Id  Refresh Title Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
       "path": "/api/conversations/{conversation_id}/rewind",
       "operations": [
         {
@@ -8769,6 +9373,74 @@
                       "type": "string"
                     },
                     "title": "Response Suggest Conversation Title Api Conversations  Conversation Id  Suggest Title Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/conversations/{conversation_id}/timeline",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "get_conversation_timeline_api_conversations__conversation_id__timeline_get",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "conversation_id",
+              "required": true,
+              "schema": {
+                "title": "Conversation Id",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "limit",
+              "required": false,
+              "schema": {
+                "default": 500,
+                "maximum": 2000,
+                "minimum": 1,
+                "title": "Limit",
+                "type": "integer"
+              }
+            },
+            {
+              "in": "query",
+              "name": "after_row_id",
+              "required": false,
+              "schema": {
+                "default": 0,
+                "minimum": 0,
+                "title": "After Row Id",
+                "type": "integer"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Get Conversation Timeline Api Conversations  Conversation Id  Timeline Get",
                     "type": "object"
                   }
                 }
@@ -11710,6 +12382,75 @@
       ]
     },
     {
+      "path": "/api/engine-goals/resume",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "resume_stranded_goal_api_engine_goals_resume_post",
+          "parameters": [],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResumePayload"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Resume Stranded Goal Api Engine Goals Resume Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/engine-goals/stranded",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "list_stranded_goals_api_engine_goals_stranded_get",
+          "parameters": [],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response List Stranded Goals Api Engine Goals Stranded Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          }
+        }
+      ]
+    },
+    {
       "path": "/api/evolution/branches",
       "operations": [
         {
@@ -13445,6 +14186,272 @@
                   "schema": {
                     "additionalProperties": true,
                     "title": "Response Validate Extension Package Source Api Extension Packages  Source Id  Validate Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/feedback",
+      "operations": [
+        {
+          "method": "DELETE",
+          "operation_id": "delete_feedback_api_feedback_delete",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "conversation_id",
+              "required": true,
+              "schema": {
+                "maxLength": 200,
+                "minLength": 1,
+                "title": "Conversation Id",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "message_id",
+              "required": true,
+              "schema": {
+                "maxLength": 200,
+                "minLength": 1,
+                "title": "Message Id",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "expected_version",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Expected Version"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Delete Feedback Api Feedback Delete",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/feedback",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "list_feedback_api_feedback_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "conversation_id",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "maxLength": 200,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Conversation Id"
+              }
+            },
+            {
+              "in": "query",
+              "name": "message_id",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "maxLength": 200,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Message Id"
+              }
+            },
+            {
+              "in": "query",
+              "name": "rating",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "pattern": "^(positive|negative)$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Rating"
+              }
+            },
+            {
+              "in": "query",
+              "name": "limit",
+              "required": false,
+              "schema": {
+                "default": 200,
+                "maximum": 1000,
+                "minimum": 1,
+                "title": "Limit",
+                "type": "integer"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response List Feedback Api Feedback Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/feedback",
+      "operations": [
+        {
+          "method": "PUT",
+          "operation_id": "put_feedback_api_feedback_put",
+          "parameters": [],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedbackPut"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Put Feedback Api Feedback Put",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/feedback/audit",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "feedback_audit_api_feedback_audit_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "limit",
+              "required": false,
+              "schema": {
+                "default": 100,
+                "maximum": 1000,
+                "minimum": 1,
+                "title": "Limit",
+                "type": "integer"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Feedback Audit Api Feedback Audit Get",
                     "type": "object"
                   }
                 }
@@ -19575,6 +20582,521 @@
       ]
     },
     {
+      "path": "/api/mcp/manager/events",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "mcp_resource_events_api_mcp_manager_events_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "limit",
+              "required": false,
+              "schema": {
+                "default": 50,
+                "maximum": 200,
+                "minimum": 1,
+                "title": "Limit",
+                "type": "integer"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Mcp Resource Events Api Mcp Manager Events Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/mcp/manager/health",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "mcp_health_api_mcp_manager_health_get",
+          "parameters": [],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Mcp Health Api Mcp Manager Health Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/mcp/manager/servers",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "list_mcp_servers_api_mcp_manager_servers_get",
+          "parameters": [],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response List Mcp Servers Api Mcp Manager Servers Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/mcp/manager/servers/{name}",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "get_mcp_server_api_mcp_manager_servers__name__get",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "name",
+              "required": true,
+              "schema": {
+                "title": "Name",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Get Mcp Server Api Mcp Manager Servers  Name  Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/mcp/manager/servers/{name}/refresh-tools",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "refresh_mcp_server_tools_api_mcp_manager_servers__name__refresh_tools_post",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "name",
+              "required": true,
+              "schema": {
+                "title": "Name",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Refresh Mcp Server Tools Api Mcp Manager Servers  Name  Refresh Tools Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/mcp/manager/servers/{name}/resource-templates",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "list_mcp_server_resource_templates_api_mcp_manager_servers__name__resource_templates_get",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "name",
+              "required": true,
+              "schema": {
+                "title": "Name",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "cursor",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Cursor"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response List Mcp Server Resource Templates Api Mcp Manager Servers  Name  Resource Templates Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/mcp/manager/servers/{name}/resources",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "list_mcp_server_resources_api_mcp_manager_servers__name__resources_get",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "name",
+              "required": true,
+              "schema": {
+                "title": "Name",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "cursor",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Cursor"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response List Mcp Server Resources Api Mcp Manager Servers  Name  Resources Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/mcp/manager/servers/{name}/restart",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "restart_mcp_server_api_mcp_manager_servers__name__restart_post",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "name",
+              "required": true,
+              "schema": {
+                "title": "Name",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Restart Mcp Server Api Mcp Manager Servers  Name  Restart Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/mcp/manager/servers/{name}/start",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "start_mcp_server_api_mcp_manager_servers__name__start_post",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "name",
+              "required": true,
+              "schema": {
+                "title": "Name",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Start Mcp Server Api Mcp Manager Servers  Name  Start Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/mcp/manager/servers/{name}/stop",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "stop_mcp_server_api_mcp_manager_servers__name__stop_post",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "name",
+              "required": true,
+              "schema": {
+                "title": "Name",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Stop Mcp Server Api Mcp Manager Servers  Name  Stop Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/mcp/manager/servers/{name}/tools",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "get_mcp_server_tools_api_mcp_manager_servers__name__tools_get",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "name",
+              "required": true,
+              "schema": {
+                "title": "Name",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Get Mcp Server Tools Api Mcp Manager Servers  Name  Tools Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/mcp/manager/status",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "mcp_status_api_mcp_manager_status_get",
+          "parameters": [],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Mcp Status Api Mcp Manager Status Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          }
+        }
+      ]
+    },
+    {
       "path": "/api/mcp/resource-templates",
       "operations": [
         {
@@ -22877,6 +24399,214 @@
       ]
     },
     {
+      "path": "/api/permissions",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "list_permissions_api_permissions_get",
+          "parameters": [],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response List Permissions Api Permissions Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/permissions/clear",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "clear_permissions_api_permissions_clear_post",
+          "parameters": [],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Clear Permissions Api Permissions Clear Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/permissions/presets",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "list_presets_api_permissions_presets_get",
+          "parameters": [],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response List Presets Api Permissions Presets Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/permissions/presets/resolve",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "resolve_preset_api_permissions_presets_resolve_post",
+          "parameters": [],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PresetRequest"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Resolve Preset Api Permissions Presets Resolve Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/permissions/presets/{name}",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "show_preset_api_permissions_presets__name__get",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "name",
+              "required": true,
+              "schema": {
+                "title": "Name",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Show Preset Api Permissions Presets  Name  Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/permissions/revoke",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "revoke_permissions_api_permissions_revoke_post",
+          "parameters": [],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevokeRequest"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Revoke Permissions Api Permissions Revoke Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
       "path": "/api/personal-todos",
       "operations": [
         {
@@ -23432,6 +25162,118 @@
       ]
     },
     {
+      "path": "/api/plugins/build-approvals",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "list_install_build_approvals_api_plugins_build_approvals_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "profile",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Profile"
+              }
+            },
+            {
+              "in": "query",
+              "name": "workspace",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Workspace"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response List Install Build Approvals Api Plugins Build Approvals Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/plugins/build-approvals/approve",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "approve_install_builds_api_plugins_build_approvals_approve_post",
+          "parameters": [],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstallBuildApprovalRequest"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Approve Install Builds Api Plugins Build Approvals Approve Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
       "path": "/api/plugins/check-updates",
       "operations": [
         {
@@ -23451,6 +25293,74 @@
                 }
               },
               "description": "Successful Response"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/plugins/config-layers",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "get_plugin_config_layers_api_plugins_config_layers_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "profile",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Profile"
+              }
+            },
+            {
+              "in": "query",
+              "name": "bundle",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Bundle"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Get Plugin Config Layers Api Plugins Config Layers Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
             }
           }
         }
@@ -23528,6 +25438,152 @@
                   "schema": {
                     "additionalProperties": true,
                     "title": "Response Install Local Plugin Api Plugins Install Local Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/plugins/install/{request_id}",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "wait_plugin_install_api_plugins_install__request_id__get",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "request_id",
+              "required": true,
+              "schema": {
+                "title": "Request Id",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "wait_ms",
+              "required": false,
+              "schema": {
+                "default": 1000,
+                "title": "Wait Ms",
+                "type": "integer"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Wait Plugin Install Api Plugins Install  Request Id  Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/plugins/install/{request_id}/cancel",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "cancel_plugin_install_api_plugins_install__request_id__cancel_post",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "request_id",
+              "required": true,
+              "schema": {
+                "title": "Request Id",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Cancel Plugin Install Api Plugins Install  Request Id  Cancel Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/plugins/script-approvals",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "grant_plugin_script_approval_api_plugins_script_approvals_post",
+          "parameters": [],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Req",
+                  "type": "object"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Grant Plugin Script Approval Api Plugins Script Approvals Post",
                     "type": "object"
                   }
                 }
@@ -23640,6 +25696,118 @@
       ]
     },
     {
+      "path": "/api/plugins/{name}/compatibility-exemption",
+      "operations": [
+        {
+          "method": "DELETE",
+          "operation_id": "revoke_plugin_compatibility_exemption_api_plugins__name__compatibility_exemption_delete",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "name",
+              "required": true,
+              "schema": {
+                "title": "Name",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Req",
+                  "type": "object"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Revoke Plugin Compatibility Exemption Api Plugins  Name  Compatibility Exemption Delete",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/plugins/{name}/compatibility-exemption",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "grant_plugin_compatibility_exemption_api_plugins__name__compatibility_exemption_post",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "name",
+              "required": true,
+              "schema": {
+                "title": "Name",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Req",
+                  "type": "object"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Grant Plugin Compatibility Exemption Api Plugins  Name  Compatibility Exemption Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
       "path": "/api/plugins/{name}/enabled",
       "operations": [
         {
@@ -23675,6 +25843,222 @@
                   "schema": {
                     "additionalProperties": true,
                     "title": "Response Set Plugin Enabled Api Plugins  Name  Enabled Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/plugins/{name}/file",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "read_plugin_file_api_plugins__name__file_get",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "name",
+              "required": true,
+              "schema": {
+                "title": "Name",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "path",
+              "required": true,
+              "schema": {
+                "title": "Path",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Read Plugin File Api Plugins  Name  File Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/plugins/{name}/patches",
+      "operations": [
+        {
+          "method": "DELETE",
+          "operation_id": "revert_plugin_patch_api_plugins__name__patches_delete",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "name",
+              "required": true,
+              "schema": {
+                "title": "Name",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "path",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Path"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Revert Plugin Patch Api Plugins  Name  Patches Delete",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/plugins/{name}/patches",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "list_plugin_patches_api_plugins__name__patches_get",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "name",
+              "required": true,
+              "schema": {
+                "title": "Name",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response List Plugin Patches Api Plugins  Name  Patches Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/plugins/{name}/patches",
+      "operations": [
+        {
+          "method": "PUT",
+          "operation_id": "write_plugin_patch_api_plugins__name__patches_put",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "name",
+              "required": true,
+              "schema": {
+                "title": "Name",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Req",
+                  "type": "object"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Write Plugin Patch Api Plugins  Name  Patches Put",
                     "type": "object"
                   }
                 }
@@ -27739,6 +30123,74 @@
                 }
               },
               "description": "Successful Response"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/runtime/runs/{run_id}/events",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "page_run_events_api_runtime_runs__run_id__events_get",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "run_id",
+              "required": true,
+              "schema": {
+                "title": "Run Id",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "after_sequence",
+              "required": false,
+              "schema": {
+                "default": 0,
+                "minimum": 0,
+                "title": "After Sequence",
+                "type": "integer"
+              }
+            },
+            {
+              "in": "query",
+              "name": "limit",
+              "required": false,
+              "schema": {
+                "default": 200,
+                "maximum": 500,
+                "minimum": 1,
+                "title": "Limit",
+                "type": "integer"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Page Run Events Api Runtime Runs  Run Id  Events Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
             }
           }
         }
@@ -32781,6 +35233,481 @@
       ]
     },
     {
+      "path": "/api/terminal-pty/capability",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "terminal_pty_capability_api_terminal_pty_capability_get",
+          "parameters": [],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Terminal Pty Capability Api Terminal Pty Capability Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/terminal-pty/jobs",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "list_attachable_jobs_api_terminal_pty_jobs_get",
+          "parameters": [],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response List Attachable Jobs Api Terminal Pty Jobs Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/terminal-pty/jobs/{job_id}/cancel",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "cancel_attached_job_api_terminal_pty_jobs__job_id__cancel_post",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "job_id",
+              "required": true,
+              "schema": {
+                "title": "Job Id",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Cancel Attached Job Api Terminal Pty Jobs  Job Id  Cancel Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/terminal-pty/jobs/{job_id}/output",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "job_output_api_terminal_pty_jobs__job_id__output_get",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "job_id",
+              "required": true,
+              "schema": {
+                "title": "Job Id",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Job Output Api Terminal Pty Jobs  Job Id  Output Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/terminal-pty/sessions",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "list_terminal_sessions_api_terminal_pty_sessions_get",
+          "parameters": [],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response List Terminal Sessions Api Terminal Pty Sessions Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/terminal-pty/sessions",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "create_terminal_session_api_terminal_pty_sessions_post",
+          "parameters": [],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateSessionBody"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Create Terminal Session Api Terminal Pty Sessions Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/terminal-pty/sessions/{session_id}",
+      "operations": [
+        {
+          "method": "DELETE",
+          "operation_id": "terminate_terminal_session_api_terminal_pty_sessions__session_id__delete",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "session_id",
+              "required": true,
+              "schema": {
+                "title": "Session Id",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Terminate Terminal Session Api Terminal Pty Sessions  Session Id  Delete",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/terminal-pty/sessions/{session_id}",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "terminal_session_detail_api_terminal_pty_sessions__session_id__get",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "session_id",
+              "required": true,
+              "schema": {
+                "title": "Session Id",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Terminal Session Detail Api Terminal Pty Sessions  Session Id  Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/terminal-pty/sessions/{session_id}/input",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "write_terminal_input_api_terminal_pty_sessions__session_id__input_post",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "session_id",
+              "required": true,
+              "schema": {
+                "title": "Session Id",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InputBody"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Write Terminal Input Api Terminal Pty Sessions  Session Id  Input Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/terminal-pty/sessions/{session_id}/output",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "read_terminal_output_api_terminal_pty_sessions__session_id__output_get",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "session_id",
+              "required": true,
+              "schema": {
+                "title": "Session Id",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "after",
+              "required": false,
+              "schema": {
+                "default": 0,
+                "minimum": 0,
+                "title": "After",
+                "type": "integer"
+              }
+            },
+            {
+              "in": "query",
+              "name": "wait_ms",
+              "required": false,
+              "schema": {
+                "default": 0,
+                "maximum": 5000,
+                "minimum": 0,
+                "title": "Wait Ms",
+                "type": "integer"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Read Terminal Output Api Terminal Pty Sessions  Session Id  Output Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/terminal-pty/sessions/{session_id}/resize",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "resize_terminal_api_terminal_pty_sessions__session_id__resize_post",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "session_id",
+              "required": true,
+              "schema": {
+                "title": "Session Id",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResizeBody"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Resize Terminal Api Terminal Pty Sessions  Session Id  Resize Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
       "path": "/api/terminal/buffer",
       "operations": [
         {
@@ -37041,6 +39968,7 @@
             "media.ocr.progress",
             "message.completed",
             "message.delta",
+            "message.rollback",
             "moa.references",
             "moa_references",
             "permission",
@@ -37272,6 +40200,21 @@
     },
     {
       "method": "GET",
+      "earlier": "/api/plugins/install/{request_id}",
+      "later": "/api/plugins/{name}/patches"
+    },
+    {
+      "method": "GET",
+      "earlier": "/api/plugins/install/{request_id}",
+      "later": "/api/plugins/{name}/file"
+    },
+    {
+      "method": "DELETE",
+      "earlier": "/api/approvals/grants",
+      "later": "/api/approvals/{request_id:path}"
+    },
+    {
+      "method": "GET",
       "earlier": "/api/projects/recently-closed",
       "later": "/api/projects/{project_id}"
     },
@@ -37482,6 +40425,41 @@
           }
         },
         "title": "ApplyBody",
+        "type": "object"
+      },
+      "ApprovalDecideRequest": {
+        "properties": {
+          "actor": {
+            "default": "user",
+            "maxLength": 120,
+            "title": "Actor",
+            "type": "string"
+          },
+          "decision": {
+            "description": "allow_once | allow_session | deny",
+            "examples": [
+              "allow_once"
+            ],
+            "title": "Decision",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "decision"
+        ],
+        "title": "ApprovalDecideRequest",
         "type": "object"
       },
       "AssignRequest": {
@@ -38351,6 +41329,41 @@
         "title": "ConversationUpdateRequest",
         "type": "object"
       },
+      "CreateSessionBody": {
+        "properties": {
+          "cols": {
+            "default": 80,
+            "title": "Cols",
+            "type": "integer"
+          },
+          "cwd": {
+            "title": "Cwd",
+            "type": "string"
+          },
+          "rows": {
+            "default": 24,
+            "title": "Rows",
+            "type": "integer"
+          },
+          "shell": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "powershell",
+            "title": "Shell"
+          }
+        },
+        "required": [
+          "cwd"
+        ],
+        "title": "CreateSessionBody",
+        "type": "object"
+      },
       "CredentialPayload": {
         "properties": {
           "channel": {
@@ -38882,6 +41895,98 @@
         "title": "EntryRef",
         "type": "object"
       },
+      "FeedbackPut": {
+        "additionalProperties": false,
+        "description": "One create-or-replace request for a message judgment.",
+        "properties": {
+          "conversation_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Conversation Id",
+            "type": "string"
+          },
+          "expected_version": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Version"
+          },
+          "message_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Message Id",
+            "type": "string"
+          },
+          "note": {
+            "default": "",
+            "maxLength": 2000,
+            "title": "Note",
+            "type": "string"
+          },
+          "rating": {
+            "enum": [
+              "positive",
+              "negative"
+            ],
+            "title": "Rating",
+            "type": "string"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 7,
+            "title": "Reasons",
+            "type": "array"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "trajectory_summary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TrajectorySummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "trajectory_summary_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trajectory Summary Id"
+          }
+        },
+        "required": [
+          "conversation_id",
+          "message_id",
+          "rating"
+        ],
+        "title": "FeedbackPut",
+        "type": "object"
+      },
       "FileTransferRequest": {
         "properties": {
           "filename": {
@@ -39351,6 +42456,19 @@
         "title": "IngressRegistration",
         "type": "object"
       },
+      "InputBody": {
+        "properties": {
+          "data": {
+            "title": "Data",
+            "type": "string"
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "title": "InputBody",
+        "type": "object"
+      },
       "InstallBody": {
         "properties": {
           "installed": {
@@ -39362,6 +42480,46 @@
           "installed"
         ],
         "title": "InstallBody",
+        "type": "object"
+      },
+      "InstallBuildApprovalRequest": {
+        "properties": {
+          "builds": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Builds",
+            "type": "array"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Profile"
+          },
+          "workspace": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspace"
+          }
+        },
+        "required": [
+          "builds"
+        ],
+        "title": "InstallBuildApprovalRequest",
         "type": "object"
       },
       "IntegrationToggleRequest": {
@@ -39990,6 +43148,11 @@
             "title": "Agent Id",
             "type": "string"
           },
+          "agent_preset_id": {
+            "default": "default",
+            "title": "Agent Preset Id",
+            "type": "string"
+          },
           "base_branch": {
             "default": "",
             "title": "Base Branch",
@@ -40041,6 +43204,17 @@
           "model": {
             "default": "",
             "title": "Model",
+            "type": "string"
+          },
+          "permission_preset": {
+            "default": "ask",
+            "enum": [
+              "observe",
+              "ask",
+              "trusted",
+              "free"
+            ],
+            "title": "Permission Preset",
             "type": "string"
           },
           "reasoning_effort": {
@@ -40251,6 +43425,20 @@
           }
         },
         "title": "PresenceBeat",
+        "type": "object"
+      },
+      "PresetRequest": {
+        "properties": {
+          "preset": {
+            "description": "observe | ask | trusted | free",
+            "title": "Preset",
+            "type": "string"
+          }
+        },
+        "required": [
+          "preset"
+        ],
+        "title": "PresetRequest",
         "type": "object"
       },
       "PromptBody": {
@@ -40777,6 +43965,24 @@
         "title": "RemoveRequest",
         "type": "object"
       },
+      "ResizeBody": {
+        "properties": {
+          "cols": {
+            "title": "Cols",
+            "type": "integer"
+          },
+          "rows": {
+            "title": "Rows",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cols",
+          "rows"
+        ],
+        "title": "ResizeBody",
+        "type": "object"
+      },
       "ResourceReadRequest": {
         "properties": {
           "server_name": {
@@ -40841,6 +44047,21 @@
         "title": "RestoreBody",
         "type": "object"
       },
+      "ResumePayload": {
+        "properties": {
+          "session_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Session Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "title": "ResumePayload",
+        "type": "object"
+      },
       "Revert": {
         "properties": {
           "sha": {
@@ -40852,6 +44073,45 @@
           "sha"
         ],
         "title": "Revert",
+        "type": "object"
+      },
+      "RevokeRequest": {
+        "properties": {
+          "request_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Fingerprint"
+          },
+          "tool": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tool"
+          },
+          "workspace": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspace"
+          }
+        },
+        "title": "RevokeRequest",
         "type": "object"
       },
       "RunLimitsPayload": {
@@ -41674,6 +44934,61 @@
           "mode"
         ],
         "title": "ToolSearchModeBody",
+        "type": "object"
+      },
+      "TrajectorySummary": {
+        "additionalProperties": false,
+        "description": "The only turn facts a negative rating may carry for local review.\n\nDeliberately structural: no message text, no tool arguments, no paths.\nExtra keys are rejected (``extra=\"forbid\"``), so a caller cannot smuggle\ntranscript content through a field the UI does not render.",
+        "properties": {
+          "duration_ms": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Ms"
+          },
+          "errors": {
+            "default": 0,
+            "maximum": 100000.0,
+            "minimum": 0.0,
+            "title": "Errors",
+            "type": "integer"
+          },
+          "events": {
+            "default": 0,
+            "maximum": 1000000.0,
+            "minimum": 0.0,
+            "title": "Events",
+            "type": "integer"
+          },
+          "tools": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 24,
+            "title": "Tools",
+            "type": "array"
+          },
+          "turn": {
+            "anyOf": [
+              {
+                "maximum": 100000.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Turn"
+          }
+        },
+        "title": "TrajectorySummary",
         "type": "object"
       },
       "TriggerSpec": {

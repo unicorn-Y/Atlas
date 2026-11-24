@@ -10,8 +10,13 @@ const mocks = vi.hoisted(() => ({
     requestSingleInstanceLock: vi.fn(() => true), whenReady: vi.fn(() => new Promise<void>(() => undefined)),
     on: vi.fn(), quit: vi.fn(),
   },
-  BrowserWindow: Object.assign(vi.fn(), { getAllWindows: vi.fn(() => []), getFocusedWindow: vi.fn() }),
+  BrowserWindow: Object.assign(vi.fn(), {
+    getAllWindows: vi.fn(() => []),
+    getFocusedWindow: vi.fn(),
+    fromWebContents: vi.fn(() => undefined),
+  }),
   ipcMain: { on: vi.fn(), handle: vi.fn() },
+  protocol: { registerSchemesAsPrivileged: vi.fn(), handle: vi.fn(), unhandle: vi.fn() },
   Menu: { buildFromTemplate: vi.fn((items: unknown[]) => items), setApplicationMenu: vi.fn() },
   Tray: vi.fn(function () { return { on: vi.fn(), setContextMenu: vi.fn(), setImage: vi.fn(), setToolTip: vi.fn() }; }),
   nativeImage: { createFromPath: vi.fn(() => ({ isEmpty: () => true })), createEmpty: vi.fn(), createFromDataURL: vi.fn() },
@@ -32,7 +37,11 @@ vi.mock('node:fs', async (original) => ({
 }));
 
 type FakeWin = {
-  webContents: { setWindowOpenHandler: ReturnType<typeof vi.fn>; on: (event: string, handler: (...args: unknown[]) => void) => void };
+  webContents: {
+    setWindowOpenHandler: ReturnType<typeof vi.fn>;
+    on: (event: string, handler: (...args: unknown[]) => void) => void;
+    executeJavaScript: ReturnType<typeof vi.fn>;
+  };
   on: (event: string, handler: (...args: unknown[]) => void) => void;
   once: ReturnType<typeof vi.fn>;
   loadURL: ReturnType<typeof vi.fn>;
@@ -52,6 +61,7 @@ function makeWin(): FakeWin {
     webContents: {
       setWindowOpenHandler: vi.fn(),
       on: (event, handler) => { handlers[event] = handler; },
+      executeJavaScript: vi.fn(async () => undefined),
     },
     on: (event, handler) => { handlers[event] = handler; },
     once: vi.fn(),
@@ -140,5 +150,95 @@ describe('multi-window lifecycle', () => {
     const opener = instances[0].webContents.setWindowOpenHandler.mock.lastCall?.[0] as (details: { url: string }) => { action: string };
     expect(opener({ url: 'https://external.example.com/doc' })).toEqual({ action: 'deny' });
     expect(mocks.shell.openExternal).toHaveBeenCalledWith('https://external.example.com/doc');
+  });
+
+  it('opens a conversation window at a turn with the renderer deep-link hash', () => {
+    desktop.openConversationWindow('session_1', false, 7);
+    const loaded = new URL(String(instances[0].loadURL.mock.calls[0][0]));
+    expect(loaded.searchParams.get('conversationId')).toBe('session_1');
+    expect(loaded.hash).toBe('#/c/session_1/t/7');
+  });
+
+  it('navigates an existing conversation window by hash without recreating or reloading it', () => {
+    desktop.openConversationWindow('session_1');
+    desktop.openConversationWindow('session_1', false, 9);
+    expect(mocks.BrowserWindow).toHaveBeenCalledTimes(1);
+    expect(instances[0].loadURL).toHaveBeenCalledTimes(1);
+    expect(instances[0].webContents.executeJavaScript).toHaveBeenCalledWith(
+      'window.location.hash = "#/c/session_1/t/9"',
+    );
+    expect(instances[0].focus).toHaveBeenCalledOnce();
+  });
+
+  it('rejects an invalid turn or a turn without a conversation id', () => {
+    for (const turn of [0, -1, 1.5, Number.NaN]) {
+      expect(() => desktop.openConversationWindow('session_1', false, turn)).toThrow('无效的对话轮次。');
+    }
+    expect(() => desktop.openConversationWindow(undefined, false, 2)).toThrow('无效的对话轮次。');
+    expect(mocks.BrowserWindow).not.toHaveBeenCalled();
+  });
+
+  it('carries the deep-link hash through a packaged file load (cold start)', () => {
+    vi.stubEnv('VITE_DEV_SERVER_URL', '');
+    desktop.openConversationWindow('session_1', false, 5);
+    const [file, options] = instances[0].loadFile.mock.calls[0] as [string, Record<string, unknown>];
+    expect(file.replace(/\\/g, '/')).toMatch(/dist\/index\.html$/);
+    expect(options).toEqual({ query: { conversationId: 'session_1' }, hash: '/c/session_1/t/5' });
+  });
+
+  it('keeps each conversation window on its own conversation and state surface', () => {
+    desktop.openConversationWindow('session_a');
+    desktop.openConversationWindow('session_b');
+    expect(mocks.BrowserWindow).toHaveBeenCalledTimes(2);
+    expect(instances[0]).not.toBe(instances[1]);
+    const urls = instances.map((win) => new URL(String(win.loadURL.mock.calls[0][0])));
+    expect(urls.map((url) => url.searchParams.get('conversationId'))).toEqual(['session_a', 'session_b']);
+    expect(urls[0].href).not.toBe(urls[1].href);
+  });
+
+  it('wires the new-window accelerators to real window actions', () => {
+    desktop.createApplicationMenu();
+    const menu = mocks.Menu.buildFromTemplate.mock.lastCall?.[0] as Array<{
+      label?: string;
+      submenu: Array<{ label?: string; accelerator?: string; click?: () => void }>;
+    }>;
+    const file = menu.find((item) => item.label === '文件')?.submenu ?? [];
+    const plain = file.find((item) => item.label === '新建窗口');
+    const newSession = file.find((item) => item.label === '新会话并在新窗口打开');
+    expect(plain?.accelerator).toBe('CommandOrControl+Shift+N');
+    expect(newSession?.accelerator).toBe('CommandOrControl+Alt+N');
+
+    plain?.click?.();
+    expect(mocks.BrowserWindow).toHaveBeenCalledTimes(1);
+    expect(instances[0].loadURL).toHaveBeenCalledWith('http://127.0.0.1:5173/');
+
+    newSession?.click?.();
+    expect(mocks.BrowserWindow).toHaveBeenCalledTimes(2);
+    expect(instances[1].loadURL).toHaveBeenCalledWith(
+      expect.stringContaining('newSession=1'),
+    );
+  });
+
+  it('accepts window-scoped IPC from a conversation window and rejects auxiliary pages', () => {
+    const handler = mocks.ipcMain.on.mock.calls
+      .find(([channel]) => channel === 'window:set-title')?.[1] as
+      ((event: unknown, value: unknown) => void) | undefined;
+    expect(handler).toBeTypeOf('function');
+
+    const conversation = {
+      id: 2,
+      mainFrame: { url: 'http://127.0.0.1:5173/index.html?conversationId=session_1#/c/session_1/t/2' },
+    };
+    expect(() => handler?.({
+      sender: conversation, senderFrame: conversation.mainFrame,
+    }, 'Atlas · 对话')).not.toThrow();
+
+    const auxiliary = {
+      id: 3,
+      mainFrame: { url: 'https://evil.example.com/floating-composer.html' },
+    };
+    expect(() => handler?.({
+      sender: auxiliary, senderFrame: auxiliary.mainFrame,
+    }, 'Atlas · 对话')).toThrow('此操作仅允许 Atlas 应用页面调用。');
   });
 });

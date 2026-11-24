@@ -12,6 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from atlas.api.agent_backends_router import router as agent_backends_router
 from atlas.api.agent_skills_router import router as agent_skills_router
 from atlas.api.app_services import AppServices
+from atlas.api.approval_router import router as approval_router
 from atlas.api.artifact_sites_router import router as artifact_sites_router
 from atlas.api.automation_router import automation_router
 from atlas.api.browser_router import router as browser_router
@@ -42,6 +43,7 @@ from atlas.api.library_router import router as library_router
 from atlas.api.linear_integration_router import router as linear_integration_router
 from atlas.api.local_models_router import router as local_models_router
 from atlas.api.maintenance_router import router as maintenance_router
+from atlas.api.mcp_router import router as mcp_manager_router
 from atlas.api.mcp_resources_lazy_router import router as mcp_resources_router
 from atlas.api.memory_library_router import router as memory_library_router
 from atlas.api.memory_router import router as memory_router
@@ -50,6 +52,7 @@ from atlas.api.model_catalog_preferences_router import router as model_catalog_p
 from atlas.api.model_routes_router import router as model_routes_router
 from atlas.api.models_settings_router import router as models_settings_router
 from atlas.api.network_settings_router import router as network_settings_router
+from atlas.api.feedback_router import router as feedback_router
 from atlas.api.office_router import router as office_router
 from atlas.api.output_style_settings_router import router as output_style_settings_router
 from atlas.api.personal_todos_router import router as personal_todos_router
@@ -71,6 +74,7 @@ from atlas.api.runtime_router import router as runtime_router
 from atlas.api.runtime_ws_router import router as runtime_ws_router
 from atlas.api.scenario_bundles_router import router as scenario_bundles_router
 from atlas.api.scheduling_router import router as scheduling_router
+from atlas.api.terminal_pty_router import router as terminal_pty_router
 from atlas.api.secrets_router import router as secrets_router
 from atlas.api.settings_export_router import router as settings_export_router
 from atlas.api.shares_router import router as shares_router
@@ -93,7 +97,7 @@ from atlas.api.workspace_trust_settings_router import router as workspace_trust_
 from atlas.api.wsl_policy_router import router as wsl_policy_router
 from atlas.config import get_config
 from atlas.models.routes import models_router
-from atlas.origin_guard import DEV_ORIGINS, OriginGuard
+from atlas.origin_guard import DEV_ORIGINS, NullOriginTokenCors, OriginGuard
 
 
 def create_app(
@@ -104,11 +108,28 @@ def create_app(
     """Construct an app whose route dependencies resolve its own services."""
     @asynccontextmanager
     async def app_lifespan(app: FastAPI):
+        from atlas.api.memory_library_router import start_dream_scheduler, stop_dream_scheduler
+
         start_remote_tasks()
+        await start_dream_scheduler()
         try:
             async with lifespan(app):
                 yield
         finally:
+            # ``@router.on_event`` handlers are never executed when the app owns a
+            # lifespan, so the dream loop and the PTY process trees are closed
+            # here explicitly. Both are best-effort: one failure must not stop
+            # the other teardown step.
+            try:
+                await stop_dream_scheduler()
+            except Exception:
+                pass
+            pty_manager = getattr(services, "terminal_pty_manager", None)
+            if pty_manager is not None:
+                try:
+                    await pty_manager.close_all()
+                except Exception:
+                    pass
             await stop_remote_tasks()
 
     app = FastAPI(title="Atlas", version="0.1.0", lifespan=app_lifespan)
@@ -121,15 +142,25 @@ def create_app(
     app.state.services = services
     services.runtime_mgr.services = services
     origins = get_config().get("server.allowed_origins", [])
-    configured_origins = [str(item) for item in origins] if isinstance(origins, list) else []
+    configured_origins = (
+        [str(item) for item in origins if str(item) != "null"]
+        if isinstance(origins, list) else []
+    )
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=[*sorted(DEV_ORIGINS), "null", *configured_origins],
+        # No "null": every sandboxed iframe sends that origin, and combined with
+        # allow_credentials=True it hands any web page a readable response. The
+        # packaged Electron renderer is covered by NullOriginTokenCors instead,
+        # which requires the per-launch API token and never grants credentials.
+        allow_origins=[*sorted(DEV_ORIGINS), *configured_origins],
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
     )
     app.add_middleware(OriginGuard, extra_origins=lambda: configured_origins)
+    # Added last so it runs outside CORSMiddleware: it answers the file://
+    # renderer's preflight itself, then decorates only token-bearing responses.
+    app.add_middleware(NullOriginTokenCors)
 
     # Preserve registration order: literal skill routes must precede path params.
     for router in (
@@ -178,8 +209,10 @@ def create_app(
         network_settings_router,
         hook_trust_router,
         permissions_router,
+        approval_router,
         linear_integration_router,
         cloud_documents_router,
+        mcp_manager_router,
         mcp_resources_router,
         model_catalog_preferences_router,
         output_style_settings_router,
@@ -197,6 +230,8 @@ def create_app(
         run_replay_router,
         runtime_ws_router,
         scheduling_router,
+        feedback_router,
+        terminal_pty_router,
         tools_router,
         usage_router,
         u4_router,

@@ -72,6 +72,8 @@ class ModelCallError(RuntimeError):
         self.retryable = retryable
         self.service = service
         self.retry_after_seconds = retry_after_seconds
+        # Filled by complete_stream from classify_fault; empty on manually built errors.
+        self.fault = ""
 
 
 _RATE_LIMIT_RETRY_RE = re.compile(
@@ -480,6 +482,88 @@ def _backoff(retry_index: int) -> float:
     return base * random.uniform(0.9, 1.1)
 
 
+# --- Fault classes (DSH llm-retry parity, four-way) -------------------------
+
+FAULT_RATE_LIMIT = "rate_limit"
+FAULT_CONTEXT_OVERFLOW = "context_overflow"
+FAULT_AUTH = "auth_error"
+FAULT_TRANSIENT_NETWORK = "transient_network"
+FAULT_FATAL = "fatal"
+
+DEFAULT_TRANSIENT_NETWORK_MAX_RETRIES = 10
+DEFAULT_RATE_LIMIT_FALLBACK_WAIT_S = 30.0
+
+
+@dataclass(frozen=True, slots=True)
+class FaultProfile:
+    """Routing action implied by one provider failure."""
+
+    fault: str
+    retryable: bool
+    fail_fast: bool = False
+
+
+def classify_fault(
+    category: str,
+    *,
+    status: int | None = None,
+    retryable: bool = False,
+    retry_after_s: float | None = None,
+) -> FaultProfile:
+    """Map Atlas' provider error categories onto the four routing fault classes.
+
+    ``rate_limit`` honours a provider ``Retry-After`` or falls over to the next
+    candidate; ``context_overflow`` gets one compaction-and-retry; ``auth_error``
+    fails immediately (no blind retries); transient transport failures retry
+    with bounded backoff. Everything else is fatal for retry purposes.
+    """
+    del retry_after_s  # callers read the delay from ModelCallError directly
+    normalized = str(category or "").strip().lower()
+    if normalized in {"rate_limit", "overloaded"} or status in {429, 529}:
+        return FaultProfile(FAULT_RATE_LIMIT, True)
+    if normalized in {"context_window_exceeded", "context_budget", "request_too_large"} or status == 413:
+        return FaultProfile(FAULT_CONTEXT_OVERFLOW, False)
+    if normalized in {"authentication", "billing"} or status in {401, 402}:
+        return FaultProfile(FAULT_AUTH, False, fail_fast=True)
+    if normalized in {
+        "connection", "timeout", "stream", "malformed_response", "empty_response",
+        "provider", "upstream_rejection",
+    } or (status is not None and status >= 500):
+        return FaultProfile(FAULT_TRANSIENT_NETWORK, bool(retryable))
+    return FaultProfile(FAULT_FATAL, bool(retryable))
+
+
+def _transient_retry_limit() -> int:
+    try:
+        value = int(os.environ.get(
+            "ATLAS_TRANSIENT_NETWORK_MAX_RETRIES", DEFAULT_TRANSIENT_NETWORK_MAX_RETRIES,
+        ))
+    except (TypeError, ValueError):
+        return DEFAULT_TRANSIENT_NETWORK_MAX_RETRIES
+    return min(100, max(0, value))
+
+
+def _rate_limit_fallback_wait_s() -> float:
+    try:
+        value = float(os.environ.get(
+            "ATLAS_RATE_LIMIT_FALLBACK_WAIT_S", DEFAULT_RATE_LIMIT_FALLBACK_WAIT_S,
+        ))
+    except (TypeError, ValueError):
+        return DEFAULT_RATE_LIMIT_FALLBACK_WAIT_S
+    return value if math.isfinite(value) and value >= 0 else DEFAULT_RATE_LIMIT_FALLBACK_WAIT_S
+
+
+async def _invoke_overflow_recovery(agent: Any) -> Any:
+    """Run the agent-owned compaction hook once for a context-overflow retry."""
+    recovery = getattr(agent, "compact_for_context_overflow", None)
+    if not callable(recovery):
+        return None
+    result = recovery()
+    if asyncio.iscoroutine(result):
+        result = await result
+    return result
+
+
 def _task_retry_budget() -> tuple[int, float]:
     """Bound retries across every fallback candidate in one model task."""
     def read(name: str, default: float, minimum: float, maximum: float) -> float:
@@ -833,6 +917,15 @@ async def complete_stream(
                 "type": "service_tier_downgraded", "model": route.model_id or candidate,
                 "requested": "priority", "used": "default",
             })
+        if getattr(route, "missing_credential", False) and not route.key:
+            last_error = ModelCallError(
+                "Model route has no credential and no anonymous endpoint; the request was not sent",
+                category="authentication", retryable=False,
+            )
+            last_error.fault = FAULT_AUTH
+            if candidate_index + 1 < len(candidates):
+                continue
+            raise last_error
         retry_index = 0
         connection_retry_count = 0
         connection_retry_delay = 5.0
@@ -840,6 +933,9 @@ async def complete_stream(
         auth_rotation_count = 0
         persistent_retry_delay = 0.5
         watchdog_capacity_wait_s = 0.0
+        overflow_retry_used = False
+        network_retry_count = 0
+        transient_retry_limit = _transient_retry_limit()
 
         while True:
             if cancel_event is not None and cancel_event.is_set():
@@ -1222,6 +1318,11 @@ async def complete_stream(
                 host = urlsplit(str(route.base_url or "")).hostname or ""
                 error.service = host or route.provider
                 error.retry_after_seconds = _retry_after(exc)
+                fault = classify_fault(
+                    error.category, status=error.status, retryable=error.retryable,
+                    retry_after_s=error.retry_after_seconds,
+                )
+                error.fault = fault.fault
                 if error.retryable:
                     record_failure(route.model_id or candidate, seconds=60.0)
                 retry_after = _retry_after(exc)
@@ -1251,9 +1352,34 @@ async def complete_stream(
                         if auth_rotation:
                             route = await router.resolve(candidate, "conversation")
                             wire_model = route.wire_model or route.model
+                overflow_retry = False
+                recovery = getattr(agent, "compact_for_context_overflow", None)
+                if fault.fault == FAULT_CONTEXT_OVERFLOW and not overflow_retry_used and callable(recovery):
+                    overflow_retry_used = True
+                    try:
+                        recovered = await _invoke_overflow_recovery(agent)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as recovery_error:  # noqa: BLE001 - recovery is best-effort
+                        logging.getLogger(__name__).warning(
+                            "context overflow compaction failed: %s", recovery_error,
+                        )
+                        recovered = False
+                    if recovered is not False:
+                        overflow_retry = True
+                        replacement = recovered if isinstance(recovered, list) and recovered else messages
+                        try:
+                            request_messages = normalize_tool_results(replacement)
+                        except ValueError as history_error:
+                            logging.getLogger(__name__).warning(
+                                "compacted history is invalid after context overflow recovery: %s",
+                                history_error,
+                            )
+                            overflow_retry = False
                 connection_retry = bool(
                     error.retryable and error.category == "connection"
                     and unbounded_connection_retries
+                    and network_retry_count < transient_retry_limit
                     and "bedrock" not in str(route.provider).lower()
                 )
                 watchdog_capacity_retry = bool(
@@ -1266,11 +1392,16 @@ async def complete_stream(
                 is_529 = status == 529 or error.category == "overloaded"
                 retry_529 = is_529 and retry_source in foreground_retry_sources and overloaded_retry_count < 3
                 persistent_retry = (unattended_retry and error.retryable and not is_529
-                                    and error.category != "upstream_rejection")
+                                    and error.category != "upstream_rejection"
+                                    and (fault.fault != FAULT_TRANSIENT_NETWORK
+                                         or network_retry_count < transient_retry_limit))
                 upstream_retry = error.category == "upstream_rejection" and retry_index == 0
-                will_retry = stream_options_compat_retry or upstream_retry or auth_rotation or connection_retry or watchdog_capacity_retry or retry_529 or persistent_retry or bool(
+                standard_retry = bool(
                     error.retryable and retry_index < max_retries and not is_529
+                    and (fault.fault != FAULT_TRANSIENT_NETWORK
+                         or network_retry_count < transient_retry_limit)
                 )
+                will_retry = stream_options_compat_retry or upstream_retry or auth_rotation or connection_retry or watchdog_capacity_retry or retry_529 or persistent_retry or standard_retry
                 if server_retry_override and not server_no_retry and not is_529:
                     will_retry = True
                 if server_no_retry:
@@ -1279,8 +1410,32 @@ async def complete_stream(
                     # Exactly one immediate retry on this same route, then let
                     # the outer candidate loop advance to the configured fallback.
                     will_retry = upstream_retry
+                auth_fail_fast = fault.fault == FAULT_AUTH and not auth_rotation
+                if auth_fail_fast:
+                    # No blind retries for credentials: rotating to another
+                    # stored key is the only same-route recovery.
+                    will_retry = False
+                if fault.fault == FAULT_CONTEXT_OVERFLOW:
+                    # DSH allows exactly one compaction-and-retry per request.
+                    will_retry = overflow_retry
+                rate_limit_fallback = bool(
+                    fault.fault == FAULT_RATE_LIMIT and not overflow_retry
+                    and candidate_index + 1 < len(candidates)
+                    and retry_after is not None
+                    and retry_after > _rate_limit_fallback_wait_s()
+                )
+                if rate_limit_fallback:
+                    # A provider asking us to wait longer than the budget is a
+                    # reason to switch candidates now, not to idle.
+                    will_retry = False
                 retry_policy_candidate = will_retry
                 retry_denied_reason = None
+                if auth_fail_fast:
+                    retry_denied_reason = "auth_error_fail_fast"
+                elif rate_limit_fallback:
+                    retry_denied_reason = "rate_limit_fallback"
+                elif fault.fault == FAULT_CONTEXT_OVERFLOW and not overflow_retry:
+                    retry_denied_reason = "context_overflow_no_recovery"
                 if task_retry_count >= retry_budget_attempts:
                     if retry_policy_candidate:
                         retry_denied_reason = "attempt_budget_exhausted"
@@ -1291,6 +1446,9 @@ async def complete_stream(
                         will_retry = False
 
                 delay = connection_retry_delay if connection_retry else retry_after
+                if overflow_retry:
+                    # The agent already compacted; retry immediately.
+                    delay = 0.0
                 if will_retry and delay is None:
                     if persistent_retry and not retry_529 and not connection_retry:
                         delay = min(300.0, persistent_retry_delay)
@@ -1319,6 +1477,7 @@ async def complete_stream(
                     "stream_options_compat" if stream_options_compat_retry and will_retry else
                     "upstream_rejection" if upstream_retry and will_retry else
                     "auth_rotation" if auth_rotation else
+                    "context_compaction" if overflow_retry and will_retry else
                     "persistent" if persistent_retry and not retry_529 and not connection_retry else
                     "connection" if connection_retry else
                     "watchdog_capacity" if watchdog_capacity_retry and will_retry else
@@ -1326,6 +1485,7 @@ async def complete_stream(
                     "standard" if will_retry else None
                 )
                 retry_number = (
+                    1 if overflow_retry and will_retry else
                     auth_rotation_count if auth_rotation else
                     connection_retry_count + 1 if connection_retry else
                     overloaded_retry_count + 1 if status == 529 or error.category == "overloaded" else
@@ -1334,7 +1494,8 @@ async def complete_stream(
                 await _publish(on_event, {
                     "type": "attempt_discarded", "attempt": total_attempts,
                     "attempt_id": request_id,
-                    "category": error.category, "retry": will_retry,
+                    "category": error.category, "fault": fault.fault,
+                    "retry": will_retry,
                     "retry_kind": retry_kind,
                     "retry_number": retry_number if will_retry else None,
                     "retry_delay_s": delay if will_retry else None,
@@ -1355,7 +1516,8 @@ async def complete_stream(
                     event = {"ok": False, "attempt": total_attempts,
                              "model": route.model_id or candidate,
                              "provider": route.provider, "category": error.category,
-                              "status": error.status, "detail": str(error),
+                             "fault": fault.fault,
+                             "status": error.status, "detail": str(error),
                              "duration_ms": int((time.monotonic() - attempt_started) * 1000),
                              "retry": will_retry,
                              "retry_kind": retry_kind,
@@ -1365,6 +1527,8 @@ async def complete_stream(
                     await _invoke_consumer_callback(on_attempt, event)
                 if not will_retry:
                     break
+                if fault.fault == FAULT_TRANSIENT_NETWORK:
+                    network_retry_count += 1
                 if stream_options_compat_retry:
                     kwargs.pop("stream_options", None)
                 if error.category == "content_filter" and not content_filter_guidance_added:
@@ -1411,6 +1575,8 @@ async def complete_stream(
                             await asyncio.to_thread(close)
                         except Exception:
                             pass
+        if last_error and getattr(last_error, "fault", "") == FAULT_AUTH:
+            break
         if last_error and last_error.status not in {429, 529} and candidate_index + 1 >= len(candidates):
             break
         if last_error and last_error.category == "consumer_callback":

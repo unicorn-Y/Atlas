@@ -21,6 +21,10 @@ import { nextTheme, themeInfo, type Theme } from './themes';
 import { cleanSearchSnippet, rankSearchHits, searchHitRoleLabel } from '../services/searchHits';
 import TriageBoardDialog from '../components/TriageBoardDialog';
 import type { UserSidebarPageDefinition } from '../pages/UserSidebarPage';
+import {
+  ActiveTasksBar, SESSION_SEARCH_DEBOUNCE_MS, SESSION_STATUS_LABELS, SessionList, primarySessionBadge, sessionMatches,
+  searchSessions, switchableWorkspaceOptions, workspaceFilterOptions, type ActiveTaskKind, type SessionStatusFilter,
+} from './SessionList';
 
 export type View = 'home' | 'chat' | 'groups' | 'agents' | 'board' | 'code' | 'create' | 'auto' | 'memory' | 'skills' | 'devices' | 'evolution' | 'workbench' | 'library' | 'user-page' | 'annual-review';
 export type SidebarZoom = 'compact' | 'default' | 'wide';
@@ -59,7 +63,7 @@ const normalizeDefinitions = (value: unknown): LabelDefinition[] => {
   return items.flatMap((item) => item && typeof item === 'object' && typeof (item as LabelDefinition).id === 'string' && typeof (item as LabelDefinition).name === 'string' && /^#[0-9a-f]{6}$/i.test((item as LabelDefinition).color) ? [item as LabelDefinition] : []);
 };
 type Arrange = 'time' | 'project' | 'workspace' | 'custom' | 'label' | 'name';
-type StatusFilter = 'all' | 'running' | 'waiting' | 'completed' | 'failed' | 'unread' | 'archived' | 'worktree';
+type StatusFilter = SessionStatusFilter;
 type CustomGroup = { id: string; name: string };
 type Project = { project_id: string; name: string; color?: string; icon?: string; workspace_path?: string; status?: string; pinned?: boolean; default_model?: string; default_preset_id?: string; conversation_ids?: string[] };
 type Section = { id: string; label: string; items: ConversationSummary[]; custom?: boolean };
@@ -72,10 +76,7 @@ const ARRANGE: Record<Arrange, string> = {
   time: '按时间分组', project: '按项目分组', workspace: '按工作区分组',
   custom: '按自定义分组', label: '按颜色分组', name: '按名称排序',
 };
-const STATUS_FILTERS: Record<StatusFilter, string> = {
-  all: '全部会话', running: '运行中', waiting: '等待中', completed: '已完成', failed: '失败',
-  unread: '未读', archived: '已归档', worktree: '工作树',
-};
+const STATUS_FILTERS: Record<StatusFilter, string> = SESSION_STATUS_LABELS;
 const STORE_KEYS = {
   labels: 'atlas.sidebar.labels', labelDefs: 'atlas.sidebar.label-definitions', arrange: 'atlas.sidebar.arrange', manualOrder: 'atlas.sidebar.order',
   sectionOrder: 'atlas.sidebar.section-order', groups: 'atlas.sidebar.custom-groups',
@@ -125,7 +126,7 @@ function groupByDay(conversations: ConversationSummary[]): Section[] {
   return groups.filter((group) => group.items.length > 0);
 }
 
-interface SidebarProps {
+export interface SidebarProps {
   view: View; onGo: (view: View) => void; mini: boolean; onToggleMini: () => void; zoom: SidebarZoom; onZoomChange: (zoom: SidebarZoom) => void;
   userPages: UserSidebarPageDefinition[]; selectedUserPageId: string; onSelectUserPage: (id: string) => void;
   onCreateUserPage: (title: string) => void; onRenameUserPage: (id: string, title: string) => void; onDeleteUserPage: (id: string) => void; onMoveUserPage: (id: string, direction: -1 | 1) => void;
@@ -150,6 +151,17 @@ interface SidebarProps {
   onJumpMessage?: (conversationId: string, messageId: string) => void;
   waiting?: string[];
   automationInboxUnread?: number;
+  /** Width of the task panel, driven by the Layout rail (zoom still scales it). */
+  panelWidth?: number;
+  /** Current working directory and permission/sandbox badges for the workspace switcher. */
+  workspacePath?: string;
+  permissionLabel?: string;
+  sandboxLabel?: string;
+  onChooseWorkspace?: () => void;
+  onDraftWorkspace?: (workspace: string | null) => void;
+  connected?: boolean;
+  /** Click routing for the global active-task bar. */
+  onOpenActiveTasks?: (kind: ActiveTaskKind) => void;
 }
 
 export default function Sidebar(props: SidebarProps) {
@@ -177,6 +189,7 @@ export default function Sidebar(props: SidebarProps) {
   const [contentMatches, setContentMatches] = useState<string[] | null>(null);
   const [contentHits, setContentHits] = useState<Array<{ id: string | number; conversation_id: string; content: string; snippet?: string; title?: string; role?: string }>>([]);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [workspaceFilter, setWorkspaceFilter] = useState('');
   const [labelFilter, setLabelFilter] = useState('');
   const [projectPickerOpen, setProjectPickerOpen] = useState(false);
   const [projectPickerQuery, setProjectPickerQuery] = useState('');
@@ -291,13 +304,18 @@ export default function Sidebar(props: SidebarProps) {
     const query = filterText.trim();
     if (!query) { setContentMatches(null); setContentHits([]); return; }
     let stale = false;
+    // Debounce the FTS call; 300ms keeps Chinese IME composition from firing per keystroke.
     const timer = window.setTimeout(() => {
-      void api<Array<{ id: string | number; conversation_id: string; content: string; snippet?: string; title?: string; role?: string }>>(backend.apiBaseUrl, `/api/search?limit=100&q=${encodeURIComponent(query)}`)
-        .then((rows) => { if (!stale) { setContentHits(rankSearchHits(rows)); setContentMatches([...new Set(rows.map((row) => row.conversation_id))]); } })
+      void searchSessions(backend.apiBaseUrl, query, { workspace: workspaceFilter || undefined, limit: 100 })
+        .then((result) => {
+          if (stale) return;
+          setContentHits(rankSearchHits(result.contentHits));
+          setContentMatches(result.matchedIds);
+        })
         .catch(() => { if (!stale) { setContentMatches([]); setContentHits([]); } });
-    }, 180);
+    }, SESSION_SEARCH_DEBOUNCE_MS);
     return () => { stale = true; window.clearTimeout(timer); };
-  }, [filterText]);
+  }, [filterText, workspaceFilter]);
 
   const setLabel = (id: string, label: string | null) => setLabels((current) => {
     const next = { ...current };
@@ -319,20 +337,19 @@ export default function Sidebar(props: SidebarProps) {
     const relatedProjects = projects.filter((project) => (project.conversation_ids ?? []).includes(conversation.id)).map((project) => project.name);
     const selectedLabels = labels[conversation.id] ?? [];
     const labelNames = selectedLabels.map((id) => labelDefs.find((label) => label.id === id)?.name ?? id);
-    const text = [conversation.title, conversation.id, pathOf(conversation), conversation.worktree_branch, conversation.base_branch, ...selectedLabels, ...labelNames, ...relatedProjects].join(' ').toLocaleLowerCase();
-    const titleMatch = !query || text.includes(query);
-    const contentMatch = !query || (contentMatches?.includes(conversation.id) ?? false);
-    if (query && !titleMatch && !contentMatch) return false;
-    const archived = props.archived.includes(conversation.id);
-    if (statusFilter === 'archived') return archived;
-    if (archived) return false;
-    if (statusFilter === 'running') return isRunning(conversation.id);
-    if (statusFilter === 'unread') return isUnread(conversation.id);
-    if (statusFilter === 'waiting') return isWaiting(conversation);
-    if (statusFilter === 'completed') return ['completed', 'succeeded', 'success'].includes(activityStatus(conversation.id));
-    if (statusFilter === 'failed') return ['failed', 'error'].includes(activityStatus(conversation.id));
-    if (statusFilter === 'worktree') return Boolean(conversation.worktree_path || conversation.worktree_branch || conversation.base_branch);
-    return !labelFilter || (labels[conversation.id] ?? []).includes(labelFilter);
+    const status = activityStatus(conversation.id);
+    return sessionMatches(conversation, {
+      query, contentMatches, status: statusFilter, workspace: workspaceFilter || undefined,
+      labels: selectedLabels, labelFilter, extraText: [...labelNames, ...relatedProjects],
+    }, {
+      archived: props.archived.includes(conversation.id),
+      running: isRunning(conversation.id),
+      unread: isUnread(conversation.id),
+      waiting: isWaiting(conversation),
+      completed: ['completed', 'succeeded', 'success'].includes(status),
+      failed: ['failed', 'error'].includes(status),
+      activityStatus: status,
+    });
   };
   const sortedItems = (items: ConversationSummary[]) => {
     const rank = new Map(manualOrder.map((id, index) => [id, index]));
@@ -668,6 +685,7 @@ export default function Sidebar(props: SidebarProps) {
     const failed = ['failed', 'error'].includes(activityStatus(conversation.id));
     const queued = props.queued?.[conversation.id] ?? 0;
     const workspace = pathOf(conversation);
+    const badge = primarySessionBadge({ waiting, running, unread, completed, failed });
     if (editing?.id === conversation.id) {
       return <input key={key} autoFocus aria-label="会话名称" value={editing.title}
         onChange={(event) => setEditing({ id: conversation.id, title: event.target.value })}
@@ -710,6 +728,9 @@ export default function Sidebar(props: SidebarProps) {
         <span className="truncate">{displayTitle(conversation.title)}</span>
         {background && run && !mini && <span className="shrink-0 rounded bg-brand/10 px-1.5 py-0.5 text-[10px] text-brand">后台 · {run.status === 'waiting' ? '等待你' : run.status === 'paused' ? '已暂停' : run.phase === 'verification' ? '验证' : run.phase === 'execution' ? '执行' : '规划'}</span>}
         {(conversation.worktree_path || conversation.worktree_branch) && <GitBranch size={12} className="shrink-0 text-fg-3" aria-label={'工作树' + (conversation.worktree_branch ? '：' + conversation.worktree_branch : '')} />}
+        {!mini && badge && (badge.kind === 'waiting' || badge.kind === 'running' || badge.kind === 'unread') && <span data-session-badge={badge.kind}
+          aria-label={badge.label} title={badge.label}
+          className={cn('shrink-0 rounded px-1 text-[10px] font-medium', badge.kind === 'unread' ? 'bg-ok-soft text-ok' : 'bg-brand-soft text-brand')}>{badge.short}</span>}
         {unread && (waiting || running || completed || failed) && <i className="size-1.5 shrink-0 rounded-full bg-ok" aria-label="有新结果" />}
         {subtaskUnreadCount > 0 && <span className="shrink-0 rounded bg-brand/15 px-1.5 text-[10px] font-medium text-brand" aria-label={`${subtaskUnreadCount} 条子任务未读更新`}>{subtaskUnreadCount} 条更新</span>}
         {queued > 0 && <span className="shrink-0 rounded bg-brand/15 px-1 text-[10px] text-brand" title={`${queued} 条消息待发送`}>{queued}</span>}
@@ -880,6 +901,19 @@ export default function Sidebar(props: SidebarProps) {
   const selectedGroup = groups.find((group) => group.id === focusSectionId) ?? groups[0];
   const railButton = (current: boolean) => cn('relative grid size-9 place-items-center rounded-[10px] transition-colors',
     current ? 'bg-[var(--sheet-solid)] text-fg shadow-[0_0_0_.5px_var(--line-strong),0_1px_3px_rgba(0,0,0,.06)]' : 'text-fg-3 hover:bg-hover hover:text-fg');
+  const zoomFactor = zoom === 'compact' ? 0.94 : zoom === 'wide' ? 1.06 : 1;
+  const layoutFactor = zoom === 'compact' ? 0.92 : zoom === 'wide' ? 1.1 : 1;
+  const panelWidth = props.panelWidth
+    ? Math.max(180, Math.round(props.panelWidth * layoutFactor))
+    : zoom === 'compact' ? 218 : zoom === 'wide' ? 264 : 238;
+  const panelStyle = props.panelWidth ? { width: panelWidth } : { width: panelWidth, zoom: zoomFactor };
+  const workspaceName = props.workspacePath
+    ? `${/^ssh:\/\/([^/]+)\//.exec(props.workspacePath)?.[1] ? `${/^ssh:\/\/([^/]+)\//.exec(props.workspacePath)![1]}:` : ''}${props.workspacePath.split(/[\\/]/).filter(Boolean).pop() ?? props.workspacePath}`
+    : '';
+  const recentWorkspaces = switchableWorkspaceOptions(props.conversations);
+  const runningIds = props.conversations.filter((conversation) => isRunning(conversation.id)).map((conversation) => conversation.id);
+  const unreadIds = props.conversations.filter((conversation) => isUnread(conversation.id)).map((conversation) => conversation.id);
+  const waitingIds = props.conversations.filter((conversation) => isWaiting(conversation)).map((conversation) => conversation.id);
   return <aside aria-label="侧边栏" className="flex min-h-0 shrink-0">
     {/* Page rail (Codex 26.1007: 52px icon column); pages leave the task list alone. */}
     <nav aria-label="主导航" className="drag flex w-[52px] shrink-0 flex-col items-center gap-1 pt-2.5 pb-2.5">
@@ -921,7 +955,7 @@ export default function Sidebar(props: SidebarProps) {
       </Tip>
     </div>}
 
-    {!mini && <div className="min-h-0 flex flex-col bg-[var(--panel-bg)] pt-2.5 pr-1.5 pb-2 pl-1" style={{ width: zoom === 'compact' ? 218 : zoom === 'wide' ? 264 : 238, zoom: zoom === 'compact' ? 0.94 : zoom === 'wide' ? 1.06 : 1 }}>
+    {!mini && <div className="min-h-0 flex flex-col bg-[var(--panel-bg)] pt-2.5 pr-1.5 pb-2 pl-1" style={panelStyle}>
     <div className="drag flex h-9 items-center gap-1 pr-0.5 pl-2">
       <b className="text-[15px] font-semibold tracking-[-.01em] text-heading">Atlas</b>
       <span className="flex-1" />
@@ -935,6 +969,33 @@ export default function Sidebar(props: SidebarProps) {
       </Menu>
       <Tip label="收起任务栏"><button aria-label="收起侧边栏" onClick={props.onToggleMini} className="no-drag grid size-7 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg"><PanelLeft size={15} /></button></Tip>
     </div>
+    <ActiveTasksBar apiBaseUrl={backend.apiBaseUrl} connected={props.connected ?? true} onNavigate={props.onOpenActiveTasks} />
+    <section aria-label="当前工作区与权限" className="mt-1.5 flex h-7 items-center gap-1 px-1">
+      {props.workspacePath && <span className="max-w-[92px] shrink-0 truncate rounded bg-brand-soft px-1.5 py-0.5 text-[10px] font-medium text-brand" aria-label={`当前工作目录：${props.workspacePath}`} title={props.workspacePath}>{workspaceName || props.workspacePath}</span>}
+      {props.permissionLabel && <span aria-label={`权限模式：${props.permissionLabel}`} className="shrink-0 rounded bg-sunken px-1.5 py-0.5 text-[10px] text-fg-2" title="当前会话的权限模式">{props.permissionLabel}</span>}
+      {props.sandboxLabel && <span aria-label={`沙箱：${props.sandboxLabel}`} className="shrink-0 rounded bg-sunken px-1.5 py-0.5 text-[10px] text-fg-3" title="当前会话的沙箱类型">{props.sandboxLabel}</span>}
+      <span className="flex-1" />
+      {props.onChooseWorkspace
+        ? <Menu>
+            <MenuTrigger asChild><button type="button" aria-label="切换工作区" title="切换工作区" className="grid size-6 shrink-0 place-items-center rounded text-fg-3 hover:bg-hover hover:text-fg"><FolderOpen size={13} /></button></MenuTrigger>
+            <MenuContent side="right" align="start" className="min-w-[240px]">
+              <MenuLabel>当前工作目录</MenuLabel>
+              {props.workspacePath ? <MenuItem onSelect={() => void navigator.clipboard?.writeText?.(props.workspacePath!).catch(() => undefined)}><Copy />复制路径</MenuItem> : <MenuItem disabled><FolderOpen />尚未选择工作目录</MenuItem>}
+              <MenuItem onSelect={props.onChooseWorkspace}><FolderOpen />选择文件夹…</MenuItem>
+              {recentWorkspaces.length > 0 && <><MenuSeparator /><MenuLabel>最近使用</MenuLabel>
+                {recentWorkspaces.slice(0, 8).map((workspace) => <MenuItem key={workspace.path} checked={workspace.path === props.workspacePath} disabled={workspace.path === props.workspacePath && props.activeConversationId !== ''}
+                  onSelect={() => {
+                    if (props.activeConversationId) props.onSetWorkspace?.(props.activeConversationId, workspace.path);
+                    else props.onDraftWorkspace?.(workspace.path);
+                  }}>
+                  <Folder size={14} /><span className="min-w-0 truncate">{workspace.path}</span><small className="ml-auto shrink-0 text-[10px] text-fg-3">{workspace.count}</small>
+                </MenuItem>)}
+              </>}
+              {!props.activeConversationId && <p className="m-0 px-2.5 py-1 text-[10.5px] leading-relaxed text-fg-3">没有打开会话时，切换会作为下一个会话的默认工作目录。</p>}
+            </MenuContent>
+          </Menu>
+        : <span className="text-[10px] text-fg-3" title="工作区切换不可用，只读展示">只读</span>}
+    </section>
     <div className="mt-1.5 flex h-8 items-center gap-1">
       <button onClick={props.onNewTask} disabled={props.creating} aria-label="新建对话"
         className="flex h-8 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 text-[13.5px] text-fg hover:bg-hover disabled:opacity-60">
@@ -971,10 +1032,15 @@ export default function Sidebar(props: SidebarProps) {
         </label>
         {/* Filter, grouping, bulk select and custom groups share one menu so the list keeps its room. */}
         <Menu>
-          <MenuTrigger asChild><button aria-label={'筛选和分组：' + STATUS_FILTERS[statusFilter] + '，' + ARRANGE[mode]}
-            className={cn('grid size-7 shrink-0 place-items-center rounded-md hover:bg-hover hover:text-fg', statusFilter !== 'all' || selectionMode ? 'text-brand' : 'text-fg-3')}><ArrowUpDown size={13} /></button></MenuTrigger>
+          <MenuTrigger asChild><button aria-label={'筛选和分组：' + STATUS_FILTERS[statusFilter] + '，' + ARRANGE[mode] + (workspaceFilter ? `，工作区 ${workspaceFilter}` : '')}
+            className={cn('grid size-7 shrink-0 place-items-center rounded-md hover:bg-hover hover:text-fg', statusFilter !== 'all' || workspaceFilter || selectionMode ? 'text-brand' : 'text-fg-3')}><ArrowUpDown size={13} /></button></MenuTrigger>
           <MenuContent align="end"><MenuLabel>显示</MenuLabel>
             {(Object.keys(STATUS_FILTERS) as StatusFilter[]).map((filter) => <MenuItem key={filter} checked={statusFilter === filter} onSelect={() => setStatusFilter(filter)}>{STATUS_FILTERS[filter]}</MenuItem>)}
+            <MenuSeparator /><MenuLabel>按工作区过滤</MenuLabel>
+            <MenuItem checked={!workspaceFilter} onSelect={() => setWorkspaceFilter('')}>全部工作区</MenuItem>
+            {workspaceFilterOptions(props.conversations).slice(0, 12).map((workspace) => <MenuItem key={workspace.path} checked={workspaceFilter === workspace.path} onSelect={() => setWorkspaceFilter(workspace.path)}>
+              <Folder size={14} /><span className="min-w-0 max-w-[180px] truncate" title={workspace.path}>{workspace.path}</span><small className="ml-auto shrink-0 text-[10px] text-fg-3">{workspace.count}</small>
+            </MenuItem>)}
             <MenuSeparator /><MenuLabel>按标签过滤</MenuLabel>
             <MenuItem checked={!labelFilter} onSelect={() => setLabelFilter('')}>全部标签</MenuItem>
             {labelDefs.map((label) => <MenuItem key={label.id} checked={labelFilter === label.id} onSelect={() => setLabelFilter(label.id)}>{label.name}</MenuItem>)}
@@ -991,6 +1057,11 @@ export default function Sidebar(props: SidebarProps) {
           </MenuContent>
         </Menu>
       </div>
+      {(workspaceFilter || statusFilter !== 'all') && <div className="mb-1 flex items-center gap-1 px-1 text-[10.5px] text-fg-3" aria-label="当前会话筛选">
+        <span className="shrink-0">筛选</span>
+        {statusFilter !== 'all' && <button type="button" onClick={() => setStatusFilter('all')} className="inline-flex items-center gap-1 rounded bg-selected px-1.5 py-0.5 text-fg-2 hover:text-fg" aria-label={`清除状态筛选：${STATUS_FILTERS[statusFilter]}`}>{STATUS_FILTERS[statusFilter]}<X size={10} /></button>}
+        {workspaceFilter && <button type="button" onClick={() => setWorkspaceFilter('')} className="inline-flex min-w-0 items-center gap-1 rounded bg-selected px-1.5 py-0.5 text-fg-2 hover:text-fg" aria-label={`清除工作区筛选：${workspaceFilter}`} title={workspaceFilter}><span className="max-w-[150px] truncate">{workspaceFilter}</span><X size={10} /></button>}
+      </div>}
       {query && contentHits.length > 0 && <div className="mb-2 max-h-36 overflow-auto rounded-lg bg-sunken p-1" aria-label="正文搜索结果">
         {contentHits.slice(0, 5).map((hit) => {
           const conversation = props.conversations.find((item) => item.id === hit.conversation_id);
@@ -1044,7 +1115,7 @@ export default function Sidebar(props: SidebarProps) {
           </div>}
           {!archivedItems.length && <p className="m-0 px-2.5 py-1 text-[11px] text-fg-3">拖到这里归档</p>}
         </section>}
-        {!allMatched.length && <p className="px-2.5 text-[12.5px] text-fg-3">{props.conversationsLoading ? '正在加载…' : filterText || statusFilter !== 'all' ? '没有符合条件的会话。' : '还没有任务。点「新任务」开始。'}</p>}
+        {!allMatched.length && <p className="px-2.5 text-[12.5px] text-fg-3">{props.conversationsLoading ? '正在加载…' : filterText || statusFilter !== 'all' || workspaceFilter ? '没有符合条件的会话。' : '还没有任务。点「新任务」开始。'}</p>}
         {feedback && <p role="status" aria-live="polite" className="px-2.5 py-1 text-[11px] text-fg-3">{feedback}</p>}
       </div>
     </div>
@@ -1058,13 +1129,11 @@ export default function Sidebar(props: SidebarProps) {
       <h2 className="m-0 text-[16px] font-semibold text-heading">搜索会话</h2>
       <input autoFocus type="search" aria-label="搜索侧栏会话" value={filterText} onChange={(event) => setFilterText(event.target.value)}
         placeholder="按名称、工作区或项目搜索…" className="mt-3 h-9 w-full rounded-lg bg-sunken px-3 text-[13px] text-fg outline-none focus:ring-1 focus:ring-brand" />
-      <div className="mt-2 max-h-[min(55vh,420px)] overflow-auto">
-        {allMatched.slice(0, 30).map((conversation) => <button key={conversation.id} type="button"
-          onClick={() => { setSearchDialogOpen(false); props.onOpenConversation(conversation); }}
-          className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-[13px] text-fg-2 hover:bg-hover hover:text-fg">
-          <MessageSquare size={14} className="shrink-0 text-fg-3" /><span className="min-w-0 flex-1 truncate">{displayTitle(conversation.title)}</span>
-        </button>)}
-        {!allMatched.length && <p className="px-2 text-[12px] text-fg-3">没有匹配的会话。</p>}
+      <div className="mt-2">
+        <SessionList conversations={allMatched.slice(0, 30)} activeId={props.activeConversationId}
+          running={runningIds} unread={unreadIds} waiting={waitingIds}
+          onOpen={(conversation) => { setSearchDialogOpen(false); props.onOpenConversation(conversation); }}
+          emptyText={props.conversationsLoading ? '正在加载…' : '没有匹配的会话。'} loading={props.conversationsLoading} />
       </div>
     </Dialog>
     <Dialog open={groupNavigatorOpen} onOpenChange={setGroupNavigatorOpen} label="切换会话组"

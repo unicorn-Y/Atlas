@@ -19,6 +19,8 @@ import type { AgentEvent } from '../../types/runtime';
 import { settingsForMode, ThreadClassGroup, ThreadPresentationControls, THREAD_CLASSES, useThreadPresentationSettings, type ThreadClassId, type ThreadPresentationMode } from './ThreadPresentation';
 import ComputerUseTrail from './ComputerUseTrail';
 import ConversationTrajectory from './ConversationTrajectory';
+import FeedbackHost from './message-actions/FeedbackHost';
+import { ConversationSlotOutlet } from '../shell/slots';
 
 /** 每个会话最近一次的虚拟列表滚动状态，切回来时原位恢复。 */
 const savedScrollStates = new Map<string, StateSnapshot>();
@@ -26,10 +28,13 @@ const savedScrollStates = new Map<string, StateSnapshot>();
 const firstItemIndexByConversation = new Map<string, number>();
 
 const EMPTY_EVENTS: AgentEvent[] = [];
+/** 长会话按块懒渲染：每次先挂最近这么多条历史，往上翻再分块补 80 条。 */
+const HISTORY_RENDER_CHUNK = 80;
 
 /** 合并后的列表行：历史消息 + 实时时间线 + 头尾占位，交给一个 Virtuoso 实例统一虚拟化。 */
 type ThreadRow =
   | { kind: 'load-earlier'; id: string }
+  | { kind: 'history-chunk'; id: string; count: number }
   | { kind: 'truncated'; id: string; count: number }
   | { kind: 'history'; id: string; message: ConversationMessageData; continued?: boolean }
   | { kind: 'subtask'; id: string; activity: Record<string, unknown> }
@@ -179,6 +184,8 @@ export default function MessageThread({ history, componentSelections = {}, usern
   });
   const working = useAtlasStore((state) => state.busy && !state.paused);
   const answers = useAtlasStore((state) => state.answers);
+  const apiBaseUrl = useAtlasStore((state) => state.apiBaseUrl);
+  const connected = useAtlasStore((state) => state.connected);
   const profiles = useAtlasStore((state) => state.profiles);
   const hasEarlier = useAtlasStore((state) => state.messagesHasEarlier[conversationId] ?? false);
   const loadingEarlier = useAtlasStore((state) => state.loadingEarlierConversationId === conversationId);
@@ -264,22 +271,49 @@ export default function MessageThread({ history, componentSelections = {}, usern
   // TimelineRow 需要的 store：动作函数恒定，响应式字段（answers/profiles）单独订阅后合入。
   const activityStore = useMemo(() => ({ ...useAtlasStore.getState(), answers, profiles }), [answers, profiles]);
 
-  const rows = useMemo<ThreadRow[]>(() => {
+  // 长会话不一次构造/渲染全部历史行：每个会话记住自己的渲染预算，默认最近 80 条；
+  // 搜索和外部跳转需要全量时自动放宽，用户也可以点“显示更早”按 80 条补一档。
+  const historyBudgetByConversation = useRef(new Map<string, number>());
+  const historyBudget = historyBudgetByConversation.current.get(conversationId) ?? HISTORY_RENDER_CHUNK;
+  const [, setHistoryBudgetVersion] = useState(0);
+  const growHistoryBudget = useCallback((next: number) => {
+    const current = historyBudgetByConversation.current.get(conversationId) ?? HISTORY_RENDER_CHUNK;
+    if (next <= current) return;
+    historyBudgetByConversation.current.set(conversationId, next);
+    setHistoryBudgetVersion((version) => version + 1);
+  }, [conversationId]);
+  const hiddenHistoryCount = focusMode ? 0 : Math.max(0, history.length - historyBudget);
+  const visibleHistory = useMemo(
+    () => hiddenHistoryCount > 0 ? history.slice(hiddenHistoryCount) : history,
+    [hiddenHistoryCount, history],
+  );
+  useEffect(() => {
+    const jumpTarget = externalJump?.conversationId === conversationId ? externalJump.messageId : '';
+    if (!searchOpen && !jumpTarget) return;
+    if (searchOpen || history.some((message) => String(message.id) === jumpTarget)) growHistoryBudget(history.length);
+  }, [conversationId, externalJump, growHistoryBudget, history, searchOpen]);
+
+  const selectedComponents = useMemo(() => {
+    const selections = new Map<string, string>(Object.entries(componentSelections));
+    for (const message of history) {
+      if (message.role !== 'user') continue;
+      const match = /^结构化卡片 \[([^\]]+)\]「[^」]*」选择：([^\n]+)/.exec(message.content);
+      if (match) selections.set(match[1], match[2]);
+    }
+    return selections;
+  }, [componentSelections, history]);
+
+  const historyRows = useMemo<ThreadRow[]>(() => {
     const rows: ThreadRow[] = [];
     if (hasEarlier && !focusMode) rows.push({ kind: 'load-earlier', id: 'load-earlier' });
     if (truncatedCount > 0 && !focusMode) rows.push({ kind: 'truncated', id: 'truncated', count: truncatedCount });
+    if (hiddenHistoryCount > 0 && !focusMode) rows.push({ kind: 'history-chunk', id: 'history-chunk', count: hiddenHistoryCount });
     // Stored turns: text replies stay messages; tool calls and their results fold into the same
     // compact step track the live view uses, so reopened chats don't show empty "Atlas" headers.
     let historyHeaded = false;
     let pending: Step[] = [];
     const stepsById = new Map<string, Step>();
     const componentRows = new Map<string, number>();
-    const selectedComponents = new Map<string, string>(Object.entries(componentSelections));
-    for (const message of history) {
-      if (message.role !== 'user') continue;
-      const match = /^结构化卡片 \[([^\]]+)\]「[^」]*」选择：([^\n]+)/.exec(message.content);
-      if (match) selectedComponents.set(match[1], match[2]);
-    }
     const flushSteps = () => {
       if (!pending.length) return;
       const id = `hs-${pending[0].id}`;
@@ -290,7 +324,7 @@ export default function MessageThread({ history, componentSelections = {}, usern
     // History keeps no thinking timestamps; the gap since the previous message (the model call that
     // produced this reply) stands in for "思考 · 持续了 N 秒".
     let previousAt = '';
-    for (const message of history) {
+    for (const message of visibleHistory) {
       const metadata = (message.metadata && typeof message.metadata === 'object' ? message.metadata : {}) as Record<string, unknown>;
       const createdAt = message.created_at ?? '';
       const startedAt = previousAt;
@@ -365,7 +399,13 @@ export default function MessageThread({ history, componentSelections = {}, usern
       rows.push({ kind: 'history', id: `h-${message.id}`, message });
     }
     flushSteps();
-    if (!history.length && !timelineItems.length && !loading && emptyState) rows.push({ kind: 'empty', id: 'empty' });
+    return rows;
+  }, [visibleHistory, hiddenHistoryCount, hasEarlier, truncatedCount, focusMode, selectedComponents]);
+
+  // Streaming deltas only change `timelineItems`; the stored history rows are reused instead of
+  // rebuilding the whole 200+ turn transcript on every token.
+  const timelineRows = useMemo<ThreadRow[]>(() => {
+    const rows: ThreadRow[] = [];
     // Each Atlas turn shows its header once; later steps and replies in the same turn hang beneath it.
     let headed = false;
     for (let index = 0; index < timelineItems.length; index++) {
@@ -379,7 +419,14 @@ export default function MessageThread({ history, componentSelections = {}, usern
       rows.push({ kind: 'timeline', id: `t-${item.id}`, item, firstInTurn, last: index === timelineItems.length - 1 });
     }
     return rows;
-  }, [history, componentSelections, loading, timelineItems, hasEarlier, truncatedCount, focusMode]);
+  }, [selectedComponents, timelineItems]);
+
+  const rows = useMemo<ThreadRow[]>(() => {
+    const output = [...historyRows];
+    if (!history.length && !timelineItems.length && !loading && emptyState) output.push({ kind: 'empty', id: 'empty' });
+    output.push(...timelineRows);
+    return output;
+  }, [emptyState, history.length, historyRows, loading, timelineItems.length, timelineRows]);
 
   const hasReasoning = rows.some((row) => row.kind === 'timeline' && row.item.kind === 'reasoning' && row.item.text.trim().length > 0);
 
@@ -530,16 +577,16 @@ export default function MessageThread({ history, componentSelections = {}, usern
     };
   }, [conversationId]);
 
-  // 向上翻页在头部插入了新行：调高 firstItemIndex，Virtuoso 会保持视口不动。
-  // 必须在渲染期算好（Virtuoso 同一帧就要用到），按 (conversationId, length) 幂等。
-  if (previousHistory.current.conversationId !== conversationId || previousHistory.current.length !== history.length) {
+  // 向上翻页或展开更早的历史块都会在头部插入新行：调高 firstItemIndex，Virtuoso 保持视口不动。
+  // 必须在渲染期算好（Virtuoso 同一帧就要用到），按 (conversationId, 可见行数) 幂等。
+  if (previousHistory.current.conversationId !== conversationId || previousHistory.current.length !== visibleHistory.length) {
     const previous = previousHistory.current;
-    if (previous.conversationId === conversationId && history.length > previous.length) {
+    if (previous.conversationId === conversationId && visibleHistory.length > previous.length) {
       const current = firstItemIndexByConversation.get(conversationId) ?? 0;
-      firstItemIndexByConversation.set(conversationId, current + (history.length - previous.length));
+      firstItemIndexByConversation.set(conversationId, current + (visibleHistory.length - previous.length));
     }
-    if (history.length === 0) firstItemIndexByConversation.delete(conversationId);
-    previousHistory.current = { conversationId, length: history.length };
+    if (visibleHistory.length === 0) firstItemIndexByConversation.delete(conversationId);
+    previousHistory.current = { conversationId, length: visibleHistory.length };
   }
   const firstItemIndex = firstItemIndexByConversation.get(conversationId) ?? 0;
 
@@ -550,11 +597,13 @@ export default function MessageThread({ history, componentSelections = {}, usern
   }, []);
 
   const startReached = useCallback(() => {
+    // 本地还有未展开的历史块时先让用户按块展开，避免一次把整段会话全拉回来。
+    if (hiddenHistoryCount > 0) return;
     const state = useAtlasStore.getState();
     if (state.loadingEarlierConversationId || state.messagesHasEarlier[conversationId] === false) return;
     if (!state.conversationMessages[conversationId]?.length) return;
-    void state.loadEarlier(conversationId);
-  }, [conversationId]);
+    void state.loadEarlier(conversationId).then(() => growHistoryBudget(Number.MAX_SAFE_INTEGER));
+  }, [conversationId, growHistoryBudget, hiddenHistoryCount]);
 
   const renderRow = useCallback((row: ThreadRow) => {
     switch (row.kind) {
@@ -562,7 +611,13 @@ export default function MessageThread({ history, componentSelections = {}, usern
         return <div className="flex justify-center py-2">
           {loadingEarlier
             ? <span className="flex items-center gap-2 text-[12.5px] text-fg-3">正在载入更早的消息…</span>
-            : <Button size="sm" variant="ghost" onClick={() => void loadEarlier(conversationId)}><History size={14} />载入更早的消息</Button>}
+            : <Button size="sm" variant="ghost" onClick={() => void loadEarlier(conversationId).then(() => growHistoryBudget(Number.MAX_SAFE_INTEGER))}><History size={14} />载入更早的消息</Button>}
+        </div>;
+      case 'history-chunk':
+        return <div className="flex justify-center py-2">
+          <Button size="sm" variant="ghost" onClick={() => growHistoryBudget(historyBudget + HISTORY_RENDER_CHUNK)}>
+            <History size={14} />显示更早的 {Math.min(row.count, HISTORY_RENDER_CHUNK)} 条消息（还有 {row.count} 条）
+          </Button>
         </div>;
       case 'truncated':
         return <div className="my-3 flex items-center gap-2 text-[12.5px] text-fg-3" role="note">
@@ -584,7 +639,7 @@ export default function MessageThread({ history, componentSelections = {}, usern
       default:
         return null;
     }
-  }, [context, conversationId, emptyState, historyActions, loadEarlier, loadingEarlier, username]);
+  }, [context, conversationId, emptyState, growHistoryBudget, historyActions, historyBudget, loadEarlier, loadingEarlier, username]);
 
   useEffect(() => {
     const onOpenSubtask = (event: Event) => {
@@ -691,9 +746,11 @@ export default function MessageThread({ history, componentSelections = {}, usern
       {!focusMode && thinking && <div className="my-5 flex items-center gap-3 text-[13px] text-fg-3" aria-label="Atlas 正在思考">
         <Mark className="size-[26px]" working />正在想…
       </div>}
+      {!focusMode && <ConversationSlotOutlet conversationId={conversationId} apiBaseUrl={apiBaseUrl} connected={connected} />}
       {screenReaderAnnouncement && <div className="sr-only" role="status" aria-live={presentation.announceCompletedReplies ? 'polite' : 'off'} aria-atomic="true">Atlas 回复：{screenReaderAnnouncement}</div>}
       {!focusMode && footerNote}
     </div>
+    <FeedbackHost events={events} conversationId={conversationId} />
     </>}
   </div>;
 }

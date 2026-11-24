@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
@@ -9,6 +10,9 @@ from typing import Any, Callable
 
 DEFAULT_MAX_TURNS = 256
 MAX_PLAN_ATTEMPTS = 2
+#: Statuses a history row can still be resumed from. A completed goal is final;
+#: starting new work means creating a new goal, not reviving the old one.
+RESUMABLE_STATUSES = frozenset({"active", "paused"})
 _CONTRACT_FIELDS = ("outcome", "verification", "constraints", "boundaries", "stop_when")
 _CONTRACT_LABELS = {"outcome": "Outcome", "verification": "Verification", "constraints": "Constraints", "boundaries": "Boundaries", "stop_when": "Stop when blocked"}
 _CONTRACT_ALIASES = {
@@ -18,6 +22,29 @@ _CONTRACT_ALIASES = {
     "boundaries": "boundaries", "boundary": "boundaries", "scope": "boundaries", "allowed": "boundaries", "files": "boundaries",
     "stop when": "stop_when", "stop_when": "stop_when", "blocked": "stop_when", "stop if blocked": "stop_when", "give up when": "stop_when",
 }
+
+_PROCESS_OWNER: str | None = None
+
+
+def _process_owner() -> str:
+    """Identity of this OS process, stable for its lifetime.
+
+    Automatic goal continuation is armed per process. A goal written by an
+    earlier process is readable but disarmed, so a restart cannot inherit
+    hidden continuation authority from a dead driver.
+    """
+    global _PROCESS_OWNER
+    if _PROCESS_OWNER is None:
+        identity = str(os.getpid())
+        try:
+            import psutil
+
+            identity = f"{os.getpid()}:{psutil.Process(os.getpid()).create_time():.3f}"
+        except Exception:  # noqa: BLE001 - pid alone still separates processes
+            pass
+        _PROCESS_OWNER = identity
+    return _PROCESS_OWNER
+
 
 @dataclass
 class GoalContract:
@@ -90,6 +117,12 @@ class GoalState:
     goal_id: str = field(default_factory=lambda: uuid.uuid4().hex)
     revision: int = 0
     status: str = "active"
+    #: Process-local automatic-continuation authority, persisted so a restart
+    #: cannot silently re-arm a goal written by another process.
+    armed: bool = True
+    owner: str = ""
+    armed_at: float = 0.0
+    cleared_at: float = 0.0
     turns_used: int = 0
     max_turns: int = DEFAULT_MAX_TURNS
     created_at: float = 0.0
@@ -329,6 +362,7 @@ class GoalManager:
     def __init__(self, session_id: str, *, home: str | Path | None = None, default_max_turns: int = DEFAULT_MAX_TURNS):
         self.session_id, self.home = session_id, home
         self.default_max_turns = int(default_max_turns or DEFAULT_MAX_TURNS)
+        self._owner = _process_owner()
         self._state = _load(session_id, home)
         self._base_revision = int(self._state.revision) if self._state else 0
         self._base_goal_id = (self._state.goal_id or None) if self._state else None
@@ -341,6 +375,40 @@ class GoalManager:
     def is_active(self) -> bool: return bool(self._state and self._state.status == "active")
     def has_goal(self) -> bool: return bool(self._state and self._state.goal)
     def has_contract(self) -> bool: return bool(self._state and self._state.has_contract())
+    def is_armed(self) -> bool:
+        """True only for an active goal whose continuation authority is this process's.
+
+        Mirrors DSH's process-local ``armed`` activation: a durable ``active``
+        phase is not enough to keep spending rounds after a restart.
+        """
+        state = self._state
+        return bool(
+            state
+            and state.status == "active"
+            and state.armed
+            and state.owner
+            and state.owner == self._owner
+        )
+
+    def activation(self) -> str:
+        return "armed" if self.is_armed() else "disarmed"
+
+    def arm(self) -> None:
+        if self._state is None:
+            return
+        self._state.armed = True
+        self._state.owner = self._owner
+        self._state.armed_at = time.time()
+
+    def disarm(self) -> None:
+        if self._state is None:
+            return
+        self._state.armed = False
+
+    def remaining_rounds(self) -> int:
+        if self._state is None:
+            return 0
+        return max(0, int(self._state.max_turns) - int(self._state.turns_used))
     def _save(self):
         if self._state is None:
             return None
@@ -377,6 +445,11 @@ class GoalManager:
         if not self._state: return "(no active goal)"
         s = self._state
         line = f"⊙ Goal ({s.status}, {s.turns_used}/{s.max_turns} turns): {s.goal}"
+        if s.status == "active" and not self.is_armed():
+            return line + (
+                "\n  ↳ disarmed: automatic continuation stopped after a process/session "
+                "start; /goal resume re-arms it while its round budget has capacity"
+            )
         if s.needs_plan():
             return line + "\n  ↳ planning: no milestones saved yet — the next turn must decompose first"
         if s.subgoals:
@@ -387,22 +460,77 @@ class GoalManager:
         goal = (goal or "").strip()
         if not goal: raise ValueError("goal text is empty")
         self._state = GoalState(goal=goal, max_turns=int(max_turns or self.default_max_turns), created_at=time.time(), contract=contract or GoalContract())
+        self.arm()
         return self._save()
     def set_contract(self, contract: GoalContract):
         if self._state: self._state.contract = contract or GoalContract(); return self._save()
         return None
     def pause(self, reason: str = "user-paused"):
-        if self._state: self._state.status, self._state.paused_reason = "paused", reason; self._state.clear_wait(); return self._save()
-        return None
-    def resume(self, *, reset_budget: bool = True):
+        """Pause an active goal and disarm automatic continuation.
+
+        DSH's transition is active -> paused only. Pausing an already paused
+        goal is an idempotent no-op (the caller asked for the state it already
+        has); pausing a completed or cleared goal is rejected because it would
+        rewrite a terminal record into a resumable one.
+        """
+        if self._state is None:
+            return None
+        if self._state.status == "paused":
+            return self._state
+        if self._state.status != "active":
+            raise RuntimeError(
+                f"goal is {self._state.status!r}; only an active goal can be paused"
+            )
+        self._state.status, self._state.paused_reason = "paused", reason
+        self._state.clear_wait()
+        self.disarm()
+        return self._save()
+    def resume(self, *, reset_budget: bool = False, max_turns: int | None = None):
+        """Resume a stopped goal (or re-arm an active one) and restart rounds.
+
+        The round budget is a hard boundary: resume refuses when the budget is
+        exhausted unless the caller explicitly raises ``max_turns`` or resets
+        the budget. It never silently grants unlimited rounds.
+        """
         if not self._state: return None
-        self._state.status, self._state.paused_reason = "active", None; self._state.clear_wait()
-        if reset_budget: self._state.turns_used = 0
+        state = self._state
+        if state.status not in RESUMABLE_STATUSES:
+            raise RuntimeError(
+                f"goal is {state.status!r}; only active or paused goals can be resumed"
+            )
+        if max_turns is not None:
+            if not isinstance(max_turns, int) or isinstance(max_turns, bool) or max_turns < 1:
+                raise ValueError("max_turns must be a positive integer")
+            state.max_turns = max_turns
+        if reset_budget:
+            state.turns_used = 0
+        if state.turns_used >= state.max_turns:
+            raise RuntimeError(
+                f"goal exhausted {state.max_turns} goal rounds; increase max_turns "
+                "before resuming"
+            )
+        state.status, state.paused_reason = "active", None
+        state.clear_wait()
+        self.arm()
         return self._save()
     def clear(self):
-        if self._state: self._state.status = "cleared"; self._save(); self._state = None
+        """Clear the current goal while retaining a durable tombstone.
+
+        The row keeps the objective text and a terminal ``cleared`` status so
+        history and audit remain readable; ``state`` becomes ``None`` for this
+        manager. DSH writes the same kind of tombstone with a bumped revision.
+        """
+        if self._state:
+            self._state.status = "cleared"
+            self._state.cleared_at = time.time()
+            self.disarm()
+            self._save()
+            self._state = None
     def mark_done(self, reason: str):
-        if self._state: self._state.status, self._state.last_verdict, self._state.last_reason = "done", "done", reason; self._save()
+        if self._state:
+            self._state.status, self._state.last_verdict, self._state.last_reason = "done", "done", reason
+            self.disarm()
+            self._save()
     def _require(self):
         if not self.has_goal(): raise RuntimeError("no active goal")
         return self._state
@@ -469,6 +597,8 @@ class GoalManager:
     def next_continuation_prompt(self):
         s = self._state
         if not s or s.status != "active": return None
+        if not self.is_armed(): return None
+        if s.turns_used >= s.max_turns: return None
         remaining = [f"{i}. {text}" for i, text in enumerate(s.subgoals, 1) if i not in s.completed_subgoals]
         progress = "\nSubgoal progress (persisted):\n" + "\n".join(
             f"- [{'x' if i in s.completed_subgoals else ' '}] {i}. {text}" for i, text in enumerate(s.subgoals, 1)
@@ -496,45 +626,79 @@ class GoalManager:
             )
         return prompt
     def render_contract(self): return self._state.contract.render_block() if self._state and self._state.has_contract() else "(no completion contract)"
-    def evaluate_after_turn(self, response: str, *, judge: Callable | None = None, **kwargs):
-        s = self._state
-        if not s or s.status != "active": return {"status": s.status if s else None, "should_continue": False, "continuation_prompt": None, "verdict": "inactive", "reason": "no active goal", "message": ""}
-        if self.is_waiting(): return {"status": "active", "should_continue": False, "continuation_prompt": None, "verdict": "waiting", "reason": s.waiting_reason or "wait barrier", "message": "Goal is waiting."}
-        s.turns_used += 1; s.last_turn_at = time.time()
-        if judge is None:
-            s.last_verdict, s.last_reason = "continue", "Atlas goal judge has not been connected to this call site."
-            if s.turns_used >= s.max_turns:
-                s.status, s.paused_reason = "paused", "turn budget exhausted"
-                self._save()
-                return {"status": "paused", "should_continue": False, "continuation_prompt": None, "verdict": "continue", "reason": s.last_reason, "message": "Goal paused because its turn budget was exhausted."}
-            self._save()
-            return {"status": "active", "should_continue": False, "continuation_prompt": None, "verdict": "judge_unavailable", "reason": s.last_reason, "message": "Goal state was retained; no completion judge is wired."}
-        try:
-            verdict, reason = judge(s.goal, response, s)
-        except Exception:  # noqa: BLE001 - a broken judge must not destroy the goal
-            s.last_verdict = "judge_error"
-            s.last_reason = "The goal judge raised; the goal was kept active without a verdict."
-            self._save()
-            return {"status": s.status, "should_continue": False, "continuation_prompt": None,
-                    "verdict": "judge_error", "reason": s.last_reason,
-                    "message": "Goal state was retained; the completion judge failed this turn."}
-        s.last_verdict, s.last_reason = verdict, reason
-        if verdict == "done": s.status = "done"; self._save(); return {"status": "done", "should_continue": False, "continuation_prompt": None, "verdict": "done", "reason": reason, "message": f"Goal achieved: {reason}"}
-        if verdict == "blocked": s.status, s.paused_reason = "paused", reason; self._save(); return {"status": "paused", "should_continue": False, "continuation_prompt": None, "verdict": "blocked", "reason": reason, "message": reason}
+    def _exhaust_round_budget(self, state: GoalState) -> dict[str, Any]:
+        state.status, state.paused_reason = "paused", "round budget exhausted"
+        state.last_verdict = "budget_exhausted"
+        state.last_reason = f"Goal reached its configured limit of {state.max_turns} rounds."
+        self.disarm()
         self._save()
-        before = s.plan_attempts
-        prompt = self.next_continuation_prompt()
-        decision = {"status": "active", "should_continue": True, "continuation_prompt": prompt, "verdict": "continue", "reason": reason, "message": "Continuing toward goal."}
-        if s.plan_attempts > before:
-            # The next turn is a planning turn. Surface it so the driver can record
-            # it and the UI can tell planning rounds apart from execution rounds.
-            decision["planning_turn"] = True
-            decision["plan_attempts"] = s.plan_attempts
-            decision["max_plan_attempts"] = MAX_PLAN_ATTEMPTS
-            decision["milestones"] = len(s.subgoals)
-            decision["plan_gate_expiring"] = (MAX_PLAN_ATTEMPTS - s.plan_attempts) <= 1
-        else:
-            decision["planning_turn"] = False
-            decision["plan_attempts"] = s.plan_attempts
-            decision["milestones"] = len(s.subgoals)
-        return decision
+        return {
+            "status": "paused", "should_continue": False, "continuation_prompt": None,
+            "verdict": "budget_exhausted", "activation": "disarmed",
+            "reason": state.last_reason,
+            "message": f"Goal paused because its round budget of {state.max_turns} was exhausted.",
+        }
+
+    def evaluate_after_turn(self, response: str, *, judge: Callable | None = None, **kwargs):
+            s = self._state
+            if not s or s.status != "active": return {"status": s.status if s else None, "should_continue": False, "continuation_prompt": None, "verdict": "inactive", "reason": "no active goal", "message": ""}
+            if not self.is_armed():
+                # A durable active row from another process is not authority to keep
+                # spending rounds. The user re-arms it with /goal resume.
+                return {
+                    "status": "active", "should_continue": False, "continuation_prompt": None,
+                    "verdict": "disarmed", "activation": "disarmed",
+                    "reason": "goal continuation is disarmed after a process/session start",
+                    "message": "Goal is active but disarmed; /goal resume re-arms it while its "
+                               "round budget has capacity.",
+                }
+            if self.is_waiting(): return {"status": "active", "should_continue": False, "continuation_prompt": None, "verdict": "waiting", "reason": s.waiting_reason or "wait barrier", "message": "Goal is waiting."}
+            s.turns_used += 1; s.last_turn_at = time.time()
+            if judge is None:
+                s.last_verdict, s.last_reason = "continue", "Atlas goal judge has not been connected to this call site."
+                if s.turns_used >= s.max_turns:
+                    return self._exhaust_round_budget(s)
+                self._save()
+                return {"status": "active", "should_continue": False, "continuation_prompt": None, "verdict": "judge_unavailable", "reason": s.last_reason, "message": "Goal state was retained; no completion judge is wired."}
+            try:
+                verdict, reason = judge(s.goal, response, s)
+            except Exception:  # noqa: BLE001 - a broken judge must not destroy the goal
+                s.last_verdict = "judge_error"
+                s.last_reason = "The goal judge raised; the goal was kept active without a verdict."
+                self._save()
+                return {"status": s.status, "should_continue": False, "continuation_prompt": None,
+                        "verdict": "judge_error", "reason": s.last_reason,
+                        "message": "Goal state was retained; the completion judge failed this turn."}
+            s.last_verdict, s.last_reason = verdict, reason
+            if verdict == "done":
+                s.status = "done"
+                self.disarm()
+                self._save()
+                return {"status": "done", "should_continue": False, "continuation_prompt": None, "verdict": "done", "reason": reason, "message": f"Goal achieved: {reason}"}
+            if verdict == "blocked":
+                s.status, s.paused_reason = "paused", reason
+                self.disarm()
+                self._save()
+                return {"status": "paused", "should_continue": False, "continuation_prompt": None, "verdict": "blocked", "reason": reason, "message": reason}
+            if s.turns_used >= s.max_turns:
+                # The verdict was "continue" but no further round is authorized.
+                # A completion verdict above still wins, so the last allowed round
+                # can close the goal instead of being reported as a budget stop.
+                return self._exhaust_round_budget(s)
+            self._save()
+            before = s.plan_attempts
+            prompt = self.next_continuation_prompt()
+            decision = {"status": "active", "should_continue": True, "continuation_prompt": prompt, "verdict": "continue", "reason": reason, "message": "Continuing toward goal."}
+            if s.plan_attempts > before:
+                # The next turn is a planning turn. Surface it so the driver can record
+                # it and the UI can tell planning rounds apart from execution rounds.
+                decision["planning_turn"] = True
+                decision["plan_attempts"] = s.plan_attempts
+                decision["max_plan_attempts"] = MAX_PLAN_ATTEMPTS
+                decision["milestones"] = len(s.subgoals)
+                decision["plan_gate_expiring"] = (MAX_PLAN_ATTEMPTS - s.plan_attempts) <= 1
+            else:
+                decision["planning_turn"] = False
+                decision["plan_attempts"] = s.plan_attempts
+                decision["milestones"] = len(s.subgoals)
+            return decision

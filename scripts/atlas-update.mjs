@@ -62,12 +62,19 @@ function restoreAutoStash() {
   try {
     sh('git', ['stash', 'pop', '--quiet']);
   } catch {
-    // Conflicted pop leaves unmerged paths; the tree was clean (just pulled)
-    // before the pop, so hard-resetting to HEAD drops only the half-applied
-    // conflict and keeps the pulled version. The stash is retained on conflict,
-    // so the local change survives in `git stash list` for the user.
-    try { sh('git', ['reset', '--hard', 'HEAD']); } catch { /* best effort */ }
-    log('auto-stash pop conflicted; local changes kept in `git stash list` (stash@{0})');
+    // Never destructively reset the worktree here. `git reset --hard` would throw away
+    // every uncommitted change that was not part of the stash. Leave the conflict in
+    // place (the stash still holds the local changes) and stop the update so a human
+    // can reconcile it.
+    log('auto-stash pop conflicted; update aborted without touching the worktree. '
+      + 'The local changes remain in `git stash list` (stash@{0}). '
+      + 'Resolve the conflict markers manually (inspect them with `git stash show -p stash@{0}`), '
+      + 'run `git add` on the resolved files, then retry the update.');
+    throw new Error(
+      '自动暂存恢复冲突：更新已中止，没有执行 git reset --hard。'
+      + '你的本地改动仍保存在 `git stash list`（stash@{0}）；'
+      + '请用 `git stash show -p stash@{0}` 对照后手动解决冲突标记，git add 已解决的文件再重试更新。',
+    );
   }
 }
 
@@ -185,14 +192,24 @@ function postMerge() {
   }
 }
 
+// CDP is an unauthenticated debugging endpoint: any local process (or a page the
+// Electron app browses) can drive the app through it. It is therefore off unless
+// the operator explicitly opts in with a valid port. No wildcard origin allowlist
+// is ever passed: that combination was a 0-click RCE.
+function debugPortFromEnv() {
+  const raw = String(process.env.ATLAS_DEBUG_PORT ?? '').trim();
+  if (!/^\d+$/.test(raw)) return null;
+  const parsed = Number(raw);
+  return Number.isInteger(parsed) && parsed >= 1024 && parsed <= 65535 ? parsed : null;
+}
+
 function launch() {
   const electron = path.join(root, 'node_modules', 'electron', 'dist', isWin ? 'electron.exe' : 'electron');
-  // Always expose a CDP endpoint so the app can be inspected/driven remotely.
-  // Override the port with ATLAS_DEBUG_PORT, or set it to 0 to disable.
-  const debugPort = process.env.ATLAS_DEBUG_PORT || '9335';
+  const debugPort = debugPortFromEnv();
   const electronArgs = [];
-  if (debugPort && debugPort !== '0') {
-    electronArgs.push(`--remote-debugging-port=${debugPort}`, '--remote-allow-origins=*');
+  if (debugPort !== null) {
+    // Explicit ATLAS_DEBUG_PORT only; no wildcard CDP origin allowlist is ever passed.
+    electronArgs.push(`--remote-debugging-port=${debugPort}`);
   }
   electronArgs.push(path.join(root, 'frontend'));
   const child = spawn(electron, electronArgs, {
@@ -200,7 +217,7 @@ function launch() {
     env: { ...process.env, ATLAS_PYTHON: python, VITE_DEV_SERVER_URL: '' },
   });
   child.unref();
-  log(`launched Atlas (pid ${child.pid}) debug-port=${debugPort}`);
+  log(`launched Atlas (pid ${child.pid}) debug-port=${debugPort ?? 'off'}`);
 }
 
 // The desktop must become visible before any dependency or build work starts: when the

@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import copy
 import hashlib
+import inspect
 import json
 import logging
 import os
@@ -36,8 +37,8 @@ from atlas.engine.kernel.repair import (
     started_call_ids,
 )
 from atlas.engine.kernel.state import (
-    KernelEvent, RunPhase, RunState, RunTerminalStatus, StepEndReason, TurnConclusion,
-    TurnEndReason, TurnLifecycle,
+    KernelEvent, RunPhase, RunState, RunTerminalStatus, RunTermination, StepEndReason,
+    TurnConclusion, TurnEndReason, TurnLifecycle,
 )
 from atlas.engine.kernel.stuck import RepeatToolReminder, StuckDetector
 from atlas.engine.kernel.tool_finalize import (
@@ -46,7 +47,7 @@ from atlas.engine.kernel.tool_finalize import (
     finalize_view,
 )
 from atlas.engine.kernel.tools import (
-    READ_ONLY_TOOLS, ToolDecision, ToolExecutionResult, ToolScheduler, validate_tool_arguments,
+    ToolDecision, ToolExecutionResult, ToolScheduler, validate_tool_arguments,
 )
 
 log = logging.getLogger(__name__)
@@ -175,8 +176,10 @@ def scoped_mcp_client_for_runtime(client: Any, runtime: Any) -> Any:
     return scope(allowed)
 
 
-def _plan_mode_denies(runtime: Any, name: str) -> bool:
+def _plan_mode_denies(runtime: Any, name: str, arguments: dict[str, Any] | None = None) -> bool:
     """Keep both preset and interactively selected plan mode read-only."""
+    from atlas.engine.kernel.plan import tool_is_read_only
+
     plan_mode = bool(getattr(runtime, "dynamic_plan_mode", False)) or (
         getattr(runtime, "mode", "act") == "plan"
     )
@@ -186,7 +189,11 @@ def _plan_mode_denies(runtime: Any, name: str) -> bool:
         "list_mcp_resource_templates", "read_mcp_resource", "request_user_input",
         "request_user_input_async", "AskUserQuestion",
     }
-    return plan_mode and name not in plan_exemptions and name not in READ_ONLY_TOOLS
+    return (
+        plan_mode
+        and name not in plan_exemptions
+        and not tool_is_read_only(name, arguments)
+    )
 
 _ACTION_INTENT_RE = re.compile(
     r"(?:我(?:现在就|现在|马上|立刻|这就|馬上|馬上就)?来(?:帮你)?(?:创建|生成|制作|写|保存|导出|下载|发送|查找|搜索|打开|运行|执行)"
@@ -288,6 +295,33 @@ class KernelRequest:
     runtime_config: dict[str, Any] = field(default_factory=dict)
     ephemeral: bool = False
     bypass_prompt_cache: bool = False
+
+
+async def _persist_plan_mode_snapshot(runtime: Any, mode: str) -> None:
+    """Persist the live plan mode beside the plan snapshot, when a channel exists.
+
+    EnterPlanMode/ExitPlanMode must survive a resume even before the model has
+    written a plan, so a mode-only snapshot is valid. Consumers that require a
+    real plan (ExitPlanMode, the approval card) check for subtasks explicitly.
+    """
+    callback = getattr(runtime, "plan_update_callback", None)
+    if not callable(callback):
+        return
+    snapshot: dict[str, Any] = {}
+    plan_mode = getattr(runtime, "plan_mode", None)
+    current = getattr(plan_mode, "plan", None) if plan_mode is not None else None
+    if current is not None:
+        with contextlib.suppress(Exception):
+            snapshot = dict(current.to_dict())
+    if not snapshot:
+        existing = getattr(runtime, "plan_state", None)
+        if isinstance(existing, dict) and isinstance(existing.get("subtasks"), list):
+            snapshot = {key: value for key, value in existing.items() if key != "mode"}
+    snapshot["mode"] = str(mode)
+    result = callback(snapshot)
+    if inspect.isawaitable(result):
+        await result
+    runtime.plan_state = snapshot
 
 
 def _tools_for_mode(tool_schemas: list[dict[str, Any]], tool_mode: str) -> list[dict[str, Any]]:
@@ -700,6 +734,42 @@ def _current_user_message(
     return current
 
 
+def _reattach_transient_tool_images(
+    messages: list[dict[str, Any]],
+    pending: dict[str, list[dict[str, Any]]],
+) -> int:
+    """Fold one-shot tool image parts back into persisted tool messages.
+
+    SessionDB stores tool results as text, so a screenshot a tool returned is
+    otherwise visible only in the turn that produced it. The kernel keeps the
+    image blocks keyed by tool_call_id and reattaches them right after the next
+    canonical history reload; entries are popped on use so a long run cannot
+    accumulate megabytes of base64 in memory.
+    """
+    if not pending:
+        return 0
+    attached = 0
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        if message.get("role") not in {"tool", "tool_result"}:
+            continue
+        call_id = str(message.get("tool_call_id") or "")
+        images = pending.pop(call_id, None) if call_id else None
+        if not images:
+            continue
+        content = message.get("content")
+        if isinstance(content, list):
+            message["content"] = [*content, *images]
+        else:
+            message["content"] = [
+                {"type": "text", "text": str(content or "")},
+                *images,
+            ]
+        attached += 1
+    return attached
+
+
 def _compaction_payload(
     messages: list[dict[str, Any]], held: list[dict[str, Any]], *,
     synthetic_system_prompt: str, method: str,
@@ -749,6 +819,25 @@ def _compaction_payload(
             ))
         ]
     return compacted, tail_count, carried
+
+
+def _plan_snapshot_for_state(plan: Any) -> dict[str, Any] | None:
+    """Plan snapshot carrying the live mode, for compaction/session restore.
+
+    PlanMode restores a mode-only snapshot (no subtasks) as plan mode without a
+    plan; a snapshot with a plan carries the mode beside it. Returning None when
+    neither exists keeps old snapshots byte-compatible.
+    """
+    snapshot: dict[str, Any] = {}
+    current = getattr(plan, "plan", None)
+    if current is not None:
+        with contextlib.suppress(Exception):
+            snapshot = dict(current.to_dict())
+    active = bool(getattr(plan, "active", False))
+    if not snapshot and not active:
+        return None
+    snapshot["mode"] = "plan" if active else "act"
+    return snapshot
 
 
 def _compaction_snapshot_state(
@@ -961,6 +1050,7 @@ class AtlasKernel:
         exec_manager: ExecManager | None = None
         scheduler: ToolScheduler | None = None
         messages: list[dict[str, Any]] = []
+        history: list[dict[str, Any]] = []
         partial_response_text: list[str] = []
         active_call_ids: set[str] = set()
         open_call_ids: set[str] = set()
@@ -1260,12 +1350,24 @@ class AtlasKernel:
                 "Model-family guidance: " + _model_family_guidance(wire_model or selected_model),
             )))
 
+            reference_workspace = str(
+                request.workspace or getattr(runtime, "workspace", "") or ""
+            ).strip()
+            # @file references are expanded for the wire only; the durable user
+            # message keeps the literal text. This manager is stateless here:
+            # the run's compaction manager is created later with the same config.
+            reference_manager = ContextManager(raw_config)
+
             def assemble_prompt(items: list[dict[str, Any]]):
                 # Expert mode: physically strip host/framework identity and
                 # alignment wording out of the assembled prompt before it leaves
                 # (the dsh-purge stripHarnessPersona pass). No-op when off.
                 from atlas.expert_harness import scrub
 
+                if reference_workspace:
+                    reference_manager.materialize_file_references(
+                        items, workspace=reference_workspace,
+                    )
                 result = build_prompt(identity=scrub(_live_system_prompt()), history=items, rules="")
                 _attach_turn_context(
                     result.messages, kernel_message_id, turn_context,
@@ -1442,7 +1544,7 @@ class AtlasKernel:
                 offered_schema = offered_schemas.get(name)
                 if offered_schema is not None and validate_tool_arguments(name, args, offered_schema):
                     return ToolDecision()
-                if _plan_mode_denies(proxy_runtime, name):
+                if _plan_mode_denies(proxy_runtime, name, args):
                     return ToolDecision()
                 pre_tool = await self._run_hook(request, "PreToolUse", {
                     "tool_name": name, "tool_use_id": call_id,
@@ -1583,7 +1685,7 @@ class AtlasKernel:
                     schema_error = validate_tool_arguments(name, tool_args, offered_schema)
                     if schema_error:
                         return {"content": schema_error, "is_error": True, "outcome": "failed"}
-                if _plan_mode_denies(proxy_runtime, name):
+                if _plan_mode_denies(proxy_runtime, name, tool_args):
                     return {"content": "Plan mode is read-only. Submit the plan and wait for approval before using this tool.",
                             "is_error": True, "outcome": "denied"}
                 pre_tool = pretool_results.pop(call_id, {})
@@ -1977,6 +2079,10 @@ class AtlasKernel:
             steer_target = _SteerTarget()
             steer_messages: list[str] = []
             pending_nudges: list[dict[str, str]] = []
+            # Images returned by tools, keyed by tool_call_id. SessionDB only
+            # persists text, so these are reattached to the reloaded tool
+            # messages on the next canonical read and consumed there.
+            transient_tool_images: dict[str, list[dict[str, Any]]] = {}
             pending_stop_responses: list[dict[str, str]] = []
             stop_hook_active = False
             unfulfilled_action_continuations = 0
@@ -2002,8 +2108,8 @@ class AtlasKernel:
                            reasoning_length=len(state.streamed_reasoning),
                            tool_fragments=len(state.streamed_tool_calls))
 
-            def queue_nudge(message: str) -> None:
-                nudge = {"role": "system", "content": message}
+            def queue_nudge(message: str, *, role: str = "system") -> None:
+                nudge = {"role": role, "content": message}
                 pending_nudges.append(nudge)
                 messages.append(copy.deepcopy(nudge))
 
@@ -2025,6 +2131,7 @@ class AtlasKernel:
                     "steer_event_id": steer["event_id"],
                 })
                 stuck.observe_message(message, role="user")
+                repeat_tool_reminder.reset()
                 steer["event"] = emit(
                     "run_steered", content=message, event_id=steer["event_id"],
                     immediate=steer["immediate"], send_now=steer["send_now"],
@@ -2067,6 +2174,7 @@ class AtlasKernel:
                         messages = prompt.messages
                         messages.extend(copy.deepcopy(pending_stop_responses))
                         messages.extend(copy.deepcopy(pending_nudges))
+                        _reattach_transient_tool_images(messages, transient_tool_images)
                 except LookupError:
                     pass
                 except SessionAttachmentIntegrityError as exc:
@@ -2264,7 +2372,7 @@ class AtlasKernel:
                                 compacted_messages, tail_count=tail_count, carried_messages=carried,
                                 snapshot_state=_compaction_snapshot_state(
                                     messages, kernel_message_id,
-                                    plan=plan.plan.to_dict() if plan.plan else None,
+                                    plan=_plan_snapshot_for_state(plan),
                                     todo=copy.deepcopy(request.plan_state),
                                     open_tool_call_ids=sorted(open_call_ids),
                                 ),
@@ -2281,7 +2389,7 @@ class AtlasKernel:
                         restored_snapshot_state.update(
                             _compaction_snapshot_state(
                                 messages, kernel_message_id,
-                                plan=plan.plan.to_dict() if plan.plan else None,
+                                plan=_plan_snapshot_for_state(plan),
                                 todo=copy.deepcopy(request.plan_state),
                                 open_tool_call_ids=sorted(open_call_ids),
                             )
@@ -2316,6 +2424,7 @@ class AtlasKernel:
                             messages = prompt.messages
                             messages.extend(copy.deepcopy(pending_stop_responses))
                             messages.extend(copy.deepcopy(pending_nudges))
+                            _reattach_transient_tool_images(messages, transient_tool_images)
                         else:
                             messages = result.messages
                     elif compaction_lease["holder"]:
@@ -2351,11 +2460,10 @@ class AtlasKernel:
                 if turn_index == 0:
                     prep_mark("compaction")
                 if compaction.method != "none":
-                    yield emit("run.compaction.progress", data={
-                        "phase": compaction.method, "before_tokens": compaction.before_tokens,
-                        "after_tokens": compaction.after_tokens,
-                        "duration_ms": round((time.monotonic() - compaction_started) * 1000),
-                    })
+                    yield emit("run.compaction.progress", data=compaction.stats_event_data(
+                        trigger="automatic",
+                        duration_ms=round((time.monotonic() - compaction_started) * 1000),
+                    ))
                 context_state = context_manager.warning_state(
                     estimate_tokens(messages), model_window,
                 )
@@ -2371,12 +2479,10 @@ class AtlasKernel:
                     compaction_started = time.monotonic()
                     forced = await prepare_compaction(force=True)
                     if forced.method != "none":
-                        yield emit("run.compaction.progress", data={
-                            "phase": forced.method, "before_tokens": forced.before_tokens,
-                            "after_tokens": forced.after_tokens,
-                            "trigger": "blocking_threshold",
-                            "duration_ms": round((time.monotonic() - compaction_started) * 1000),
-                        })
+                        yield emit("run.compaction.progress", data=forced.stats_event_data(
+                            trigger="blocking_threshold",
+                            duration_ms=round((time.monotonic() - compaction_started) * 1000),
+                        ))
                     context_state = context_manager.warning_state(
                         estimate_tokens(messages), model_window,
                     )
@@ -2931,6 +3037,7 @@ class AtlasKernel:
                                 messages = prompt.messages
                                 messages.extend(copy.deepcopy(pending_stop_responses))
                                 messages.extend(copy.deepcopy(pending_nudges))
+                                _reattach_transient_tool_images(messages, transient_tool_images)
                         except LookupError:
                             pass
                         except SessionAttachmentIntegrityError as exc:
@@ -2959,13 +3066,10 @@ class AtlasKernel:
                                 or compaction_surface(messages) == surface_before):
                             raise stream_error
                         finish_step(StepEndReason.RETRIED)
-                        yield emit("run.compaction.progress", data={
-                            "phase": compaction.method,
-                            "before_tokens": compaction.before_tokens,
-                            "after_tokens": compaction.after_tokens,
-                            "trigger": "provider_context_window_exceeded",
-                            "duration_ms": round((time.monotonic() - compaction_started) * 1000),
-                        })
+                        yield emit("run.compaction.progress", data=compaction.stats_event_data(
+                            trigger="provider_context_window_exceeded",
+                            duration_ms=round((time.monotonic() - compaction_started) * 1000),
+                        ))
                         partial_response_text.clear()
                         state.streamed_text = ""
                         state.streamed_reasoning = ""
@@ -3180,9 +3284,14 @@ class AtlasKernel:
                 transition(RunPhase.SCHEDULING_TOOLS)
                 for call in calls:
                     call_id, name, args = str(call["id"]), str(call["name"]), dict(call["args"])
-                    plan.require_tool(name, read_only=scheduler.supports_parallel({
-                        "id": call_id, "function": {"name": name, "arguments": args},
-                    }))
+                    # Soft pre-check: record plan-mode denials here, but let
+                    # dispatch_tool return the model-visible denial result. An
+                    # exception here would abort the whole run instead of
+                    # telling the model what happened.
+                    from atlas.engine.kernel.plan import tool_is_read_only
+
+                    if plan.active and not tool_is_read_only(name, args):
+                        record("plan_mode_tool_denied", tool_call_id=call_id, name=name)
                     yield emit("tool_call", id=call_id, name=name, arguments=args)
                 transition(RunPhase.TOOLS)
                 await _wait_until_resumed(pause_event, request.cancel_event)
@@ -3283,6 +3392,9 @@ class AtlasKernel:
                                 }))
                         if images:
                             tool_content = [{"type": "text", "text": content}, *images]
+                            # The transcript keeps text only; remember the image
+                            # blocks for the next reload so the model sees them.
+                            transient_tool_images[result.call_id] = copy.deepcopy(images)
                             if str(result.name).startswith("computer_"):
                                 # The live preview listens for computer.frame; the real computer_* tools
                                 # (tools/computer_use.py) return screenshots here, not via the X2 runtime.
@@ -3320,9 +3432,14 @@ class AtlasKernel:
                             phase=str(state.phase),
                         )
                         stuck.observe_tool(result.name, tool_args, result.output, is_error=is_error)
-                        repeat_notice = repeat_tool_reminder.observe(result.name, tool_args)
+                        repeat_notice = repeat_tool_reminder.observe(
+                            result.name, tool_args, result.output, is_error=is_error,
+                        )
                         if repeat_notice:
-                            messages.append({"role": "developer", "content": repeat_notice})
+                            # Survive the next canonical reload: a bare local
+                            # messages append is discarded when the loop rebuilds
+                            # from SessionDB at the top of the next turn.
+                            queue_nudge(repeat_notice, role="developer")
                         tool_started_at.pop(result.call_id, None)
                         result_events.append(emit(
                             "tool_result", id=result.call_id, name=result.name,
@@ -3453,6 +3570,10 @@ class AtlasKernel:
 
             transition(RunPhase.DONE)
             state.terminal_status = RunTerminalStatus.COMPLETED
+            state.termination = RunTermination(
+                status=RunTerminalStatus.COMPLETED, code="completed",
+                reason="The turn reached its final response.",
+            )
             end_reason = TurnEndReason.from_terminal_status(state.terminal_status)
             elapsed = int((time.monotonic() - started_at) * 1000)
             finish_turn(end_reason)
@@ -3462,12 +3583,17 @@ class AtlasKernel:
             yield emit("atlas.result", result={"final_response": final_response,
                                                 "usage": usage_rows,
                                                 "terminal_status": state.terminal_status.value,
-                                                "turn_end_reason": end_reason.value})
+                                                "turn_end_reason": end_reason.value,
+                                                "termination": state.termination.as_dict()})
         except asyncio.CancelledError:
             finish_step(StepEndReason.INTERRUPTED)
             if state.phase not in {RunPhase.DONE, RunPhase.FAILED, RunPhase.INTERRUPTED}:
                 transition(RunPhase.INTERRUPTED)
             state.terminal_status = RunTerminalStatus.USER_INTERRUPTED
+            state.termination = RunTermination(
+                status=RunTerminalStatus.USER_INTERRUPTED, code="cancelled",
+                reason="The run was cancelled before the turn completed.",
+            )
             finish_turn(TurnEndReason.from_terminal_status(state.terminal_status))
             try:
                 await preserve_partial_output("interrupted")
@@ -3519,16 +3645,70 @@ class AtlasKernel:
         except Exception as exc:
             finish_step(StepEndReason.FAILED)
             failure = f"{type(exc).__name__}: {exc}"
+            failure_category = exc.category if isinstance(exc, ModelCallError) else None
             if isinstance(exc, ModelCallError) and exc.category in {"budget", "context_budget"}:
                 state.terminal_status = RunTerminalStatus.BUDGET_EXCEEDED
+                termination_code = "budget_exhausted"
+            elif isinstance(exc, ModelCallError) and exc.category == "timeout":
+                state.terminal_status = RunTerminalStatus.TIMEOUT
+                termination_code = "model_timeout"
             else:
                 state.terminal_status = RunTerminalStatus.ERROR
+                termination_code = "failed"
+            state.termination = RunTermination(
+                status=state.terminal_status, code=termination_code,
+                reason=failure, category=failure_category,
+            )
             finish_turn(TurnEndReason.from_terminal_status(state.terminal_status))
             if state.phase not in {RunPhase.DONE, RunPhase.FAILED, RunPhase.INTERRUPTED}:
                 state.error = failure
                 transition(RunPhase.FAILED)
             with contextlib.suppress(Exception):
                 await preserve_partial_output("error")
+            # A crash between "tool_call dispatched" and "tool_result persisted"
+            # leaves an unpaired call in the transcript. The CancelledError path
+            # already synthesizes a result; a generic failure must do the same or
+            # the next turn refuses the session as invalid tool history.
+            if open_call_ids:
+                try:
+                    if request.ephemeral:
+                        open_call_ids.clear()
+                        active_call_ids.clear()
+                    else:
+                        repair_source = messages or history
+                        try:
+                            from atlas.engine.session_sync import read_session_model_messages
+
+                            canonical = await asyncio.to_thread(
+                                read_session_model_messages,
+                                self.data_dir / "engine", session_id,
+                            )
+                            if canonical:
+                                repair_source = _session_history(canonical)
+                        except Exception:
+                            log.exception(
+                                "kernel.failure_repair_history_read_failed",
+                                extra={"run_id": run_id, "session_id": session_id},
+                            )
+                        repaired_messages, repairs = repair_unpaired_tool_calls(
+                            repair_source, started_ids=active_call_ids, run_id=run_id,
+                        )
+                        messages = repaired_messages
+                        for repair in repairs:
+                            record("repair", **repair)
+                            await persist_async("tool", repair["content"], {
+                                "tool_call_id": repair["tool_call_id"],
+                                "tool_name": repair["name"], "repair_state": repair["state"],
+                                "kernel_run_id": run_id,
+                            })
+                except Exception:
+                    log.exception(
+                        "kernel.failure_tool_repair_failed",
+                        extra={"run_id": run_id, "session_id": session_id},
+                    )
+                finally:
+                    open_call_ids.clear()
+                    active_call_ids.clear()
             log.exception("kernel.run_failed", extra={"run_id": run_id, "session_id": session_id})
             record("run_end", status="failed", terminal_status=state.terminal_status.value,
                    duration_ms=int((time.monotonic() - started_at) * 1000),
@@ -3550,6 +3730,9 @@ class AtlasKernel:
             error_data = {
                 "category": exc.category if isinstance(exc, ModelCallError) else "runtime",
                 "detail": log_detail, "log_path": str(log_path or ""),
+                "terminal_status": state.terminal_status.value,
+                "turn_end_reason": TurnEndReason.from_terminal_status(state.terminal_status).value,
+                "termination": state.termination.as_dict(),
             }
             if isinstance(exc, ModelCallError) and exc.category == "upstream_rejection":
                 error_data["reason"] = "中转拒绝了这次请求"
@@ -3952,6 +4135,13 @@ class AtlasKernel:
                 })
             goal = str(arguments.get("explanation") or getattr(runtime, "goal", "") or "Updated plan").strip()
             snapshot = TaskPlan.from_dict({"goal": goal, "subtasks": subtasks}).to_dict()
+            plan_mode = getattr(runtime, "plan_mode", None)
+            live_mode = "plan" if (
+                bool(getattr(plan_mode, "active", False))
+                or getattr(runtime, "mode", "act") == "plan"
+                or bool(getattr(runtime, "dynamic_plan_mode", False))
+            ) else "act"
+            snapshot["mode"] = live_mode
             runtime.plan_state = snapshot
             callback = getattr(runtime, "plan_update_callback", None)
             if callable(callback):
@@ -3977,6 +4167,7 @@ class AtlasKernel:
             if plan_mode is not None:
                 plan_mode.enter()
             runtime.mode = "plan"
+            await _persist_plan_mode_snapshot(runtime, "plan")
             mode_callback = getattr(runtime, "plan_mode_callback", None)
             if callable(mode_callback):
                 mode_callback(True)
@@ -3987,7 +4178,9 @@ class AtlasKernel:
         if name == "ExitPlanMode":
             callback = getattr(runtime, "plan_approval_callback", None)
             plan = getattr(runtime, "plan_state", None)
-            if not isinstance(plan, dict) or not plan:
+            # A mode-only snapshot (persisted by EnterPlanMode) is not a plan: never
+            # ask the user to approve something that has no objective.
+            if not isinstance(plan, dict) or not plan.get("goal"):
                 return {"content": "Create a plan with update_plan before requesting approval.",
                         "is_error": True, "outcome": "failed"}
             if not callable(callback):
@@ -4004,6 +4197,7 @@ class AtlasKernel:
             if plan_mode is not None:
                 plan_mode.approve(user_approved=True)
             runtime.mode = "act"
+            await _persist_plan_mode_snapshot(runtime, "act")
             mode_callback = getattr(runtime, "plan_mode_callback", None)
             if callable(mode_callback):
                 mode_callback(False)

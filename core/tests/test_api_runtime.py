@@ -278,6 +278,12 @@ _LIFESPAN_WIRED_ELSEWHERE = frozenset({
     # process-local cache registry with no external dependency to open, so waiting
     # for startup would only delay the first projection without gaining anything.
     "session_projections",
+    # Same shape: app-local registries/finalizers with default factories. The
+    # lifespan cannot and need not construct them.
+    "service_registry", "slash_command_registry", "tool_result_finalizers",
+    # Bound by install_terminal_pty_lifecycle(app), which the lifespan calls;
+    # the assignment lives in the installer rather than in the lifespan body.
+    "terminal_pty_manager",
 })
 _LIFESPAN_LEGACY_SINGLETON_FIELDS = frozenset({
     "sandbox_manager", "skill_catalog_provider", "agent_skill_collections",

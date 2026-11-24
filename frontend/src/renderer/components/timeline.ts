@@ -644,6 +644,13 @@ export function createTimelineAssembler(): { append: (events: readonly AgentEven
         } });
         break;
       }
+      case 'mcp.resource.updated': {
+        closeReply(); closeBlocks();
+        const server = String(data.server ?? 'MCP 服务');
+        const message = String(data.message ?? (data.uri ? `资源已更新：${String(data.uri)}` : '资源列表已更新'));
+        items.push({ kind: 'notice', id: event.id, tone: 'switch', text: `${server} · ${message}` });
+        break;
+      }
       case 'mcp.startup.progress': {
         closeReply(); closeBlocks();
         const state = String(data.state ?? '');

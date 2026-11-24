@@ -29,7 +29,7 @@ export function normalizeRuntimeEvent(envelope: RuntimeEventEnvelope): AgentEven
     'computer.foreground_required', 'computer.foreground_resumed', 'computer.foreground_denied', 'computer.step', 'computer.frame',
     // X2 浏览器代理：交接确认与结果、面板地址同步、录制中的每一步（供 BrowserHandoffCard / BrowserRecorderPanel）。
     'browser.handoff_required', 'browser.handoff_resolved', 'browser.panel.sync', 'browser.step', 'browser.artifact',
-    'browser.vault_fill_denied', 'mcp.startup.progress', 'media.ocr.progress', 'canvas.update', 'component.push',
+    'browser.vault_fill_denied', 'mcp.startup.progress', 'mcp.resource.updated', 'media.ocr.progress', 'canvas.update', 'component.push',
     // Already rendered elsewhere but dropped here — a name missing from this set is a silent
     // runtime drop, not a type error. Steer feedback (ConversationActivity:322) and the goal
     // notices (timeline goal case) both used to be unreachable for exactly that reason.
@@ -114,7 +114,19 @@ export function applyRuntimeEvent(run: AgentRun, event: AgentEvent): AgentRun {
   } else if (event.sequence > run.lastEventSequence) {
     events = [...run.events, event];
   } else {
-    if (run.events.some((item) => item.id === event.id) || run.events.some((item) => item.sequence === event.sequence)) return run;
+    // The eventBuffer compresses adjacent deltas into one event whose `sequence` is the
+    // last chunk. On reconnect the server replays the raw chunks; sequences inside the
+    // stored [first, last] interval are already part of the merged text and must not be
+    // appended again (that duplicated reply text).
+    const alreadyCovered = (item: AgentEvent) => {
+      const range = item.data.merged_sequence_range;
+      if (!Array.isArray(range) || range.length !== 2) return false;
+      const [first, last] = range;
+      return typeof first === 'number' && typeof last === 'number'
+        && event.sequence >= Math.min(first, last) && event.sequence <= Math.max(first, last);
+    };
+    if (run.events.some((item) => item.id === event.id) || run.events.some((item) => item.sequence === event.sequence)
+        || run.events.some(alreadyCovered)) return run;
     events = [...run.events, event].sort((a, b) => a.sequence - b.sequence);
   }
   return { ...run, status, phase, background, updatedAt: event.timestamp, lastEventSequence: Math.max(run.lastEventSequence, event.sequence), events,

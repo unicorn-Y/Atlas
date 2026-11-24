@@ -87,6 +87,10 @@ DESKTOP_EVENTS: Final[tuple[str, ...]] = (
     "process.completed",
     "process.notification",
     "mcp.startup.progress",
+    # Dedicated MCP resource-change frame (W8-2). The startup bridge still
+    # also sends ``mcp.startup.progress`` with ``kind="resource_changed"`` for
+    # already-shipped renderers; new consumers subscribe to this name.
+    "mcp.resource.updated",
     "media.ocr.progress",
     "canvas.update",
     "component.push",

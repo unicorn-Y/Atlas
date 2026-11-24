@@ -1,10 +1,11 @@
 import { memo, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
-import { BookMarked, Check, ClipboardCopy, FileCheck2, FileWarning, SearchCheck, ChevronRight, CircleDashed, LoaderCircle, FileText, FlaskConical, ListChecks, MessageCircleQuestion, Repeat2, Send, ShieldAlert, Square, Target, Users, X } from 'lucide-react';
+import { BookMarked, Check, ClipboardCopy, FileCheck2, FileWarning, SearchCheck, ChevronRight, CircleDashed, LoaderCircle, FileText, FlaskConical, ListChecks, MessageCircleQuestion, Repeat2, RotateCcw, Send, ShieldAlert, Square, Target, Users, X } from 'lucide-react';
 import type { AgentEvent } from '../../types/runtime';
 import { useAtlasStore } from '../store/useAtlasStore';
 import { Button } from '../ui/Button';
 import { cn } from '../ui/cn';
 import ToolExecutionCard, { CATEGORY, Detail } from './tool-cards/ToolExecutionCard';
+import { ApprovalPanel, ApprovalWarning, approvalWarningForRisk, type ApprovalPrompt, type ApprovalWarningContent } from './approval';
 import ConversationMessage from './ConversationMessage';
 import ReasoningBlock from './ReasoningBlock';
 import Mark from './Mark';
@@ -13,6 +14,8 @@ import StructuredComponentCard from './StructuredComponentCard';
 import ForegroundConfirmCard from './x2/ForegroundConfirmCard';
 import BrowserHandoffCard from './x2/BrowserHandoffCard';
 import { DiagnosticsList } from './diagnostics';
+import ToolFailureDiagnosis from './messages/ToolFailureDiagnosis';
+import { PendingQuestionRow } from './interaction';
 import { buildTimeline, cacheShare, describeTool, duration, isPlanReviewIntent, registerExtensionNodeClaim, tokenCount, type Step, type TimelineItem } from './timeline';
 import { TimelineProjection } from './timelineProjection';
 import type { InspectorTab } from '../shell/Inspector';
@@ -239,7 +242,7 @@ function StepTrack({ steps, live, runId, store, onCancelSubtask }: { steps: Step
     {expanded && <ol className={cn('m-0 list-none p-0', foldable && 'ml-[6px] border-l border-line pl-3')} aria-label="Atlas 的步骤">
       {steps.map((step) => step.subtaskId
         ? <SubtaskRow key={step.id} step={step} live={live} runId={runId} store={store} onCancelSubtask={onCancelSubtask} />
-        : <StepLine key={step.id} step={step} live={live} />)}
+        : <StepLine key={step.id} step={step} live={live} runId={runId} />)}
     </ol>}
   </div>;
 }
@@ -265,7 +268,7 @@ function summarizeSteps(steps: Step[], running: boolean): string {
   return (running ? '正在工作：' : '') + parts.join('、');
 }
 
-function StepLine({ step, live }: { step: Step; live: boolean }) {
+function StepLine({ step, live, runId }: { step: Step; live: boolean; runId?: string }) {
   const [open, setOpen] = useState(false);
   const active = step.state === 'running' && live;
   const { icon: Icon } = CATEGORY[step.category] ?? CATEGORY.other;
@@ -293,6 +296,7 @@ function StepLine({ step, live }: { step: Step; live: boolean }) {
         ? <button type="button" onClick={() => void window.atlasDesktop!.openPath(step.fullOutputPath!)} className="break-all font-mono text-fg-2 underline decoration-line-strong underline-offset-2 hover:text-fg">{step.fullOutputPath}</button>
         : <code className="break-all">{step.fullOutputPath}</code>}</p>}
     </div>}
+    {step.state === 'failed' && <div className="ml-[29px]"><ToolFailureDiagnosis step={step} runId={runId} /></div>}
   </li>;
 }
 
@@ -328,6 +332,7 @@ function SubtaskRow({ step, live, runId, store, onCancelSubtask }: { step: Step;
     {steerState && <p role="status" className={cn('m-0 mt-1 text-[11px]', steerFeedback?.type === 'subtask.steer_rejected' ? 'text-danger' : 'text-fg-3')}>
       {steerFeedback?.type === 'subtask.steer_rejected' ? `子任务拒绝补充：${String(steerFeedback.data.reason ?? '子任务已不在运行')}` : steerFeedback?.type === 'subtask.steered' ? '补充要求已送达' : `已发送补充要求：${steerState.text}`}
     </p>}
+    {step.state === 'failed' && <ToolFailureDiagnosis step={step} runId={runId} />}
     </ToolExecutionCard>
   </li>;
 }
@@ -342,12 +347,139 @@ export function pendingApprovalEvents(events: readonly AgentEvent[]): AgentEvent
     && !events.some((response) => respondsToApproval(response, event)));
 }
 
+/** Risk wording attached to every high/critical approval card, regardless of caller. */
+function approvalWarningFor(data: AgentEvent['data']): ApprovalWarningContent | undefined {
+  return approvalWarningForRisk(
+    String(data.risk ?? data.risk_level ?? ''),
+    typeof data.description === 'string' ? data.description : undefined,
+  );
+}
+
+interface ServerPendingApproval {
+  request_id: string;
+  session_id?: string;
+  tool: string;
+  call_id?: string | null;
+  reason?: string | null;
+  risk?: string;
+  operation?: string;
+  path_prefix?: string | null;
+  allow_session_available?: boolean;
+}
+
+/** One run-stream approval as an ApprovalPanel prompt. */
+function approvalPromptFromEvent(event: AgentEvent): ApprovalPrompt {
+  const data = event.data;
+  const toolName = String(data.tool ?? data.name ?? '未知工具');
+  const args = data.input ?? data.arguments;
+  const { verb, target } = describeTool(toolName, args);
+  const sessionAllowed = data.allow_session_available === true || data.allow_always_available === true;
+  return {
+    requestKey: event.id,
+    toolName,
+    callId: typeof data.tool_call_id === 'string' ? data.tool_call_id : undefined,
+    reason: typeof data.reason === 'string' ? data.reason : undefined,
+    title: `需要你确认：${verb}${target ? ` ${target}` : ''}`,
+    description: typeof data.description === 'string' && data.description ? data.description : undefined,
+    warning: approvalWarningFor(data),
+    status: 'pending',
+    allowLabel: '允许一次',
+    rejectLabel: '拒绝并说明',
+    allowAlwaysLabel: '始终允许（本会话）',
+    allowAlwaysAvailable: sessionAllowed,
+  };
+}
+
+/** One server-side pending ask (e.g. plugin build) as an ApprovalPanel prompt. */
+function approvalPromptFromServer(item: ServerPendingApproval): ApprovalPrompt {
+  const risk = String(item.risk ?? 'medium').toLowerCase();
+  return {
+    requestKey: item.request_id,
+    toolName: item.tool,
+    callId: item.call_id ?? undefined,
+    reason: item.reason ?? undefined,
+    title: `需要你确认：${item.tool}`,
+    description: item.reason ?? undefined,
+    warning: approvalWarningFor({ risk, description: item.reason ?? undefined }),
+    status: 'pending',
+    allowLabel: '允许一次',
+    rejectLabel: '拒绝并说明',
+    allowAlwaysLabel: '始终允许（本会话）',
+    allowAlwaysAvailable: item.allow_session_available === true && risk !== 'critical',
+  };
+}
+
 /** The composer host mounts this outside the conversation scroller while input is awaiting approval. */
 export function PendingApprovalDock({ events, store }: { events: AgentEvent[]; store: ReturnType<typeof useAtlasStore.getState> }) {
   const pending = pendingApprovalEvents(events);
-  if (!pending.length) return null;
+  const [serverPending, setServerPending] = useState<ServerPendingApproval[]>([]);
+  const [rejectingKey, setRejectingKey] = useState<string | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
+  const apiBaseUrl = typeof store.apiBaseUrl === 'string' ? store.apiBaseUrl : '';
+  useEffect(() => {
+    if (!apiBaseUrl) return undefined;
+    let stopped = false;
+    const refresh = async () => {
+      try {
+        const result = await api<{ pending?: ServerPendingApproval[] }>(apiBaseUrl, '/api/approvals');
+        if (!stopped) setServerPending(Array.isArray(result.pending) ? result.pending : []);
+      } catch {
+        if (!stopped) setServerPending([]);
+      }
+    };
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 2000);
+    return () => { stopped = true; window.clearInterval(timer); };
+  }, [apiBaseUrl]);
+  if (!pending.length && !serverPending.length) return null;
+  const eventPrompts = pending.map(approvalPromptFromEvent);
+  const eventKeys = new Set(eventPrompts.map((prompt) => prompt.requestKey));
+  const eventCallIds = new Set(pending.flatMap((event) => {
+    const approvalId = typeof event.data.approval_id === 'string' ? event.data.approval_id : '';
+    return [approvalId, String(event.data.tool_call_id ?? event.id)].filter((value) => value !== '');
+  }));
+  const serverOnly = serverPending
+    .filter((item) => !eventKeys.has(item.request_id) && !eventCallIds.has(String(item.call_id ?? '')))
+    .map(approvalPromptFromServer);
+  const approvals = [...eventPrompts, ...serverOnly];
+  const decideOnServer = (key: string, decision: 'allow_once' | 'allow_session' | 'deny', reason?: string) => {
+    void api(apiBaseUrl, `/api/approvals/${encodeURIComponent(key)}/decide`, {
+      method: 'POST', json: { decision, ...(reason ? { reason } : {}) },
+    }).catch(() => undefined);
+  };
+  const respond = (key: string, choice: 'allow_once' | 'allow_always' | 'deny', reason?: string) => {
+    if (eventKeys.has(key)) {
+      store.respondToApproval(key, choice, reason);
+    } else {
+      decideOnServer(key, choice === 'allow_always' ? 'allow_session' : choice, reason);
+    }
+    setRejectingKey(null);
+    setRejectReason('');
+  };
+  const rejectOpen = rejectingKey !== null && approvals.some((prompt) => prompt.requestKey === rejectingKey);
   return <section aria-label="待处理审批" aria-live="polite" className="max-h-[min(50vh,28rem)] shrink-0 overflow-auto">
-    {pending.map((event) => <Approval key={event.id} event={event} store={store} />)}
+    <ApprovalPanel approvals={approvals} title="待审批操作"
+      onAllow={(key) => respond(key, 'allow_once')}
+      onReject={(key) => { setRejectingKey(key); setRejectReason(''); }}
+      onAlways={(key) => respond(key, 'allow_always')} />
+    {rejectOpen && <form aria-label="拒绝理由" className="mt-2 rounded-xl card-surface px-4 py-3" onSubmit={(submitEvent) => {
+      submitEvent.preventDefault();
+      if (!rejectingKey || !rejectReason.trim()) return;
+      respond(rejectingKey, 'deny', rejectReason.trim());
+    }}>
+      <label className="text-[12px] text-fg-2" htmlFor="pending-approval-reason">拒绝理由</label>
+      <textarea id="pending-approval-reason" autoFocus rows={2} maxLength={1000} value={rejectReason}
+        onChange={(changeEvent) => setRejectReason(changeEvent.target.value)}
+        placeholder="说明为什么拒绝这次操作"
+        className="mt-1 block w-full resize-none rounded-lg bg-overlay px-2.5 py-1.5 text-[12.5px] text-fg outline-none shadow-[inset_0_0_0_1px_var(--line)] focus:shadow-[inset_0_0_0_1px_var(--brand)]" />
+      <div className="mt-2 flex items-center justify-between gap-2">
+        <span className="text-[11px] text-fg-3">{rejectReason.length}/1000</span>
+        <span className="flex gap-2">
+          <Button type="button" variant="ghost" onClick={() => { setRejectingKey(null); setRejectReason(''); }}>取消</Button>
+          <Button type="submit" disabled={!rejectReason.trim()}>提交拒绝</Button>
+        </span>
+      </div>
+    </form>}
   </section>;
 }
 
@@ -358,10 +490,12 @@ function Approval({ event, store }: { event: AgentEvent; store: ReturnType<typeo
   const data = event.data;
   const response = store.getRun(event.runId)?.events.find((item) => respondsToApproval(item, event));
   const choice = response?.data.choice;
-  const allowAlwaysAvailable = data.allow_always_available === true;
+  const allowAlwaysAvailable = (data.allow_session_available === true || data.allow_always_available === true)
+    && String(data.risk ?? data.risk_level ?? '').toLowerCase() !== 'critical';
   const permissionScope = data.permission_scope && typeof data.permission_scope === 'object' ? data.permission_scope as Record<string, unknown> : null;
   const toolName = String(data.tool ?? data.name ?? '未知工具');
   const args = data.input ?? data.arguments;
+  const warning = approvalWarningFor(data);
   const { verb, target } = describeTool(toolName, args);
   return <div className="my-4 overflow-hidden rounded-xl card-surface" onKeyDown={(keyEvent) => {
     if (!keyEvent.altKey || keyEvent.ctrlKey || keyEvent.metaKey || keyEvent.shiftKey || keyEvent.nativeEvent.isComposing || (keyEvent.nativeEvent as KeyboardEvent).keyCode === 229) return;
@@ -376,6 +510,7 @@ function Approval({ event, store }: { event: AgentEvent; store: ReturnType<typeo
       <div className="min-w-0 flex-1">
         <p className="m-0 text-[14px] font-semibold text-heading">需要你确认：{verb}{target ? <code className="ml-1.5 rounded-[5px] bg-code px-1.5 font-mono text-[12.5px] font-normal text-fg-2">{target}</code> : null}</p>
         {typeof data.description === 'string' && data.description && <p className="mt-1 mb-0 text-[13px] text-fg-2">{data.description}</p>}
+        {warning !== undefined && <div className="mt-2"><ApprovalWarning warning={warning} /></div>}
         {permissionScope && <p className="mt-1 mb-0 text-[12px] text-fg-3">始终允许范围：{String(permissionScope.workspace ?? '')} · {String(permissionScope.tool ?? toolName)}{permissionScope.resource ? ` · ${String(permissionScope.resource)}` : ' · 精确调用'}</p>}
         {!permissionScope && Boolean(data.scope || data.resource) && <p className="mt-1 mb-0 text-[12px] text-fg-3">范围：{String(data.scope ?? '单次请求')}{data.resource ? ` · 资源：${String(data.resource)}` : ''}</p>}
         {choice
@@ -456,99 +591,6 @@ function SessionProposal({ event, store }: { event: AgentEvent; store: Store }) 
             })(); }}>{starting ? '正在启动…' : '开始'}</Button>
             <Button variant="ghost" onClick={() => store.answerInput(event.runId, eventId, 'ignored')}>忽略</Button>
           </div> : <p className="mt-3 mb-0 text-[12.5px] text-fg-3">任务已经结束，这个建议没有执行。</p>}
-      </div>
-    </div>
-  </div>;
-}
-
-/** The Agent stopped to ask something; the run waits until this is answered or stopped. */
-function Question({ event, store }: { event: AgentEvent; store: Store }) {
-  const eventId = String(event.data.event_id ?? '');
-  const draftKey = `atlas.question-draft.${event.runId}.${eventId}`;
-  const [draft, setDraft] = useState(() => {
-    try { const raw = localStorage.getItem(draftKey); return raw ? JSON.parse(raw) as { texts?: Record<string, string>; selected?: Record<string, string[]> } : {}; }
-    catch { return {}; }
-  });
-  const texts = draft.texts ?? {};
-  const selected = draft.selected ?? {};
-  const setTexts = (update: (value: Record<string, string>) => Record<string, string>) => setDraft((current) => ({ ...current, texts: update(current.texts ?? {}) }));
-  const setSelected = (update: (value: Record<string, string[]>) => Record<string, string[]>) => setDraft((current) => ({ ...current, selected: update(current.selected ?? {}) }));
-  useEffect(() => {
-    try { if (Object.keys(texts).length || Object.keys(selected).length) localStorage.setItem(draftKey, JSON.stringify({ texts, selected })); }
-    catch { /* local storage may be disabled */ }
-  }, [draftKey, texts, selected]);
-  const questions = (Array.isArray(event.data.questions) ? event.data.questions : [event.data]).flatMap((raw, index) => {
-    if (!raw || typeof raw !== 'object') return [];
-    const item = raw as Record<string, unknown>;
-    const question = String(item.question ?? '').trim();
-    if (!question) return [];
-    const options = Array.isArray(item.options) ? item.options.map((option) =>
-      typeof option === 'string' ? { label: option, description: '' }
-        : { label: String((option as { label?: unknown })?.label ?? ''), description: String((option as { description?: unknown })?.description ?? '') },
-    ).filter((option) => option.label) : [];
-    return [{ id: String(item.id ?? `question-${index + 1}`), header: String(item.header ?? ''), question,
-      multiple: item.multi_select === true || item.multiSelect === true, options }];
-  });
-  const answer = store.answers[eventId];
-  const run = store.getRun(event.runId);
-  const open = answer === undefined && (!run || !['completed', 'failed', 'cancelled'].includes(run.status));
-  const send = (value: string) => {
-    if (!value.trim()) return;
-    store.answerInput(event.runId, eventId, value.trim());
-    try { localStorage.removeItem(draftKey); } catch { /* local storage may be disabled */ }
-  };
-  const submitAll = () => {
-    const values = Object.fromEntries(questions.map((item) => {
-      const text = (texts[item.id] ?? '').trim();
-      const chosen = selected[item.id] ?? [];
-      return [item.id, text || (item.multiple ? chosen : chosen[0] ?? '')];
-    }));
-    if (questions.length > 1) send(JSON.stringify(values));
-    else {
-      const item = questions[0];
-      if (item) send(JSON.stringify(values[item.id]));
-    }
-  };
-  const allAnswered = questions.length > 0 && questions.every((item) => (texts[item.id] ?? '').trim() || (selected[item.id]?.length ?? 0) > 0);
-  const displayAnswer = (() => {
-    try {
-      const parsed = JSON.parse(answer ?? '');
-      if (Array.isArray(parsed)) return parsed.join('、');
-      if (parsed && typeof parsed === 'object') return Object.entries(parsed).map(([id, value]) => {
-        const item = questions.find((candidate) => candidate.id === id);
-        return `${item?.header || item?.question || id}：${Array.isArray(value) ? value.join('、') : String(value)}`;
-      }).join('；');
-    } catch { /* legacy single-text answer */ }
-    return answer;
-  })();
-  return <div className="my-4 overflow-hidden rounded-xl card-surface">
-    <div className="flex gap-3.5 border-l-[3px] border-brand px-4 py-3.5">
-      <MessageCircleQuestion size={18} className="mt-0.5 shrink-0 text-brand" />
-      <div className="min-w-0 flex-1">
-        {answer !== undefined
-          ? <p className="mt-2 mb-0 flex items-center gap-1.5 text-[13px] text-fg-2"><Check size={14} className="text-ok" />你的回答：{displayAnswer}</p>
-          : open ? <>
-            {questions.map((item) => <section key={item.id} className="mt-3 rounded-lg bg-sunken p-3">
-              {item.header && <p className="m-0 mb-1 text-[11px] font-semibold uppercase tracking-wide text-brand">{item.header}</p>}
-              <p className="m-0 text-[14px] font-semibold whitespace-pre-wrap text-heading">{item.question}</p>
-              {item.options.length > 0 && <div className="mt-2 grid gap-1.5">{item.options.map((option) => item.multiple
-                ? <label key={option.label} className="flex cursor-pointer items-start gap-2 rounded-lg px-2 py-1.5 text-[13px] text-fg-2 hover:bg-hover">
-                  <input type="checkbox" checked={(selected[item.id] ?? []).includes(option.label)} onChange={(changeEvent) => setSelected((current) => ({ ...current, [item.id]: changeEvent.target.checked ? [...(current[item.id] ?? []), option.label] : (current[item.id] ?? []).filter((entry) => entry !== option.label) }))} />
-                  <span><span className="block font-medium text-heading">{option.label}</span>{option.description && <span className="mt-0.5 block text-fg-3">{option.description}</span>}</span>
-                </label>
-                : <button type="button" key={option.label} aria-pressed={(selected[item.id] ?? [])[0] === option.label} onClick={() => setSelected((current) => ({ ...current, [item.id]: [option.label] }))}
-                  className={cn('rounded-lg px-2.5 py-2 text-left text-[13px]', (selected[item.id] ?? [])[0] === option.label ? 'bg-brand-soft text-fg' : 'hover:bg-hover text-fg-2')}>
-                  <span className="block font-medium">{option.label}</span>{option.description && <span className="mt-0.5 block text-[11px] text-fg-3">{option.description}</span>}
-                </button>)}</div>}
-              <input value={texts[item.id] ?? ''} onChange={(changeEvent) => setTexts((current) => ({ ...current, [item.id]: changeEvent.target.value }))} placeholder={item.options.length ? '其他（自填）' : '写下你的回答'} aria-label={`回答：${item.question}`}
-                className="mt-2 h-8 w-full rounded-[9px] bg-background px-3 text-[13px] text-fg outline-none shadow-[inset_0_0_0_1px_var(--line)] focus:shadow-[inset_0_0_0_1px_var(--brand)]" />
-            </section>)}
-            <Button className="mt-3" variant="primary" disabled={!allAnswered} onClick={questions.length > 1 ? submitAll : () => {
-              const item = questions[0]; if (!item) return;
-              const text = (texts[item.id] ?? '').trim(); const chosen = selected[item.id] ?? [];
-              send(text || (item.multiple ? JSON.stringify(chosen) : chosen[0] ?? ''));
-            }}>提交回答</Button>
-          </> : <p className="mt-2 mb-0 text-[13px] text-fg-3">任务已经结束，这个问题不再需要回答。</p>}
       </div>
     </div>
   </div>;
@@ -746,7 +788,7 @@ const builtinConversationNodeRenderers: Array<readonly [BuiltinKind, ComponentTy
   builtinRenderer('question', ({ item, context }) => item.event.data.proposal === true
     ? <SessionProposal key={item.id} event={item.event} store={context.store} />
     : isPlanReviewIntent(item.event) ? <Plan key={item.id} event={item.event} store={context.store} />
-      : <Question key={item.id} event={item.event} store={context.store} />),
+      : <PendingQuestionRow key={item.id} event={item.event} onStopRun={context.store.stopTask} />),
   builtinRenderer('plan', ({ item, context }) => <Plan key={item.id} event={item.event} store={context.store} />),
   builtinRenderer('trust', ({ item, context }) => <Trust key={item.id} event={item.event} store={context.store} />),
   builtinRenderer('foreground', ({ item, context }) => {
@@ -773,11 +815,21 @@ const builtinConversationNodeRenderers: Array<readonly [BuiltinKind, ComponentTy
   builtinRenderer('component', ({ item, context }) => <StructuredComponentCard key={item.component.id} item={item.component} store={context.store} />),
   builtinRenderer('cancelled', ({ item }) => <div key={item.id} className="my-4 flex items-center gap-2 text-[12.5px] text-fg-3"><Square size={12} />{item.reason ? `会话已结束：${item.reason}` : '你停止了这次任务'}</div>),
   builtinRenderer('done', ({ item, context }) => <DoneLine key={item.id} item={item} events={context.events} store={context.store} setTab={context.setTab} />),
-  builtinRenderer('failed', ({ item }) => <div key={item.id} role="alert" className="my-4 rounded-xl bg-danger-soft px-4 py-3 text-[13px] text-danger">
-    {item.reason && <p className="m-0 mb-1 font-medium">{item.service ? `服务 ${item.service}：` : ''}{item.reason}{item.status ? `（HTTP ${item.status}）` : ''}</p>}
-    <p className="m-0">没能完成：{item.detail}</p>
-    {item.reason && <p className="m-0 mt-2 text-[12px] text-fg-2">{item.retryAfterSeconds != null ? `约 ${Math.max(0, Math.ceil(item.retryAfterSeconds))} 秒后可以重试。` : '服务没有提供可用的重试时间，请稍后重试。'}{' '}发送补充说明可以续接这项任务。</p>}
-  </div>),
+  builtinRenderer('failed', ({ item, context }) => {
+    const failedEvent = context.events.find((event) => event.id === item.id && event.type === 'run.failed');
+    const runId = failedEvent?.runId ?? '';
+    const canRetry = Boolean(runId && context.store.runPrompts[runId]);
+    return <div key={item.id} role="alert" className="my-4 rounded-xl bg-danger-soft px-4 py-3 text-[13px] text-danger">
+      {item.reason && <p className="m-0 mb-1 font-medium">{item.service ? `服务 ${item.service}：` : ''}{item.reason}{item.status ? `（HTTP ${item.status}）` : ''}</p>}
+      <p className="m-0">没能完成：{item.detail}</p>
+      {item.reason && <p className="m-0 mt-2 text-[12px] text-fg-2">{item.retryAfterSeconds != null ? `约 ${Math.max(0, Math.ceil(item.retryAfterSeconds))} 秒后可以重试。` : '服务没有提供可用的重试时间，请稍后重试。'}{' '}发送补充说明可以续接这项任务。</p>}
+      {canRetry && <div className="mt-2">
+        <Button size="sm" variant="secondary" aria-label="重试这次任务" onClick={() => context.store.retryRun(runId)}>
+          <RotateCcw size={13} />重试这次任务
+        </Button>
+      </div>}
+    </div>;
+  }),
 ];
 
 for (const [kind, renderer] of builtinConversationNodeRenderers) conversationNodeRenderers.set(kind, renderer);

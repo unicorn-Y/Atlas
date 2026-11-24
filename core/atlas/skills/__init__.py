@@ -23,6 +23,12 @@ except ModuleNotFoundError:
 import yaml
 
 from atlas.config import PROJECT_ROOT
+from atlas.skills.activation import (
+    ActivationEvaluation,
+    ActivationRules,
+    current_os,
+    evaluate_activation,
+)
 from atlas.skills.dependencies import canonical_skill_dependencies, dependency_preflight
 
 log = structlog.get_logger()
@@ -57,6 +63,31 @@ class SkillInfo:
     source_priority: int = 0
     disable_model_invocation: bool = False
     user_invocable: bool = True
+    #: Optional routing guidance ("use this when ..."), distinct from a hard condition.
+    when_to_use: str = ""
+    #: Declarative conditional-activation rules; empty means always active.
+    activation: ActivationRules = field(default_factory=ActivationRules)
+    #: Resource directories declared by the skill, relative to its own directory.
+    resources: list[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        # External constructors may pass the raw normalized mapping; keep the
+        # object's invariant (a parsed rule set) without changing the parser.
+        if isinstance(self.activation, Mapping):
+            self.activation = ActivationRules.from_mapping(self.activation)
+
+    @property
+    def model_invocable(self) -> bool:
+        """Whether model-facing catalogs and loaders may expose this skill."""
+        return not self.disable_model_invocation
+
+    @property
+    def invocation(self) -> dict[str, bool]:
+        """Invocation policy in the DSH vocabulary."""
+        return {
+            "modelInvocable": self.model_invocable,
+            "userInvocable": self.user_invocable,
+        }
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize for API responses with canonical dependencies."""
@@ -74,6 +105,45 @@ class SkillInfo:
             "source_priority": self.source_priority,
             "disable_model_invocation": self.disable_model_invocation,
             "user_invocable": self.user_invocable,
+            "model_invocable": self.model_invocable,
+            "invocation": self.invocation,
+            "when_to_use": self.when_to_use,
+            "activation": (
+                self.activation.to_dict()
+                if isinstance(self.activation, ActivationRules)
+                else dict(self.activation)
+            ),
+            "resources": list(self.resources),
+        }
+
+
+@dataclass(frozen=True)
+class SkillDocument:
+    """One parsed ``SKILL.md`` plus the exact reason it could not be used.
+
+    Discovery uses this richer form to isolate damaged files with a structured
+    warning instead of silently dropping them.  ``error_code`` is stable and
+    suitable for logs/API payloads; ``error`` carries the parser's detail.
+    """
+
+    path: Path
+    frontmatter: dict[str, Any] | None = None
+    body: str = ""
+    error_code: str | None = None
+    error: str | None = None
+
+    @property
+    def valid(self) -> bool:
+        return self.error_code is None and self.frontmatter is not None
+
+    def to_warning(self, source: str = "", name: str | None = None) -> dict[str, Any]:
+        """Structured, JSON-friendly warning entry used by scan surfaces."""
+        return {
+            "path": str(self.path),
+            "source": source,
+            "name": name,
+            "code": self.error_code or "invalid_skill",
+            "error": self.error or "skill document could not be parsed",
         }
 
 
@@ -88,6 +158,9 @@ class SkillSource:
       Hermes bundled skills)
     - ``"flat"``: ``<root>/<skill>/SKILL.md`` (Claude Code skills dirs)
     - ``"single"``: ``<root>/SKILL.md`` (one plugin-contributed skill dir)
+    - ``"auto"``: either ``<root>/<skill>/SKILL.md`` or
+      ``<root>/<category>/<skill>/SKILL.md`` (filesystem-provider roots that do
+      not know which convention the user chose)
     """
 
     name: str
@@ -97,58 +170,229 @@ class SkillSource:
 
 
 _LAYOUT_PARTS = {"single": 1, "flat": 2, "category": 3}
+_LAYOUT_KEYS = frozenset(_LAYOUT_PARTS) | {"auto"}
+_LAYOUT_AUTO_PARTS = frozenset({2, 3})
 
 
 # ---------------------------------------------------------------------------
 # Frontmatter parser
 # ---------------------------------------------------------------------------
 
-_FRONTMATTER_RE = re.compile(
-    r"\A---\s*\n(.*?)\n---\s*\n",
-    re.DOTALL,
-)
+def _frontmatter_offsets(text: str) -> tuple[int, int | None, int | None] | None:
+    """Locate the opening/closing fence lines of one ``SKILL.md``.
+
+    Returns ``(yaml_start, yaml_end, body_start)``; ``yaml_end``/``body_start``
+    are ``None`` when the opening fence has no closing counterpart.  ``None``
+    means the document has no frontmatter at all.  A closing fence at EOF is
+    accepted, matching the on-disk tolerance DSH applies.
+    """
+    if not text.startswith("---"):
+        return None
+    first_newline = text.find("\n")
+    if first_newline < 0:
+        return None
+    if text[:first_newline].strip() != "---":
+        return None
+    yaml_start = first_newline + 1
+    offset = yaml_start
+    for raw_line in text[yaml_start:].splitlines(keepends=True):
+        line_start = offset
+        line_end = offset + len(raw_line)
+        content_line = raw_line.rstrip("\r\n")
+        # A closing fence must start at column zero; an indented ``---`` is a
+        # YAML block-scalar line, not a document delimiter.
+        if content_line == "---" or (
+            content_line.startswith("---") and not content_line[3:].strip()
+        ):
+            return yaml_start, line_start, line_end
+        offset = line_end
+    return yaml_start, None, None
+
+
+def parse_skill_document(path: Path) -> SkillDocument:
+    """Parse a ``SKILL.md`` without ever raising for damaged content.
+
+    The returned :class:`SkillDocument` carries a stable ``error_code`` for a
+    missing close fence, invalid YAML, non-mapping frontmatter, unreadable
+    files and undecodable bytes.  Callers isolate the file and keep scanning.
+    """
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError as exc:
+        log.warning("skill.decode_error", path=str(path), error=str(exc))
+        return SkillDocument(path=path, error_code="decode_error", error=str(exc))
+    except Exception as exc:  # noqa: BLE001 - damaged files are isolated, never fatal
+        log.warning("skill.read_error", path=str(path), error=str(exc))
+        return SkillDocument(path=path, error_code="read_error", error=str(exc))
+
+    offsets = _frontmatter_offsets(text)
+    if offsets is None:
+        message = "SKILL.md must start with a YAML frontmatter fence (---)"
+        log.warning("skill.no_frontmatter", path=str(path))
+        return SkillDocument(path=path, error_code="missing_frontmatter", error=message)
+
+    yaml_start, yaml_end, body_start = offsets
+    if yaml_end is None or body_start is None:
+        message = "frontmatter opening fence has no closing --- line"
+        log.warning("skill.missing_close_fence", path=str(path))
+        return SkillDocument(path=path, error_code="missing_close_fence", error=message)
+
+    try:
+        fm = yaml.safe_load(text[yaml_start:yaml_end])
+    except Exception as exc:  # noqa: BLE001 - YAML/library failures isolate this file
+        log.warning("skill.yaml_error", path=str(path), error=str(exc))
+        return SkillDocument(path=path, error_code="invalid_yaml", error=str(exc))
+
+    if not isinstance(fm, dict):
+        log.warning("skill.invalid_frontmatter", path=str(path))
+        return SkillDocument(
+            path=path, error_code="invalid_frontmatter",
+            error="frontmatter must be a YAML mapping",
+        )
+
+    return SkillDocument(path=path, frontmatter=fm, body=text[body_start:])
 
 
 def _parse_skill_md(path: Path) -> tuple[dict[str, Any], str] | None:
     """Parse a SKILL.md file into (frontmatter_dict, body_text).
 
-    Returns None if the file can't be parsed.
+    Returns None if the file can't be parsed.  Kept as the single scan entry
+    point so tests and callers can substitute it; :func:`parse_skill_document`
+    provides the structured reason behind a ``None``.
     """
-    try:
-        text = path.read_text(encoding="utf-8")
-    except Exception as e:
-        log.warning("skill.read_error", path=str(path), error=str(e))
+    document = parse_skill_document(path)
+    if not document.valid or document.frontmatter is None:
         return None
+    return document.frontmatter, document.body
 
-    m = _FRONTMATTER_RE.match(text)
-    if not m:
-        log.warning("skill.no_frontmatter", path=str(path))
-        return None
 
-    try:
-        fm = yaml.safe_load(m.group(1))
-    except Exception as e:
-        log.warning("skill.yaml_error", path=str(path), error=str(e))
-        return None
+_DISABLE_MODEL_KEYS = (
+    "disable-model-invocation", "disable_model_invocation", "disableModelInvocation",
+)
+_MODEL_INVOCABLE_KEYS = ("model-invocable", "model_invocable", "modelInvocable")
+_USER_INVOCABLE_KEYS = ("user-invocable", "user_invocable", "userInvocable")
+_TRUE_BOOL_TEXT = frozenset({"true", "yes", "on", "1"})
+_FALSE_BOOL_TEXT = frozenset({"false", "no", "off", "0"})
 
-    if not isinstance(fm, dict):
-        log.warning("skill.invalid_frontmatter", path=str(path))
-        return None
 
-    body = text[m.end():]
-    return fm, body
+def _coerce_frontmatter_bool(value: Any, label: str) -> bool:
+    """Coerce the boolean spellings SKILL.md authors use; reject everything else.
+
+    DSH accepts JSON booleans plus ``0/1`` and the usual yes/no/on/off words in
+    its frontmatter parser.  Atlas mirrors that tolerance so a skill written for
+    either ecosystem enables the same behaviour; a genuinely malformed value
+    still isolates the skill instead of silently defaulting to a permissive
+    policy.
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and not isinstance(value, bool) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        folded = value.strip().casefold()
+        if folded in _TRUE_BOOL_TEXT:
+            return True
+        if folded in _FALSE_BOOL_TEXT:
+            return False
+    raise ValueError(f"{label} must be a boolean")
+
+
+def _flag_from(
+    mapping: Mapping[str, Any], keys: Sequence[str], label_prefix: str,
+) -> bool | None:
+    for key in keys:
+        if key in mapping:
+            return _coerce_frontmatter_bool(mapping[key], f"{label_prefix}{key}")
+    return None
+
+
+def _invocation_flags(
+    fm: Mapping[str, Any], hermes_meta: Mapping[str, Any],
+) -> tuple[bool, bool]:
+    """Resolve model/user invocation from canonical and equivalent spellings."""
+    disable = _flag_from(fm, _DISABLE_MODEL_KEYS, "frontmatter field ")
+    if disable is None:
+        allowed = _flag_from(fm, _MODEL_INVOCABLE_KEYS, "frontmatter field ")
+        if allowed is not None:
+            disable = not allowed
+    if disable is None:
+        disable = _flag_from(
+            hermes_meta, _DISABLE_MODEL_KEYS, "metadata.hermes field ",
+        )
+    if disable is None:
+        allowed = _flag_from(
+            hermes_meta, _MODEL_INVOCABLE_KEYS, "metadata.hermes field ",
+        )
+        if allowed is not None:
+            disable = not allowed
+    if disable is None:
+        disable = False
+
+    user_invocable = _flag_from(fm, _USER_INVOCABLE_KEYS, "frontmatter field ")
+    if user_invocable is None:
+        user_invocable = _flag_from(
+            hermes_meta, _USER_INVOCABLE_KEYS, "metadata.hermes field ",
+        )
+    if user_invocable is None:
+        user_invocable = True
+    return bool(disable), bool(user_invocable)
+
+
+def _optional_text(fm: Mapping[str, Any], keys: Sequence[str]) -> str:
+    for key in keys:
+        if key not in fm:
+            continue
+        value = fm[key]
+        if not isinstance(value, str):
+            raise ValueError(f"{key} must be a string")
+        return value.strip()
+    return ""
+
+
+def _resource_roots(fm: Mapping[str, Any]) -> list[str]:
+    value = None
+    for key in ("resources", "resource-roots", "resource_roots"):
+        if key in fm:
+            value = fm[key]
+            break
+    if value is None:
+        return []
+    if not isinstance(value, list) or any(
+        not isinstance(item, str) or not item.strip() for item in value
+    ):
+        raise ValueError("resources must be a list of non-empty relative directories")
+    roots: list[str] = []
+    for item in value:
+        text = item.strip().replace("\\", "/").rstrip("/")
+        if not text:
+            continue
+        candidate = Path(text)
+        if candidate.is_absolute() or any(
+            part == ".." for part in text.split("/")
+        ):
+            raise ValueError(
+                f"resource directory must stay inside the skill directory: {item!r}"
+            )
+        if text not in roots:
+            roots.append(text)
+    return roots
 
 
 def _frontmatter_to_skill_info(
     fm: dict[str, Any],
     path: Path,
     skills_dir: Path | None = None,
+    errors: list[str] | None = None,
 ) -> SkillInfo | None:
     """Convert parsed frontmatter dict to a SkillInfo.
 
-    Returns None if required fields are missing.
+    Returns None if required fields are missing.  ``errors``, when supplied,
+    receives the human-readable reason that made the skill invalid so scan
+    surfaces can isolate it with a structured warning.
     """
     def invalid(reason: str) -> None:
+        if errors is not None:
+            errors.append(reason)
         log.warning("skills.invalid_metadata", path=str(path), error=reason)
 
     name = fm.get("name")
@@ -266,13 +510,20 @@ def _frontmatter_to_skill_info(
         invalid("author must be a string")
         return None
 
-    disable_model_invocation = fm.get("disable-model-invocation", False)
-    user_invocable = fm.get("user-invocable", True)
-    if not isinstance(disable_model_invocation, bool):
-        invalid("disable-model-invocation must be a boolean")
+    try:
+        disable_model_invocation, user_invocable = _invocation_flags(fm, hermes_meta)
+    except ValueError as exc:
+        invalid(str(exc))
         return None
-    if not isinstance(user_invocable, bool):
-        invalid("user-invocable must be a boolean")
+
+    try:
+        when_to_use = _optional_text(
+            fm, ("when_to_use", "when-to-use", "whenToUse"),
+        )
+        activation_rules = ActivationRules.from_frontmatter(fm)
+        resources = _resource_roots(fm)
+    except ValueError as exc:
+        invalid(str(exc))
         return None
 
     # Infer category from directory structure if not in frontmatter
@@ -301,6 +552,9 @@ def _frontmatter_to_skill_info(
         author=author,
         disable_model_invocation=disable_model_invocation,
         user_invocable=user_invocable,
+        when_to_use=when_to_use,
+        activation=activation_rules,
+        resources=resources,
     )
 
 
@@ -324,6 +578,9 @@ class SkillManager:
         self._index: dict[str, SkillInfo] = {}  # name → SkillInfo
         self._scan_fingerprint: tuple[tuple[str, int, int], ...] | None = None
         self._revision = 0
+        # Structured warnings for files that could not join the index.  Updated
+        # by each stable scan; a failed scan keeps the previous observation.
+        self._invalid_skills: list[dict[str, Any]] = []
         self._sources: dict[str, SkillSource] = {
             "atlas": SkillSource("atlas", self._skills_dir, 10, layout="category"),
         }
@@ -345,8 +602,8 @@ class SkillManager:
         """
         if not source.name or not isinstance(source.priority, int):
             raise ValueError("skill source requires a name and integer priority")
-        if source.layout not in _LAYOUT_PARTS:
-            raise ValueError(f"skill source layout must be one of {sorted(_LAYOUT_PARTS)}")
+        if source.layout not in _LAYOUT_KEYS:
+            raise ValueError(f"skill source layout must be one of {sorted(_LAYOUT_KEYS)}")
         self._sources[source.name] = SkillSource(
             source.name, Path(source.root).expanduser(), source.priority, source.layout,
         )
@@ -421,8 +678,62 @@ class SkillManager:
             self._scan_fingerprint = None
             log.warning("skills.incomplete_observation", error=str(exc))
 
+    def _observe_skill_file(
+        self,
+        source: SkillSource,
+        skill_md: Path,
+        invalid: list[dict[str, Any]],
+    ) -> tuple[SkillInfo | None, bool]:
+        """Parse one candidate file; return ``(info, complete)``.
+
+        ``complete`` is false only for a document-level parse failure, matching
+        the historical retry contract.  Unexpected conversion exceptions are
+        contained by :meth:`_scan_skills_observation`.
+        """
+        part_count = len(skill_md.relative_to(source.root).parts)
+        parsed = _parse_skill_md(skill_md)
+        if parsed is None:
+            document = parse_skill_document(skill_md)
+            raw_name = (
+                document.frontmatter.get("name")
+                if isinstance(document.frontmatter, dict) else None
+            )
+            invalid.append(document.to_warning(
+                source=source.name,
+                name=raw_name if isinstance(raw_name, str) else None,
+            ))
+            return None, False
+
+        fm, _body = parsed
+        # Only the category layout owns the "first directory is the category"
+        # inference; flat/single sources keep the declared (or empty) category
+        # instead of the skill's own folder name.  An ``auto`` source infers
+        # only from the three-level form.
+        category_root = (
+            source.root
+            if source.layout == "category"
+            or (source.layout == "auto" and part_count == 3)
+            else None
+        )
+        errors: list[str] = []
+        info = _frontmatter_to_skill_info(
+            fm, skill_md, skills_dir=category_root, errors=errors,
+        )
+        if info is None:
+            invalid.append({
+                "path": str(skill_md), "source": source.name,
+                "name": fm.get("name") if isinstance(fm.get("name"), str) else None,
+                "code": "invalid_metadata",
+                "error": errors[0] if errors else "skill metadata is invalid",
+            })
+            return None, True
+        info.source = source.name
+        info.source_priority = source.priority
+        return info, True
+
     def _scan_skills_observation(self, fingerprint: tuple[tuple[str, int, int], ...]) -> None:
         index: dict[str, SkillInfo] = {}
+        invalid: list[dict[str, Any]] = []
         complete = True
 
         count = 0
@@ -432,30 +743,45 @@ class SkillManager:
         for source in sources:
             if not source.root.is_dir():
                 continue
-            expected_parts = _LAYOUT_PARTS[source.layout]
-            skill_files = sorted(
-                (path for path in source.root.rglob("SKILL.md")
-                 if len(path.relative_to(source.root).parts) == expected_parts),
-                key=lambda path: path.relative_to(source.root).as_posix().casefold(),
-            )
-            for skill_md in skill_files:
-                parsed = _parse_skill_md(skill_md)
-                if parsed is None:
-                    complete = False
-                    continue
-
-                fm, _body = parsed
-                # Only the category layout owns the "first directory is the
-                # category" inference; flat/single sources keep the declared
-                # (or empty) category instead of the skill's own folder name.
-                info = _frontmatter_to_skill_info(
-                    fm, skill_md,
-                    skills_dir=source.root if source.layout == "category" else None,
+            if source.layout == "auto":
+                allowed_parts = _LAYOUT_AUTO_PARTS
+            else:
+                allowed_parts = frozenset({_LAYOUT_PARTS[source.layout]})
+            try:
+                skill_files = sorted(
+                    (path for path in source.root.rglob("SKILL.md")
+                     if len(path.relative_to(source.root).parts) in allowed_parts),
+                    key=lambda path: path.relative_to(source.root).as_posix().casefold(),
                 )
+            except OSError as exc:
+                complete = False
+                invalid.append({
+                    "path": str(source.root), "source": source.name, "name": None,
+                    "code": "source_error", "error": str(exc),
+                })
+                log.warning("skills.source_error", source=source.name, error=str(exc))
+                continue
+            for skill_md in skill_files:
+                try:
+                    info, file_complete = self._observe_skill_file(
+                        source, skill_md, invalid,
+                    )
+                except Exception as exc:  # noqa: BLE001 - one damaged file must not abort the scan
+                    complete = False
+                    invalid.append({
+                        "path": str(skill_md), "source": source.name, "name": None,
+                        "code": "unexpected_error",
+                        "error": f"{type(exc).__name__}: {exc}",
+                    })
+                    log.warning(
+                        "skills.unexpected_skill_error", path=str(skill_md),
+                        error=str(exc),
+                    )
+                    continue
+                if not file_complete:
+                    complete = False
                 if info is None:
                     continue
-                info.source = source.name
-                info.source_priority = source.priority
 
                 existing = index.get(info.name)
                 if existing is not None:
@@ -467,13 +793,16 @@ class SkillManager:
                 if existing is None:
                     count += 1
 
-        log.info("skills.scanned", count=count, sources=len(sources))
+        invalid.sort(key=lambda item: (str(item.get("path", "")), str(item.get("code", ""))))
+        log.info("skills.scanned", count=count, sources=len(sources),
+                 invalid=len(invalid))
         observed = self._current_fingerprint()
         if observed != fingerprint:
             self._scan_fingerprint = None
             return
         previous = {name: (str(info.path), info.description) for name, info in self._index.items()}
         self._index = index
+        self._invalid_skills = invalid
         self._scan_fingerprint = observed if complete else None
         if complete:
             served = {name: (str(info.path), info.description) for name, info in index.items()}
@@ -531,6 +860,83 @@ class SkillManager:
     def get(self, name: str) -> SkillInfo | None:
         """Provider protocol entry point for resolving one skill."""
         return self.get_skill(name)
+
+    @property
+    def invalid_skills(self) -> list[dict[str, Any]]:
+        """Structured warnings for SKILL.md files that could not be indexed.
+
+        Each entry carries ``path``, ``source``, ``name`` (when recoverable),
+        a stable ``code`` and a human-readable ``error``.  Damaged files are
+        isolated here; the rest of the catalog stays available.
+        """
+        return [dict(item) for item in self._invalid_skills]
+
+    def list_model_skills(
+        self,
+        *,
+        working_dir: Path | str | None = None,
+        available_tools: Sequence[str] | None = None,
+        os_name: str | None = None,
+        category: str | None = None,
+    ) -> list[SkillInfo]:
+        """Skills the model may see, with conditional activation applied.
+
+        A skill with ``disable-model-invocation`` is never exposed.  Skills that
+        declare activation conditions are exposed only when every condition is
+        satisfied for the supplied workspace/tool/OS context; passing ``None``
+        for a dimension makes conditions that depend on it unsatisfied (fail
+        closed).
+        """
+        visible: list[SkillInfo] = []
+        for skill in self.list_skills(category=category):
+            if skill.disable_model_invocation:
+                continue
+            if skill.activation.is_empty:
+                visible.append(skill)
+                continue
+            evaluation = evaluate_activation(
+                skill.activation,
+                working_dir=working_dir,
+                available_tools=available_tools,
+                os_name=os_name,
+            )
+            if evaluation.active:
+                visible.append(skill)
+        return visible
+
+    def activation_evaluation(
+        self,
+        name: str,
+        *,
+        working_dir: Path | str | None = None,
+        available_tools: Sequence[str] | None = None,
+        os_name: str | None = None,
+    ) -> ActivationEvaluation | None:
+        """Evaluate one skill's declared conditions, or None for an unknown skill."""
+        skill = self.get_skill(name)
+        if skill is None:
+            return None
+        return evaluate_activation(
+            skill.activation,
+            working_dir=working_dir,
+            available_tools=available_tools,
+            os_name=os_name,
+        )
+
+    def is_activated(
+        self,
+        name: str,
+        *,
+        working_dir: Path | str | None = None,
+        available_tools: Sequence[str] | None = None,
+        os_name: str | None = None,
+    ) -> bool:
+        """Whether the skill exists and its activation conditions hold."""
+        evaluation = self.activation_evaluation(
+            name, working_dir=working_dir, available_tools=available_tools,
+            os_name=os_name,
+        )
+        return evaluation is not None and evaluation.active
 
     def handle_change(self, event_type: str) -> bool:
         """Invalidate the provider observation when a skills/change arrives."""
@@ -605,10 +1011,16 @@ class SkillManager:
         connected_servers: list[str] | None = None,
         configured_servers: list[str] | None = None,
         registry: Any | None = None,
+        working_dir: Path | str | None = None,
+        available_tools: Sequence[str] | None = None,
+        os_name: str | None = None,
     ) -> str | None:
         """Activate a skill: read its full SKILL.md and return the body content.
 
-        Returns None if the skill is not found.
+        Returns None if the skill is not found.  Declared activation conditions
+        are enforced fail-closed; an OS-only rule set evaluates against the
+        current host when the caller supplies no context, while a path/tool
+        condition needs the matching context dimension.
         """
         skill = self._index.get(name)
         if skill is None:
@@ -616,6 +1028,11 @@ class SkillManager:
         from atlas.skills.source_policy import skill_load_allowed
         if not skill_load_allowed(skill):
             raise PermissionError(f"skill loading is disabled by source policy ({skill.name})")
+
+        self._enforce_activation(
+            skill, working_dir=working_dir, available_tools=available_tools,
+            os_name=os_name,
+        )
 
         blockers = [item for item in self.preflight_dependencies(
             name, connected_servers=connected_servers,
@@ -635,6 +1052,28 @@ class SkillManager:
         log.info("skills.activated", name=name)
         return body
 
+    @staticmethod
+    def _enforce_activation(
+        skill: SkillInfo,
+        *,
+        working_dir: Path | str | None,
+        available_tools: Sequence[str] | None,
+        os_name: str | None,
+    ) -> ActivationEvaluation:
+        """Raise when declared conditions are not satisfied; else return the evaluation."""
+        evaluation = evaluate_activation(
+            skill.activation,
+            working_dir=working_dir if working_dir is not None else Path.cwd(),
+            available_tools=available_tools,
+            os_name=os_name if os_name is not None else current_os(),
+        )
+        if not evaluation.active:
+            detail = "; ".join(evaluation.reasons) or "declared activation conditions failed"
+            raise PermissionError(
+                f"skill activation conditions are not satisfied ({skill.name}): {detail}"
+            )
+        return evaluation
+
     async def activate_for_model(
         self,
         name: str,
@@ -642,6 +1081,9 @@ class SkillManager:
         connected_servers: list[str] | None = None,
         configured_servers: list[str] | None = None,
         registry: Any | None = None,
+        working_dir: Path | str | None = None,
+        available_tools: Sequence[str] | None = None,
+        os_name: str | None = None,
     ) -> str | None:
         """Activate a skill for model use, enforcing its frontmatter policy."""
         skill = self.get_skill(name)
@@ -650,6 +1092,7 @@ class SkillManager:
         return await self.activate(
             name, connected_servers=connected_servers,
             configured_servers=configured_servers, registry=registry,
+            working_dir=working_dir, available_tools=available_tools, os_name=os_name,
         )
 
     # -- dependency checking ---------------------------------------------------

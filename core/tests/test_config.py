@@ -19,7 +19,9 @@ class TestAtlasConfigDefaults:
         # case checks the configuration default without its environment override.
         monkeypatch.delenv("ATLAS_SCHEDULER_ENABLED", raising=False)
         cfg = AtlasConfig()
-        assert cfg.server_host == "0.0.0.0"
+        # R1-1: loopback is the secure default; the API token and dashboard must
+        # not be published to the LAN by an accidental 0.0.0.0 bind.
+        assert cfg.server_host == "127.0.0.1"
         assert cfg.server_port == 8765
         assert cfg.default_model == "claude-sonnet-4"
         assert cfg.max_context_messages == 50

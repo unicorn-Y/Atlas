@@ -10,19 +10,28 @@ if errorlevel 1 (
   goto :failed
 )
 
-where py >nul 2>&1
-if errorlevel 1 (
-  echo Atlas requires Python 3.14 to launch from source. Install Python 3.14, then try again.
+if exist "core\.venv\Scripts\python.exe" goto :venv_ready
+
+rem core/pyproject.toml requires Python >= 3.11. Probe the py launcher first
+rem (3.11 then the newest 3.x), then a plain python on PATH.
+set "ATLAS_BOOTSTRAP_PY="
+call :probe_python "py" "-3.11"
+if not defined ATLAS_BOOTSTRAP_PY call :probe_python "py" "-3"
+if not defined ATLAS_BOOTSTRAP_PY call :probe_python "python" ""
+if not defined ATLAS_BOOTSTRAP_PY (
+  echo Atlas requires Python 3.11 or newer to launch from source. Install Python 3.11+, then try again.
   goto :failed
 )
 
 if not exist "core\.venv\Scripts\python.exe" (
   echo [setup] Creating the Atlas Python environment...
-  py -3.14 -m venv "core\.venv"
+  %ATLAS_BOOTSTRAP_PY% -m venv "core\.venv"
   if errorlevel 1 goto :failed
   "core\.venv\Scripts\python.exe" -m pip install -e "core"
   if errorlevel 1 goto :failed
 )
+
+:venv_ready
 
 if not exist "node_modules\.package-lock.json" (
   echo [setup] Installing Atlas desktop dependencies...
@@ -42,3 +51,12 @@ echo.
 echo Atlas did not start. Review the message above, then try again.
 pause
 exit /b 1
+
+:probe_python
+where %~1 >nul 2>&1
+if errorlevel 1 exit /b 0
+%~1 %~2 -c "import sys; raise SystemExit(0 if sys.version_info[:2] >= (3, 11) else 1)" >nul 2>&1
+if errorlevel 1 exit /b 0
+set "ATLAS_BOOTSTRAP_PY=%~1"
+if not "%~2"=="" set "ATLAS_BOOTSTRAP_PY=%~1 %~2"
+exit /b 0

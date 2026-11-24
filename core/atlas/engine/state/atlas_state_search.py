@@ -165,16 +165,77 @@ def _search_select_sql(snippet_sql: str, from_sql: str, where: list[str], order_
         """
 
 
+# Session lifecycle selections accepted by ``session_status``. Search mirrors
+# ``list_sessions_rich``'s lifecycle flags so a query and a listing agree on
+# which sessions are in scope.
+_SESSION_STATUS_SQL = {
+    "live": "s.ended_at IS NULL",
+    "ended": "s.ended_at IS NOT NULL",
+    "archived": "s.archived = 1",
+    "unarchived": "s.archived = 0",
+    "hidden": "s.hidden = 1",
+    "visible": "s.hidden = 0",
+    "pinned": "s.pinned = 1",
+    "unpinned": "s.pinned = 0",
+}
+
+
+def _workspace_prefix_clause(prefix: str) -> tuple[str, list[str]]:
+    """``sessions.cwd`` equals or lives under *prefix*, separator-aware.
+
+    ``_``/``%`` are LIKE wildcards but ordinary path characters: escaped so a
+    prefix never widens to a sibling directory.
+    """
+    prefix = prefix.rstrip("/\\") or prefix
+    escaped = _escape_like(prefix)
+    return (
+        "(s.cwd = ? OR s.cwd LIKE ? ESCAPE '\\' OR s.cwd LIKE ? ESCAPE '\\')",
+        [prefix, f"{escaped}/%", f"{escaped}\\\\%"],
+    )
+
+
+def _session_status_clauses(statuses: Any) -> list[str]:
+    """Validate/normalize one status or an iterable of statuses -> SQL predicates."""
+    if statuses is None:
+        return []
+    values = [statuses] if isinstance(statuses, str) else list(statuses)
+    if not values:
+        raise ValueError("session_status must name at least one status")
+    clauses: list[str] = []
+    for value in values:
+        key = str(value).strip().lower()
+        clause = _SESSION_STATUS_SQL.get(key)
+        if clause is None:
+            raise ValueError(
+                "unknown session_status {!r}; expected one of {}".format(
+                    value, ", ".join(sorted(_SESSION_STATUS_SQL))))
+        if clause not in clauses:
+            clauses.append(clause)
+    return clauses
+
+
+def _like_fallback_enabled(override: Optional[bool]) -> bool:
+    """Explicit override wins; else ``sessions.search_like_fallback`` (default on)."""
+    if override is not None:
+        return bool(override)
+    raw = routed_sessions_setting("search_like_fallback", "HERMES_SEARCH_LIKE_FALLBACK")
+    if raw is None:
+        return True
+    return str(raw).strip().lower() not in {"0", "false", "no", "off", "disabled"}
+
+
 def _search_filter_clauses(
     where: list[str], params: list, *, include_inactive: bool, source_filter: Optional[list[str]],
     exclude_sources: Optional[list[str]], role_filter: Optional[list[str]],
     after_ts: Optional[int] = None, before_ts: Optional[int] = None,
-    after_seq: Optional[int] = None) -> None:
-    """Append the visibility/source/role/session-start predicates every search route shares. Live
+    after_seq: Optional[int] = None, cwd_prefix: Optional[str] = None,
+    session_status: Optional[Any] = None, session_ids: Optional[list[str]] = None) -> None:
+    """Append the visibility/source/role/workspace/lifecycle predicates every search route shares. Live
     rows (active=1) AND compaction-archived rows (compacted=1) are discoverable; only
     rewind/undo rows (active=0, compacted=0) are hidden. ``after_ts``/``before_ts`` bound
     ``sessions.started_at`` (inclusive / exclusive) inside the query so LIMIT cannot be
-    filled by out-of-window hits."""
+    filled by out-of-window hits. ``cwd_prefix`` scopes to a workspace subtree and
+    ``session_status`` to lifecycle flags (live/ended/archived/hidden/pinned)."""
     if not include_inactive:
         where.append("(m.active = 1 OR m.compacted = 1)")
     # display_kind="hidden" rows are model-facing scaffolding the person never saw; a hit would confuse.
@@ -197,6 +258,19 @@ def _search_filter_clauses(
     if after_seq is not None:
         where.append("m.id > ?")
         params.append(int(after_seq))
+    if cwd_prefix:
+        clause, clause_params = _workspace_prefix_clause(str(cwd_prefix))
+        where.append(clause)
+        params.extend(clause_params)
+    if session_ids is not None:
+        ids = [str(item) for item in session_ids]
+        if not ids:
+            where.append("0")
+        else:
+            where.append(f"s.id IN ({','.join('?' for _ in ids)})")
+            params.extend(ids)
+    for clause in _session_status_clauses(session_status):
+        where.append(clause)
 
 
 class SessionSearchMixin:
@@ -1075,6 +1149,8 @@ class SessionSearchMixin:
         role_filter: list[str] | None = None, limit: int = 20, offset: int = 0, sort: str | None = None,
         include_inactive: bool = False, fields: Optional[Collection[str]] = None,
         after_ts: Optional[int] = None, before_ts: Optional[int] = None, after_seq: Optional[int] = None,
+        cwd_prefix: str | None = None, session_status: Any = None,
+        session_ids: list[str] | None = None, like_fallback: bool | None = None,
     ) -> list[dict[str, Any]]:
         """:meth:`_search_messages_impl` plus one log line per slow search with the routing
         path taken. Threshold HERMES_SEARCH_SLOW_MS (default 1000; 0 logs every call)."""
@@ -1084,7 +1160,8 @@ class SessionSearchMixin:
             rows = self._search_messages_impl(
                 query, source_filter=source_filter, exclude_sources=exclude_sources, role_filter=role_filter,
                 limit=limit, offset=offset, sort=sort, include_inactive=include_inactive, fields=fields,
-                after_ts=after_ts, before_ts=before_ts, after_seq=after_seq)
+                after_ts=after_ts, before_ts=before_ts, after_seq=after_seq, cwd_prefix=cwd_prefix,
+                session_status=session_status, session_ids=session_ids, like_fallback=like_fallback)
             return rows
         finally:
             elapsed_ms = (time.time() - started) * 1000.0
@@ -1098,6 +1175,8 @@ class SessionSearchMixin:
         role_filter: list[str] | None = None, limit: int = 20, offset: int = 0, sort: str | None = None,
         include_inactive: bool = False, fields: Optional[Collection[str]] = None,
         after_ts: Optional[int] = None, before_ts: Optional[int] = None, after_seq: Optional[int] = None,
+        cwd_prefix: str | None = None, session_status: Any = None,
+        session_ids: list[str] | None = None, like_fallback: bool | None = None,
     ) -> list[dict[str, Any]]:
         """FTS5 search across session messages (keywords, ``"phrases"``, AND/OR/NOT, ``prefix*``).
         Returns snippet + session metadata + 1-message context per hit; ``fields`` selects a
@@ -1105,18 +1184,27 @@ class SessionSearchMixin:
         CJK LIKE fallback ignores it). Rewound rows (``active=0, compacted=0``) are excluded
         by default; compaction-archived rows ARE included; ``include_inactive`` = every row.
         ``after_ts``/``before_ts`` bound ``sessions.started_at`` on every route (FTS5, CJK,
-        trigram, LIKE fallback, unindexed-gap supplement)."""
+        trigram, LIKE fallback, unindexed-gap supplement). ``cwd_prefix`` scopes results to a
+        workspace subtree, ``session_status`` to lifecycle flags (live/ended/archived/hidden/
+        pinned), and ``session_ids`` to an explicit id set. When every FTS route misses (or
+        FTS5 is unavailable), ``like_fallback`` (default: ``sessions.search_like_fallback``)
+        runs one bounded substring scan over canonical rows so a tokenizer miss cannot hide
+        a stored message."""
         result_fields = self._search_message_fields(fields)
         if after_seq is not None and (type(after_seq) is not int or after_seq < 0):
             raise ValueError("after_seq must be a non-negative integer")
         if not query or not query.strip():
             return []
+        raw_query = query
         query = self._sanitize_fts5_query(query)
         if not query:
             return []
         filters = dict(include_inactive=include_inactive, source_filter=source_filter,
                        exclude_sources=exclude_sources, role_filter=role_filter,
-                       after_ts=after_ts, before_ts=before_ts, after_seq=after_seq)
+                       after_ts=after_ts, before_ts=before_ts, after_seq=after_seq,
+                       cwd_prefix=cwd_prefix, session_status=session_status,
+                       session_ids=session_ids)
+        fallback = _like_fallback_enabled(like_fallback)
         # New oversized tool results index only a bounded prefix; an explicit tool-role search is the
         # opt-in full-body path and scans canonical rows via LIKE.
         if role_filter and "tool" in role_filter:
@@ -1127,7 +1215,11 @@ class SessionSearchMixin:
             matches = self._search_messages_like_fallback(query, limit=limit, offset=offset, sort=sort, **filters)
             return self._finalize_search_matches(matches, result_fields=result_fields)
         if not self._fts_enabled:
-            return []
+            # A runtime without FTS5 still answers from the canonical table instead of
+            # pretending the store is empty.
+            matches = (self._search_messages_like_fallback(query, limit=limit, offset=offset, sort=sort, **filters)
+                       if fallback else [])
+            return self._finalize_search_matches(matches, result_fields=result_fields)
 
         order_by_sql = _FTS_ORDER_BY.get(sort.strip().lower() if isinstance(sort, str) else None, "ORDER BY rank")
         route = dict(order_by_sql=order_by_sql, limit=limit, offset=offset, **filters)
@@ -1143,7 +1235,7 @@ class SessionSearchMixin:
             try:
                 matches = [dict(row) for row in self._read_all(sql, params)]
             except sqlite3.OperationalError:
-                return []  # FTS5 syntax error despite sanitization
+                matches = []  # FTS5 syntax error despite sanitization -> substring fallback below
             except sqlite3.DatabaseError as exc:
                 # Corruption parent class: detach the derived indexes and answer from
                 # canonical rows; repair paths own the rebuild.
@@ -1199,6 +1291,13 @@ class SessionSearchMixin:
                 matches = self._match_rows("messages_fts", relaxed, fail_open="OR-relaxed",
                                            operational_debug="OR-relaxed FTS retry failed; keeping empty result",
                                            **route) or matches
+        # Last line of defence: every FTS route missed (tokenizer boundary, 1-2 char
+        # Latin fragment, script mix in one token). The canonical LIKE scan answers
+        # substring semantics on the same filters; a miss here means no row holds the
+        # text. ``is_cjk`` already ended in its own LIKE scan, so it never repeats.
+        if not matches and not is_cjk and fallback:
+            matches = self._search_messages_like_fallback(
+                raw_query, limit=limit, offset=offset, sort=sort, **filters)
         return self._finalize_search_matches(matches, result_fields=result_fields)
 
     def _search_cjk(self, query: str, wants_unindexed_rows: bool, route: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1214,17 +1313,18 @@ class SessionSearchMixin:
             matches = self._match_rows(
                 "messages_fts_cjk", match_query, fail_open="CJK-bigram",
                 operational_debug="messages_fts_cjk query failed; falling back to trigram/LIKE", **route)
-            if matches is not None:
+            if matches:
                 return matches
         if self._trigram_route_ok(raw_query) and not wants_unindexed_rows:
             matches = self._match_rows("messages_fts_trigram", match_query, fail_open="Trigram", **route)
-            if matches is not None:
+            if matches:
                 return matches
         non_op_tokens = _non_operator_tokens(raw_query) or [raw_query]
         like_params: list = [p for tok in non_op_tokens for p in _like_params(tok)]
         like_where = [f"({' OR '.join([_LIKE_ANY_COLUMN_SQL] * len(non_op_tokens))})"]
         filters = {k: route[k] for k in ("include_inactive", "source_filter", "exclude_sources", "role_filter",
-                                         "after_ts", "before_ts", "after_seq")}
+                                         "after_ts", "before_ts", "after_seq", "cwd_prefix",
+                                         "session_status", "session_ids")}
         _search_filter_clauses(like_where, like_params, **filters)
         # instr() for the snippet uses the first search token.
         return self._like_rows(like_where, [non_op_tokens[0], *like_params, route["limit"], route["offset"]],
@@ -1268,6 +1368,55 @@ class SessionSearchMixin:
             return 1 if any(value.startswith(needle) for value in normalized) else 2
         ranked = sorted(enumerate(candidates), key=lambda item: (score(item[1]), item[0]))
         return [row for _, row in ranked[:limit]]
+
+    def search_sessions_by_text(
+        self, query: str, limit: int = 20, offset: int = 0, sort: Optional[str] = None,
+        **filters: Any,
+    ) -> list[dict[str, Any]]:
+        """Group message-search hits by session, best-ranked session first.
+
+        The DSH ``SessionQueryEngine.searchSessions`` shape: one row per session
+        holding the hit count and the best matching row, instead of the flat
+        message list :meth:`search_messages` returns. ``filters`` are forwarded
+        unchanged (``source_filter``, ``role_filter``, ``after_ts``,
+        ``cwd_prefix``, ``session_status``, ...), so the grouped and flat views
+        can never disagree about scope.
+        """
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            raise ValueError("limit must be a positive integer")
+        if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+            raise ValueError("offset must be a non-negative integer")
+        wanted = offset + limit
+        # A rank-ordered page can concentrate in a few sessions; widen the scan until
+        # enough distinct sessions are visible (bounded so a huge corpus cannot be scanned).
+        scan = max(200, wanted * 20)
+        matches: list[dict[str, Any]] = []
+        while True:
+            matches = self.search_messages(query, limit=scan, offset=0, sort=sort, **filters)
+            groups: dict[str, dict[str, Any]] = {}
+            for rank, match in enumerate(matches):
+                session_id = str(match.get("session_id") or "")
+                if not session_id:
+                    continue
+                group = groups.get(session_id)
+                if group is None:
+                    groups[session_id] = {
+                        "session_id": session_id,
+                        "match_count": 1,
+                        "best_rank": rank,
+                        "best_match": {key: match.get(key) for key in
+                                       ("id", "seq", "role", "snippet", "timestamp", "tool_name")},
+                        "source": match.get("source"),
+                        "model": match.get("model"),
+                        "session_started": match.get("session_started"),
+                    }
+                else:
+                    group["match_count"] += 1
+            if len(groups) >= wanted or len(matches) < scan or scan >= 5000:
+                break
+            scan = min(5000, scan * 4)
+        ordered = list(groups.values())
+        return ordered[offset:offset + limit]
 
     # ── FTS maintenance commands ───────────────────────────────────────────
 

@@ -1,5 +1,5 @@
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Check, ChevronDown, ChevronRight, ChevronUp, ExternalLink, FileDiff, History, LoaderCircle, MessageSquarePlus, Pencil, RotateCcw, Search, Send, ThumbsDown, ThumbsUp, X } from 'lucide-react';
+import { useEffect, useId, useMemo, useReducer, useRef, useState, type ReactNode } from 'react';
+import { Check, ChevronDown, ChevronRight, ChevronUp, ExternalLink, FileDiff, History, LoaderCircle, MessageSquarePlus, Pencil, RotateCcw, Search, ThumbsDown, ThumbsUp, X } from 'lucide-react';
 import type { RunChangeFile, RunDiagnosticsFile } from '@atlas/backend-adapter';
 import { backend, useAtlasStore } from '../../store/useAtlasStore';
 import { api, relativeTime } from '../../services/api';
@@ -10,9 +10,11 @@ import { cn } from '../../ui/cn';
 import { Tip } from '../../ui/Tooltip';
 import { Empty } from './Empty';
 import { DiffFilePreview, isBinaryDiff, SideBySideDiff } from './diffReview';
+import ReviewComposer from './ReviewComposer';
+import { createReviewComment, emptyReviewQueue, formatReviewPrompt, reviewQueueReducer, type ReviewCommentDraft } from './reviewQueue';
 
 /** A note on one line of the diff, sent to Atlas together with the others. */
-interface LineComment { id: string; path: string; line: number | null; side: 'new' | 'old'; code: string; text: string }
+type LineComment = ReviewCommentDraft;
 
 interface Checkpoint { id: string; workspace: string; created_at: string; run_id?: string | null; files: Array<{ path: string; directory?: boolean }> }
 interface RunChangeHunk {
@@ -56,26 +58,37 @@ export default function ChangesPanel({ runId, runStatus, apiBaseUrl, connected, 
       .catch((exc) => { if (!stale) setGitDiffError(exc instanceof Error ? exc.message : String(exc)); });
     return () => { stale = true; };
   }, [diffScope, workspace, connected, apiBaseUrl, gitDiffReload]);
-  const [comments, setComments] = useState<LineComment[]>([]);
-  const [sendingComments, setSendingComments] = useState(false);
-  const [commentSendError, setCommentSendError] = useState('');
-  useEffect(() => setComments([]), [runId]);
-  const send = async () => {
-    if (!onAsk || !comments.length || sendingComments) return;
-    const body = comments.map((comment, index) => `${index + 1}. \`${comment.path}${comment.line ? `:${comment.line}` : ''}\`${comment.side === 'old' ? '（删掉的那行）' : ''}\n   代码：\`${comment.code.trim().slice(0, 200)}\`\n   意见：${comment.text}`).join('\n');
-    setSendingComments(true);
-    setCommentSendError('');
-    try {
-      await onAsk(`我看了这次的改动，有 ${comments.length} 处要调整：\n\n${body}\n\n按这些意见修改，改完说明每一处怎么处理的。`);
-      setComments([]);
-      onToast('所有评注已提交到对话');
-    } catch (error) { setCommentSendError(error instanceof Error ? error.message : String(error)); }
-    finally { setSendingComments(false); }
-  };
-  const editComment = (id: string, text: string) => setComments((current) => current.map((comment) => comment.id === id ? { ...comment, text } : comment));
   const [files, setFiles] = useState<RunChange[] | null>(null);
   const [open, setOpen] = useState<string[]>([]);
   const [selectedFile, setSelectedFile] = useState('');
+  const [review, dispatchReview] = useReducer(reviewQueueReducer, emptyReviewQueue);
+  const comments = review.items;
+  useEffect(() => { dispatchReview({ type: 'reset' }); }, [runId]);
+  const publishComments = async (items: LineComment[]) => {
+    if (!onAsk || !items.length) return;
+    try {
+      await onAsk(formatReviewPrompt(items));
+      dispatchReview({ type: 'published' });
+      onToast('所有评注已提交到对话');
+    } catch (error) { dispatchReview({ type: 'failed', message: error instanceof Error ? error.message : String(error) }); }
+  };
+  const publishQueue = () => {
+    if (!onAsk || !review.items.length || review.phase === 'publishing') return;
+    dispatchReview({ type: 'publish' });
+    void publishComments(review.items);
+  };
+  const publishNow = (draftText: string) => {
+    if (!onAsk) return;
+    const extra = draftText.trim()
+      ? createReviewComment({ path: selectedFile || '（整体改动）', line: null, side: 'new', code: '', text: draftText.trim() })
+      : null;
+    const items = extra ? [...review.items, extra] : review.items;
+    if (!items.length || review.phase === 'publishing') return;
+    if (extra) dispatchReview({ type: 'add', item: extra });
+    dispatchReview({ type: 'publish' });
+    void publishComments(items);
+  };
+  const editComment = (id: string, text: string) => dispatchReview({ type: 'edit', id, text });
   const fileRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const [error, setError] = useState('');
   const [changesReload, setChangesReload] = useState(0);
@@ -311,8 +324,8 @@ export default function ChangesPanel({ runId, runStatus, apiBaseUrl, connected, 
               </div>}
               <DiffView diff={file.diff} truncated={file.truncated} path={file.path} openPath={openPath} hunks={file.hunks} navigationEnabled={fullscreen && selectedFile === file.path}
                 busyHunkId={hunkBusyId} onReviewHunk={(hunk, action) => void reviewHunk(file, hunk, action)} comments={onAsk ? comments.filter((comment) => comment.path === file.path) : undefined}
-                onAdd={(comment) => setComments((current) => [...current, { ...comment, id: `${Date.now()}-${current.length}` }])} onEdit={editComment}
-                onRemove={(id) => setComments((current) => current.filter((comment) => comment.id !== id))} />
+                onAdd={(comment) => dispatchReview({ type: 'add', item: createReviewComment(comment) })} onEdit={editComment}
+                onRemove={(id) => dispatchReview({ type: 'remove', id })} />
               {restoreTarget && <div className="flex items-center gap-2 border-t border-line px-3 py-2">
                 <button type="button" disabled={Boolean(restoringFile)} onClick={() => void restoreFile(file)}
                   className={cn('inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[12px] disabled:opacity-50', restoreConfirm === fileKey ? 'bg-danger-soft text-danger' : 'text-fg-2 hover:bg-hover hover:text-fg')}>
@@ -330,13 +343,15 @@ export default function ChangesPanel({ runId, runStatus, apiBaseUrl, connected, 
           </div>;
         })}</div>
         : <Empty title={runId ? '这次没有改文件' : '还没有开始'} body={runId ? 'Atlas 这次只读了东西、运行了命令，或者直接回答了。' : '发出一个任务后，改过的文件会列在这里。'} />}
-      {commentSendError && <p role="alert" className="m-0 mt-2 rounded-lg bg-danger-soft px-3 py-2 text-[12px] text-danger">评注未提交，内容仍保留：{commentSendError}</p>}
-      {comments.length > 0 && <div className="sticky bottom-0 mt-2 flex items-center gap-2 rounded-xl bg-brand-soft px-3 py-2 text-[12.5px] text-fg">
-        <MessageSquarePlus size={14} className="shrink-0 text-brand" /><span className="flex-1">{comments.length} 条评论</span>
-        <button disabled={sendingComments} onClick={() => setComments([])} className="text-fg-3 hover:text-fg disabled:opacity-50">清空</button>
-        <button disabled={sendingComments} onClick={() => void send()} className="primary-fill inline-flex h-7 items-center gap-1 rounded-lg px-2.5 disabled:opacity-50"><Send size={12} />{sendingComments ? '正在提交…' : '提交全部评注'}</button>
-      </div>}
-    </section>
+      </section>
+    <ReviewComposer state={review} disabledReason={!connected ? '后端未连接，评注暂时不能发布。' : !onAsk ? '当前会话不支持把评注发送给 Atlas。' : undefined}
+      onAdd={(text) => dispatchReview({ type: 'add', item: createReviewComment({ path: selectedFile || '（整体改动）', line: null, side: 'new', code: '', text }) })}
+      onRemove={(id) => dispatchReview({ type: 'remove', id })}
+      onClear={() => dispatchReview({ type: 'clear' })}
+      onModeChange={(mode) => dispatchReview({ type: 'setMode', mode })}
+      onPublishQueue={publishQueue}
+      onPublishNow={publishNow}
+      onDismissError={() => dispatchReview({ type: 'dismissError' })} />
     <Checkpoints apiBaseUrl={apiBaseUrl} connected={connected} onToast={onToast} runId={runId} workspace={workspace} refreshKey={`${runId}:${runStatus}`} />
     </>}
   </div>;

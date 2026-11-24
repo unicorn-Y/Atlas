@@ -230,6 +230,22 @@ def dispatch_session_query(home, name: str, args: dict[str, Any], *, workspace: 
         return execute_query(db, name, args, workspace=workspace, current_session=current_session)
 
 
+def read_turn_page(home, session_id: str, *, limit_turns: int = 20, before_id: str | None = None,
+                   include_compacted: bool = True, include_inactive: bool = False) -> dict[str, Any]:
+    """Read one complete-turn cold-history page from the durable transcript.
+
+    The state layer owns the boundary math; this adapter exists so callers that
+    already hold an Atlas home (HTTP handlers, CLI, gateway) reach it without
+    opening a ``SessionDB`` themselves.
+    """
+    from atlas.engine.session_sync import _open_db
+
+    with _open_db(home) as db:
+        return db.get_message_turn_page(
+            session_id, limit_turns=limit_turns, before_id=before_id,
+            include_compacted=include_compacted, include_inactive=include_inactive)
+
+
 def reference_snapshot(payload: dict[str, Any]) -> str:
     """Tag-safe, explicitly untrusted snapshot; caller must admit the source first."""
     encoded = json.dumps(payload, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e")

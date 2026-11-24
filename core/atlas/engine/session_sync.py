@@ -553,14 +553,28 @@ def restore_session_snapshot(home: str | Path, conversation_id: str) -> dict[str
 
 def latest_session_message_id(
     home: str | Path, conversation_id: str, *, role: str | None = None,
+    run_id: str | None = None,
 ) -> str | None:
+    """Newest message id, optionally restricted to the current kernel run.
+
+    Without ``run_id`` a failed turn can pick the previous turn's assistant row
+    (there is no new one) and later update its citations with this turn's data.
+    """
     with _open_db(home) as db:
         messages = db.get_messages(conversation_id, limit=20, latest=True, include_compacted=True)
     for message in reversed(messages):
-        if role is None or message.get("role") == role:
-            message_id = message.get("message_uid") or message.get("id")
-            if message_id is not None:
-                return str(message_id)
+        if role is not None and message.get("role") != role:
+            continue
+        if run_id is not None:
+            metadata = message.get("display_metadata")
+            if not isinstance(metadata, dict):
+                raw = message.get("metadata")
+                metadata = raw if isinstance(raw, dict) else {}
+            if str(metadata.get("kernel_run_id") or "") != str(run_id):
+                continue
+        message_id = message.get("message_uid") or message.get("id")
+        if message_id is not None:
+            return str(message_id)
     return None
 
 
@@ -966,6 +980,35 @@ def _copy_sqlite_backup(source: Path, target: Path) -> None:
     with closing(sqlite3.connect(f"file:{source.as_posix()}?mode=ro", uri=True)) as src:
         with closing(sqlite3.connect(target)) as dst:
             src.backup(dst)
+    _match_sqlite_header_counters(source, target)
+
+
+def _match_sqlite_header_counters(source: Path, target: Path) -> None:
+    """Make a fresh SQLite backup byte-identical to a quiescent source.
+
+    ``Connection.backup`` writes a valid copy but resets the file change
+    counter (header offsets 24/92) to 1, so the backup is logically identical
+    while differing in two bytes. Audited backups are expected to be verbatim
+    snapshots; copying those counters back yields exactly what a file copy of a
+    checkpointed database would contain. The destination has no -wal journal,
+    so a matching change-counter/version-valid-for pair marks it self-contained.
+    """
+    try:
+        with source.open("rb") as handle:
+            source_header = handle.read(100)
+        if len(source_header) < 100 or not source_header.startswith(b"SQLite format 3\x00"):
+            return
+        with target.open("r+b") as handle:
+            target_header = handle.read(100)
+            if len(target_header) < 100 or not target_header.startswith(b"SQLite format 3\x00"):
+                return
+            handle.seek(24)
+            handle.write(source_header[24:28])
+            handle.seek(92)
+            handle.write(source_header[92:96])
+    except OSError:
+        # Best-effort cosmetic parity; the backup itself is already complete.
+        return
 
 
 def _existing_session_ids(state_db: Path) -> set[str]:
@@ -1129,7 +1172,11 @@ async def migrate_legacy_sessions(home: str | Path, memory_store: Any, *,
     """
     from atlas.config import get_config
 
-    atlas_path = Path(get_config().db_path)
+    # Two distinct stores: the legacy MemoryStore SQLite file and the canonical
+    # SessionDB. The old code overwrote the first path with the second, so the
+    # "atlas.sqlite3" backup was a second copy of state.db and the store being
+    # migrated had no backup at all.
+    legacy_atlas_db = Path(get_config().db_path)
     atlas_path = Path(home).expanduser().resolve() / "state.db"
     begin_session_migration(atlas_path.parent)
     stage_dir: Path | None = None
@@ -1139,7 +1186,7 @@ async def migrate_legacy_sessions(home: str | Path, memory_store: Any, *,
         # T01.3：经 MemoryStore 公开只读方法取 DISTINCT 会话清单
         # （authority-map 1.0，不再直摸 memory_store._db）。
         atlas_ids = {str(cid) for cid in await memory_store.list_conversation_ids()}
-        original_session_ids = _existing_session_ids(atlas_path)
+        original_session_ids = await asyncio.to_thread(_existing_session_ids, atlas_path)
         pending_ids = atlas_ids - original_session_ids
         ignored_existing = len(atlas_ids & original_session_ids)
         if not pending_ids:
@@ -1155,93 +1202,126 @@ async def migrate_legacy_sessions(home: str | Path, memory_store: Any, *,
         stage_db = stage_dir / "state.db"
         backups = backups / timestamp if backup_root else backups
         backups.mkdir(parents=True, exist_ok=False)
-        _copy_sqlite_backup(atlas_path, backups / "atlas.sqlite3")
-        _copy_sqlite_backup(atlas_path, backups / "state.db")
-        _copy_sqlite_backup(atlas_path, stage_db)
+        # SQLite backup APIs are blocking file I/O; keep them off the event loop.
+        await asyncio.to_thread(
+            _copy_sqlite_backup, legacy_atlas_db, backups / "atlas.sqlite3",
+        )
+        await asyncio.to_thread(
+            _copy_sqlite_backup, atlas_path, backups / "state.db",
+        )
+        await asyncio.to_thread(_copy_sqlite_backup, atlas_path, stage_db)
         phase = "import"
         conversations = await memory_store.list_conversations(limit=None)
-        from atlas.engine.state.atlas_state import SessionDB
+        # Gather the legacy rows on the loop (the MemoryStore API is async), then
+        # keep every blocking SessionDB/SQLite operation in one worker thread.
+        legacy_rows: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
+        for conversation in conversations:
+            conversation_id = str(conversation.get("id") or "")
+            if not conversation_id:
+                continue
+            legacy = await memory_store.get_messages_with_rowid(conversation_id)
+            if legacy:
+                legacy_rows.append((conversation, legacy))
 
-        with SessionDB(db_path=stage_db) as db:
-            existing_rows = db._read_all("SELECT id, title FROM sessions")
-            existing = {str(row[0]) for row in existing_rows}
-            used_titles = {str(row[1]) for row in existing_rows if row[1] is not None}
-            payloads: list[dict[str, Any]] = []
-            staged_ignored_existing = 0
-            for conversation in conversations:
-                conversation_id = str(conversation.get("id") or "")
-                if not conversation_id:
-                    continue
-                legacy = await memory_store.get_messages_with_rowid(conversation_id)
-                if not legacy:
-                    continue
-                if conversation_id in existing:
-                    staged_ignored_existing += 1
-                    continue
-                title = str(conversation.get("title") or "对话")
-                if title in used_titles:
-                    suffix = f" · Atlas {conversation_id[:8]}"
-                    unique_title = f"{title}{suffix}"
-                    if unique_title in used_titles:
-                        unique_title = f"{title} · Atlas {conversation_id}"
-                    sequence = 2
-                    while unique_title in used_titles:
-                        unique_title = f"{title} · Atlas {conversation_id} ({sequence})"
-                        sequence += 1
-                    title = unique_title
-                used_titles.add(title)
-                messages = []
-                for row in legacy:
-                    try:
-                        metadata = row.get("metadata") or "{}"
-                        metadata = json.loads(metadata) if isinstance(metadata, str) else metadata
-                    except (TypeError, ValueError):
-                        metadata = {}
-                    metadata = metadata if isinstance(metadata, dict) else {}
-                    messages.append({
-                        "role": str(row.get("role") or "unknown"),
-                        "content": row.get("content") or "",
-                        "message_uid": str(row.get("id") or "") or None,
-                        "timestamp": _legacy_timestamp(row.get("created_at")),
-                        "tool_name": metadata.get("tool_name"),
-                        "tool_call_id": metadata.get("tool_call_id"),
-                        "tool_calls": metadata.get("tool_calls"),
-                        "display_metadata": metadata,
+        def _stage_import() -> dict[str, Any]:
+            nonlocal phase
+            from atlas.engine.state.atlas_state import SessionDB
+
+            with SessionDB(db_path=stage_db) as db:
+                existing_rows = db._read_all("SELECT id, title FROM sessions")
+                existing = {str(row[0]) for row in existing_rows}
+                used_titles = {str(row[1]) for row in existing_rows if row[1] is not None}
+                payloads: list[dict[str, Any]] = []
+                staged_ignored_existing = 0
+                for conversation, legacy in legacy_rows:
+                    conversation_id = str(conversation.get("id") or "")
+                    if not conversation_id:
+                        continue
+                    if conversation_id in existing:
+                        staged_ignored_existing += 1
+                        continue
+                    title = str(conversation.get("title") or "对话")
+                    if title in used_titles:
+                        suffix = f" · Atlas {conversation_id[:8]}"
+                        unique_title = f"{title}{suffix}"
+                        if unique_title in used_titles:
+                            unique_title = f"{title} · Atlas {conversation_id}"
+                        sequence = 2
+                        while unique_title in used_titles:
+                            unique_title = f"{title} · Atlas {conversation_id} ({sequence})"
+                            sequence += 1
+                        title = unique_title
+                    used_titles.add(title)
+                    messages = []
+                    for row in legacy:
+                        try:
+                            metadata = row.get("metadata") or "{}"
+                            metadata = json.loads(metadata) if isinstance(metadata, str) else metadata
+                        except (TypeError, ValueError):
+                            metadata = {}
+                        metadata = metadata if isinstance(metadata, dict) else {}
+                        messages.append({
+                            "role": str(row.get("role") or "unknown"),
+                            "content": row.get("content") or "",
+                            "message_uid": str(row.get("id") or "") or None,
+                            "timestamp": _legacy_timestamp(row.get("created_at")),
+                            "tool_name": metadata.get("tool_name"),
+                            "tool_call_id": metadata.get("tool_call_id"),
+                            "tool_calls": metadata.get("tool_calls"),
+                            "display_metadata": metadata,
+                        })
+                    payloads.append({
+                        "id": conversation_id, "title": title,
+                        "source": conversation.get("source") or "atlas_import",
+                        "parent_session_id": conversation.get("parent_conversation_id"),
+                        "started_at": _legacy_timestamp(conversation.get("created_at")),
+                        "model_config": {
+                            "atlas_import": True,
+                            **({"_branched_from": conversation["parent_conversation_id"]}
+                               if conversation.get("parent_conversation_id") else {}),
+                            **({"_branch_message_id": conversation["fork_message_id"]}
+                               if conversation.get("fork_message_id") else {}),
+                        },
+                        "messages": messages,
                     })
-                payloads.append({
-                    "id": conversation_id, "title": title,
-                    "source": conversation.get("source") or "atlas_import",
-                    "parent_session_id": conversation.get("parent_conversation_id"),
-                    "started_at": _legacy_timestamp(conversation.get("created_at")),
-                    "model_config": {
-                        "atlas_import": True,
-                        **({"_branched_from": conversation["parent_conversation_id"]}
-                           if conversation.get("parent_conversation_id") else {}),
-                        **({"_branch_message_id": conversation["fork_message_id"]}
-                           if conversation.get("fork_message_id") else {}),
-                    },
-                    "messages": messages,
-                })
-            if not payloads:
-                finish_session_migration(atlas_path.parent, "ready")
-                settled = True
-                return MigrationReport(
-                    "ready", ignored_existing_sessions=staged_ignored_existing,
-                )
-            result = db.import_sessions(payloads)
-            if not result.get("ok") or result.get("imported") != len(payloads):
-                raise RuntimeError(f"SessionDB import rejected: {result.get('errors', result)}")
-            phase = "verify"
-            for payload in payloads:
-                _verify_imported_session(db, payload)
-            imported = int(result["imported"])
-            imported_messages = sum(len(payload["messages"]) for payload in payloads)
-        with closing(sqlite3.connect(stage_db)) as staged:
-            staged.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        for sidecar in (Path(f"{stage_db}-wal"), Path(f"{stage_db}-shm")):
-            sidecar.unlink(missing_ok=True)
+                if not payloads:
+                    return {
+                        "payloads": 0,
+                        "ignored_existing": staged_ignored_existing,
+                    }
+                result = db.import_sessions(payloads)
+                if not result.get("ok") or result.get("imported") != len(payloads):
+                    raise RuntimeError(f"SessionDB import rejected: {result.get('errors', result)}")
+                phase = "verify"
+                for payload in payloads:
+                    _verify_imported_session(db, payload)
+                return {
+                    "payloads": len(payloads),
+                    "imported": int(result["imported"]),
+                    "imported_messages": sum(len(payload["messages"]) for payload in payloads),
+                    "ignored_existing": staged_ignored_existing,
+                }
+
+        staged = await asyncio.to_thread(_stage_import)
+        staged_ignored_existing = int(staged.get("ignored_existing") or 0)
+        if not staged["payloads"]:
+            finish_session_migration(atlas_path.parent, "ready")
+            settled = True
+            return MigrationReport(
+                "ready", ignored_existing_sessions=staged_ignored_existing,
+            )
+        imported = int(staged["imported"])
+        imported_messages = int(staged["imported_messages"])
+
+        def _checkpoint_and_cleanup() -> None:
+            with closing(sqlite3.connect(stage_db)) as staged_conn:
+                staged_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            for sidecar in (Path(f"{stage_db}-wal"), Path(f"{stage_db}-shm")):
+                sidecar.unlink(missing_ok=True)
+
+        await asyncio.to_thread(_checkpoint_and_cleanup)
         phase = "publish"
-        _publish_staged_database(stage_db, atlas_path, stage_dir)
+        await asyncio.to_thread(_publish_staged_database, stage_db, atlas_path, stage_dir)
         finish_session_migration(atlas_path.parent, "ready")
         settled = True
         return MigrationReport(
@@ -1276,15 +1356,33 @@ def capture_session(home: str | Path, conversation_id: str) -> dict[str, Any] | 
 
 
 def restore_session(home: str | Path, payload: dict[str, Any] | None) -> None:
-    """Direct SessionDB write: replace a session with an exported payload (导入)."""
+    """Direct SessionDB write: replace a session with an exported payload (导入).
+
+    The import is validated in a disposable database before the live row is
+    deleted: the old order (delete, then import) permanently destroyed the
+    session whenever the payload was rejected. If the import still fails after
+    validation, the pre-delete export is put back.
+    """
     if not payload:
         return
+    session_id = str(payload.get("id") or "")
+    from atlas.engine.state.atlas_state import SessionDB
+
+    with tempfile.TemporaryDirectory(prefix=".atlas-restore-probe-") as probe_dir:
+        with SessionDB(db_path=Path(probe_dir) / "state.db") as probe:
+            probe_result = probe.import_sessions([payload])
+            if not probe_result.get("ok") or probe_result.get("imported") != 1:
+                raise RuntimeError(
+                    f"Atlas session restore rejected: {probe_result.get('errors', probe_result)}"
+                )
     with _open_db(home) as db:
-        session_id = str(payload.get("id") or "")
+        previous = db.export_session(session_id, include_inactive=True) if session_id else None
         if session_id:
             db.delete_session(session_id)
         result = db.import_sessions([payload])
         if not result.get("ok") or result.get("imported") != 1:
+            if previous:
+                db.import_sessions([previous])
             raise RuntimeError(f"Atlas session restore failed: {result.get('errors', result)}")
 
 

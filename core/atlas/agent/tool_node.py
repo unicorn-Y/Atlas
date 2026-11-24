@@ -15,6 +15,7 @@ import asyncio
 import fnmatch
 import hashlib
 import json
+import os
 import re
 import tempfile
 import time
@@ -144,6 +145,302 @@ def _approval_denial_reason(choice: Any, fallback: str) -> str:
     return fallback
 
 
+def _normalize_approval_choice(value: Any) -> str:
+    """Map every legacy answer vocabulary onto the tool gate's allow/deny.
+
+    ``run_drive`` historically returns the closed DSH outcome
+    (``allowed-once`` / ``rejected`` / ``cancelled``), while older callbacks
+    return ``allow`` / ``deny:<reason>``. The gate compares against ``"allow"``,
+    so the closed outcome must be translated here instead of being treated as a
+    denial. Unknown values fail closed.
+    """
+    text = str(value).strip()
+    # Bare legacy answers are passed through untouched: ``deny`` lets each gate
+    # apply its own fallback wording, which its callers/tests pin.
+    if text in {"allow", "deny"} or text.startswith("deny:"):
+        return text
+    from atlas.approval_outcome import ALLOWED, CANCELLED, normalize
+
+    outcome = normalize(value)
+    if outcome == ALLOWED:
+        return "allow"
+    if outcome == CANCELLED:
+        return "deny:审批已取消或超时，操作未执行。"
+    return "deny:审批未获允许，操作未执行。"
+
+
+def _approval_public_arguments(arguments: dict[str, Any]) -> dict[str, Any]:
+    """Strip runtime-only ``_approval_*`` hints from a user-visible payload."""
+    return {
+        key: value for key, value in arguments.items()
+        if not str(key).startswith("_approval_")
+    }
+
+
+def _approval_session_id(ctx: Any) -> str:
+    return str(
+        getattr(ctx, "approval_session_id", None)
+        or getattr(ctx, "conversation_id", None)
+        or getattr(ctx, "run_id", None)
+        or "default"
+    )
+
+
+def _execution_sandbox_mode(ctx: Any, permission_mode: str) -> str:
+    """The per-run sandbox mode implied by the session's permission preset.
+
+    Mirrors :data:`atlas.approval_policy.PERMISSION_PRESETS`: ``read_only`` /
+    ``read-only`` -> ``read-only``, ``full_access`` -> ``danger-full-access``,
+    everything else (``ask_writes`` / ``auto_file``) -> ``workspace-write``.
+    """
+    if getattr(ctx, "read_only", False) or permission_mode == "read_only":
+        return "read-only"
+    if permission_mode in {"full_access", "danger-full-access"}:
+        return "danger-full-access"
+    return "workspace-write"
+
+
+def _sandbox_additional_roots(ctx: Any) -> list[str]:
+    """Explicit writable grants the approval layer already granted."""
+    values: list[str] = []
+    for raw in getattr(ctx, "allowed_paths", None) or []:
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        # A glob is an approval pattern, not a grant the fence could compare.
+        if not os.path.isabs(raw) or any(ch in raw for ch in "*?["):
+            continue
+        values.append(raw)
+    return values
+
+
+async def _ssh_sandbox_guard(
+    fn_name: str, fn_args: dict[str, Any], workspace: str, mode: str,
+) -> dict[str, Any] | None:
+    """Apply the remote POSIX path policy before an SSH tool executes.
+
+    The local host cannot see the remote symlink graph, so this is the lexical
+    half of the contract: every path a mutation names must be an absolute,
+    normalized POSIX spelling under the workspace (or an explicit grant).  A
+    violation returns a structured refusal; no remote call is made.
+    """
+    from atlas.safety.sandbox_escalation import denial_diagnosis
+    from atlas.safety.sandbox_policy import SandboxExecutionPolicy
+    from atlas.safety.ssh_sandbox import RemotePosixPathPolicy, SshSandboxDenied
+
+    try:
+        _, remote_root = ssh_workspaces.parse_workspace(workspace)
+        policy = RemotePosixPathPolicy.from_execution_policy(
+            SandboxExecutionPolicy(mode=mode, workspace_root=remote_root)
+        )
+        raw_cwd = fn_args.get("cwd")
+        cwd_text = raw_cwd if isinstance(raw_cwd, str) else ""
+        # The remote workspace URI may have been copied into ``cwd`` by the
+        # generic workspace defaulting above; it is not a remote path.  The
+        # parsed root (already normalized to the target's own spelling) is the
+        # only sound base in that case.
+        base = cwd_text if cwd_text and not cwd_text.casefold().startswith("ssh://") else remote_root
+        action = str(fn_args.get("action") or "")
+        writes = {
+            "write", "append", "mkdir", "copy", "move", "delete",
+        }
+        if fn_name == "local_edit" or (
+            fn_name == "local_file" and action in writes
+        ):
+            for key in ("path", "destination"):
+                value = fn_args.get(key)
+                if isinstance(value, str) and value:
+                    policy.check_write(value, base=base)
+        elif fn_name == "local_file" and action in {"read", "list", "glob", "search", "stat"}:
+            value = fn_args.get("path")
+            if isinstance(value, str) and value:
+                policy.check_read(value, base=base)
+        elif fn_name in {"local_shell", "local_exec", "local_process"}:
+            if fn_name == "local_process" and action != "start":
+                return None
+            value = cwd_text if cwd_text and not cwd_text.casefold().startswith("ssh://") \
+                else remote_root
+            if value:
+                policy.check_write(value, base=remote_root)
+    except SshSandboxDenied as exc:
+        diagnosis = denial_diagnosis(
+            mode=exc.mode, blocked_path=exc.path, detail=str(exc),
+            subject="operation",
+        )
+        return {
+            "data": {
+                "error": str(exc),
+                "sandbox_denied": True,
+                "sandbox_permissions": exc.mode,
+                "sandbox_enforced": True,
+                "sandbox_diagnosis": diagnosis.as_dict(),
+                "can_escalate": bool(diagnosis.can_escalate),
+                "escalation_target": diagnosis.escalation_target,
+                "sandbox_provider": "ssh",
+            },
+            "content": [{"type": "text", "text": str(exc)}],
+            "is_error": True,
+        }
+    return None
+
+
+async def _service_approval_choice(
+    ctx: Any,
+    event_id: str,
+    tool_name: str,
+    arguments: dict[str, Any],
+    *,
+    reason: str | None = None,
+    scope: str | None = None,
+    resource: str | None = None,
+    publish: bool = True,
+    risk: Any | None = None,
+    operation: str | None = None,
+) -> str | None:
+    """Ask the session's :class:`ApprovalService`; ``None`` when unwired.
+
+    The service request is registered before this function awaits anything, so
+    the id published to the UI can never race the decision that references it.
+    ``publish=False`` is used by the main tool gate, which already emitted an
+    enriched ``approval_required`` event before calling in.
+    """
+    service = getattr(ctx, "approval_service", None)
+    if service is None:
+        return None
+    public = _approval_public_arguments(arguments)
+    holder: dict[str, Any] = {}
+    registered = asyncio.Event()
+
+    def on_pending(request: Any) -> None:
+        holder["request"] = request
+        registered.set()
+
+    timeout = getattr(ctx, "approval_timeout_seconds", None)
+    try:
+        timeout = float(timeout) if timeout is not None else 600.0
+    except (TypeError, ValueError):
+        timeout = 600.0
+    workspace = getattr(ctx, "workspace", None)
+    if risk is None or operation is None:
+        inferred_risk: Any | None = None
+        inferred_operation: str | None = None
+        try:
+            from atlas.safety.approval_service import classify_risk
+
+            inferred_risk, inferred_operation = classify_risk(
+                tool_name, public, workspace=str(workspace) if workspace else None,
+            )
+        except Exception:  # noqa: BLE001 - default grading still applies inside the service
+            pass
+        if risk is None:
+            risk = inferred_risk
+        if operation is None:
+            operation = inferred_operation
+    task = asyncio.create_task(service.request(
+        tool_name=tool_name,
+        session_id=_approval_session_id(ctx),
+        call_id=event_id,
+        reason=reason,
+        timeout=timeout,
+        on_pending=on_pending,
+        operation=operation,
+        risk=risk,
+        arguments=public,
+    ))
+    registration = asyncio.create_task(registered.wait())
+    try:
+        await asyncio.wait(
+            {task, registration}, timeout=10.0,
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+    finally:
+        registration.cancel()
+        await asyncio.gather(registration, return_exceptions=True)
+
+    if task.done() and not registered.is_set():
+        # A 'never' policy or a live session grant settled the ask without
+        # asking anyone; there is no prompt to publish.
+        try:
+            return _normalize_approval_choice(task.result())
+        except Exception:  # noqa: BLE001 - surface as a closed denial
+            return "deny:审批服务不可用，操作未执行。"
+
+    request = holder.get("request")
+    if publish and request is not None and getattr(ctx, "event_queue", None) is not None:
+        await ctx.event_queue.put({
+            "type": "approval_required",
+            "event_id": event_id,
+            "approval_id": event_id,
+            "name": tool_name,
+            "arguments": public,
+            "risk": getattr(getattr(request, "risk", None), "value", str(getattr(request, "risk", "medium"))),
+            "risk_level": getattr(getattr(request, "risk", None), "value", str(getattr(request, "risk", "medium"))),
+            "operation": getattr(request, "operation", ""),
+            "path_prefix": getattr(request, "path_prefix", None),
+            "allow_session_available": getattr(request, "risk", None) is None
+            or str(getattr(request.risk, "value", request.risk)) != "critical",
+            "approval_source": "approval_service",
+        })
+    try:
+        outcome = await task
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+    choice = _normalize_approval_choice(outcome)
+    if str(outcome) == "rejected" and request is not None:
+        # Keep the human reason attached to the refusal; the closed outcome
+        # enum has no field for it, so it travels in the gate's deny payload.
+        reason_text = service.reason_of(request.id)
+        if reason_text:
+            choice = f"deny:{reason_text}"
+    if publish and getattr(ctx, "event_queue", None) is not None:
+        await ctx.event_queue.put({
+            "type": "approval_responded",
+            "event_id": event_id,
+            "approval_id": event_id,
+            "choice": choice,
+            "outcome": str(outcome),
+        })
+    return choice
+
+
+async def _approval_choice(
+    ctx: Any,
+    event_id: str,
+    tool_name: str,
+    arguments: dict[str, Any],
+    *,
+    reason: str | None = None,
+    scope: str | None = None,
+    resource: str | None = None,
+    publish: bool = True,
+    risk: Any | None = None,
+    operation: str | None = None,
+) -> str:
+    """Resolve one approval: service first, legacy callback second."""
+    served = await _service_approval_choice(
+        ctx, event_id, tool_name, arguments,
+        reason=reason, scope=scope, resource=resource, publish=publish,
+        risk=risk, operation=operation,
+    )
+    if served is not None:
+        return served
+    callback = getattr(ctx, "approval_callback", None)
+    if callback is None:
+        return "deny:没有可用的审批通道，操作未执行。"
+    approval_args = dict(arguments)
+    if reason:
+        approval_args.setdefault("_approval_reason", str(reason))
+    if scope:
+        approval_args.setdefault("_approval_scope", str(scope))
+    if resource:
+        approval_args.setdefault("_approval_resource", str(resource))
+    choice = callback(event_id, tool_name, approval_args)
+    if hasattr(choice, "__await__"):
+        choice = await choice
+    return _normalize_approval_choice(choice)
+
+
 def _project_instruction_touched_paths(name: str, arguments: dict[str, Any]) -> list[str]:
     if name == "local_file":
         if arguments.get("action") not in {"read", "write", "append", "delete", "move", "copy"}:
@@ -210,11 +507,8 @@ async def execute_tools_node(
     async def child_approval(
         approval_id: str, child_tool: str, child_args: dict[str, Any],
     ) -> str:
-        if not ctx.approval_callback:
-            return "deny"
         approval_id = f"{approval_id}:{uuid.uuid4().hex[:8]}"
-        choice = ctx.approval_callback(approval_id, child_tool, child_args)
-        return await choice if hasattr(choice, "__await__") else choice
+        return await _approval_choice(ctx, approval_id, child_tool, child_args)
 
     async def process_event(event: dict[str, Any]) -> None:
         if ctx.event_queue is not None:
@@ -412,6 +706,13 @@ async def execute_tools_node(
 
         await agent._emit_hook(ctx, "before_tool", name=fn_name, arguments=fn_args)
         is_write = (fn_name in ({"TaskStop", "local_edit", "local_edit_batch", "local_shell", "local_exec", "execute_command",
+                                # Agent-facing file tools: Hermes names (and the
+                                # kernel edit family) write files even when they
+                                # are not translated to ``local_*`` first.  A
+                                # missing entry here is how ``ask_writes``
+                                # silently skipped its approval gate.
+                                "write_file", "edit_file", "delete_file", "move_file",
+                                "patch", "apply_patch", "notebook_edit", "write", "edit",
                                 "run_script", "create_document", "create_spreadsheet",
                                 "create_presentation",
                                 # These write files next to the source document.
@@ -444,7 +745,9 @@ async def execute_tools_node(
         is_mcp_write = mcp_info is not None and not getattr(mcp_info, "read_only", False)
         is_write = is_write or is_mcp_write
 
-        if permission_mode == "ask_writes" and is_write and ctx.approval_callback:
+        if permission_mode == "ask_writes" and is_write and (
+            ctx.approval_callback or getattr(ctx, "approval_service", None)
+        ):
             from atlas.engine.tool_registry import _approval_fingerprint
 
             fingerprint = _approval_fingerprint(fn_name, fn_args)
@@ -474,7 +777,7 @@ async def execute_tools_node(
                         fn_args.update(updated_input)
                     choice = "allow"
                 else:
-                    choice = await ctx.approval_callback(f"approval:{tc_id}", fn_name, fn_args)
+                    choice = await _approval_choice(ctx, f"approval:{tc_id}", fn_name, fn_args)
             if choice != "allow":
                 detail = _approval_denial_reason(
                     choice, "操作未获允许，因此已取消。需要执行的话，请在确认卡片中允许这次操作，或调整对话权限。",
@@ -564,10 +867,13 @@ async def execute_tools_node(
                                    "content": result["content"], "is_error": True})
                     tool_messages.append(ToolMessage(content=text, tool_call_id=tc_id))
                     continue
-                if decision == "ask" and ctx.approval_callback:
-                    choice = await ctx.approval_callback(
-                        f"safety:{tc_id}", fn_name,
+                if decision == "ask" and (
+                    ctx.approval_callback or getattr(ctx, "approval_service", None)
+                ):
+                    choice = await _approval_choice(
+                        ctx, f"safety:{tc_id}", fn_name,
                         {**fn_args, "_reviewer_reason": reason},
+                        reason=reason, scope="this tool call",
                     )
                     if choice != "allow":
                         text = _approval_denial_reason(choice, f"操作未获允许：{reason}")
@@ -615,7 +921,8 @@ async def execute_tools_node(
         # Approval gate for sensitive tools
         if ((fn_name in agent.APPROVAL_REQUIRED_TOOLS
                 or (fn_name == "working_directory" and fn_args.get("cd") is not None))
-                and permission_mode != "ask_writes" and ctx.approval_callback):
+                and permission_mode != "ask_writes"
+                and (ctx.approval_callback or getattr(ctx, "approval_service", None))):
             hook_permission = await run_user_hook(
                 user_hook_callback, "PermissionRequest",
                 {"tool_name": fn_name, "tool_input": fn_args},
@@ -639,16 +946,6 @@ async def execute_tools_node(
                 choice = "allow"
             else:
                 approval_event_id = f"approval:{tc_id}"
-                events.append({
-                    "type": "approval_required",
-                    "event_id": approval_event_id,
-                    "tool_call_id": tc_id,
-                    "name": fn_name,
-                    "arguments": fn_args,
-                })
-                if getattr(ctx, "event_queue", None) is not None:
-                    await ctx.event_queue.put(events[-1])
-
                 # Ask server layer for approval
                 approval_args = {
                     **fn_args,
@@ -657,8 +954,41 @@ async def execute_tools_node(
                     "_approval_scope": str(hook_permission.get("scope") or "this tool call"),
                     "_approval_resource": str(hook_permission.get("resource") or ""),
                 }
-                choice = await ctx.approval_callback(
-                    approval_event_id, fn_name, approval_args
+                public_args = _approval_public_arguments(approval_args)
+                try:
+                    from atlas.safety.approval_service import classify_risk
+
+                    risk, operation = classify_risk(
+                        fn_name, public_args, workspace=workspace,
+                    )
+                    risk_value = risk.value
+                except Exception:  # noqa: BLE001 - grading must never block the gate
+                    risk_value, operation = "medium", "tool_call"
+                events.append({
+                    "type": "approval_required",
+                    "event_id": approval_event_id,
+                    "approval_id": approval_event_id,
+                    "tool_call_id": tc_id,
+                    "name": fn_name,
+                    "arguments": public_args,
+                    "risk": risk_value,
+                    "risk_level": risk_value,
+                    "operation": operation,
+                    "allow_session_available": risk_value != "critical",
+                    "approval_source": (
+                        "approval_service" if getattr(ctx, "approval_service", None) is not None
+                        else "callback"
+                    ),
+                })
+                if getattr(ctx, "event_queue", None) is not None:
+                    await ctx.event_queue.put(events[-1])
+
+                choice = await _approval_choice(
+                    ctx, approval_event_id, fn_name, approval_args,
+                    reason=approval_args["_approval_reason"],
+                    scope=approval_args["_approval_scope"],
+                    resource=approval_args["_approval_resource"],
+                    publish=False,
                 )
 
             if choice != "allow":
@@ -1730,14 +2060,15 @@ async def execute_tools_node(
                             f"触及不可恢复的安全底线：{assessment.floor}"
                         )
                     if permission_mode == "ask_writes":
-                        if not ctx.approval_callback or await ctx.approval_callback(
-                            f"approval:edit-target:{tc_id}", fn_name, fn_args,
+                        if await _approval_choice(
+                            ctx, f"approval:edit-target:{tc_id}", fn_name, fn_args,
                         ) != "allow":
                             raise PermissionError("编辑目标在审批后发生变化，最终目标未获批准")
                     if assessment.reasons:
-                        if not ctx.approval_callback or await ctx.approval_callback(
-                            f"safety:edit-target:{tc_id}", fn_name,
+                        if await _approval_choice(
+                            ctx, f"safety:edit-target:{tc_id}", fn_name,
                             {**fn_args, "_reviewer_reason": "; ".join(assessment.reasons)},
+                            reason="; ".join(assessment.reasons),
                         ) != "allow":
                             raise PermissionError("编辑目标变更后的安全审查未获批准")
                 edit_targets = final_targets
@@ -1795,6 +2126,16 @@ async def execute_tools_node(
                         )
                     else:
                         fn_args.setdefault("cwd", workspace)
+                sandbox_mode = _execution_sandbox_mode(ctx, permission_mode)
+                # Assign, never setdefault: these are runtime facts, and a
+                # model-supplied value must not be able to widen its own fence.
+                fn_args["_atlas_sandbox_mode"] = sandbox_mode
+                additional_roots = _sandbox_additional_roots(ctx)
+                if additional_roots:
+                    fn_args["_atlas_additional_roots"] = additional_roots
+                else:
+                    fn_args.pop("_atlas_additional_roots", None)
+                fn_args.pop("_atlas_temp_roots", None)
                 if fn_name == "local_edit_batch":
                     for change in fn_args.get("edits", []):
                         if not isinstance(change, dict) or not isinstance(change.get("path"), str):
@@ -1844,7 +2185,14 @@ async def execute_tools_node(
                             "type": "checkpoint_error", "tool": fn_name,
                             "detail": str(exc),
                         })
-                if getattr(ctx, "exec_manager", None) is not None and fn_name in {
+                ssh_refusal = None
+                if ssh_tool_callback and (workspace or "").startswith("ssh://"):
+                    ssh_refusal = await _ssh_sandbox_guard(
+                        fn_name, fn_args, str(workspace), sandbox_mode,
+                    )
+                if ssh_refusal is not None:
+                    result = ssh_refusal
+                elif getattr(ctx, "exec_manager", None) is not None and fn_name in {
                     "local_shell", "local_exec", "local_process",
                     "job_list", "job_output", "job_kill",
                 }:
@@ -1872,8 +2220,21 @@ async def execute_tools_node(
                         action=str(fn_args["action"]), path=str(fn_args["path"]),
                         content=str(fn_args.get("content", "")))
                 else:
+                    if fn_name == "job_engine_start":
+                        # R1-3 made the job toolset enforce the sandbox fence.
+                        # The kernel owns these runtime facts: a model-supplied
+                        # mode/workspace must never widen its own fence, and a
+                        # read-only conversation must refuse a background argv.
+                        fn_args["_atlas_sandbox_mode"] = _execution_sandbox_mode(
+                            ctx, permission_mode,
+                        )
+                        if workspace and not str(workspace).startswith("ssh://"):
+                            fn_args["_atlas_workspace"] = workspace
                     if fn_name in {"local_file", "local_edit", "local_edit_batch"}:
-                        fn_args.setdefault("_atlas_workspace", workspace)
+                        fn_args["_atlas_workspace"] = workspace
+                    if (fn_name in {"local_shell", "local_exec", "local_process"}
+                            and not str(workspace or "").startswith("ssh://")):
+                        fn_args["_atlas_workspace"] = workspace
                     if fn_name in {"local_shell", "local_exec", "local_process"} and getattr(ctx, "project_id", None):
                         fn_args["_atlas_project_id"] = ctx.project_id
                     terminal_owner_id = None
@@ -1888,11 +2249,32 @@ async def execute_tools_node(
                             str(getattr(ctx, "agent_depth", 0) or 0),
                         ))
                         terminal_owner_id = hashlib.sha256(owner_material.encode("utf-8")).hexdigest()
+
+                    async def sandbox_approval(
+                        kind: str, tool: str, arguments: dict[str, Any],
+                        reason: str, risk: Any, operation: str,
+                    ) -> str:
+                        """Route precheck/escalation asks through the real approval seam."""
+                        from atlas.approval_outcome import normalize
+
+                        choice = await _approval_choice(
+                            ctx,
+                            f"sandbox:{kind}:{tc_id}",
+                            tool,
+                            {**arguments, "_approval_reason": reason},
+                            reason=reason,
+                            risk=risk,
+                            operation=operation,
+                            publish=True,
+                        )
+                        return normalize(choice)
+
                     result = await agent._local_execution.call_tool(
                         fn_name, fn_args, run_id=ctx.run_id,
                         terminal_owner_id=terminal_owner_id,
                         output_callback=report_process_output,
                         cancel_event=ctx.cancel_event,
+                        approval=sandbox_approval,
                         event_callback=(ctx.parent_process_event_callback or process_event)
                         if fn_name == "local_process" and fn_args.get("action") == "handoff" else process_event,
                     )

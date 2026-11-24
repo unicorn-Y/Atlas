@@ -3,6 +3,52 @@ import type { UsageGroup, UsageReport, AgentCapabilityInfo, ApprovalResponse, Co
 
 export interface BackendAdapterOptions {
   baseUrl: string;
+  /** Health probe deadline; the window-restore path uses a shorter one. */
+  healthTimeoutMs?: number;
+  reconnect?: Partial<BackendReconnectPolicy>;
+}
+
+/** Exponential backoff shared by run-stream and reattach sockets. */
+export interface BackendReconnectPolicy {
+  baseDelayMs: number;
+  maxDelayMs: number;
+  maxAttempts: number;
+  /** 0..1; the final delay is `delay * (1 - jitter/2 + random()*jitter)`. */
+  jitterRatio: number;
+}
+
+export const DEFAULT_RECONNECT_POLICY: BackendReconnectPolicy = {
+  baseDelayMs: 1000,
+  maxDelayMs: 8000,
+  maxAttempts: 5,
+  // Deterministic by default: the renderer's existing reconnect tests and
+  // UX expect the first retry at 1s. Callers may opt into jitter.
+  jitterRatio: 0,
+};
+
+/** One backend health observation, kept for the connection badge. */
+export interface BackendHealth {
+  ok: boolean;
+  latencyMs: number;
+  checkedAt: number;
+  protocol: string | null;
+  error: string | null;
+}
+
+/**
+ * Delay before reconnect attempt N (1-based). Jitter spreads N windows that
+ * lost the same backend at the same time; capped by the policy.
+ */
+export function reconnectDelay(
+  attempt: number,
+  policy: BackendReconnectPolicy = DEFAULT_RECONNECT_POLICY,
+  random: () => number = Math.random,
+): number {
+  const boundedAttempt = Math.max(1, Math.min(attempt, 16));
+  const base = Math.min(policy.maxDelayMs, policy.baseDelayMs * 2 ** (boundedAttempt - 1));
+  const jitter = Math.max(0, Math.min(1, policy.jitterRatio));
+  const factor = 1 - jitter / 2 + random() * jitter;
+  return Math.max(0, Math.min(policy.maxDelayMs, Math.round(base * factor)));
 }
 
 /**
@@ -20,6 +66,8 @@ export class BackendError extends Error {
 
 export class BackendAdapter {
   readonly baseUrl: string;
+  readonly reconnectPolicy: BackendReconnectPolicy;
+  private readonly healthTimeoutMs: number;
   private live = false;
   private activeRuns = new Set<string>();
   private mockCancelled = new Set<string>();
@@ -29,28 +77,81 @@ export class BackendAdapter {
   /** Agent Runtime protocol version as [major, minor]; [1, 0] for backends that predate the endpoint. */
   private runtimeProtocol: [number, number] | null = null;
   availabilityError: string | null = null;
+  /** Last health observation, exposed for the connection badge / diagnostics. */
+  lastHealth: BackendHealth | null = null;
+  consecutiveHealthFailures = 0;
 
   constructor(options: BackendAdapterOptions) {
     this.baseUrl = options.baseUrl.replace(/\/$/, '');
+    this.healthTimeoutMs = Math.max(100, options.healthTimeoutMs ?? 5000);
+    this.reconnectPolicy = {
+      ...DEFAULT_RECONNECT_POLICY,
+      ...options.reconnect,
+    };
+    this.reconnectPolicy.baseDelayMs = Math.max(10, this.reconnectPolicy.baseDelayMs);
+    this.reconnectPolicy.maxDelayMs = Math.max(this.reconnectPolicy.baseDelayMs, this.reconnectPolicy.maxDelayMs);
+    this.reconnectPolicy.maxAttempts = Math.max(1, this.reconnectPolicy.maxAttempts);
   }
 
   get mode(): 'mock' | 'backend' { return this.live ? 'backend' : 'mock'; }
   get apiBaseUrl(): string { return this.baseUrl; }
+  get isLive(): boolean { return this.live; }
 
-  async initialize(timeoutMs = 5000): Promise<'mock' | 'backend'> {
+  async initialize(timeoutMs = this.healthTimeoutMs): Promise<'mock' | 'backend'> {
+    const health = await this.healthProbe(timeoutMs);
+    return health.ok ? 'backend' : 'mock';
+  }
+
+  /**
+   * One bounded /api/health probe. Unlike a 5xx from an ordinary endpoint, a
+   * failed probe means the transport is genuinely down, so it flips ``live``
+   * to false; a later probe can restore it without rebuilding the adapter.
+   */
+  async healthProbe(timeoutMs = this.healthTimeoutMs): Promise<BackendHealth> {
+    const started = Date.now();
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+    const timeout = setTimeout(() => controller.abort(), Math.max(100, timeoutMs));
+    let ok = false;
+    let error: string | null = null;
+    let protocol: string | null = null;
     try {
       const response = await fetch(`${this.baseUrl}/api/health`, { signal: controller.signal });
-      this.live = response.ok;
-      this.availabilityError = response.ok ? null : `Atlas 后端没有响应（HTTP ${response.status}）`;
+      ok = response.ok;
+      if (!response.ok) error = `Atlas 后端没有响应（HTTP ${response.status}）`;
+      try {
+        const body = response.ok ? await (response as Response).json() as { protocol_version?: string; agent_runtime?: string } : {};
+        protocol = typeof body.protocol_version === 'string' ? body.protocol_version
+          : typeof body.agent_runtime === 'string' ? body.agent_runtime : null;
+      } catch {
+        protocol = null;
+      }
     } catch {
-      this.live = false;
-      this.availabilityError = '连不上 Atlas 后端，请确认它已经启动';
+      error = '连不上 Atlas 后端，请确认它已经启动';
     } finally {
       clearTimeout(timeout);
     }
-    return this.mode;
+    this.live = ok;
+    this.availabilityError = ok ? null : (error ?? '连不上 Atlas 后端，请确认它已经启动');
+    this.consecutiveHealthFailures = ok ? 0 : this.consecutiveHealthFailures + 1;
+    this.lastHealth = {
+      ok,
+      latencyMs: Date.now() - started,
+      checkedAt: Date.now(),
+      protocol,
+      error: ok ? null : this.availabilityError,
+    };
+    return this.lastHealth;
+  }
+
+  /** Probe and return whether one bounded request can reach the backend. */
+  async ensureLive(timeoutMs = 1500): Promise<boolean> {
+    if (this.live) return true;
+    const health = await this.healthProbe(timeoutMs);
+    return health.ok;
+  }
+
+  private reconnectDelayFor(attempt: number): number {
+    return reconnectDelay(attempt, this.reconnectPolicy);
   }
 
   private async request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -88,18 +189,25 @@ export class BackendAdapter {
   }
 
   private async supportsRuntimeProtocol(): Promise<boolean> {
-    if (this.runtimeProtocol === null) {
-      try {
-        const response = await fetch(`${this.baseUrl}/api/runtime/protocol`);
-        const body = response.ok ? await response.json() as { version?: string } : {};
-        // Minor versions only add messages, so any version from 1.2 up speaks the event protocol.
-        const [major, minor] = (body.version ?? '').split('.').map((part) => Number.parseInt(part, 10));
-        this.runtimeProtocol = Number.isInteger(major) ? [major, Number.isInteger(minor) ? minor : 0] : [1, 0];
-      } catch {
-        this.runtimeProtocol = [1, 0];
+    if (this.runtimeProtocol !== null) return this.hasEventProtocol();
+    try {
+      const response = await fetch(`${this.baseUrl}/api/runtime/protocol`);
+      if (!response.ok) {
+        // A failed probe is not proof of a legacy backend; only a successful response
+        // may be cached, so a later healthy backend can still enable event runs.
+        return false;
       }
+      const body = await response.json() as { version?: string };
+      // Minor versions only add messages, so any version from 1.2 up speaks the event protocol.
+      const [major, minor] = (body.version ?? '').split('.').map((part) => Number.parseInt(part, 10));
+      this.runtimeProtocol = Number.isInteger(major) ? [major, Number.isInteger(minor) ? minor : 0] : [1, 0];
+      return this.hasEventProtocol();
+    } catch {
+      // Network failure / unparsable body proves nothing about the backend version. Never
+      // cache [1,0] here: a transient outage would otherwise disable runs for the whole
+      // session even after the backend comes back.
+      return false;
     }
-    return this.hasEventProtocol();
   }
 
   async getModels(): Promise<ModelListResponse> { return this.live ? this.request('/api/models') : mockModels; }
@@ -548,11 +656,11 @@ export class BackendAdapter {
     }
   }
 
-  async startRun(request: RunStartRequest, onEvent: (event: RuntimeStreamEvent) => void, shouldPause: () => boolean = () => false, maxReconnectAttempts = 5): Promise<void> {
+  async startRun(request: RunStartRequest, onEvent: (event: RuntimeStreamEvent) => void, shouldPause: () => boolean = () => false, maxReconnectAttempts?: number): Promise<void> {
     if (this.activeRuns.has(request.run_id)) throw new BackendError('这个任务已经在运行了，等它结束或先停止再发', `Run ${request.run_id} is already active`);
     this.activeRuns.add(request.run_id);
     try {
-      await this.startRunInternal(request, onEvent, shouldPause, maxReconnectAttempts);
+      await this.startRunInternal(request, onEvent, shouldPause, maxReconnectAttempts ?? this.reconnectPolicy.maxAttempts);
     } finally {
       this.activeRuns.delete(request.run_id);
     }
@@ -606,6 +714,12 @@ export class BackendAdapter {
       socket.addEventListener('message', (message) => {
         let event: RuntimeStreamEvent;
         try { event = JSON.parse(String(message.data)) as RuntimeStreamEvent; } catch { return; }
+        // protocol.error is not an agent_event, but dropping it silently was exactly the
+        // bug: the UI showed nothing when the backend rejected our outbound frame.
+        if ((event as unknown as { type?: string }).type === 'protocol.error') {
+          onEvent(event);
+          return;
+        }
         if ('type' in event && event.type === 'agent_event') {
           const runtimeEvent = event as RuntimeEventEnvelope;
           if (runtimeEvent.run_id !== request.run_id || !Number.isInteger(runtimeEvent.sequence) || runtimeEvent.sequence <= lastSequence) return;
@@ -650,9 +764,9 @@ export class BackendAdapter {
           await connect(true);
         })().then(() => finish(), (error: Error) => {
           if (retries < maxReconnectAttempts && !terminal && !this.mockCancelled.has(request.run_id)) {
-            window.setTimeout(() => { void connect(true).then(() => finish(), finish); }, Math.min(1000 * 2 ** (retries - 1), 8000));
+            window.setTimeout(() => { void connect(true).then(() => finish(), finish); }, this.reconnectDelayFor(retries));
           } else finish(error);
-        }); }, Math.min(1000 * 2 ** (retries - 1), 8000));
+        }); }, this.reconnectDelayFor(retries));
       }, { once: true });
     });
     try { await connect(lastSequence > 0); }
@@ -740,6 +854,10 @@ export class BackendAdapter {
       socket.addEventListener('message', (message) => {
         let event: RuntimeStreamEvent;
         try { event = JSON.parse(String(message.data)) as RuntimeStreamEvent; } catch { return; }
+        if ((event as unknown as { type?: string }).type === 'protocol.error') {
+          onEvent(event);
+          return;
+        }
         if (!('type' in event) || event.type !== 'agent_event') return;
         const runtimeEvent = event as RuntimeEventEnvelope;
         if (runtimeEvent.run_id !== runId || !Number.isInteger(runtimeEvent.sequence) || runtimeEvent.sequence <= lastSequence) return;
@@ -767,6 +885,10 @@ export class BackendAdapter {
         if (terminal) { finish(); return; }
         if (!opened) { finish(new BackendError('任务恢复通道连接失败', 'Run follow socket failed before opening')); return; }
         retries += 1;
+        if (retries > this.reconnectPolicy.maxAttempts) {
+          finish(new BackendError('连接断了好几次都没能恢复，这个任务的跟随已停止', 'Run follow reconnect limit reached'));
+          return;
+        }
         window.setTimeout(() => { void (async () => {
           if (repairSequenceGap) {
             repairSequenceGap = false;
@@ -776,10 +898,40 @@ export class BackendAdapter {
             if (repaired.terminal) { terminal = true; finish(); return; }
           }
           await connect();
-        })().then(() => finish(), finish); }, Math.min(1000 * 2 ** (retries - 1), 8000));
+        })().then(() => finish(), finish); }, this.reconnectDelayFor(retries));
       }, { once: true });
     });
-    await connect();
+    try {
+      await connect();
+    } catch (error) {
+      // A failed follow leaves no resumable socket: drop the diagnostic cursor so stale
+      // keys cannot accumulate in localStorage across reattachments.
+      localStorage.removeItem(cursorKey);
+      throw error;
+    } finally {
+      if (terminal) localStorage.removeItem(cursorKey);
+    }
+  }
+
+  /**
+   * Window-restart recovery: find runs the backend still holds and start
+   * following each one. The follow sockets are registered synchronously, so a
+   * caller can immediately answer approvals/questions that replay; errors are
+   * reported per run and never abort the others.
+   */
+  async restoreLiveRuns(
+    onEvent: (event: RuntimeStreamEvent) => void,
+    options: { conversationId?: string; onError?: (runId: string, error: unknown) => void } = {},
+  ): Promise<{ runIds: string[] }> {
+    if (!(await this.ensureLive(2000))) return { runIds: [] };
+    const runs = await this.liveBackendRuns();
+    const selected = runs
+      .filter((run) => !options.conversationId || run.conversation_id === options.conversationId)
+      .filter((run) => !this.runSockets.has(run.run_id));
+    for (const run of selected) {
+      void this.attachRun(run.run_id, onEvent).catch((error: unknown) => options.onError?.(run.run_id, error));
+    }
+    return { runIds: selected.map((run) => run.run_id) };
   }
 
   respondToInput(runId: string, eventId: string, text: string): void {
