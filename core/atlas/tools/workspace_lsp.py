@@ -111,6 +111,10 @@ def query_lsp(workspace: str, *, operation: str, path: str,
     except (LSPProtocolError, LSPRequestError, OSError, RuntimeError, ValueError, TypeError,
             KeyError, AttributeError, ImportError) as exc:
         result = {"available": False, "reason": f"LSP {operation} failed: {exc}"}
+    if result.get("available") and operation in {"definition", "implementation", "references"}:
+        from atlas.lsp.presentation import present_locations
+
+        result["result"] = present_locations(result["result"], str(root))
     result["path"] = relative
     return result
 

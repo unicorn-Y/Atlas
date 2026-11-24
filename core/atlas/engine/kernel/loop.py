@@ -4237,8 +4237,12 @@ class AtlasKernel:
                 )
             except (OSError, RuntimeError, ValueError) as exc:
                 return {"content": str(exc), "is_error": True, "outcome": "failed"}
-            return {"content": json.dumps(data, ensure_ascii=False, default=str),
-                    "data": data, "outcome": "completed"}
+            result = data.get("result")
+            content = (
+                result["text"] if isinstance(result, dict) and result.get("kind") == "locations"
+                else json.dumps(data, ensure_ascii=False, default=str)
+            )
+            return {"content": content, "data": data, "outcome": "completed"}
         if name == "update_plan":
             from atlas.agent.planning import TaskPlan
 

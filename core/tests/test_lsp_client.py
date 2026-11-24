@@ -100,6 +100,25 @@ async def test_shutdown_is_idempotent_and_second_shutdown_is_safe(tmp_path):
     assert "server exited with code 0" in client.failure_details()
 
 
+@pytest.mark.asyncio
+async def test_canceled_query_retires_server_that_ignores_cancel_request(tmp_path):
+    client = _make_client(tmp_path, extra_args=["--stall-query"])
+    await client.start()
+    process = client._proc
+    assert process is not None and client.is_running
+
+    request = asyncio.create_task(client._send_request("test/stall", {}))
+    await asyncio.sleep(0.05)
+    request.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await request
+
+    assert client.state == "error"
+    assert not client.is_running
+    assert process.returncode is not None
+    await client.shutdown()
+
+
 # ---- stderr tail --------------------------------------------------------------
 
 @pytest.mark.asyncio

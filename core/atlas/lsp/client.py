@@ -43,6 +43,9 @@ DIAGNOSTICS_FULL_WAIT = 10.0
 DIAGNOSTICS_REQUEST_TIMEOUT = 3.0
 PUSH_DEBOUNCE = 0.15
 SHUTDOWN_GRACE = 1.0  # seconds after `exit` before SIGTERM, and between SIGTERM and SIGKILL
+# If a canceled request does not settle promptly after $/cancelRequest, the server
+# may keep mutating/querying a document after its caller has moved on. Retire it.
+REQUEST_CANCEL_GRACE = 0.5
 # Retry policy for transient ContentModified errors: 0.5, 1.0, 2.0s.
 MAX_CONTENT_MODIFIED_RETRIES = 3
 RETRY_BASE_DELAY = 0.5
@@ -500,13 +503,46 @@ class LSPClient:
         self._pending[req_id] = fut
         try:
             await self._write(make_request(req_id, method, params))
+            # Shield the response future so cancellation of the caller does not
+            # discard the only signal that the server honored $/cancelRequest.
+            return await asyncio.shield(fut)
         except _WRITE_ERRORS as e:
-            self._pending.pop(req_id, None)
             raise LSPProtocolError(f"send failed for {method!r}: {e}") from e
-        try:
-            return await fut
+        except asyncio.CancelledError:
+            await self._cancel_pending_request(req_id, fut)
+            raise
         finally:
             self._pending.pop(req_id, None)
+
+    async def _cancel_pending_request(self, req_id: int, future: asyncio.Future) -> None:
+        """Cancel a server request and retire the process if it ignores cancellation.
+
+        A timed-out tool query must not leave a server request running while the
+        next query opens the same document. DSH's stdio provider applies the same
+        cancel → bounded grace → teardown policy.
+        """
+        if not future.done() and self._connection_is_open():
+            try:
+                await asyncio.wait_for(
+                    self._write(make_notification("$/cancelRequest", {"id": req_id})),
+                    timeout=REQUEST_CANCEL_GRACE,
+                )
+            except (*_WRITE_ERRORS, asyncio.TimeoutError):
+                self._state = "error"
+                await asyncio.shield(self._cleanup_process())
+                return
+        if future.done():
+            if not future.cancelled():
+                future.exception()
+            return
+        try:
+            await asyncio.wait_for(asyncio.shield(future), timeout=REQUEST_CANCEL_GRACE)
+        except asyncio.TimeoutError:
+            self._state = "error"
+            await asyncio.shield(self._cleanup_process())
+        except Exception:
+            # A JSON-RPC cancellation error is a settled request; the connection is reusable.
+            pass
 
     async def _send_request_with_retry(self, method: str, params: Any, *, timeout: float) -> Any:
         """Send a request, retrying ``ContentModified`` (-32801) with backoff; other errors propagate."""

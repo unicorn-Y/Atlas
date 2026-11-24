@@ -244,6 +244,7 @@ def test_workspace_lsp_implementation_uses_implementation_request(tmp_path, monk
 
     target = tmp_path / "service.py"
     target.write_text("class Service: pass\n", encoding="utf-8")
+    implementation_uri = (tmp_path / "implementation.py").as_uri()
     requests = []
 
     class Client:
@@ -256,7 +257,13 @@ def test_workspace_lsp_implementation_uses_implementation_request(tmp_path, monk
 
         async def _send_request_with_retry(self, method, params, *, timeout):
             requests.append((method, params, timeout))
-            return [{"uri": "file:///implementation.py"}]
+            return [{
+                "uri": implementation_uri,
+                "range": {
+                    "start": {"line": 1, "character": 3},
+                    "end": {"line": 1, "character": 12},
+                },
+            }]
 
     client = Client()
 
@@ -277,7 +284,13 @@ def test_workspace_lsp_implementation_uses_implementation_request(tmp_path, monk
 
     assert result == {
         "available": True,
-        "result": [{"uri": "file:///implementation.py"}],
+        "result": {
+            "kind": "locations",
+            "locations": [{
+                "uri": implementation_uri, "path": "implementation.py", "line": 2, "character": 4,
+            }],
+            "total": 1, "omitted": 0, "truncated": False, "text": "implementation.py:2:4",
+        },
         "path": "service.py",
     }
     assert requests == [(

@@ -137,6 +137,7 @@ class FakeServer:
         self.state_file = Path(args.state_file) if args.state_file else None
         self.delay = max(0, args.delay_ms) / 1000.0
         self.seed = args.seed
+        self.stall_query = args.stall_query
         self.state: dict = {"server_id": args.server_id, "pid": os.getpid(), "initialized": False}
         self.texts: dict[str, str] = {}
         self.versions: dict[str, int] = {}
@@ -214,6 +215,10 @@ class FakeServer:
             while self._tasks:
                 await asyncio.wait(set(self._tasks))
             await self.send(make_response(req_id, {"kind": "full", "items": []}))
+        elif method == "test/stall" and self.stall_query:
+            # Deliberately ignore the caller's $/cancelRequest so client teardown
+            # can be tested against a non-cooperative stdio server.
+            await asyncio.Event().wait()
         else:
             await self.send(
                 make_error_response(req_id, ERROR_METHOD_NOT_FOUND, f"method not found: {method}")
@@ -281,7 +286,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--server-id", default="fake")
     parser.add_argument("--state-file", default="")
     parser.add_argument("--delay-ms", type=int, default=150)
-    parser.add_argument("--seed", action="store_true", help="first publishDiagnostics is a stale, versionless baseline push")
+    parser.add_argument(
+        "--seed", action="store_true",
+        help="first publishDiagnostics is a stale, versionless baseline push",
+    )
+    parser.add_argument(
+        "--stall-query", action="store_true",
+        help="ignore test/stall and cancellation for lifecycle tests",
+    )
     args = parser.parse_args(argv)
 
     server = FakeServer(args)
