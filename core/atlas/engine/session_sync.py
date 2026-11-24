@@ -729,6 +729,32 @@ def read_session_events(
         return db.list_session_events(conversation_id, after_seq=after_seq, limit=limit)
 
 
+def read_session_event_page(
+    home: str | Path, conversation_id: str, *, after_seq: int = 0, limit: int = 100,
+) -> dict[str, Any]:
+    """Read one bounded page of the durable session-event stream.
+
+    This is the read-side contract shared by SDK hosts: rows are the canonical
+    ``SessionDB.list_session_events`` records (``seq``/``session_id``/
+    ``event_type``/``payload``/``created_at``), ordered by ``seq`` and strictly
+    after ``after_seq``. ``next_cursor`` is the last returned ``seq`` only when
+    another page exists, so a host can reopen a conversation and replay without
+    duplicating or skipping a row.
+    """
+    if type(after_seq) is not int or after_seq < 0:
+        raise ValueError("after_seq must be a non-negative integer")
+    if type(limit) is not int or not 1 <= limit <= 1000:
+        raise ValueError("limit must be between 1 and 1000")
+    rows = read_session_events(home, conversation_id, after_seq=after_seq, limit=limit + 1)
+    has_more = len(rows) > limit
+    page = rows[:limit]
+    return {
+        "events": page,
+        "has_more": has_more,
+        "next_cursor": int(page[-1]["seq"]) if has_more and page else None,
+    }
+
+
 def read_session_inbox_events(
     home: str | Path, conversation_id: str, *, after_seq: int = 0, limit: int = 1000,
 ) -> tuple[list[dict[str, Any]], int]:
