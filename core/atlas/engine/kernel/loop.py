@@ -583,7 +583,8 @@ _ALWAYS_KEEP_TOOLS = (
     "read_file", "write", "write_file", "edit", "edit_file", "apply_patch", "list_directory",
     "glob", "grep", "bash", "powershell", "exec_command",
     "update_plan", "todo_write",
-    "memory_search", "session_search", "session_context_search", "session_context_read",
+    "memory_search", "session_search", "session_list",
+    "session_context_search", "session_context_read",
     "ask_user", "request_user_input", "AskUserQuestion",
     "tool_search", "workflow",
     # S20: the deliverable declaration must be reachable in every tier — a
@@ -4391,7 +4392,8 @@ class AtlasKernel:
                 "is_error": bool(result.get("is_error")) if isinstance(result, dict) else False,
                 "outcome": "failed" if isinstance(result, dict) and result.get("is_error") else "completed",
             }
-        if name in {"session_event_search", "session_trace", "session_event_trace", "session_event_read",
+        if name in {"session_list", "session_event_search", "session_trace",
+                    "session_event_trace", "session_event_read",
                     "session_context_search", "session_context_read"}:
             # Durable session reads. The handler derives the workspace gate from
             # the *session* row, never from model-supplied arguments, so a tool

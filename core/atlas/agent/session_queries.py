@@ -2,18 +2,29 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-QUERY_NAMES = frozenset({"session_search", "session_event_search", "session_trace",
-                         "session_event_trace", "session_event_read",
+QUERY_NAMES = frozenset({"session_search", "session_list", "session_event_search",
+                         "session_trace", "session_event_trace", "session_event_read",
                          "session_context_search", "session_context_read"})
 _CONTEXT_AUDIT_TEXT_BUDGET = 10_000
 _CONTEXT_AUDIT_SNIPPET_CHARS = 1_000
+#: ``session_list`` page contract (DSH tool-session-list): 20 per page by
+#: default, 100 maximum, non-negative offset.
+SESSION_LIST_DEFAULT_LIMIT = 20
+SESSION_LIST_MAX_LIMIT = 100
 
 
 def query_tools() -> list[dict[str, Any]]:
     descriptions = {
+        "session_list": (
+            "List this workspace's conversations, newest activity first. "
+            "Returns session_id, title, created_at and updated_at. Subagent and "
+            "compression-continuation sessions are excluded; archived sessions "
+            "only appear with archived=true."
+        ),
         "session_event_search": "Search durable lifecycle events in one session in the current workspace.",
         "session_trace": "Read a session's visible ancestor and descendant relationships in the current workspace.",
         "session_event_trace": "Read a durable event and its same-turn lifecycle relationships.",
@@ -23,6 +34,35 @@ def query_tools() -> list[dict[str, Any]]:
     }
     tools = []
     for name, description in descriptions.items():
+        if name == "session_list":
+            tools.append({"type": "function", "function": {
+                "name": name,
+                "description": description,
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "limit": {
+                            "type": "integer", "minimum": 1,
+                            "maximum": SESSION_LIST_MAX_LIMIT,
+                            "description": (
+                                f"Maximum sessions to return, from 1 to {SESSION_LIST_MAX_LIMIT}. "
+                                f"Defaults to {SESSION_LIST_DEFAULT_LIMIT}."
+                            ),
+                        },
+                        "offset": {
+                            "type": "integer", "minimum": 0,
+                            "description": "Number of matching sessions to skip. Defaults to 0.",
+                        },
+                        "archived": {
+                            "type": "boolean",
+                            "description": "Return only archived sessions when true, otherwise only unarchived ones. Defaults to false.",
+                        },
+                    },
+                    "required": [],
+                    "additionalProperties": False,
+                },
+            }})
+            continue
         properties = {"session_id": {"type": "string"}}
         required = ["session_id"]
         if name == "session_event_search":
@@ -53,11 +93,65 @@ def _workspace(value: Any) -> str:
     return str(Path(value).expanduser().resolve()).casefold() if value else ""
 
 
+def _iso(value: Any) -> str:
+    try:
+        return datetime.fromtimestamp(float(value), UTC).isoformat()
+    except (TypeError, ValueError, OSError, OverflowError):
+        return ""
+
+
+def _session_list(db, args: dict[str, Any], workspace: str) -> dict[str, Any]:
+    """One page of this workspace's conversations (DSH tool-session-list).
+
+    Subagent runs and compression continuations stay hidden — a worker's private
+    session is not a conversation the model may enumerate. Branch/reset children
+    remain listable, matching the sidebar's own rule.
+    """
+    limit = args.get("limit", SESSION_LIST_DEFAULT_LIMIT)
+    offset = args.get("offset", 0)
+    archived = args.get("archived", False)
+    if type(limit) is not int or not 1 <= limit <= SESSION_LIST_MAX_LIMIT:
+        raise ValueError(
+            f"limit must be an integer from 1 to {SESSION_LIST_MAX_LIMIT}"
+        )
+    if type(offset) is not int or offset < 0:
+        raise ValueError("offset must be a non-negative integer")
+    if type(archived) is not bool:
+        raise ValueError("archived must be a boolean")
+    rows = db.list_sessions_rich(
+        limit=limit,
+        offset=offset,
+        cwd_prefix=str(Path(workspace).expanduser().resolve()),
+        archived_only=archived,
+        include_archived=archived,
+        order_by_last_active=True,
+        compact_rows=True,
+    )
+    sessions = [
+        {
+            "session_id": str(row.get("id") or ""),
+            "title": row.get("title"),
+            "created_at": _iso(row.get("started_at")),
+            "updated_at": _iso(row.get("last_active") or row.get("started_at")),
+            "cwd": row.get("cwd"),
+            "source": row.get("source"),
+            "message_count": int(row.get("message_count") or 0),
+        }
+        for row in rows
+    ]
+    return {
+        "sessions": sessions, "count": len(sessions),
+        "limit": limit, "offset": offset, "workspace": workspace,
+    }
+
+
 def execute_query(db, name: str, args: dict[str, Any], *, workspace: str | None,
                   current_session: str = "") -> dict[str, Any]:
     """Fail closed for missing/mismatched cwd metadata; never authorize from model args."""
     if not workspace or workspace.startswith("ssh://"):
         raise PermissionError("Session queries require a local current workspace")
+    if name == "session_list":
+        return _session_list(db, args, workspace)
     target = str(args.get("session_id") or args.get("conversation_id") or current_session)
     session = db.get_session(target)
     if not session or _workspace(session.get("cwd")) != _workspace(workspace):

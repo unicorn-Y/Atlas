@@ -1415,8 +1415,9 @@ async def execute_tools_node(
                         max_tokens=900, temperature=0.2,
                     )
                     result = {"content": [{"type": "text", "text": answer.text}], "is_error": False}
-            elif fn_name in {"session_event_search", "session_trace", "session_event_trace",
-                             "session_event_read", "session_context_search", "session_context_read"}:
+            elif fn_name in {"session_list", "session_event_search", "session_trace",
+                             "session_event_trace", "session_event_read",
+                             "session_context_search", "session_context_read"}:
                 from atlas.agent.session_queries import dispatch_session_query, reference_snapshot
                 from atlas.config import DATA_ROOT
 

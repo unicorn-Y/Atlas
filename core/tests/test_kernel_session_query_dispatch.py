@@ -21,7 +21,7 @@ pytestmark = pytest.mark.unit
 
 def test_all_query_names_are_covered_by_the_dispatch_set():
     """The kernel branch handles durable query tools; session_search keeps its memory path."""
-    dispatched = {"session_event_search", "session_trace", "session_event_trace",
+    dispatched = {"session_list", "session_event_search", "session_trace", "session_event_trace",
                   "session_event_read", "session_context_search", "session_context_read"}
     assert dispatched | {"session_search"} == set(QUERY_NAMES)
 
@@ -52,7 +52,7 @@ def test_dispatch_set_matches_the_kernel_source():
     from pathlib import Path
 
     source = Path("atlas/engine/kernel/loop.py").read_text(encoding="utf-8")
-    for name in ("session_event_search", "session_trace", "session_event_trace",
+    for name in ("session_list", "session_event_search", "session_trace", "session_event_trace",
                  "session_event_read", "session_context_search", "session_context_read"):
         assert name in source, f"{name} missing from loop.py"
 
