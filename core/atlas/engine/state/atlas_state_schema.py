@@ -24,7 +24,7 @@ from atlas.engine.utils import safe_json_loads
 from atlas.engine.state.atlas_state_common import (
     DEFERRED_INDEX_SQL, FTS_CJK_STALE_KEY, FTS_REBUILD_DEFERRAL_KEY, FTS_STALE_KEY, FTS_SQL,
     FTS_STORAGE_VERSION, FTS_TRIGRAM_SQL, LEGACY_FTS_SQL,
-    LEGACY_FTS_TRIGRAM_SQL, SCHEMA_SQL,
+    LEGACY_FTS_TRIGRAM_SQL, SCHEMA_SQL, SESSION_EVENTS_SCHEMA_VERSION, SESSION_EVENTS_V32_DDL, _BASE_SCHEMA_SQL,
     SCHEMA_VERSION, _FTS_CJK_TRIGGERS, _FTS_TRIGGERS, _ephemeral_child_sql, _sql_json_extract, fts_rebuild_admission,
 )
 from atlas.engine.state.atlas_state_fts import _drop_orphan_fts_shadow_tables
@@ -51,6 +51,11 @@ _MESSAGE_UID_BACKFILL_DONE = "message_uid_backfill"
 _MESSAGE_UID_BACKFILL_CURSOR = "message_uid_backfill_id"
 _MESSAGE_UID_BACKFILL_CHUNK = 2000
 _MESSAGE_UID_BACKFILL_BUDGET_S = 1.0
+
+
+def _install_session_events_v32(connection: sqlite3.Connection) -> None:
+    for statement in SESSION_EVENTS_V32_DDL:
+        connection.execute(statement)
 
 
 def _holder_cmdline(pid: int) -> str:
@@ -935,8 +940,22 @@ class SessionSchemaMixin:
         # the lease duration. Per-chunk renewal would shrink that, but adds complexity to the migration
         # loops for a rare failure mode.
         report_startup_progress(600.0, phase="state_db_init_schema")
+        from atlas.session_migration import PartialSchemaError, inspect_schema_version
+
         cursor = self._conn.cursor()
-        cursor.executescript(SCHEMA_SQL)
+        inspection = inspect_schema_version(self._conn, supported_version=SCHEMA_VERSION)
+        if inspection.status == "future":
+            raise SchemaTooNewError(
+                f"state database schema version {inspection.version} is newer than this build "
+                f"supports ({SCHEMA_VERSION}); refusing to open it. Upgrade Atlas, or "
+                f"point this build at a different data directory."
+            )
+        if inspection.status == "partial" and cursor.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*' LIMIT 1"
+        ).fetchone() is not None:
+            raise PartialSchemaError(inspection.detail or "Session database schema is incomplete")
+        old_event_schema = inspection.version is not None and inspection.version < SESSION_EVENTS_SCHEMA_VERSION
+        cursor.executescript(_BASE_SCHEMA_SQL if old_event_schema else SCHEMA_SQL)
 
         # Column reconciliation, then the two table-shape repairs ADD COLUMN cannot express.
         self._reconcile_columns(cursor)
@@ -986,9 +1005,12 @@ class SessionSchemaMixin:
             # targets. Drop only the triggers; a future FTS5 runtime recreates them.
             self._drop_fts_triggers(cursor)
 
-        row = cursor.execute("SELECT version FROM schema_version LIMIT 1").fetchone()
-        if row is None:
-            cursor.execute("INSERT INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,))
+        current_version = inspection.version
+        if current_version is None:
+            cursor.execute(
+                "INSERT INTO schema_version(version) SELECT ? WHERE NOT EXISTS (SELECT 1 FROM schema_version)",
+                (SCHEMA_VERSION,),
+            )
             # Store provenance so fresh vs wiped stores are distinguishable.
             # See #97568.
             now_iso = datetime.datetime.now(datetime.UTC).isoformat()
@@ -997,20 +1019,8 @@ class SessionSchemaMixin:
                 [("store_instance_id", str(uuid.uuid4())), ("store_created_at_utc", now_iso),
                  (_MESSAGE_UID_BACKFILL_DONE, "1")],  # a fresh store has no legacy rows to backfill
             )
-        elif int(row[0]) > SCHEMA_VERSION:
-            # Refuse, do not "migrate down". Every migration in this file is a
-            # forward row backfill: an older build opening a newer store would
-            # run none of them and then happily write rows shaped for a schema it
-            # does not know, silently corrupting a store a newer Atlas still
-            # owns. The DSH equivalent is a `status:'unsupported'` refusal that
-            # names the raw path; here the open is what must fail.
-            raise SchemaTooNewError(
-                f"state database schema version {int(row[0])} is newer than this build "
-                f"supports ({SCHEMA_VERSION}); refusing to open it. Upgrade Atlas, or "
-                f"point this build at a different data directory."
-            )
         else:
-            self._run_data_migrations(cursor, row[0], fts5_available)
+            self._run_data_migrations(cursor, current_version, fts5_available)
 
         self._ensure_unique_title_index(cursor)
         if fts5_available:
@@ -1117,11 +1127,26 @@ class SessionSchemaMixin:
             ).fetchone() is None:
                 self.set_meta("fts_storage_version", str(FTS_STORAGE_VERSION), cursor=cursor)
 
-        # Advance schema_version — deliberately NOT gated on the FTS opt-in (that would block
-        # every future migration for a user who never optimizes). FTS5 unavailable is the
-        # one skip: claiming current would lie.
-        if current_version < SCHEMA_VERSION and fts_migrations_complete and fts5_available:
-            cursor.execute("UPDATE schema_version SET version = ?", (SCHEMA_VERSION,))
+        if current_version < SESSION_EVENTS_SCHEMA_VERSION:
+            if not fts_migrations_complete or not fts5_available:
+                # The legacy backfills can retry without hiding the event store from this process.
+                _install_session_events_v32(self._conn)
+                return
+            from atlas.session_migration import SchemaMigration, apply_schema_migrations
+
+            previous = SESSION_EVENTS_SCHEMA_VERSION - 1
+            if current_version < previous:
+                cursor.execute(
+                    "UPDATE schema_version SET version = ? WHERE version = ?",
+                    (previous, current_version),
+                )
+            apply_schema_migrations(
+                self._conn, supported_version=SESSION_EVENTS_SCHEMA_VERSION,
+                migrations=[SchemaMigration(
+                    "append-only session lifecycle events", previous, SESSION_EVENTS_SCHEMA_VERSION,
+                    _install_session_events_v32,
+                )],
+            )
 
     def _advance_message_uid_backfill(self, cursor: sqlite3.Cursor) -> None:
         """Mint ``message_uid`` onto rows written before the column existed, one bounded slice per open.

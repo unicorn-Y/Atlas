@@ -85,3 +85,41 @@ def test_refused_store_keeps_its_recorded_version(tmp_path):
     finally:
         conn.close()
     assert int(stored) == newer
+
+
+def test_future_minimal_store_refuses_before_initializing_old_tables(tmp_path):
+    from atlas.engine.state.atlas_state import SessionDB
+
+    db_path = _make_store(tmp_path)
+    _stamp_version(db_path, SCHEMA_VERSION + 1)
+    with pytest.raises(SchemaTooNewError):
+        SessionDB(db_path)
+
+    conn = sqlite3.connect(db_path)
+    try:
+        tables = conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+    finally:
+        conn.close()
+    assert tables == [("schema_version",)]
+
+def test_v31_event_storage_migrates_and_survives_reopen(tmp_path):
+    from atlas.engine.state.atlas_state import SessionDB
+
+    db_path = _make_store(tmp_path)
+    with SessionDB(db_path) as db:
+        db.ensure_session("historical", "api_server")
+        db.append_message("historical", "user", content="Preserve this historical transcript.")
+    _stamp_version(db_path, 31)
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("DROP TABLE session_events")
+
+    with SessionDB(db_path) as db:
+        assert db._conn.execute("SELECT version FROM schema_version").fetchone()[0] == 32
+        seq = db.append_session_event("historical", "turn/start", {"turn_id": "receipt"})
+        assert db.get_messages("historical")[0]["content"] == "Preserve this historical transcript."
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+            db._conn.execute("DELETE FROM session_events")
+
+    with SessionDB(db_path) as db:
+        assert db._conn.execute("SELECT version FROM schema_version").fetchone()[0] == 32
+        assert db.list_session_events("historical")[0]["seq"] == seq

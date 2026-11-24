@@ -371,7 +371,7 @@ def _id_chunks(ids, size: int = _SQL_IN_CHUNK):
 _FTS_TRIGGERS = ("messages_fts_insert", "messages_fts_delete", "messages_fts_update",
                  "messages_fts_trigram_insert", "messages_fts_trigram_delete", "messages_fts_trigram_update")
 
-SCHEMA_SQL = """
+_BASE_SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS schema_version (
     version INTEGER NOT NULL
 );
@@ -447,25 +447,6 @@ CREATE TABLE IF NOT EXISTS sessions (
     FOREIGN KEY (parent_session_id) REFERENCES sessions(id),
     FOREIGN KEY (system_prompt_hash) REFERENCES system_prompts(hash)
 );
-
--- Append-only lifecycle facts live beside the transcript. In particular, fork
--- seed boundaries must not be encoded as synthetic rows in `messages`, whose
--- semantics are owned by the transcript readers and migration/compaction paths.
-CREATE TABLE IF NOT EXISTS session_events (
-    seq INTEGER PRIMARY KEY AUTOINCREMENT,
-    session_id TEXT NOT NULL,
-    event_type TEXT NOT NULL,
-    payload_json TEXT NOT NULL,
-    created_at TEXT NOT NULL
-);
-CREATE TRIGGER IF NOT EXISTS session_events_no_update
-BEFORE UPDATE ON session_events BEGIN
-    SELECT RAISE(ABORT, 'session_events is append-only');
-END;
-CREATE TRIGGER IF NOT EXISTS session_events_no_delete
-BEFORE DELETE ON session_events BEGIN
-    SELECT RAISE(ABORT, 'session_events is append-only');
-END;
 
 CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -683,6 +664,29 @@ CREATE INDEX IF NOT EXISTS idx_async_delegations_delivery
 """
 
 # Indexes on later-added columns must run AFTER _reconcile_columns(), or executescript fails on legacy DBs.
+# Append-only lifecycle facts live beside the transcript. In particular, fork
+# seed boundaries must not be encoded as synthetic rows in `messages`, whose
+# semantics are owned by the transcript readers and migration/compaction paths.
+SESSION_EVENTS_SCHEMA_VERSION = 32
+SESSION_EVENTS_V32_DDL = (
+    """CREATE TABLE IF NOT EXISTS session_events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+)""",
+    """CREATE TRIGGER IF NOT EXISTS session_events_no_update
+BEFORE UPDATE ON session_events BEGIN
+    SELECT RAISE(ABORT, 'session_events is append-only');
+END""",
+    """CREATE TRIGGER IF NOT EXISTS session_events_no_delete
+BEFORE DELETE ON session_events BEGIN
+    SELECT RAISE(ABORT, 'session_events is append-only');
+END""",
+)
+SCHEMA_SQL = _BASE_SCHEMA_SQL + ";\n".join(SESSION_EVENTS_V32_DDL) + ";\n"
+
 DEFERRED_INDEX_SQL = """
 CREATE INDEX IF NOT EXISTS idx_messages_session_active
     ON messages(session_id, active, timestamp);
