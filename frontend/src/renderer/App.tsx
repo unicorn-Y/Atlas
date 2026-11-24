@@ -3924,6 +3924,7 @@ function AppContent() {
         onCreateUserPage={createUserSidebarPage} onRenameUserPage={renameUserSidebarPage} onDeleteUserPage={deleteUserSidebarPage} onMoveUserPage={moveUserSidebarPage}
         conversations={store.conversations} conversationsLoading={store.conversationsLoading}
         activeConversationId={store.activeConversationId} loadingConversationId={store.loadingMessagesConversationId}
+        readingVisible={view === 'chat' && sheet === null}
         onOpenConversation={openConversation} onNewTask={newTask} creating={store.creatingConversation} onSearch={() => setPaletteOpen(true)}
         onJumpMessage={async (conversationId, messageId) => {
           const target = store.conversations.find((item) => item.id === conversationId);

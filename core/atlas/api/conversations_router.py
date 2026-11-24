@@ -340,6 +340,10 @@ def _ui_metadata_db() -> sqlite3.Connection:
         conversation_id TEXT PRIMARY KEY, labels_json TEXT NOT NULL DEFAULT '[]',
         unread INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS session_read_receipts (
+        conversation_id TEXT NOT NULL, run_id TEXT NOT NULL,
+        PRIMARY KEY (conversation_id, run_id)
+    )""")
     return db
 
 
@@ -409,6 +413,51 @@ async def query_conversation_metadata(label: str | None = Query(None, max_length
 async def put_conversation_ui_metadata(request: ConversationUiMetadataRequest) -> dict[str, bool]:
     await asyncio.to_thread(_write_ui_metadata, request.metadata)
     return {"saved": True}
+
+
+class SessionReadReceipt(BaseModel):
+    conversation_id: str
+    run_id: str
+
+
+def _session_read_receipts() -> list[dict[str, str]]:
+    with closing(_ui_metadata_db()) as db:
+        return [
+            {"conversation_id": conversation_id, "run_id": run_id}
+            for conversation_id, run_id in db.execute(
+                "SELECT conversation_id, run_id FROM session_read_receipts ORDER BY rowid DESC LIMIT 2000",
+            )
+        ]
+
+
+def _acknowledge_session_completion(conversation_id: str, run_id: str) -> None:
+    with closing(_ui_metadata_db()) as db, db:
+        db.execute(
+            "INSERT OR IGNORE INTO session_read_receipts(conversation_id, run_id) VALUES(?,?)",
+            (conversation_id, run_id),
+        )
+        db.execute("""DELETE FROM session_read_receipts WHERE rowid <
+            (SELECT rowid FROM session_read_receipts ORDER BY rowid DESC LIMIT 1 OFFSET 1999)""")
+
+
+@router.get("/api/ui/session-reading")
+async def get_session_read_receipts() -> dict[str, Any]:
+    return {"receipts": await asyncio.to_thread(_session_read_receipts)}
+
+
+@router.put("/api/ui/session-reading")
+async def acknowledge_session_read_receipt(
+    request: SessionReadReceipt,
+    services: Annotated[AppServices, Depends(get_app_services)],
+) -> dict[str, bool]:
+    if not all(re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value)
+               for value in (request.conversation_id, request.run_id)):
+        raise HTTPException(status_code=422, detail="Invalid session reading receipt")
+    memory = services.memory or _server().memory
+    if memory is None or await memory.get_conversation(request.conversation_id) is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    await asyncio.to_thread(_acknowledge_session_completion, request.conversation_id, request.run_id)
+    return {"acknowledged": True}
 
 
 class ConversationCreateRequest(BaseModel):

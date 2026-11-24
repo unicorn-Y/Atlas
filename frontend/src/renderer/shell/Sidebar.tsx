@@ -1,5 +1,5 @@
 // Ported from zai-org/ZCode@aac4755666d09fdcd70272fcf063c077a639015c: packages/ui/src/TaskListItemContextMenu.tsx, packages/ui/src/TaskActionMenuContent.tsx, packages/ui/src/workspace-grouped-tasks/task-context-menu-content.tsx, packages/ui/src/workspace-grouped-tasks/WorkspaceGroupedTasksSection.tsx (Apache-2.0)
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import {
   Archive, ArchiveRestore, ArrowDown, ArrowUp, ArrowUpDown, AppWindow, Blocks, BookOpen, Bot, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Code2, Columns2, Copy, CopyPlus, Download,
   Folder, FolderOpen, GitBranch, GripVertical, Home, Info, KanbanSquare, MessageSquare, MonitorSmartphone, Moon, MoreHorizontal, PanelLeft,
@@ -8,6 +8,7 @@ import {
 import type { ConversationSummary } from '@atlas/backend-adapter';
 import type { AgentRun } from '../../types/runtime';
 import { api } from '../services/api';
+import { SessionStatusModel, type SessionReadReceipt } from '../services/sessionStatus/model';
 import { backend } from '../store/useAtlasStore';
 import Mark from '../components/Mark';
 import SidebarConversationDetails from '../components/sidebar/ConversationDetails';
@@ -138,7 +139,7 @@ export interface SidebarProps {
   runs?: AgentRun[];
   onPauseRun?: (runId: string) => void;
   onStopRun?: (runId: string) => void;
-  activeConversationId: string; loadingConversationId: string | null;
+  activeConversationId: string; loadingConversationId: string | null; readingVisible?: boolean;
   onOpenConversation: (conversation: ConversationSummary) => void; onNewTask: () => void; creating: boolean; onSearch: () => void;
   username: string; subtitle: string; theme: Theme; onToggleTheme: () => void; onSettings: () => void;
   pinned: string[]; archived: string[]; unread: string[]; running: string[]; subtaskUnreadCounts?: Record<string, number>;
@@ -170,6 +171,51 @@ export interface SidebarProps {
 
 export default function Sidebar(props: SidebarProps) {
   const { mini, zoom } = props;
+  const [sessionStatus] = useState(() => new SessionStatusModel());
+  const projectedStatus = useSyncExternalStore(sessionStatus.subscribe, sessionStatus.getSnapshot, sessionStatus.getSnapshot);
+  useEffect(() => { sessionStatus.sync(props.runs ?? []); }, [props.runs, sessionStatus]);
+  const pendingReads = useRef(new Set<string>());
+  const acknowledgeCompletion = useCallback(async (id: string) => {
+    const record = sessionStatus.getSnapshot().get(id);
+    if (!props.connected || !record?.unread || !record.completionId || pendingReads.current.has(record.completionId)) return;
+    const receipt = { conversation_id: id, run_id: record.completionId };
+    pendingReads.current.add(receipt.run_id);
+    try {
+      await api(backend.apiBaseUrl, '/api/ui/session-reading', { method: 'PUT', json: receipt });
+      sessionStatus.confirmReceipts([receipt]);
+    } catch {
+      // Keep the reminder unread until the host confirms the receipt.
+    } finally {
+      pendingReads.current.delete(receipt.run_id);
+    }
+  }, [props.connected, sessionStatus]);
+  useEffect(() => {
+    if (!props.connected) return;
+    const controller = new AbortController();
+    void api<{ receipts: SessionReadReceipt[] }>(backend.apiBaseUrl, '/api/ui/session-reading', {
+      signal: controller.signal,
+    }).then(({ receipts }) => {
+      if (!controller.signal.aborted) sessionStatus.confirmReceipts(receipts);
+    }).catch(() => undefined);
+    return () => controller.abort();
+  }, [props.connected, sessionStatus]);
+
+  const visibleRead = projectedStatus.get(props.activeConversationId);
+  useEffect(() => {
+    if (!props.readingVisible || props.loadingConversationId || !visibleRead?.unread) return;
+    const read = () => {
+      if (document.visibilityState === 'visible' && document.hasFocus()) {
+        void acknowledgeCompletion(visibleRead.conversationId);
+      }
+    };
+    read();
+    window.addEventListener('focus', read);
+    document.addEventListener('visibilitychange', read);
+    return () => {
+      window.removeEventListener('focus', read);
+      document.removeEventListener('visibilitychange', read);
+    };
+  }, [acknowledgeCompletion, props.readingVisible, props.loadingConversationId, visibleRead]);
   const [showArchived, setShowArchived] = useState(false);
   const [pagesOpen, setPagesOpen] = useState(true);
   const [triageOpen, setTriageOpen] = useState(false);
@@ -330,11 +376,19 @@ export default function Sidebar(props: SidebarProps) {
     return next;
   });
   const toggleSelected = (id: string) => setSelectedIds((current) => current.includes(id) ? current.filter((item) => item !== id) : [...current, id]);
-  const activityStatus = (id: string) => activityById[id]?.status?.toLowerCase() ?? '';
-  const isRunning = (id: string) => activityById[id]
+  const activityStatus = (id: string) => {
+    const activity = projectedStatus.get(id)?.activity;
+    if (activity === 'active') return 'running';
+    if (activity === 'pending') return 'waiting';
+    return activity ?? activityById[id]?.status?.toLowerCase() ?? '';
+  };
+  const isRunning = (id: string) => projectedStatus.has(id) || activityById[id]
     ? ['running', 'queued', 'starting'].includes(activityStatus(id)) : props.running.includes(id);
-  const isUnread = (id: string) => props.unread.includes(id) || manualUnread.includes(id);
-  const isWaiting = (conversation: ConversationSummary) => activityById[conversation.id]
+  const isUnread = (id: string) => (projectedStatus.get(id)?.completionId
+    ? projectedStatus.get(id)?.unread : props.unread.includes(id)) || manualUnread.includes(id);
+  const isWaiting = (conversation: ConversationSummary) => projectedStatus.has(conversation.id)
+    ? projectedStatus.get(conversation.id)?.activity === 'pending'
+    : activityById[conversation.id]
     ? Boolean(activityById[conversation.id].waiting_for || ['waiting', 'waiting_for_input', 'awaiting_approval'].includes(activityStatus(conversation.id)))
     : Boolean(props.waiting?.includes(conversation.id) || waitingConversation(conversation));
   const query = filterText.trim().toLocaleLowerCase();
@@ -447,6 +501,7 @@ export default function Sidebar(props: SidebarProps) {
   });
 
   const setUnread = (id: string, unread: boolean) => {
+    if (!unread) void acknowledgeCompletion(id);
     props.onSetUnread?.(id, unread);
     setManualUnread((current) => unread
       ? current.includes(id) ? current : [...current, id]
@@ -686,6 +741,9 @@ export default function Sidebar(props: SidebarProps) {
     const run = [...(props.runs ?? [])].reverse().find((item) => item.conversationId === conversation.id && !['completed', 'failed', 'cancelled'].includes(item.status));
     const background = Boolean(run?.background);
     const waiting = isWaiting(conversation);
+    const pendingKind = projectedStatus.get(conversation.id)?.pendingKind;
+    const waitingLabel = pendingKind === 'approval' ? '等待审批' : pendingKind === 'question' ? '等待回答'
+      : pendingKind === 'plan' ? '等待确认计划' : pendingKind === 'trust' ? '等待信任确认' : '等待输入或审批';
     const completed = ['completed', 'succeeded', 'success'].includes(activityStatus(conversation.id));
     const failed = ['failed', 'error'].includes(activityStatus(conversation.id));
     const queued = props.queued?.[conversation.id] ?? 0;
@@ -715,13 +773,13 @@ export default function Sidebar(props: SidebarProps) {
       {selectionMode && <input type="checkbox" aria-label={'选择 ' + conversation.title} checked={selectedIds.includes(conversation.id)}
         onChange={() => toggleSelected(conversation.id)} className="ml-2 accent-[var(--brand)]" />}
       <button title={conversation.title} aria-current={current ? 'page' : undefined}
-        aria-label={conversation.title + (waiting ? '，等待输入或审批' : running ? '，正在运行' : failed ? '，运行失败' : completed ? '，已完成' : '') + (unread ? '，有新结果' : '') + (queued ? `，${queued} 条待发送` : '')}
+        aria-label={conversation.title + (waiting ? `，${waitingLabel}` : running ? '，正在运行' : failed ? '，运行失败' : completed ? '，已完成' : '') + (unread ? '，有新结果' : '') + (queued ? `，${queued} 条待发送` : '')}
         disabled={props.loadingConversationId === conversation.id}
         onClick={(event) => { if (Date.now() < suppressTouchClickUntil.current) { event.preventDefault(); return; } selectionMode ? toggleSelected(conversation.id) : props.onOpenConversation(conversation); }}
         onDoubleClick={() => setEditing({ id: conversation.id, title: conversation.title })}
         className={cn('flex min-h-8 min-w-0 flex-1 items-center gap-1.5 rounded-md py-1 pr-7 pl-2 text-left text-[13px] focus-visible:ring-inset disabled:opacity-60', current ? 'font-semibold text-heading' : 'text-fg-2 group-hover:text-fg')}>
         {waiting
-          ? <i className="size-2 shrink-0 rounded-full bg-brand" aria-label="等待输入或审批" title="等待输入或审批" />
+          ? <i className="size-2 shrink-0 rounded-full bg-brand" aria-label={waitingLabel} title={waitingLabel} />
           : running
             ? <i className="size-2 shrink-0 rounded-full bg-brand motion-safe:animate-pulse" aria-label="正在运行" title="正在运行" />
             : failed
