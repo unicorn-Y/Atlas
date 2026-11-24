@@ -2,7 +2,15 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+
+const require = createRequire(import.meta.url);
+const {
+  RUNTIME_MANIFEST_FIELDS,
+  RUNTIME_MANIFEST_RELATIVE,
+  valueAt,
+} = require('./after-pack-release-manifest.cjs');
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const frontendDir = path.resolve(scriptDir, '..');
@@ -83,6 +91,20 @@ const manifest = {
 };
 
 const destination = path.join(releaseDir, 'release-manifest.json');
+const embeddedPath = path.join(releaseDir, 'win-unpacked', RUNTIME_MANIFEST_RELATIVE);
+if (!fs.statSync(embeddedPath, { throwIfNoEntry: false })?.isFile()) {
+  throw new Error(`Runtime release manifest is missing from the packaged payload: ${embeddedPath}`);
+}
+const embeddedManifest = JSON.parse(fs.readFileSync(embeddedPath, 'utf8'));
+for (const field of RUNTIME_MANIFEST_FIELDS) {
+  const embedded = valueAt(embeddedManifest, field);
+  const release = valueAt(manifest, field);
+  if (embedded !== release) {
+    throw new Error(`Release manifest drift at ${field}: runtime=${String(embedded)} release=${String(release)}`);
+  }
+}
+// The sidecar keeps the payload's build time so both manifests describe one build.
+manifest.build.time_utc = embeddedManifest.build.time_utc;
 fs.writeFileSync(destination, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
 console.log(`Release manifest written: ${destination}`);
 console.log(`Installer SHA-256: ${manifest.installer.sha256}`);

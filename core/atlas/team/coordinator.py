@@ -124,6 +124,10 @@ class TeamCoordinator:
         """Install or replace the event sink used by every state change."""
         self._emitter = emitter
 
+    def set_runner(self, runner: Runner | None) -> None:
+        """Install or replace the async task executor used by ``run_task``."""
+        self._runner = runner
+
     def set_mailbox(self, mailbox: Any | None) -> None:
         """Install or replace the live agent-mailbox delivery seam."""
         self._mailbox = mailbox

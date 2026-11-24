@@ -69,6 +69,19 @@ base_url = "https://api.monkeyapi.net"
 # litellm_model = "ollama/llama3.1"
 # category = "local"
 
+# DeepSeek Files API image upload reuse. Only applies to DeepSeek models routed
+# through Anthropic Messages (models.custom `api_mode = "anthropic_messages"`):
+# images are uploaded once and the request carries file ids instead of repeated
+# base64. OpenAI-compatible routes and failures keep the existing inline image
+# semantics. Disabled by default; no upload happens unless enabled.
+# [models.files_api]
+# enabled = false
+# expires_after_seconds = 2592000   # 30 days; provider range 3600..2592000
+# refresh_margin_seconds = 86400    # re-upload when remaining life drops below this
+# quota_cleanup_batch = 100         # bounded Atlas-owned cleanup per quota error
+# timeout_seconds = 120
+# index_path = ""                   # default ATLAS_HOME/llm-deepseek/files-v1.json
+
 [memory]
 db_path = "./data/atlas.db"
 # max_context_messages = 50

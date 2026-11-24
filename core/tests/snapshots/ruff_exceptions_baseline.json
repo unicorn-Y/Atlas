@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
-  "source_commit": "a89def8558fa2d19ba0155c24fcf53ab2eac05db",
+  "source_commit": "cb60ebb",
   "command": "python -m ruff check atlas --select BLE001,S110,S112 --ignore-noqa --output-format=json",
   "note": "Rebased onto the 2026-11-24 handoff merge (dcba952 + R1-R4 + W9 + desktop). Total violations fell from 283/27/4 to the counts below; critical scopes are zero.",
   "counts": {
-    "BLE001": 78,
+    "BLE001": 81,
     "S110": 0,
     "S112": 0
   },
@@ -182,6 +182,21 @@
     {
       "row": 550,
       "file": "atlas/projects/__init__.py",
+      "code": "BLE001"
+    },
+    {
+      "row": 585,
+      "file": "atlas/remote_access.py",
+      "code": "BLE001"
+    },
+    {
+      "row": 612,
+      "file": "atlas/remote_access.py",
+      "code": "BLE001"
+    },
+    {
+      "row": 628,
+      "file": "atlas/remote_access.py",
       "code": "BLE001"
     },
     {

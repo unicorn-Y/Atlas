@@ -182,6 +182,6 @@
       "createStartMenuShortcut": true,
       "shortcutName": "Atlas"
     },
-    "afterPack": "scripts/after-pack-icon.cjs"
+    "afterPack": "scripts/after-pack.cjs"
   }
 }

@@ -170,7 +170,7 @@ def test_team_message_is_delivered_to_agent_mailbox(tmp_path) -> None:
     coordinator.send_message(
         team["team_id"], "lead", to_member="all", kind="brief", body="start",
     )
-    # ``_member_names`` returns a set, so broadcast order is not part of the
+# ``_member_names`` returns a set, so broadcast order is not part of the
     # contract; compare the delivered pairs as a multiset.
     assert sorted(delivered) == sorted([
         (f"lead@{team['team_id']}", f"lead@{team['team_id']}", "start"),

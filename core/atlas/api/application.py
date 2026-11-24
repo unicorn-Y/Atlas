@@ -53,6 +53,7 @@ from atlas.api.model_catalog_preferences_router import router as model_catalog_p
 from atlas.api.model_routes_router import router as model_routes_router
 from atlas.api.models_settings_router import router as models_settings_router
 from atlas.api.network_settings_router import router as network_settings_router
+from atlas.api.websearch_settings_router import websearch_settings_router
 from atlas.api.notion_integration_router import router as notion_integration_router
 from atlas.api.feedback_router import router as feedback_router
 from atlas.api.office_router import router as office_router
@@ -223,6 +224,7 @@ def create_app(
         workspace_trust_settings_router,
         run_limits_router,
         network_settings_router,
+        websearch_settings_router,
         hook_trust_router,
         permissions_router,
         approval_router,

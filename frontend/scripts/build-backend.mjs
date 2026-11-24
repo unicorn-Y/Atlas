@@ -84,5 +84,13 @@ run(venvPython, [
   '--collect-all', 'claude_agent_sdk', '--copy-metadata', 'claude-agent-sdk',
   '--collect-all', 'acp', '--copy-metadata', 'agent-client-protocol',
   '--hidden-import', 'tiktoken_ext.openai_public',
+  // winrt-runtime 3.2.1 (pulled in by hermes_cli's Windows Store helpers)
+  // ships its own MSVCP140.dll (14.29.30157), older than the system runtime.
+  // PyInstaller's dependency scan imports every collected package in one
+  // process; importing any winrt module first loads that private runtime, and
+  // onnxruntime 1.31's pybind module then dies with 0xC0000005. The Atlas
+  // backend never imports winrt (Hermes' Store helpers run under the separate
+  // bundled payload Python), so keep it out of the bundle.
+  '--exclude-module', 'winrt',
   path.join(repoRoot, 'core', 'atlas', 'desktop_entry.py'),
 ]);

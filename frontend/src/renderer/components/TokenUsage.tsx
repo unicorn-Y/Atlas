@@ -79,6 +79,7 @@ export function UsageBreakdown({ usage, title = '本次用量' }: { usage: Usage
       <span className="rounded-md bg-sunken px-2 py-0.5 text-fg-2">调用模型 <b className="font-medium tabular-nums text-fg">{usage.requests}</b> 次</span>
       {usage.subtaskTokens > 0 && <span className="rounded-md bg-sunken px-2 py-0.5 text-fg-2">子 Agent <b className="font-medium tabular-nums text-fg">{formatTokens(usage.subtaskTokens)}</b></span>}
       {usage.sideTokens > 0 && <span className="rounded-md bg-sunken px-2 py-0.5 text-fg-2">后台（标题/记忆）<b className="font-medium tabular-nums text-fg">{formatTokens(usage.sideTokens)}</b></span>}
+      {usage.visual > 0 && <span className="rounded-md bg-sunken px-2 py-0.5 text-fg-2" title="按图片尺寸网格估算，已包含在上面的输入 token 中">图像视觉 <b className="font-medium tabular-nums text-fg">约 {formatTokens(usage.visual)}</b></span>}
       {usage.cost !== null && <span className="rounded-md bg-brand-soft px-2 py-0.5 text-fg-2">费用约 <b className="font-medium tabular-nums text-fg">{formatCost(usage.cost)}</b></span>}
     </div>
 

@@ -61,6 +61,8 @@ export interface UsageSummary {
   cached: number;
   cacheWrite: number;
   reasoning: number;
+  /** Estimated visual tokens the image grid priced into the provider's input total. */
+  visual: number;
   /** Tokens spent by delegated sub-agents (already included in the totals). */
   subtaskTokens: number;
   /** Background calls such as titles and memory, not the conversation itself (already included). */
@@ -90,7 +92,7 @@ export function usageSummary(events: AgentEvent[]): UsageSummary | null {
     rows.set(id, event.data);
   }
   if (!rows.size) return null;
-  const summary: UsageSummary = { requests: 0, input: 0, output: 0, cached: 0, cacheWrite: 0, reasoning: 0, subtaskTokens: 0, sideTokens: 0, cost: 0, byModel: [], context: null, perRequest: [] };
+  const summary: UsageSummary = { requests: 0, input: 0, output: 0, cached: 0, cacheWrite: 0, reasoning: 0, visual: 0, subtaskTokens: 0, sideTokens: 0, cost: 0, byModel: [], context: null, perRequest: [] };
   const models = new Map<string, ModelUsage>();
   let costKnown = false;
   for (const row of rows.values()) {
@@ -103,6 +105,8 @@ export function usageSummary(events: AgentEvent[]): UsageSummary | null {
     summary.cached += cached;
     summary.cacheWrite += num(row.cache_write_tokens);
     summary.reasoning += num(row.reasoning_tokens);
+    // Provider input remains the billed total; the grid estimate is a breakdown hint.
+    summary.visual += num(row.surface_image_tokens);
     summary.perRequest.push(input + output);
     if (row.subtask_id) summary.subtaskTokens += input + output;
     if (row.purpose && row.purpose !== 'conversation') summary.sideTokens += input + output;

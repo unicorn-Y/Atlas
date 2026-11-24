@@ -1,5 +1,5 @@
 import './stdoutSafety.js';
-import { app, BrowserWindow, contentTracing, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeImage, powerSaveBlocker, protocol, screen, session, shell, systemPreferences, Tray, webContents } from 'electron';
+import { app, BrowserWindow, clipboard, contentTracing, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeImage, powerSaveBlocker, protocol, screen, session, shell, systemPreferences, Tray, webContents } from 'electron';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -11,9 +11,16 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ensureBackendRunning, readRunningBackendPid, stopManagedBackend, terminateBackendPid } from './backendProcess.js';
 import { checkSourceUpdate, launchSourceUpdater, sourceRoot } from './sourceUpdate.js';
 import { checkReleaseUpdate, downloadVerifiedInstaller, launchVerifiedInstaller, setReleasePreference } from './releaseUpdate.js';
+import { clipboardImageLimits, readClipboardImage } from './clipboardImage.js';
+import { readDeviceInfo } from './deviceInfo.js';
+import { grantDropRoot, grantedDropRoots, validateDroppedPaths } from './fileDrag.js';
+import { initialUpdateChannelState, packagedUpdateChannel, isUpdateChannel } from './updateChannel.js';
+import { applyTitlebarAppearance, bindTitlebarAppearance, isTitlebarColor, resolveTitlebarAppearance, TITLEBAR_HEIGHT } from './titlebar.js';
+import { assertReleaseIntegrity } from './releaseIntegrity.js';
 import {
   BACKEND_LIFECYCLE_CHANNEL,
   BACKEND_STARTUP_CHANNEL,
+  UPDATE_CHANNEL_CHANGED,
   type AtlasDeepLink,
   type AtlasSettingsSection,
   type BackendStartupProgress,
@@ -23,6 +30,11 @@ import {
   type PlatformEditorId,
   type PlatformSettingsState,
   type RecentScreenshot,
+  type TitlebarAppearance,
+  type TitlebarRole,
+  type UpdateChannel,
+  type UpdateChannelChangeResult,
+  type UpdateChannelState,
 } from '../shared/ipc.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -200,8 +212,11 @@ let taskHudData: TaskHudData = { state: 'idle', summary: '', conversationId: '' 
 const taskHudDataByWindow = new Map<number, TaskHudData>();
 const pendingVoiceHudResults: string[] = [];
 const conversationWindows = new Map<string, BrowserWindow>();
+const sideChatWindows = new Set<BrowserWindow>();
+let updateChannelState: UpdateChannelState = { channel: packagedUpdateChannel(app.isPackaged), packagedChannel: packagedUpdateChannel(app.isPackaged), changing: false };
+let updateChannelRequests = 0;
 type WindowBounds = { x: number; y: number; width: number; height: number };
-type PlatformPreferences = { alwaysOnTop: boolean; globalShortcut: string | null; screenshotShortcut: string | null; voiceShortcut: string | null; openAtLogin: boolean; safeModeOnNextStart: boolean; windowBounds?: WindowBounds };
+type PlatformPreferences = { alwaysOnTop: boolean; globalShortcut: string | null; screenshotShortcut: string | null; voiceShortcut: string | null; openAtLogin: boolean; safeModeOnNextStart: boolean; windowBounds?: WindowBounds; updateChannel?: UpdateChannel; updateChannelError?: 'format' };
 let platformPreferences: PlatformPreferences = { alwaysOnTop: false, globalShortcut: null, screenshotShortcut: 'Control+Shift+X', voiceShortcut: 'Control+Shift+V', openAtLogin: true, safeModeOnNextStart: false };
 let globalShortcutState: GlobalShortcutState = { accelerator: null, registered: false };
 let screenshotShortcutState: GlobalShortcutState = { accelerator: 'Control+Shift+X', registered: false };
@@ -323,6 +338,7 @@ function applySavedDataRoot(): void {
 function loadPlatformPreferences(): PlatformPreferences {
   try {
     const data = JSON.parse(readFileSync(preferencesPath(), 'utf8')) as Record<string, unknown>;
+    const storedChannel = data.updateChannel;
     return {
       alwaysOnTop: data.alwaysOnTop === true,
       globalShortcut: typeof data.globalShortcut === 'string' ? data.globalShortcut : null,
@@ -330,6 +346,7 @@ function loadPlatformPreferences(): PlatformPreferences {
       voiceShortcut: typeof data.voiceShortcut === 'string' ? data.voiceShortcut : 'Control+Shift+V',
       openAtLogin: data.openAtLogin !== false,
       safeModeOnNextStart: data.safeModeOnNextStart === true,
+      ...(isUpdateChannel(storedChannel) ? { updateChannel: storedChannel } : storedChannel !== undefined ? { updateChannelError: 'format' as const } : {}),
       ...(isWindowBounds(data.windowBounds) ? { windowBounds: data.windowBounds } : {}),
     };
   } catch {
@@ -356,12 +373,74 @@ function restoredWindowBounds(): WindowBounds {
 function savePlatformPreferences(next: PlatformPreferences): void {
   const target = preferencesPath();
   mkdirSync(path.dirname(target), { recursive: true });
-  writeFileSync(target, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
+  // A malformed legacy value is a read-time state, never a fact to write back.
+  const { updateChannelError: _readError, ...persisted } = next;
+  writeFileSync(target, `${JSON.stringify(persisted, null, 2)}\n`, 'utf8');
   platformPreferences = next;
 }
 
 function platformSettingsSnapshot(): PlatformSettingsState {
   return { alwaysOnTop: platformPreferences.alwaysOnTop, openAtLogin: platformPreferences.openAtLogin, globalShortcut: { ...globalShortcutState }, screenshotShortcut: { ...screenshotShortcutState }, voiceShortcut: { ...voiceShortcutState } };
+}
+
+/** Broadcast channel state to every Atlas window, matching DSH's all-window publish. */
+function publishUpdateChannel(state: UpdateChannelState): UpdateChannelState {
+  updateChannelState = state;
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) win.webContents.send(UPDATE_CHANNEL_CHANGED, { ...state });
+  }
+  return { ...state };
+}
+
+function getUpdateChannelState(): UpdateChannelState {
+  return { ...updateChannelState };
+}
+
+function initializeUpdateChannelState(): void {
+  const packaged = packagedUpdateChannel(app.isPackaged);
+  updateChannelState = platformPreferences.updateChannelError
+    ? { channel: null, packagedChannel: packaged, changing: false, error: 'format' }
+    : initialUpdateChannelState(platformPreferences.updateChannel, packaged);
+}
+
+/**
+ * Persist and publish an explicit channel switch. Only Atlas's own two channels exist;
+ * nothing here touches accounts, credentials or network endpoints. A save failure leaves
+ * the previous channel selected and reports `error: 'read'` so the UI can say so.
+ */
+function switchUpdateChannel(channel: UpdateChannel): UpdateChannelChangeResult {
+  if (!isUpdateChannel(channel)) throw new Error('更新渠道无效。');
+  if (updateChannelState.channel === channel && updateChannelState.error === undefined) {
+    return { kind: 'unchanged', state: getUpdateChannelState() };
+  }
+  const previousChannel = updateChannelState.channel;
+  updateChannelRequests += 1;
+  publishUpdateChannel({ channel: previousChannel, packagedChannel: packagedUpdateChannel(app.isPackaged), changing: true });
+  try {
+    savePlatformPreferences({ ...platformPreferences, updateChannel: channel });
+    const state = publishUpdateChannel({ channel, packagedChannel: packagedUpdateChannel(app.isPackaged), changing: --updateChannelRequests > 0 });
+    return { kind: 'applied', state };
+  } catch (error) {
+    const state = publishUpdateChannel({
+      channel: previousChannel,
+      packagedChannel: packagedUpdateChannel(app.isPackaged),
+      changing: --updateChannelRequests > 0,
+      error: 'read',
+    });
+    return { kind: 'failed', state, reason: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/** Which Atlas window (and role) owns a sender; anything else is untrusted. */
+function appWindowForContents(sender: Electron.WebContents): { window: BrowserWindow; role: TitlebarRole } | null {
+  if (windowRef && !windowRef.isDestroyed() && sender === windowRef.webContents) return { window: windowRef, role: 'main' };
+  for (const win of conversationWindows.values()) {
+    if (!win.isDestroyed() && sender === win.webContents) return { window: win, role: 'conversation' };
+  }
+  for (const win of sideChatWindows) {
+    if (!win.isDestroyed() && sender === win.webContents) return { window: win, role: 'side-chat' };
+  }
+  return null;
 }
 
 function runtimeDir(): string {
@@ -823,6 +902,7 @@ export function openConversationWindow(conversationId?: string, newSession = fal
     },
   });
   if (conversationId) conversationWindows.set(conversationId, win);
+  bindTitlebarAppearance(win, 'conversation');
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:/i.test(url)) void shell.openExternal(url);
     return { action: 'deny' };
@@ -855,13 +935,16 @@ function openSideChatWindow(conversationId: string, initialQuestion?: string): v
     webPreferences: { preload: path.join(here, '../preload/index.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, webviewTag: true, backgroundThrottling: !GUI_HIDDEN },
   });
   const query = `sideChat=1&conversationId=${encodeURIComponent(conversationId)}${initialQuestion ? `&question=${encodeURIComponent(initialQuestion.slice(0, 12000))}` : ''}`;
-  // Packaged builds live in dist-electron/main, so the renderer bundle is
+// Packaged builds live in dist-electron/main, so the renderer bundle is
   // ../../dist/index.html - not ../renderer/index.html (that path only ever
   // existed in dev, which is why side chat was blank in packaged builds).
   const url = devUrl
     ? `${devUrl.replace(/\/$/, '')}/?${query}`
     : `${pathToFileURL(path.join(here, '../../dist/index.html')).href}?${query}`;
   guardAppPageNavigation(win);
+  sideChatWindows.add(win);
+  bindTitlebarAppearance(win, 'side-chat');
+  win.on('closed', () => { sideChatWindows.delete(win); });
   void win.loadURL(url);
   win.once('ready-to-show', () => { if (!GUI_HIDDEN) { win.show(); win.focus(); } });
 }
@@ -1121,14 +1204,7 @@ function assertTrustedAppSender(event: Electron.IpcMainEvent | Electron.IpcMainI
   if (event.senderFrame !== event.sender.mainFrame) {
     throw new Error('此操作仅允许 Atlas 应用页面调用。');
   }
-  const url = event.senderFrame.url;
-  const devUrl = process.env.VITE_DEV_SERVER_URL;
-  const appFileUrl = pathToFileURL(path.resolve(here, '../../dist/index.html')).href;
-  let trusted = url.split('?')[0].split('#')[0] === appFileUrl;
-  if (devUrl) {
-    try { trusted = new URL(url).origin === new URL(devUrl).origin; } catch { trusted = false; }
-  }
-  if (!trusted) throw new Error('此操作仅允许 Atlas 应用页面调用。');
+if (!isTrustedAtlasPageUrl(event.senderFrame.url)) throw new Error('此操作仅允许 Atlas 应用页面调用。');
 }
 
 /** True when a URL belongs to the loaded Atlas app bundle (main or auxiliary page). */
@@ -1425,7 +1501,7 @@ export async function recoverRendererCrash(win: BrowserWindow, details: { reason
   }
 }
 
-function createWindow() {
+export function createWindow() {
   if (windowRef && !windowRef.isDestroyed()) {
     if (!GUI_HIDDEN) {
       windowRef.show();
@@ -1456,6 +1532,7 @@ function createWindow() {
   });
   windowRef.once('ready-to-show', () => { if (!GUI_HIDDEN && !explicitQuit && !process.argv.includes('--background')) windowRef?.show(); });
   windowRef.setAlwaysOnTop(platformPreferences.alwaysOnTop);
+  bindTitlebarAppearance(windowRef, 'main');
   let boundsSaveTimer: NodeJS.Timeout | undefined;
   const persistBounds = () => {
     if (!windowRef || windowRef.isDestroyed() || windowRef.isMaximized() || windowRef.isMinimized()) return;
@@ -1679,9 +1756,56 @@ ipcMain.handle('screenshot:delete-recent', (event, id: unknown) => {
     if (index >= 0) recentScreenshots.splice(index, 1);
   }
 });
+/**
+ * Read the current clipboard image. Electron 44 replaced the synchronous
+ * clipboard.readImage with the async ClipboardItem API, while older runtimes (and the
+ * packaged Electron this app may attach to) still expose readImage; support both.
+ */
+async function readClipboardNativeImage(): Promise<Electron.NativeImage | null> {
+  const legacy = (clipboard as unknown as { readImage?: () => Electron.NativeImage }).readImage;
+  if (typeof legacy === 'function') {
+    const image = legacy.call(clipboard);
+    return image && !image.isEmpty() ? image : null;
+  }
+  const items = await clipboard.read();
+  for (const item of items) {
+    const type = item.types.find((value) => value.toLowerCase().startsWith('image/'));
+    if (type === undefined) continue;
+    const payload = await item.getType(type);
+    if (typeof payload === 'string' || typeof (payload as { arrayBuffer?: unknown }).arrayBuffer !== 'function') continue;
+    const bytes = Buffer.from(await (payload as Blob).arrayBuffer());
+    const image = nativeImage.createFromBuffer(bytes);
+    return image.isEmpty() ? null : image;
+  }
+  return null;
+}
+
 ipcMain.handle('platform:get-settings', (event) => {
   assertTrustedAppSender(event);
   return platformSettingsSnapshot();
+});
+ipcMain.handle('clipboard:read-image', async (event) => {
+  assertTrustedAppSender(event);
+  // The real clipboard is read only for this explicit, trusted request.
+  return readClipboardImage({ readImage: readClipboardNativeImage }, clipboardImageLimits());
+});
+ipcMain.handle('device:info', (event) => {
+  assertTrustedAppSender(event);
+  return readDeviceInfo();
+});
+ipcMain.handle('file-drag:validate', (event, request: unknown) => {
+  assertTrustedAppSender(event);
+  // Roots come from the native folder picker or the trusted workspace path; never from the drag itself.
+  return validateDroppedPaths(request, grantedDropRoots());
+});
+ipcMain.handle('update-channel:get', (event) => {
+  assertTrustedAppSender(event);
+  return getUpdateChannelState();
+});
+ipcMain.handle('update-channel:set', (event, channel: unknown) => {
+  assertTrustedAppSender(event);
+  if (!isUpdateChannel(channel)) throw new Error('更新渠道无效。');
+  return switchUpdateChannel(channel);
 });
 ipcMain.handle('platform:get-system-access-status', (event) => {
   assertTrustedAppSender(event);
@@ -2008,6 +2132,26 @@ ipcMain.on('window:set-title', (event, value: unknown) => {
   if (typeof value !== 'string' || !win || win.isDestroyed()) return;
   win.setTitle(value.trim().slice(0, 180) || 'Atlas');
 });
+ipcMain.handle('window:apply-titlebar-color', (event, raw: unknown) => {
+  if (event.senderFrame !== event.sender.mainFrame || !isTrustedAtlasPageUrl(event.senderFrame.url)) {
+    throw new Error('此操作仅允许 Atlas 应用窗口调用。');
+  }
+  const target = appWindowForContents(event.sender);
+  if (!target) throw new Error('此操作仅允许 Atlas 应用窗口调用。');
+  if (raw !== undefined && (raw === null || typeof raw !== 'object')) throw new Error('标题栏颜色参数无效。');
+  const requested = (raw ?? {}) as { color?: unknown; symbolColor?: unknown };
+  if (requested.color !== undefined && !isTitlebarColor(requested.color)) throw new Error('标题栏颜色无效。');
+  if (requested.symbolColor !== undefined && !isTitlebarColor(requested.symbolColor)) throw new Error('标题栏颜色无效。');
+  const appearance: Partial<TitlebarAppearance> = {
+    ...(requested.color !== undefined ? { color: requested.color as string } : {}),
+    ...(requested.symbolColor !== undefined ? { symbolColor: requested.symbolColor as string } : {}),
+  };
+  if (process.platform !== 'win32') {
+    // The overlay API is Windows-only; resolve the palette so callers still see the role mapping.
+    return { role: target.role, ...resolveTitlebarAppearance(target.role, appearance), height: TITLEBAR_HEIGHT, applied: false };
+  }
+  return applyTitlebarAppearance(target.window, target.role, appearance);
+});
 ipcMain.on('window:close', (event) => senderWindow(event)?.close());
 // Source mode (running from a git checkout without the Vite dev server): updates are
 // pulled and rebuilt by scripts/atlas-update.mjs instead of reinstalling a package.
@@ -2061,7 +2205,11 @@ ipcMain.handle('dialog:open-directory', async (event, defaultPath?: unknown) => 
   const owner = BrowserWindow.fromWebContents(event.sender);
   const options = { title: '选择工作目录', properties: ['openDirectory' as const], defaultPath: typeof defaultPath === 'string' ? defaultPath : undefined };
   const result = owner ? await dialog.showOpenDialog(owner, options) : await dialog.showOpenDialog(options);
-  return result.canceled ? null : result.filePaths[0] ?? null;
+  if (result.canceled) return null;
+  const selected = result.filePaths[0] ?? null;
+  // The native picker is the explicit user grant that makes drop validation possible.
+  if (selected) grantDropRoot(selected);
+  return selected;
 });
 // Anything Windows would execute on double-click. Opening these from the renderer would let a
 // compromised page run programs, so they are shown in Explorer instead. Scripts and disk images
@@ -2298,6 +2446,7 @@ app.whenReady().then(async () => {
   await injectBackendPort();
   applySavedDataRoot();
   platformPreferences = loadPlatformPreferences();
+  initializeUpdateChannelState();
   registerHostStartupIntegrations();
   // Atlas draws its own title bar; the default menu's hidden accelerators (Ctrl+W closes the
   // window, Ctrl+R reloads) would fire over the app's own shortcuts.
@@ -2320,6 +2469,18 @@ app.whenReady().then(async () => {
     process.env.ATLAS_NPM_PACKAGE_VERSIONS = JSON.stringify(
       Object.fromEntries(selectedPackages.map((name) => [name, packageJson.dependencies?.[name]])),
     );
+    // Fail closed before any window, token, or backend process exists: a packaged tree
+    // whose release manifest is missing or disagrees with the bytes on disk must not run.
+    // Development runs (`app.isPackaged === false`) never enter this branch.
+    assertReleaseIntegrity({
+      installRoot: path.dirname(process.execPath),
+      expected: {
+        appVersion: packageJson.version,
+        electronVersion: process.versions.electron,
+        platform: process.platform,
+        architecture: process.arch,
+      },
+    });
   }
   prepareSharedApiToken();
   attachBackendToken();

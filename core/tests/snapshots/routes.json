@@ -9903,6 +9903,68 @@
       ]
     },
     {
+      "path": "/api/conversations/{conversation_id}/worktree",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "create_conversation_worktree_api_conversations__conversation_id__worktree_post",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "conversation_id",
+              "required": true,
+              "schema": {
+                "title": "Conversation Id",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Req"
+                }
+              }
+            }
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Create Conversation Worktree Api Conversations  Conversation Id  Worktree Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
       "path": "/api/conversations/{conversation_id}/worktree/merge",
       "operations": [
         {
@@ -26200,6 +26262,104 @@
       ]
     },
     {
+      "path": "/api/plugins/registry/versions",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "list_registry_versions_api_plugins_registry_versions_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "name",
+              "required": true,
+              "schema": {
+                "title": "Name",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "registry",
+              "required": true,
+              "schema": {
+                "title": "Registry",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "installed",
+              "required": true,
+              "schema": {
+                "title": "Installed",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "version",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Version"
+              }
+            },
+            {
+              "in": "query",
+              "name": "fallbackRegistries",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Fallbackregistries"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response List Registry Versions Api Plugins Registry Versions Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
       "path": "/api/plugins/script-approvals",
       "operations": [
         {
@@ -29856,6 +30016,263 @@
                   "schema": {
                     "additionalProperties": true,
                     "title": "Response Start Remote Access Api Remote Access Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/remote/access/decide",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "remote_access_decide_api_remote_access_decide_post",
+          "parameters": [],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Req"
+                }
+              }
+            }
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Remote Access Decide Api Remote Access Decide Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/remote/access/snapshot",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "remote_access_snapshot_api_remote_access_snapshot_get",
+          "parameters": [],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Remote Access Snapshot Api Remote Access Snapshot Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/remote/conversations",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "remote_create_conversation_api_remote_conversations_post",
+          "parameters": [],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Req"
+                }
+              }
+            }
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Remote Create Conversation Api Remote Conversations Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/remote/conversations/{conversation_id}/messages",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "remote_conversation_messages_api_remote_conversations__conversation_id__messages_get",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "conversation_id",
+              "required": true,
+              "schema": {
+                "title": "Conversation Id",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "limit",
+              "required": false,
+              "schema": {
+                "default": 100,
+                "maximum": 1000,
+                "minimum": 1,
+                "title": "Limit",
+                "type": "integer"
+              }
+            },
+            {
+              "in": "query",
+              "name": "before_id",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Before Id"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "items": {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    "title": "Response Remote Conversation Messages Api Remote Conversations  Conversation Id  Messages Get",
+                    "type": "array"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/remote/grants",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "update_remote_grants_api_remote_grants_post",
+          "parameters": [],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Req"
+                }
+              }
+            }
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Update Remote Grants Api Remote Grants Post",
                     "type": "object"
                   }
                 }
@@ -36322,6 +36739,69 @@
       ]
     },
     {
+      "path": "/api/teams/{team_id}/tasks/{task_id}/dispatch",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "dispatch_team_task_api_teams__team_id__tasks__task_id__dispatch_post",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "team_id",
+              "required": true,
+              "schema": {
+                "title": "Team Id",
+                "type": "string"
+              }
+            },
+            {
+              "in": "path",
+              "name": "task_id",
+              "required": true,
+              "schema": {
+                "title": "Task Id",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamTaskClaimBody"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Dispatch Team Task Api Teams  Team Id  Tasks  Task Id  Dispatch Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
       "path": "/api/teams/{team_id}/tasks/{task_id}/fail",
       "operations": [
         {
@@ -38701,6 +39181,75 @@
                   "schema": {
                     "additionalProperties": true,
                     "title": "Response Extract Web Endpoint Api Web Extract Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/websearch/settings",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "get_websearch_settings_api_websearch_settings_get",
+          "parameters": [],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Get Websearch Settings Api Websearch Settings Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/websearch/settings",
+      "operations": [
+        {
+          "method": "PUT",
+          "operation_id": "save_websearch_settings_api_websearch_settings_put",
+          "parameters": [],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebSearchSettingsBody"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Save Websearch Settings Api Websearch Settings Put",
                     "type": "object"
                   }
                 }
@@ -41246,6 +41795,34 @@
             "turn.started",
             "update",
             "user"
+          ]
+        }
+      ]
+    },
+    {
+      "path": "/ws/remote/access",
+      "operations": [
+        {
+          "method": "WEBSOCKET",
+          "parameters": [],
+          "client_event_types": [
+            "deny"
+          ],
+          "server_event_types": []
+        }
+      ]
+    },
+    {
+      "path": "/ws/remote/events",
+      "operations": [
+        {
+          "method": "WEBSOCKET",
+          "parameters": [],
+          "client_event_types": [
+            "deny"
+          ],
+          "server_event_types": [
+            "subscribed"
           ]
         }
       ]
@@ -46828,6 +47405,79 @@
           "password"
         ],
         "title": "VaultRotateRequest",
+        "type": "object"
+      },
+      "WebSearchSettingsBody": {
+        "description": "Editable web-search settings; ``None`` leaves a field unchanged.",
+        "properties": {
+          "deepseek_base_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deepseek Base Url"
+          },
+          "deepseek_max_uses": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deepseek Max Uses"
+          },
+          "deepseek_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deepseek Model"
+          },
+          "deepseek_search_base_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deepseek Search Base Url"
+          },
+          "deepseek_search_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deepseek Search Count"
+          },
+          "search_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Search Provider"
+          }
+        },
+        "title": "WebSearchSettingsBody",
         "type": "object"
       },
       "WorkflowLifecycleBody": {

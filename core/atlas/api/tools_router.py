@@ -664,7 +664,9 @@ async def restart_mcp_server(
         mcp_client = _atlas_server.mcp_client
     assert mcp_client is not None
 
-    if server_name not in mcp_client.get_server_names():
+    configured = getattr(mcp_client, "get_configured_server_names", None)
+    known = set(mcp_client.get_server_names()) | set(configured() if callable(configured) else [])
+    if server_name not in known:
         raise HTTPException(status_code=404, detail=f"Server not found: {server_name}")
 
     try:
