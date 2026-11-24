@@ -9,6 +9,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
 
+from atlas.api import gateway_run_controller as run_control
 from atlas.api.app_services import AppServices
 from atlas.api.dependencies import get_app_services
 from atlas.api.runtime import RunState
@@ -16,6 +17,20 @@ from atlas.api.ws_protocol import validate as validate_frame
 from atlas.approval_policy import grant as grant_approval_permission
 
 router = APIRouter()
+
+
+async def _protocol_error(ws: WebSocket, error: str) -> None:
+    """Answer a frame the router could not apply.
+
+    A frame that validates but names a run/plan/question that no longer exists
+    used to be dropped in silence: the client kept an optimistic card forever
+    and had no field to fix. Every refusal now arrives on the same protocol
+    channel as a malformed frame, and the run socket stays open.
+    """
+
+    await ws.send_text(json.dumps({
+        "type": "protocol.error", "error": error,
+    }, ensure_ascii=False))
 
 
 @router.get("/api/runtime/runs/{run_id}/events")
@@ -61,9 +76,12 @@ async def ws_chat(
         {"type": "run.resume", "run_id": "..."}
         {"type": "run.background", "run_id": "..."}
         {"type": "run.foreground", "run_id": "..."}
-        {"type": "approval.response", "event_id": "...", "choice": "allow"|"deny"}
+        {"type": "approval.response", "event_id": "...", "choice": "allow_once"|"deny"}
         {"type": "input.response", "event_id": "...", "value": "..."}
-        {"type": "subtask.message", "subtask_id": "...", "text": "..."}
+        {"type": "subtask.message", "run_id": "...", "subtask_id": "...", "text": "..."}
+        {"type": "run.plan.approve", "run_id": "...", "action": "approve"|"reject",
+         "event_id": "plan:<run_id>", "edits": "..."}
+        {"type": "rules.trust", "run_id": "...", "event_id": "...", "trust": true}
 
     Server sends:
         {"type": "agent_event", "run_id": "...", "event_id": "...", "sequence": N,
@@ -96,12 +114,9 @@ async def ws_chat(
             # type) or surfacing later as a KeyError inside a handler.
             payload, protocol_error = validate_frame(data)
             if protocol_error is not None:
-                await ws.send_text(json.dumps({
-                    "type": "protocol.error", "error": protocol_error,
-                }, ensure_ascii=False))
+                await _protocol_error(ws, protocol_error)
                 continue
             data = payload
-            msg_type = data.get("type", "")
 
             if msg_type == "run.start":
                 try:
@@ -129,25 +144,7 @@ async def ws_chat(
                 await services.rules_trust_handler(conn_id, data, services.runtime_mgr)
 
             elif msg_type == "run.cancel":
-                run_id = data.get("run_id", "")
-                run = services.runtime_mgr.runs.get(run_id)
-                if run and run.status not in ("completed", "failed", "cancelled"):
-                    run.cancel_event.set()
-                    if run.trust_future is not None and not run.trust_future.done():
-                        run.trust_future.set_result(False)
-                    # The run's event pump observes cancel_event and cancels the
-                    # model worker itself, then drains attempt rollback events.
-                    # Cancelling the outer task here can close the async-generator
-                    # chain before those rollback events reach the WebSocket.
-                    if run.task is not None:
-                        await asyncio.gather(run.task, return_exceptions=True)
-                    if not any(event.get("event") in (
-                        "run.completed", "run.failed", "run.cancelled",
-                    ) for event in run.events):
-                        run.status = "cancelled"
-                        await services.runtime_mgr.send_run(
-                            run, run.next_envelope("run.cancelled", {}), conn_id,
-                        )
+                await run_control.cancel(services.runtime_mgr, data.get("run_id"), conn_id=conn_id)
 
             elif msg_type == "run.steer":
                 run_id = str(data.get("run_id", ""))
@@ -217,20 +214,35 @@ async def ws_chat(
                 # ``value`` is canonical; validate() copies ``text``/``answers``
                 # onto it so older clients keep working.
                 answer = data.get("value")
+                answered = False
                 for run in services.runtime_mgr.runs.values():
                     future = run.input_futures.pop(event_id, None)
                     if future and not future.done():
                         future.set_result(str(answer if answer is not None else ""))
+                        answered = True
                         break
+                if not answered:
+                    # The question timed out, was answered on another surface,
+                    # or its run is gone. A silent drop leaves the client card
+                    # spinning; name the unmatched event id instead.
+                    await _protocol_error(
+                        ws, f"input.response: no pending question {event_id!r}",
+                    )
 
             elif msg_type == "run.plan.approve":
                 run = services.runtime_mgr.runs.get(str(data.get("run_id", "")))
                 if not (run and run.status == "waiting" and run.plan_future
                         and not run.plan_future.done()):
+                    await _protocol_error(
+                        ws, "run.plan.approve: no plan is waiting for this run",
+                    )
                     continue
                 event_id = data.get("event_id")
                 if event_id is not None and str(event_id) != f"plan:{run.run_id}":
                     # A stale card from an earlier plan must not settle this one.
+                    await _protocol_error(
+                        ws, "run.plan.approve: event_id does not match the waiting plan",
+                    )
                     continue
                 action = str(data.get("action") or "approve").strip().lower()
                 if action in {"reject", "deny", "cancel"}:
@@ -253,33 +265,26 @@ async def ws_chat(
                     "plan": data.get("plan"),
                 })
 
-            elif msg_type == "run.pause":
-                run_id = data.get("run_id", "")
-                run = services.runtime_mgr.runs.get(run_id)
-                if run and run.status == "running":
-                    run.pause_event.clear()
-                    run.status = "paused"
-                    env = run.next_envelope("run.paused", {"status": "paused"})
-                    await services.runtime_mgr.persist_run(run)
-                    await services.runtime_mgr.send(conn_id, env)
-
-            elif msg_type == "run.resume":
-                run_id = data.get("run_id", "")
-                run = services.runtime_mgr.runs.get(run_id)
-                if run and run.status == "paused":
-                    run.pause_event.set()
-                    run.status = "running"
-                    env = run.next_envelope("run.resumed", {"status": "running"})
-                    await services.runtime_mgr.persist_run(run)
-                    await services.runtime_mgr.send(conn_id, env)
-
-            elif msg_type in {"run.background", "run.foreground"}:
-                run = services.runtime_mgr.runs.get(str(data.get("run_id", "")))
-                if run and run.status not in {"completed", "failed", "cancelled"}:
-                    run.background = msg_type == "run.background"
-                    env = run.next_envelope("run.background", {"background": run.background})
-                    await services.runtime_mgr.persist_run(run)
-                    await services.runtime_mgr.send(conn_id, env)
+            elif msg_type in {"run.pause", "run.resume", "run.background", "run.foreground"}:
+                run_id = data.get("run_id")
+                if msg_type == "run.pause":
+                    outcome = await run_control.pause(
+                        services.runtime_mgr, run_id, conn_id=conn_id,
+                    )
+                elif msg_type == "run.resume":
+                    outcome = await run_control.resume(
+                        services.runtime_mgr, run_id, conn_id=conn_id,
+                    )
+                else:
+                    outcome = await run_control.set_background(
+                        services.runtime_mgr, run_id, msg_type == "run.background",
+                        conn_id=conn_id,
+                    )
+                if outcome.error is not None:
+                    # A pause/resume command for a run that already ended (or
+                    # changed state) was silently dropped before; the client
+                    # could not tell a stale button from a working one.
+                    await _protocol_error(ws, outcome.error)
 
             elif msg_type == "approval.response":
                 event_id = str(data.get("event_id", ""))
@@ -384,7 +389,13 @@ async def ws_chat(
                     fut.set_result("allow" if allowed else f"deny:{reason}")
                 if owner_run is None:
                     # A service-only ask (no live run) was settled above; there
-                    # is no run event stream to echo it on.
+                    # is no run event stream to echo it on. With no service ask
+                    # either, nothing matched this answer at all — say so
+                    # instead of dropping the frame.
+                    if service_request is None:
+                        await _protocol_error(
+                            ws, f"approval.response: no pending approval {event_id!r}",
+                        )
                     continue
                 response_data: dict[str, object] = {
                     "event_id": event_id, "choice": choice,

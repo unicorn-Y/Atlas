@@ -52,10 +52,6 @@ def _token_from_scope(scope: Mapping[str, Any]) -> str | None:
     return None
 
 
-def _bearer_token(connection: Request | WebSocket) -> str | None:
-    return _token_from_scope(connection.scope)
-
-
 def _principal_for(connection: Request | WebSocket) -> Principal | None:
     """The caller this connection's credential represents.
 
@@ -65,7 +61,7 @@ def _principal_for(connection: Request | WebSocket) -> Principal | None:
     owner: the caller is unauthenticated.
     """
 
-    token = _bearer_token(connection)
+    token = _token_from_scope(connection.scope)
     if token is None:
         return Principal("owner")
     return remote_access.principal_for_token(token)
@@ -125,7 +121,10 @@ async def start_remote_access(
 
     _require_owner(request, "remote/access")
     body = req or {}
-    ttl = int(body.get("ttl_seconds", 8 * 60 * 60))
+    try:
+        ttl = int(body.get("ttl_seconds", 8 * 60 * 60))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="ttl_seconds 必须是整数") from exc
     host = str(body.get("host") or local_network_address()).strip()
     if any(char in host for char in "/?#@ ") or len(host) > 253:
         raise HTTPException(status_code=400, detail="远程访问地址无效")
@@ -175,7 +174,11 @@ async def remote_status(request: Request) -> dict[str, Any]:
 @router.post("/api/remote/stop")
 async def stop_remote_access(request: Request, req: dict[str, Any] | None = None) -> dict[str, int]:
     _require_owner(request, "remote/stop")
-    return {"revoked": revoke_remote_session((req or {}).get("session_id"))}
+    body = req or {}
+    session_id = body.get("session_id")
+    if session_id is not None and not isinstance(session_id, str):
+        raise HTTPException(status_code=400, detail="session_id 必须是字符串")
+    return {"revoked": revoke_remote_session(session_id)}
 
 
 @router.post("/api/remote/grants")

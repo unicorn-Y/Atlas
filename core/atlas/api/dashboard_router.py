@@ -31,6 +31,17 @@ async def create_dashboard_access(request: Request) -> dict[str, Any]:
     """
     if not _is_loopback(request):
         raise HTTPException(status_code=403, detail="Dashboard is available only from loopback")
+    # A caller that presents a credential must present a valid owner credential.
+    # Before this gate a wrong header was simply ignored: ``is_trusted`` saw a
+    # tokenless loopback request and minted a live token anyway, so a typo (or a
+    # revoked mobile token) bought full dashboard access. The header must be
+    # absent or valid — never present and wrong.
+    supplied = request.headers.get(TOKEN_HEADER)
+    if supplied is not None and not _owner_credential(supplied):
+        raise HTTPException(
+            status_code=401,
+            detail="X-Atlas-Api-Token is invalid, expired, or not an owner credential",
+        )
     # The token-issuing endpoint is the one route a cross-site page would love to
     # reach: a simple POST needs no preflight and would mint a live token. The
     # OriginGuard already refuses it before this point; this second gate keeps the
@@ -57,6 +68,20 @@ async def create_dashboard_access(request: Request) -> dict[str, Any]:
         "url": f"http://{host}:{port}/dashboard#{token}",
         "pid": info["pid"], "expires_at": info["expires_at"],
     }
+
+
+def _owner_credential(token: str) -> bool:
+    """True only for the launch API token or an owner-kind remote session.
+
+    A limited mobile token must never mint a dashboard token: the dashboard is
+    an owner surface (sessions, channels, paired devices), so the issuance
+    credential has to be owner-kind. ``principal_for_token`` is the same
+    authority the remote routes use, so a revoked/expired token fails here too.
+    """
+    from atlas.remote_access import OWNER_KIND, principal_for_token
+
+    principal = principal_for_token(token)
+    return principal is not None and principal.kind == OWNER_KIND
 
 
 def _require_dashboard_access(request: Request) -> None:

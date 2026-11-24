@@ -84,9 +84,15 @@ INBOUND: tuple[InboundMessage, ...] = (
     InboundMessage("run.cancel", required=("run_id",)),
     InboundMessage("run.steer", required=("run_id", "content"),
                    optional=("immediate", "send_now", "yield_requested", "lane")),
+    # The plan card has shipped three spellings of the same two answers: the
+    # desktop sends ``approve``/``reject``, older builds sent ``accept``/``deny``
+    # and the cancel affordance sends ``cancel``. The handler has always folded
+    # those onto approve/reject; the contract refused them before dispatch, so a
+    # valid client answer never reached the handler. The enum now names every
+    # spelling the handler normalises.
     InboundMessage("run.plan.approve", required=("run_id",),
                    optional=("action", "feedback", "plan", "edits", "event_id"),
-                   enums={"action": ("approve", "reject", "edit")}),
+                   enums={"action": ("approve", "accept", "reject", "deny", "cancel", "edit")}),
     InboundMessage("approval.response", required=("event_id", "choice"),
                    optional=("reason", "scope", "permission_scope")),
     InboundMessage("input.response", required=("event_id",),
@@ -96,7 +102,7 @@ INBOUND: tuple[InboundMessage, ...] = (
     # ``content``, so every subtask answer was rejected by validate() before the
     # handler ran. Both spellings now map to the canonical field.
     InboundMessage("subtask.message", required=("subtask_id", "content"),
-                   optional=("run_id", "text"),
+                   optional=("run_id", "text", "event_id"),
                    aliases={"content": ("text",)}),
     InboundMessage("run.pause", required=("run_id",)),
     InboundMessage("run.resume", required=("run_id",)),
