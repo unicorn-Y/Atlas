@@ -5,7 +5,7 @@ import type { BackendStartupProgress } from '../../shared/ipc';
 import type { AgentCapabilityInfo, AgentProfile, CustomCommandInfo, CustomModelUpdateRequest, InitProposal, PermissionMode, ConfigurationResponse, ConversationMessage, ConversationSummary, ConversationUpdate, CustomModelRequest, ModelListResponse, ProviderState, ReasoningEffort, ReasoningStagesConfig, Recipe, RewindResult, RunFile, RuntimeEventEnvelope, SkillInfo, ToolListResponse } from '@atlas/backend-adapter';
 import type { AgentEvent, AgentRun, AgentRunStatus } from '../../types/runtime';
 import type { Artifact } from '../../types/artifact';
-import { applyRuntimeEvent, isRuntimeEvent, normalizeRuntimeEvent } from '../services/runtimeEvents';
+import { applyRuntimeEvent, isRuntimeEvent, MAX_RUN_EVENTS, normalizeRuntimeEvent, trimRunEvents } from '../services/runtimeEvents';
 import { createEventBuffer } from '../services/eventBuffer';
 import { notificationIsSilent, shouldNotify, type NotificationKind } from '../services/notificationsSettings';
 import { createPersistentSlice, type PersistentSlice } from './persistentSlice';
@@ -249,7 +249,7 @@ function capAnswers(answers: Record<string, string>): Record<string, string> {
 }
 
 /** 提示词只保留可重试的元信息：Base64 原图/附件在运行开始后立即释放。 */
-function slimPrompt(prompt: Outgoing): Outgoing {
+export function slimPrompt(prompt: Outgoing): Outgoing {
   return {
     ...prompt,
     attachments: [],
@@ -257,12 +257,65 @@ function slimPrompt(prompt: Outgoing): Outgoing {
   };
 }
 
-function capRunPrompts(prompts: Record<string, Outgoing>, keepRunId?: string): Record<string, Outgoing> {
+export function capRunPrompts(prompts: Record<string, Outgoing>, keepRunId?: string): Record<string, Outgoing> {
   const ids = Object.keys(prompts);
   if (ids.length <= MAX_RETAINED_RUN_PROMPTS) return prompts;
   const next = { ...prompts };
-  for (const id of ids.slice(0, ids.length - MAX_RETAINED_RUN_PROMPTS)) if (id !== keepRunId) delete next[id];
+  // 真正压到上限以内：正在启动的运行永远保留，多出的名额由下一条更旧的提示词补上。
+  let excess = ids.length - MAX_RETAINED_RUN_PROMPTS;
+  for (const id of ids) {
+    if (excess <= 0) break;
+    if (id === keepRunId) continue;
+    delete next[id];
+    excess -= 1;
+  }
   return next;
+}
+
+/**
+ * 有界化的最后一道闸门：任何写入 `run.events` 的路径都必须留在 {@link MAX_RUN_EVENTS} 以内，
+ * 并同步 `eventsTruncated` / `droppedEventCount`，让 MessageThread 的「已丢弃 N 条」横幅真实生效。
+ * `applyRuntimeEvent` 已做同样裁剪；这里保证未来新增的写入路径不会悄悄绕过上限。
+ */
+export function boundRunEvents(run: AgentRun): AgentRun {
+  if (run.events.length <= MAX_RUN_EVENTS) return run;
+  const { events, dropped } = trimRunEvents(run.events);
+  const droppedEventCount = (run.droppedEventCount ?? 0) + dropped;
+  return { ...run, events, droppedEventCount, eventsTruncated: true };
+}
+
+interface RunAttachFailureState {
+  runs: AgentRun[];
+  activeRunId: string | null;
+  busy: boolean;
+  paused: boolean;
+  error: string;
+  errorDetail: string | null;
+}
+
+/**
+ * attachRun 失败后的 store 收口：重连超限/后端拒绝时把运行标成 failed、重算 busy/paused，
+ * 并把「没有任何可渲染事件」的活动运行从 activeRunId 上摘下来，避免界面永远停在运行中。
+ * 已经结束的运行不被失败标记改写（只重算派生字段）。
+ */
+export function runAttachFailureState(
+  state: Pick<AtlasState, 'runs' | 'activeRunId'>,
+  runId: string,
+  error: { error: string; errorDetail: string | null },
+  now: string = new Date().toISOString(),
+): RunAttachFailureState {
+  const target = state.runs.find((run) => run.id === runId);
+  const runs = state.runs.map((run) => run.id === runId && !terminal.has(run.status) ? { ...run, status: 'failed' as const, updatedAt: now } : run);
+  const failedActive = state.activeRunId === runId && target !== undefined && !terminal.has(target.status) && target.events.length === 0;
+  const activeRunId = failedActive ? null : state.activeRunId;
+  const active = runs.find((run) => run.id === activeRunId);
+  return {
+    runs,
+    activeRunId,
+    busy: runs.some((run) => !terminal.has(run.status)),
+    paused: active?.status === 'paused',
+    ...error,
+  };
 }
 
 // -- 长会话有界化：消息分页 + 会话正文的 LRU 缓存 --
@@ -748,10 +801,22 @@ export const useAtlasStore = create<AtlasState>((set, get) => {
       const run: AgentRun = { id: crypto.randomUUID(), conversationId, title, status: 'planning', phase: 'planning', startedAt: timestamp, updatedAt: timestamp, lastEventSequence: 0, events: [] };
       // A queued message can start in a conversation the user is not looking at; don't pull the view over to it.
       set((state) => {
-        const runs = pruneRuns([...state.runs, run], run.id);
+        const mapped = [...state.runs, run];
+        const runs = pruneRuns(mapped, run.id);
+        let artifacts = state.artifacts;
+        let runPrompts = state.runPrompts;
+        if (runs.length !== mapped.length) {
+          // LRU 淘汰的运行同时释放它的可重试提示词与产物，避免有界化只砍 runs、留下引用孤岛。
+          const kept = new Set(runs.map((item) => item.id));
+          const dropped = mapped.filter((item) => !kept.has(item.id));
+          const droppedIds = new Set(dropped.map((item) => item.id));
+          runPrompts = { ...runPrompts };
+          for (const id of droppedIds) delete runPrompts[id];
+          artifacts = artifacts.filter((artifact) => !artifact.runId || !droppedIds.has(artifact.runId));
+        }
         return state.activeConversationId === conversationId
-          ? { runs, activeRunId: run.id, busy: true, paused: false, error: null, errorDetail: null }
-          : { runs, busy: true };
+          ? { runs, artifacts, runPrompts, activeRunId: run.id, busy: true, paused: false, error: null, errorDetail: null }
+          : { runs, artifacts, runPrompts, busy: true };
       });
       return run;
     },
@@ -760,7 +825,8 @@ export const useAtlasStore = create<AtlasState>((set, get) => {
       set((state) => {
         const current = state.runs.find((run) => run.id === event.runId);
         if (!current) return state;
-        const updated = applyRuntimeEvent(current, event);
+        // 双保险：即使未来的 reducer 少裁一刀，store 写回前仍会把 run.events 拉回上限。
+        const updated = boundRunEvents(applyRuntimeEvent(current, event));
         if (updated === current) return state;
         let artifacts = state.artifacts;
         if (event.type === 'artifact.updated') {
@@ -1477,14 +1543,9 @@ async function reattachActiveRun(conversationId: string) {
       };
       void backend.attachRun(item.run_id, handleEvent).catch((error: unknown) => {
         // A rejected follow must not leave the run pinned as busy forever: mark it failed
-        // and, when it is the visible run, clear busy and surface the reason.
-        set((state) => {
-          const runs = state.runs.map((run) => run.id === item.run_id
-            ? { ...run, status: 'failed' as const, updatedAt: new Date().toISOString() }
-            : run);
-          if (state.activeRunId !== item.run_id) return { runs };
-          return { runs, busy: false, ...errorPatch(error, '恢复运行中的任务失败') };
-        });
+        // (unless it already finished) and recompute every derived busy/paused field, even
+        // for a background run whose activeRunId belongs to another conversation.
+        set((state) => runAttachFailureState(state, item.run_id, errorPatch(error, '恢复运行中的任务失败')));
       }).finally(() => buffer.dispose());
     }
   } finally {
