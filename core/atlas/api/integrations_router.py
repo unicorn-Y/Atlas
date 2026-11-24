@@ -23,7 +23,6 @@ from fastapi import Response
 from atlas.config import get_config
 from atlas.ssh import ssh_workspaces
 from atlas.runtime import hub_control
-from atlas.scheduler import ScheduledTask
 router = APIRouter()
 
 
@@ -289,13 +288,9 @@ async def hub_tasks(
     response: Response,
 ) -> dict[str, Any]:
     response.headers["Deprecation"] = "true"
-    scheduler = services.scheduler
-    if scheduler is None:
-        from atlas import server as _atlas_server
+    from atlas.api.schedule_compat import list_tasks
 
-        scheduler = _atlas_server.scheduler
-    assert scheduler is not None
-    return {"tasks": [task.to_dict() for task in scheduler.list_tasks()]}
+    return {"tasks": list_tasks(services)}
 
 
 @router.post("/api/hub/tasks")
@@ -304,26 +299,14 @@ async def hub_create_task(
     req: dict[str, Any], response: Response,
 ) -> dict[str, Any]:
     response.headers["Deprecation"] = "true"
-    scheduler = services.scheduler
-    if scheduler is None:
-        from atlas import server as _atlas_server
+    from atlas.api.schedule_compat import ScheduleCompatError, create_task
 
-        scheduler = _atlas_server.scheduler
-    assert scheduler is not None
-    message = str(req.get("message", "")).strip()
-    if not message or not str(req.get("id", "")).strip():
-        raise HTTPException(status_code=400, detail="id and message are required")
     try:
-        task = ScheduledTask.from_dict({
-            "id": str(req["id"]), "name": str(req.get("name", req["id"])),
-            "description": str(req.get("description", "")),
-            "trigger_type": str(req.get("trigger_type", "interval")),
-            "trigger_args": dict(req.get("trigger_args", {}) or {}),
-            "action": f"agent:{message}", "goal": str(req.get("goal", "")),
-        })
-        return (await scheduler.add_task(task)).to_dict()
-    except (KeyError, TypeError, ValueError) as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return await create_task(services, dict(req or {}))
+    except ScheduleCompatError as exc:
+        raise HTTPException(status_code=exc.status_code, detail={
+            "code": exc.code, "message": exc.detail,
+        }) from exc
 
 
 @router.post("/api/hub/tasks/{task_id}/run")
@@ -332,13 +315,9 @@ async def hub_run_task(
     task_id: str, response: Response,
 ) -> dict[str, Any]:
     response.headers["Deprecation"] = "true"
-    scheduler = services.scheduler
-    if scheduler is None:
-        from atlas import server as _atlas_server
+    from atlas.api.schedule_compat import run_task_now
 
-        scheduler = _atlas_server.scheduler
-    assert scheduler is not None
-    if not await scheduler.run_now(task_id):
+    if not await run_task_now(services, task_id):
         raise HTTPException(status_code=404, detail="Task not found")
     return {"status": "triggered", "task_id": task_id}
 
@@ -349,13 +328,9 @@ async def hub_delete_task(
     task_id: str, response: Response,
 ) -> dict[str, Any]:
     response.headers["Deprecation"] = "true"
-    scheduler = services.scheduler
-    if scheduler is None:
-        from atlas import server as _atlas_server
+    from atlas.api.schedule_compat import delete_task
 
-        scheduler = _atlas_server.scheduler
-    assert scheduler is not None
-    if not await scheduler.delete_task(task_id):
+    if not await delete_task(services, task_id):
         raise HTTPException(status_code=404, detail="Task not found")
     return {"status": "ok", "task_id": task_id}
 

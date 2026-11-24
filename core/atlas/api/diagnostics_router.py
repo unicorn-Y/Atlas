@@ -21,6 +21,7 @@ from fastapi import APIRouter, Depends
 
 from atlas.api.app_services import AppServices
 from atlas.api.dependencies import get_app_services
+from atlas.api.schedule_compat import list_tasks
 from atlas.config import CONFIG_PATH, DATA_ROOT, USER_SETTINGS_PATH
 from atlas.diagnostic_alerts import record_alert, _read as read_alerts
 
@@ -133,11 +134,14 @@ async def get_diagnostic_alerts(
                     record_alert("mcp", f"MCP 服务器异常：{name}", str(item.get("error") or item.get("detail") or item.get("state")), dedupe_key=f"mcp:{name}:{item.get('state')}")
         except Exception:
             pass
-    for task in services.scheduler.list_tasks() if services.scheduler is not None and hasattr(services.scheduler, "list_tasks") else []:
-        latest = task.runs[-1] if getattr(task, "runs", None) else {}
+    for task in list_tasks(services):
+        runs = task.get("runs")
+        latest = runs[-1] if isinstance(runs, list) and runs else {}
         if isinstance(latest, dict) and str(latest.get("status", "")).lower() in {"failed", "error"}:
-            record_alert("scheduler", f"定时任务失败：{task.name}", str(latest.get("error") or latest.get("detail") or "任务执行失败。"),
-                         dedupe_key=f"scheduler:{task.id}:{latest.get('run_id') or latest.get('finished_at')}")
+            task_id = str(task.get("id") or "")
+            record_alert("scheduler", f"定时任务失败：{task.get('name') or task_id}",
+                         str(latest.get("error") or latest.get("detail") or "任务执行失败。"),
+                         dedupe_key=f"scheduler:{task_id}:{latest.get('run_id') or latest.get('finished_at')}")
     rows = read_alerts()
     if unread_only: rows = [row for row in rows if not row.get("read")]
     return {"alerts": list(reversed(rows[-300:])), "unread": sum(not row.get("read") for row in read_alerts())}
@@ -198,15 +202,18 @@ async def get_diagnostic_tasks(services: Annotated[AppServices, Depends(get_app_
     for session_key, info in getattr(browser_module, "_active_sessions", {}).items() if browser_module else []:
         tasks.append({"id": f"browser:{session_key}", "kind": "浏览器会话", "name": str(info.get("session_name") or session_key),
                       "status": "active", "stoppable": True})
-    scheduler = services.scheduler
-    if scheduler is not None and hasattr(scheduler, "list_tasks"):
-        for task in scheduler.list_tasks():
-            latest = task.runs[-1] if getattr(task, "runs", None) else {}
-            if isinstance(latest, dict) and str(latest.get("status", "")).lower() in {"failed", "error"}:
-                record_alert("scheduler", f"定时任务失败：{task.name}", str(latest.get("error") or latest.get("detail") or "任务执行失败。"),
-                             target="diagnostics", dedupe_key=f"scheduler:{task.id}:{latest.get('run_id') or latest.get('finished_at')}")
-            tasks.append({"id": f"schedule:{task.id}", "kind": "定时任务", "name": task.name,
-                          "status": getattr(task.status, "value", str(task.status)), "stoppable": str(getattr(task.status, "value", task.status)) == "active"})
+    for task in list_tasks(services):
+        runs = task.get("runs")
+        latest = runs[-1] if isinstance(runs, list) and runs else {}
+        task_id = str(task.get("id") or "")
+        task_name = str(task.get("name") or task_id)
+        if isinstance(latest, dict) and str(latest.get("status", "")).lower() in {"failed", "error"}:
+            record_alert("scheduler", f"定时任务失败：{task_name}",
+                         str(latest.get("error") or latest.get("detail") or "任务执行失败。"),
+                         target="diagnostics", dedupe_key=f"scheduler:{task_id}:{latest.get('run_id') or latest.get('finished_at')}")
+        status = str(task.get("status") or "")
+        tasks.append({"id": f"schedule:{task_id}", "kind": "定时任务", "name": task_name,
+                      "status": status, "stoppable": status == "active"})
     mcp = services.mcp_client
     if mcp is not None and hasattr(mcp, "get_runtime_status"):
         try:
@@ -301,10 +308,11 @@ async def stop_diagnostic_task(services: Annotated[AppServices, Depends(get_app_
             return {"stopped": True}
         except Exception as exc:
             return {"stopped": False, "reason": str(exc)}
-    if run_id.startswith("schedule:") and services.scheduler is not None:
-        from atlas.scheduler import TaskStatus
-        task = await services.scheduler.update_task(run_id[9:], status=TaskStatus.PAUSED)
-        return {"stopped": task is not None, "reason": None if task is not None else "定时任务不存在。"}
+    if run_id.startswith("schedule:"):
+        from atlas.api.schedule_compat import pause_run_task
+
+        stopped = await pause_run_task(services, run_id)
+        return {"stopped": stopped, "reason": None if stopped else "定时任务不存在。"}
     run = getattr(services.runtime_mgr, "runs", {}).get(run_id)
     if run is None or run.status not in {"running", "waiting", "paused"}:
         return {"stopped": False, "reason": "任务不存在或已结束。"}

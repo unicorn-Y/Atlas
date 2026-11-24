@@ -1110,7 +1110,12 @@ async def export_conversation(
         False,
         description="Include every stored row with its active/compacted flags (lossless backup shape).",
     ),
-) -> dict[str, Any]:
+    format: str | None = Query(
+        None,
+        pattern="^(markdown|json)$",
+        description="W9: explicit redacted export in markdown or JSON. Omit for the legacy importable document.",
+    ),
+) -> Any:
     """Export one conversation as a re-importable JSON document.
 
     ``export_session`` already produces exactly this shape and
@@ -1120,6 +1125,10 @@ async def export_conversation(
     projection: ``include_compacted`` is a display read that is deduped and
     ordered for humans, so importing it would turn archived turns into live
     context. Pass ``include_inactive=true`` for an explicitly lossless export.
+
+    ``format=markdown`` / ``format=json`` switch to the W9 user-facing export:
+    every string is credential-scrubbed, the shape is a display projection (not
+    re-importable), and the response is downloaded as a file.
     """
     memory = services.memory
     if memory is None:
@@ -1136,6 +1145,14 @@ async def export_conversation(
     session_home = DATA_ROOT / "engine"
     if not (session_home / "state.db").exists():
         raise HTTPException(status_code=503, detail="Session store is not initialized")
+
+    if isinstance(format, str) and format in {"markdown", "json"}:
+        from atlas.api.session_extras_router import _messages, build_export_response
+
+        messages = await asyncio.to_thread(_messages, conversation_id)
+        return await asyncio.to_thread(
+            build_export_response, conversation_id, messages, format,
+        )
 
     def _read() -> dict[str, Any] | None:
         with _open_db(session_home) as db:

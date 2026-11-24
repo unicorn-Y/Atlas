@@ -437,6 +437,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     mcp_autostart_task: asyncio.Task[None] | None = None
     schedule_stop: asyncio.Event | None = None
     schedule_driver_task: asyncio.Task[None] | None = None
+    stream_degradation_dispose: Any = None
     cancelled = False
     try:
         model_mgr = ModelManager()
@@ -1059,6 +1060,34 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         from atlas.w6_extension_tools import register_extension_tools
 
         register_extension_tools(services)
+        # W9-2/W9-3: app-owned deliverable index/tracker and team board, plus the
+        # process-wide accessors the kernel tools resolve. Construction is
+        # inert (no DB I/O), so it belongs on the critical path.
+        from atlas.deliverables.registry import DeliverableRegistry, set_registry
+        from atlas.deliverables.tracker import WorkspaceChangeTracker
+        from atlas.team.coordinator import TeamCoordinator, set_coordinator
+        from atlas.team.events import install_team_event_emitter
+
+        services.deliverables = DeliverableRegistry()
+        services.deliverable_tracker = WorkspaceChangeTracker(services.deliverables)
+        set_registry(services.deliverables)
+        services.team_coordinator = TeamCoordinator()
+        set_coordinator(services.team_coordinator)
+        install_team_event_emitter(services, services.team_coordinator)
+        # W9-1: stream degradation markers become a desktop frame instead of a
+        # log-only signal, so the GUI can explain a stalled/retried reply.
+        def _noop_disposer() -> None:
+            return None
+
+        try:
+            from atlas.models.stream_degradation_bridge import (
+                install_stream_degradation_bridge,
+            )
+
+            stream_degradation_dispose = install_stream_degradation_bridge(services)
+        except (ImportError, RuntimeError, OSError, ValueError, TypeError, AttributeError):
+            stream_degradation_dispose = _noop_disposer
+            log.warning("stream.degradation_bridge_failed", exc_info=True)
         schedule_stop = asyncio.Event()
         schedule_driver_task = asyncio.create_task(
             drive_schedule_engine(schedule_engine, stop_event=schedule_stop),
@@ -1381,6 +1410,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 schedule_stop.set()
             with suppress(asyncio.CancelledError, Exception):
                 await asyncio.wait_for(schedule_driver_task, timeout=5.0)
+        if callable(stream_degradation_dispose):
+            with suppress(Exception):
+                stream_degradation_dispose()
         if mcp_autostart_task is not None:
             mcp_autostart_task.cancel()
             with suppress(asyncio.CancelledError, Exception):

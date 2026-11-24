@@ -565,6 +565,11 @@ def kernel_tool_schemas(*, include_workflow: bool) -> list[dict[str, Any]]:
             "Ask structured multiple-choice questions, including optional multi-select, and wait for the user's answers."
         )
         schemas.append(ask_user_question)
+    # W9: deliverables, programmatic tool calls, persistent shells, teams, Notion.
+    # Kept last so the historic tool order is unchanged for caches and snapshots.
+    from atlas.engine.kernel.w9_tools import w9_tool_schemas
+
+    schemas.extend(w9_tool_schemas())
     return schemas
 
 

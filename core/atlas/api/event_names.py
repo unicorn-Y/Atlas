@@ -57,6 +57,9 @@ DESKTOP_EVENTS: Final[tuple[str, ...]] = (
     "run.verify_nudge",
     "run.compaction.progress",
     "run.recovery.notice",
+    # W9-1: the streaming layer fell back to a non-stream call or tripped its
+    # circuit breaker. Payload carries reason/attempts/provider/model only.
+    "model.stream.degraded",
     "run.context.sources",
     "run.context.warning",
     "run.completed",
@@ -91,6 +94,9 @@ DESKTOP_EVENTS: Final[tuple[str, ...]] = (
     # also sends ``mcp.startup.progress`` with ``kind="resource_changed"`` for
     # already-shipped renderers; new consumers subscribe to this name.
     "mcp.resource.updated",
+    # W9-1: a configured MCP server needs interactive OAuth (401 / missing or
+    # expired grant). The renderer raises the authorize dialog from this frame.
+    "mcp.oauth.required",
     "media.ocr.progress",
     "canvas.update",
     "component.push",
@@ -120,6 +126,10 @@ DESKTOP_EVENTS: Final[tuple[str, ...]] = (
     # the timeline gained its ``goal`` notice case.
     "goal.updated",
     "goal.continuation",
+    # W9-2/W9-3: deliverables and multi-agent teams. Both are conversation-scoped
+    # and are consumed by the Phase G GUI panels.
+    "deliverable.presented",
+    "team.updated",
 )
 
 #: Frames the renderer *keeps* but never surfaces under their own name: they are

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import sys
 import threading
 import time
 from pathlib import Path
@@ -36,12 +38,26 @@ def _load_model() -> Any:
             return None
         _attempted = True
         try:
-            from fastembed import TextEmbedding
-
             from atlas.config import DATA_ROOT
 
             cache = Path(DATA_ROOT) / "cache" / "fastembed"
             cache.mkdir(parents=True, exist_ok=True)
+            offline = os.environ.get("HF_HUB_OFFLINE", "").strip().casefold() in {
+                "1", "true", "yes", "on",
+            }
+            if (
+                offline
+                and not (cache / "fast-bge-small-zh-v1.5").exists()
+                and sys.modules.get("fastembed") is None
+            ):
+                # Check before importing fastembed: the package import alone is
+                # expensive (onnxruntime), and an offline process with a cold
+                # cache has no reason to pay for it. Keyword recall remains.
+                raise RuntimeError(
+                    "BAAI/bge-small-zh-v1.5 is not cached and HF_HUB_OFFLINE is set"
+                )
+            from fastembed import TextEmbedding
+
             _model = TextEmbedding(model_name="BAAI/bge-small-zh-v1.5", cache_dir=str(cache))
             _last_failed_at = None
             _warned = False

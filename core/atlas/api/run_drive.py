@@ -2037,6 +2037,15 @@ async def _handle_run_start_inner(
     run = preparation_run
     run.tool_mode = tool_mode
     run.conversation_id = conv_id
+    # W9-6: user-quoted earlier messages are resolved against this conversation
+    # only and prepended as a labelled context block. An id from another
+    # conversation does not resolve, so a quote cannot cross session boundaries.
+    if data.get("quoted_message_ids"):
+        from atlas.api.message_quotes import inject_quoted_messages
+
+        content = await asyncio.to_thread(
+            inject_quoted_messages, conv_id, content, data.get("quoted_message_ids"),
+        )
     run.ephemeral = data.get("ephemeral") is True
     if "bypass_prompt_cache" in data and not isinstance(data.get("bypass_prompt_cache"), bool):
         raise HTTPException(status_code=400, detail="bypass_prompt_cache must be a boolean")
@@ -3477,20 +3486,25 @@ async def _execute_run(
                     "category": "external_agent", "detail": str(exc),
                 })
                 return
+            external_message_id = ""
             if response and not run.ephemeral:
                 with suppress(Exception):
                     from atlas.config import DATA_ROOT
                     from atlas.engine.session_sync import append_session_message
-                    await asyncio.to_thread(
+                    external_message_id = await asyncio.to_thread(
                         append_session_message, DATA_ROOT / "engine", run.conversation_id,
                         "assistant", response, {"executor": run.executor, "run_id": run.run_id},
                     )
-                await emit("message.completed", {"content": response})
+                await emit("message.completed", {
+                    "content": response,
+                    **({"message_id": external_message_id} if external_message_id else {}),
+                })
             run.status = "completed"
             await emit("run.completed", {
                 "result": "completed", "model": run.model,
                 "usage": _server()._sum_usage(run.usage),
                 "changes": _server()._run_change_summary(run.run_id),
+                **({"message_id": external_message_id} if external_message_id else {}),
             })
             return
 
@@ -3506,7 +3520,14 @@ async def _execute_run(
 
         # Run the agent orchestrator
         full_response = ""
+        # W9-1: the durable id of the assistant row this turn persists. The
+        # renderer needs it on the completion frames so it can call
+        # PUT /api/feedback for the reply it just rendered without a reload.
+        assistant_message_id = ""
         full_response_chunks: list[tuple[str, str]] = []
+        # W9-2: arguments kept from ``tool_call`` so the matching ``tool_result``
+        # can be indexed as a file deliverable without another model round trip.
+        tool_arguments_by_id: dict[str, dict[str, Any]] = {}
         record_api_timing("orchestrator_setup_complete")
 
         # Build approval callback that emits approval.required and waits for response
@@ -4189,6 +4210,9 @@ async def _execute_run(
                 tool_id = str(event.get("id") or event.get("call_id") or "")
                 if tool_id:
                     timing_tool_starts[tool_id] = time.perf_counter()
+                    arguments = event.get("arguments")
+                    if isinstance(arguments, dict):
+                        tool_arguments_by_id[tool_id] = dict(arguments)
                     record_api_timing("tool_started", tool_id=tool_id,
                                       tool=str(event.get("name") or "tool"))
             elif etype == "tool_result":
@@ -4198,6 +4222,20 @@ async def _execute_run(
                     record_api_timing("tool_completed", tool_id=tool_id,
                                       tool=str(event.get("name") or "tool"),
                                       duration_ms=round((time.perf_counter() - started) * 1000))
+                tracker = getattr(services, "deliverable_tracker", None) if services else None
+                if tracker is not None and not run.ephemeral:
+                    try:
+                        await asyncio.to_thread(
+                            tracker.observe_tool_result,
+                            run.conversation_id,
+                            run.run_id,
+                            str(event.get("name") or ""),
+                            tool_arguments_by_id.pop(tool_id, {}),
+                            event.get("output"),
+                            workspace=workspace,
+                        )
+                    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
+                        log.debug("deliverable.track_tool_result_failed", tool_id=tool_id)
 
             if etype == "chunk":
                 chunk_content = event.get("content", "")
@@ -4233,6 +4271,11 @@ async def _execute_run(
                     if event.get(key):
                         artifact[key] = event[key]
                 await emit("artifact.created", artifact)
+
+            elif etype == "deliverable.presented":
+                # W9-2: the kernel tool already persisted the row; this frame is
+                # the card the GUI shows immediately.
+                await emit("deliverable.presented", event.get("data", {}))
 
             elif etype == "check.results":
                 await emit("check.results", event.get("data", {}))
@@ -4345,6 +4388,9 @@ async def _execute_run(
                 pass
 
             elif etype == "done":
+                done_message_id = str(event.get("message_id") or "")
+                if done_message_id:
+                    assistant_message_id = done_message_id
                 if mode == "plan" and run.dynamic_plan_mode:
                     run.status = "waiting"
                     loop = asyncio.get_running_loop()
@@ -4396,7 +4442,10 @@ async def _execute_run(
                     )
                     return
                 if full_response:
-                    await emit("message.completed", {"content": full_response})
+                    await emit("message.completed", {
+                        "content": full_response,
+                        **({"message_id": assistant_message_id} if assistant_message_id else {}),
+                    })
                 await emit("run.phase", {"phase": "final"})
 
             elif etype == "error":
@@ -4475,6 +4524,7 @@ async def _execute_run(
             "model": run.model,
             "usage": _server()._sum_usage(run.usage),
             "changes": _server()._run_change_summary(run.run_id),
+            **({"message_id": assistant_message_id} if assistant_message_id else {}),
         })
 
     except asyncio.CancelledError:

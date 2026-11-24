@@ -15,6 +15,7 @@ from __future__ import annotations
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
 
 from atlas.api.app_services import AppServices
 from atlas.api.dependencies import get_app_services
@@ -27,11 +28,47 @@ from atlas.mcp.manager_errors import (
 router = APIRouter()
 
 
+class McpOAuthAuthorizeBody(BaseModel):
+    """Request body for one interactive PKCE authorization attempt."""
+
+    model_config = {"extra": "forbid"}
+
+    open_browser: bool = True
+    scope: str | None = Field(default=None, max_length=2000)
+    timeout_seconds: float = Field(default=300.0, ge=10.0, le=900.0)
+
+
 def _manager(services: AppServices) -> Any:
     manager = getattr(services, "mcp_manager", None)
     if manager is None:
         raise HTTPException(status_code=503, detail="MCP manager 未接线")
     return manager
+
+
+def _looks_like_auth_failure(exc: BaseException) -> bool:
+    from atlas.mcp.auth_hints import looks_like_auth_failure
+
+    payload = exc.as_dict() if isinstance(exc, McpError) else {}
+    return looks_like_auth_failure(f"{exc} {payload}")
+
+
+async def _emit_oauth_required(
+    services: AppServices, server_name: str, exc: BaseException,
+) -> None:
+    """Tell the renderer that this server needs an interactive authorization."""
+    if not _looks_like_auth_failure(exc):
+        return
+    from atlas.api.live_events import broadcast_event
+    from atlas.mcp.auth_hints import oauth_paths, scrubbed_detail
+
+    authorize_path, status_path = oauth_paths(server_name)
+    await broadcast_event(services, "mcp.oauth.required", {
+        "server": server_name,
+        "reason": str(getattr(exc, "code", "") or type(exc).__name__),
+        "detail": scrubbed_detail(exc),
+        "authorize_path": authorize_path,
+        "status_path": status_path,
+    })
 
 
 def _error(exc: McpError) -> HTTPException:
@@ -130,6 +167,7 @@ async def start_mcp_server(
     try:
         return await manager.start_server(name)
     except McpError as exc:
+        await _emit_oauth_required(services, name, exc)
         raise _error(exc) from exc
 
 
@@ -155,6 +193,7 @@ async def restart_mcp_server(
     try:
         return await manager.restart_server(name)
     except McpError as exc:
+        await _emit_oauth_required(services, name, exc)
         raise _error(exc) from exc
 
 
@@ -194,3 +233,77 @@ async def list_mcp_server_resource_templates(
         return await manager.list_resource_templates(name, cursor=cursor)
     except McpError as exc:
         raise _error(exc) from exc
+
+
+# ---------------------------------------------------------------------------
+# W9-1: interactive OAuth 2.1 / PKCE management
+# ---------------------------------------------------------------------------
+
+
+def _server_spec(manager: Any, name: str) -> Any:
+    getter = getattr(manager, "get_server", None)
+    spec = getter(name) if callable(getter) else None
+    if spec is None:
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "mcp.server_not_found", "message": f"未知 MCP server: {name}"},
+        )
+    return spec
+
+
+@router.post("/api/mcp/servers/{name}/oauth/authorize")
+async def authorize_mcp_server_route(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    name: str,
+    body: McpOAuthAuthorizeBody | None = None,
+) -> dict[str, Any]:
+    """Start the PKCE loopback flow and return the authorization URL.
+
+    The route returns while the browser handshake is still pending; poll
+    ``GET .../oauth/status`` for the outcome. Tokens are written only to the
+    local credential store and never appear in this response.
+    """
+    manager = _manager(services)
+    spec = _server_spec(manager, name)
+    payload = body or McpOAuthAuthorizeBody()
+    from atlas.mcp.oauth_service import McpOAuthError, authorize_server
+
+    try:
+        return await authorize_server(
+            name,
+            str(getattr(spec, "url", "") or ""),
+            scope=payload.scope or getattr(spec, "oauth_scope", None),
+            open_browser=payload.open_browser,
+            timeout=payload.timeout_seconds,
+        )
+    except McpOAuthError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail={"code": exc.code, "message": exc.detail},
+        ) from exc
+
+
+@router.get("/api/mcp/servers/{name}/oauth/status")
+async def mcp_oauth_status_route(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    name: str,
+) -> dict[str, Any]:
+    """Authorization state. Never returns token material."""
+    manager = _manager(services)
+    _server_spec(manager, name)
+    from atlas.mcp.oauth_service import oauth_status
+
+    return oauth_status(name)
+
+
+@router.delete("/api/mcp/servers/{name}/oauth/token")
+async def revoke_mcp_oauth_token_route(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    name: str,
+) -> dict[str, Any]:
+    """Delete the local grant record so the next connect requires reauth."""
+    manager = _manager(services)
+    _server_spec(manager, name)
+    from atlas.mcp.oauth_service import revoke_tokens
+
+    return {"server": name, "revoked": revoke_tokens(name)}
