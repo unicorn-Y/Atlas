@@ -39,6 +39,20 @@ from typing import Any
 from uuid import uuid4
 
 from atlas.engine.kernel.repair import ToolHistoryError
+from atlas.engine.state.atlas_state_events import (
+    CAUSE_FORKED,
+    CAUSE_INTERRUPTED,
+    EVENT_IMPORT_COMPLETE,
+    SessionCheckpointError,
+    checkpoint_on_db,
+    latest_snapshot_open_tool_call_ids,
+    read_session_event_tail_on_db,
+    read_valid_session_events,
+    reconcile_event_projection,
+    repair_model_history,
+    restore_checkpoint_on_db,
+    scan_open_turns,
+)
 
 from atlas.session_migration_gate import (
     begin_session_migration,
@@ -60,6 +74,18 @@ _SESSION_SNAPSHOT_STATE_FIELDS = frozenset({
     "plan", "todo", "open_tool_call_ids", "turn_context_projection",
     "turn_context_ref_index",
 })
+
+
+class SessionForkOpenTurnError(ValueError):
+    """A fork cut lands inside an open turn; refusing avoids a half branch.
+
+    PACK-23/DSH ``fork.ts``: a fork seed may only be produced from a closed
+    boundary. The default policy is fail-closed; an explicit
+    ``repair_open_turn=True`` closes the *clone's* tail with synthetic
+    unknown-outcome tool results instead of copying a dangling call group.
+    """
+
+    code = "SESSION_FORK_OPEN_TURN"
 
 
 def _valid_session_snapshot_manifest(manifest: Any, summary: str) -> bool:
@@ -246,51 +272,81 @@ def read_session_all_messages(home: str | Path, conversation_id: str) -> list[di
 
 
 def read_session_model_messages(home: str | Path, conversation_id: str) -> list[dict[str, Any]]:
-    """Read the canonical active model history with SessionDB row identities intact."""
+    """Read the canonical active model history with SessionDB row identities intact.
+
+    PACK-23 reader-side repair: a run killed or cancelled mid-turn can leave an
+    assistant ``tool_calls`` group without its results (or a compaction
+    snapshot naming an outstanding call). Providers reject that shape, so the
+    *projection* closes those tail calls with deterministic synthetic tool
+    results (DSH ``ToolCallRecovery``). The durable ``messages`` rows, FTS,
+    rewind and fork are never touched; a later real result replaces the
+    synthetic row on the next read because the call is then answered.
+    """
     with _open_db(home) as db:
         cached = db.read_projection_cache(conversation_id, "model_history", 1)
         if cached is not None:
-            return resolve_session_attachments(home, conversation_id, cached)
-        revision = db.projection_revision(conversation_id)
-        rows = db._fetch_conversation_rows(
-            [conversation_id], db._active_clause(False, False), with_session_id=False,
-        )
-        model_history = db._rows_to_conversation(
-            rows, session_id=conversation_id, include_ancestors=False,
-            repair_alternation=False, include_row_ids=True, include_summary_markers=True,
-        )
-    # Older Atlas writes put tool pairing fields in display_metadata. Promote them
-    # before alternation repair so valid tool results are not mistaken for stray rows.
-    for message in model_history:
-        metadata = message.get("display_metadata")
-        if not isinstance(metadata, dict):
-            continue
-        for key in ("tool_calls", "tool_call_id", "tool_name", "finish_reason",
-                    "reasoning", "reasoning_content", "reasoning_details",
-                    "codex_reasoning_items", "codex_message_items", "_compressed_summary",
-                    "tool_snapshot", "output_ref", "microcompacted", "masked_content"):
-            if key in metadata and key not in message:
-                message[key] = metadata[key]
-    # ``import_error`` rows are imported conversation failures: the user sees
-    # them, the model must not replay a reply the original service withdrew,
-    # failed, or answered with a template.
-    _non_model_kinds = {"structured_component", "agent_canvas", "subtask_activity", "import_error"}
-    model_history = [
-        message for message in model_history
-        if message.get("display_kind") not in _non_model_kinds
-        and (message.get("display_metadata") or {}).get("display_kind") not in _non_model_kinds
-    ]
-    from atlas.engine.kernel.repair import normalize_tool_results
+            model_history = cached
+        else:
+            revision = db.projection_revision(conversation_id)
+            rows = db._fetch_conversation_rows(
+                [conversation_id], db._active_clause(False, False), with_session_id=False,
+            )
+            model_history = db._rows_to_conversation(
+                rows, session_id=conversation_id, include_ancestors=False,
+                repair_alternation=False, include_row_ids=True, include_summary_markers=True,
+            )
+            # Older Atlas writes put tool pairing fields in display_metadata. Promote them
+            # before alternation repair so valid tool results are not mistaken for stray rows.
+            for message in model_history:
+                metadata = message.get("display_metadata")
+                if not isinstance(metadata, dict):
+                    continue
+                for key in ("tool_calls", "tool_call_id", "tool_name", "finish_reason",
+                            "reasoning", "reasoning_content", "reasoning_details",
+                            "codex_reasoning_items", "codex_message_items", "_compressed_summary",
+                            "tool_snapshot", "output_ref", "microcompacted", "masked_content"):
+                    if key in metadata and key not in message:
+                        message[key] = metadata[key]
+            # ``import_error`` rows are imported conversation failures: the user sees
+            # them, the model must not replay a reply the original service withdrew,
+            # failed, or answered with a template.
+            _non_model_kinds = {
+                "structured_component", "agent_canvas", "subtask_activity", "import_error",
+            }
+            model_history = [
+                message for message in model_history
+                if message.get("display_kind") not in _non_model_kinds
+                and (message.get("display_metadata") or {}).get(
+                    "display_kind") not in _non_model_kinds
+            ]
+            from atlas.engine.kernel.repair import normalize_tool_results
 
-    # Corrupt orphan/duplicate receipts are excluded from the model projection;
-    # the kernel's recovery pass then pairs unresolved assistant calls with an
-    # explicit unknown-outcome receipt before the next request.
-    model_history = normalize_tool_results(
-        model_history, require_complete=False, drop_orphan_results=True,
-    )
-    with _open_db(home) as db:
-        db.write_projection_cache(conversation_id, "model_history", 1, revision, model_history)
-    return resolve_session_attachments(home, conversation_id, model_history)
+            # Corrupt orphan/duplicate receipts are excluded from the model projection;
+            # the reader-side repair below pairs a tail's unresolved calls with an
+            # explicit unknown-outcome receipt before the next request.
+            model_history = normalize_tool_results(
+                model_history, require_complete=False, drop_orphan_results=True,
+            )
+            # The cache holds the canonical projection, never the synthetic repair:
+            # a later append invalidates it by revision, and synthetic rows stay
+            # derived from (and reproducible against) the durable transcript.
+            db.write_projection_cache(
+                conversation_id, "model_history", 1, revision, model_history,
+            )
+        started_ids = latest_snapshot_open_tool_call_ids(db, conversation_id)
+        repair_tail = (
+            not _session_turn_is_active(conversation_id)
+            and _tail_needs_reader_repair(db, conversation_id)
+        )
+    if not repair_tail:
+        # The owning run is still alive (or already closed its tail durably):
+        # leave recovery to its own durable pass (see _tail_needs_reader_repair).
+        projection = list(model_history)
+    else:
+        projection = repair_model_history(
+            model_history, cause=CAUSE_INTERRUPTED, started_call_ids=started_ids,
+        ).messages
+    return resolve_session_attachments(home, conversation_id, projection)
 
 
 _ATTACHMENT_REF_KEY = "_atlas_attachment_ref"
@@ -308,6 +364,50 @@ def mark_session_turn_active(conversation_id: str, turn_id: str, active: bool) -
         _ACTIVE_SESSION_TURNS.add(key)
     else:
         _ACTIVE_SESSION_TURNS.discard(key)
+
+
+def _session_turn_is_active(conversation_id: str) -> bool:
+    """Whether this process still drives one of the conversation's turns.
+
+    A live turn's own recovery pass (``repair_unpaired_tool_calls`` in the
+    kernel) must receive the raw unpaired projection so it can append its
+    durable receipt; reader-side synthesis would make the call look answered
+    and silently skip that receipt. Crash/reopen reads (the process that owns
+    the turn is gone) are exactly the case the reader repair exists for.
+    """
+    conversation_id = str(conversation_id)
+    return any(key[0] == conversation_id for key in _ACTIVE_SESSION_TURNS)
+
+
+def _tail_needs_reader_repair(db: Any, conversation_id: str) -> bool:
+    """Whether the durable event log ends inside (or without) a closed turn.
+
+    The kernel's own failure/cancel recovery appends its receipt while the turn
+    is still open in memory, then closes the turn durably (``turn/end``). A
+    reader must not synthesize a second result for that same tail: the kernel
+    would treat the call as answered and skip its durable receipt. When the
+    last durable turn boundary is a ``turn/end`` later than the newest
+    ``message/append``, the tail was already handled; otherwise — a hard kill
+    leaves ``turn/start`` open, and a legacy/imported transcript may have no
+    lifecycle events at all — the reader repairs it.
+    """
+    row = db._read_one(
+        "SELECT (SELECT seq FROM session_events WHERE session_id = ? "
+        "        AND event_type IN ('turn/start', 'turn/end') "
+        "ORDER BY seq DESC LIMIT 1) AS turn_seq, "
+        "       (SELECT event_type FROM session_events WHERE session_id = ? "
+        "        AND event_type IN ('turn/start', 'turn/end') "
+        "ORDER BY seq DESC LIMIT 1) AS turn_type, "
+        "       (SELECT COALESCE(MAX(seq), 0) FROM session_events "
+        "        WHERE session_id = ? AND event_type = 'message/append') AS message_seq",
+        (str(conversation_id), str(conversation_id), str(conversation_id)),
+    )
+    if row is None or row["turn_seq"] is None:
+        return True
+    return not (
+        row["turn_type"] == "turn/end"
+        and int(row["turn_seq"]) > int(row["message_seq"] or 0)
+    )
 
 
 def ensure_session_workspace(home: str | Path, conversation_id: str, workspace: Any) -> None:
@@ -705,29 +805,50 @@ def cancel_inbox_if_unstarted(
 def read_session_events(
     home: str | Path, conversation_id: str, *, after_seq: int = 0, limit: int = 1000,
 ) -> list[dict[str, Any]]:
-    """Close stale turns on read, then return lifecycle events without transcript rewrites."""
+    """Close stale turns on read, then return lifecycle events without transcript rewrites.
+
+    Truncated/undecodable event rows are never returned to a reader (the torn
+    physical tail is invisible above this layer); use
+    :func:`read_session_event_tail` to inspect what was skipped. The synthetic
+    ``turn/end`` closer lands in the append-only event log only, never in
+    ``messages``.
+    """
     with _open_db(home) as db:
-        events = db.list_session_events(conversation_id, after_seq=0, limit=10_000)
-    open_turns: dict[str, dict[str, Any]] = {}
-    for event in events:
-        payload = event.get("payload") or {}
-        turn_id = str(payload.get("turn_id") or "")
-        if not turn_id:
-            continue
-        if event.get("event_type") == "turn/start":
-            open_turns[turn_id] = event
-        elif event.get("event_type") == "turn/end":
-            open_turns.pop(turn_id, None)
-    stale_turns = {
-        turn_id for turn_id, opened in open_turns.items()
-        if (conversation_id, turn_id) not in _ACTIVE_SESSION_TURNS
-        and not _turn_process_is_alive(opened.get("payload") or {})
-    }
-    if stale_turns:
-        with _open_db(home) as db:
+        events, _truncated = read_valid_session_events(db, conversation_id, limit=10_000)
+        open_turns = scan_open_turns(events)
+        stale_turns = {
+            turn_id for turn_id, opened in open_turns.items()
+            if (str(conversation_id), turn_id) not in _ACTIVE_SESSION_TURNS
+            and not _turn_process_is_alive(opened.get("payload") or {})
+        }
+        if stale_turns:
             db.repair_interrupted_turns(conversation_id, stale_turns)
+        rows, _page_truncated = read_valid_session_events(
+            db, conversation_id, after_seq=after_seq, limit=limit,
+        )
+    return rows
+
+
+def read_session_event_tail(
+    home: str | Path, conversation_id: str, *, after_seq: int = 0, limit: int = 1000,
+) -> dict[str, Any]:
+    """Pure (never-writing) append-only tail view with synthetic closers.
+
+    Returns the durable event page, the deterministic ``turn/end`` closers a
+    reader must apply for an open tail, the seqs of skipped truncated rows, and
+    the open turn ids. Repeated calls over an unchanged log return identical
+    closers (idempotent read-side repair).
+    """
     with _open_db(home) as db:
-        return db.list_session_events(conversation_id, after_seq=after_seq, limit=limit)
+        tail = read_session_event_tail_on_db(
+            db, conversation_id, after_seq=after_seq, limit=limit,
+        )
+    return {
+        "events": tail.events,
+        "synthetic_closers": tail.synthetic_closers,
+        "truncated_seqs": tail.truncated_seqs,
+        "open_turn_ids": tail.open_turn_ids,
+    }
 
 
 def read_session_event_page(
@@ -914,7 +1035,16 @@ def append_session_message(
     home: str | Path, conversation_id: str, role: str, content: Any,
     metadata: dict[str, Any] | None = None,
 ) -> str:
-    """Append an auxiliary visible message (for example a hook denial) to SessionDB."""
+    """Append an auxiliary visible message (for example a hook denial) to SessionDB.
+
+    One write transaction: the bare session-row upsert, the message row, the
+    ``message/append`` event and the session counters all commit together
+    (PACK-23). The durable message uid is minted here and returned without a
+    second read transaction.
+    """
+    from atlas.engine.agent.message_metadata import mint_uid
+    from atlas.engine.state.atlas_state_messages import split_message_metadata
+
     role = str(role or "").strip()
     if role not in _TRANSCRIPT_ROLES:
         raise ValueError(f"Unsupported transcript role: {role or '(empty)'}")
@@ -922,24 +1052,15 @@ def append_session_message(
         raise ValueError("conversation_id must not be empty")
     if metadata is not None and not isinstance(metadata, dict):
         raise ValueError("message metadata must be an object")
+    fields, display_metadata = split_message_metadata(metadata)
+    message_uid = mint_uid()
     with _open_db(home) as db:
-        if db.get_session(conversation_id) is None:
-            db.ensure_session(conversation_id, "api_server")
-        values = dict(metadata or {})
-        formal_fields = (
-            "tool_name", "tool_calls", "tool_call_id", "token_count", "finish_reason",
-            "reasoning", "reasoning_content", "reasoning_details", "codex_reasoning_items",
-            "codex_message_items", "platform_message_id", "observed", "effect_disposition",
-            "_compressed_summary", "timestamp", "api_content", "display_kind",
+        db.append_message(
+            conversation_id, role, content=content,
+            display_metadata=display_metadata or None,
+            message_uid=message_uid, ensure_session=True, **fields,
         )
-        append_fields = {key: values.pop(key) for key in formal_fields if key in values}
-        message_id = db.append_message(
-            conversation_id, role, content=content, display_metadata=values or None,
-            **append_fields,
-        )
-        messages = db.get_messages(conversation_id, limit=1, latest=True)
-        latest = messages[-1] if messages else {}
-        return str(latest.get("message_uid") or message_id)
+    return message_uid
 
 
 def append_user_message_before_model(
@@ -978,8 +1099,6 @@ def append_session_messages(
         if "content" not in source:
             raise ValueError(f"session transcript event {index} requires content")
     with _open_db(home) as db:
-        if db.get_session(conversation_id) is None:
-            db.ensure_session(conversation_id, "api_server")
         rows: list[dict[str, Any]] = []
         for source in messages:
             item = dict(source)
@@ -988,7 +1107,7 @@ def append_session_messages(
             item["display_metadata"] = dict(item.pop("display_metadata", {}) or {})
             item["display_metadata"].update(dict(item.pop("metadata", {}) or {}))
             rows.append(item)
-        db.append_messages_batch(conversation_id, rows)
+        db.append_messages_batch(conversation_id, rows, ensure_session=True)
         return [str(item.get("message_uid") or item.get("_row_id") or "") for item in rows]
 
 
@@ -1292,13 +1411,25 @@ async def migrate_legacy_sessions(home: str | Path, memory_store: Any, *,
     """
     from atlas.config import get_config
 
-    # Two distinct stores: the legacy MemoryStore SQLite file and the canonical
-    # SessionDB. The old code overwrote the first path with the second, so the
-    # "atlas.sqlite3" backup was a second copy of state.db and the store being
-    # migrated had no backup at all.
-    legacy_atlas_db = Path(get_config().db_path)
-    atlas_path = Path(home).expanduser().resolve() / "state.db"
-    begin_session_migration(atlas_path.parent)
+    # Two distinct stores, each bound to its own single-purpose name (PACK-23 B4):
+    # the legacy MemoryStore SQLite file and the canonical SessionDB. The old code
+    # wrote ``atlas_path = get_config().db_path`` and then reassigned ``atlas_path``
+    # to ``<home>/state.db``; the overwritten variable made the legacy backup a
+    # second copy of state.db and the store being migrated had no backup at all.
+    legacy_store_db = Path(get_config().db_path).expanduser()
+    session_db_path = Path(home).expanduser().resolve() / "state.db"
+    try:
+        same_store = legacy_store_db.resolve() == session_db_path
+    except OSError:
+        same_store = False
+    if same_store:
+        # Importing a store into itself would duplicate every row and/or
+        # overwrite the source mid-migration: fail closed before any write.
+        return MigrationReport(
+            "failed",
+            error="会话迁移失败（preflight）：legacy store 与 canonical SessionDB 指向同一个数据库",
+        )
+    begin_session_migration(session_db_path.parent)
     stage_dir: Path | None = None
     settled = False
     phase = "preflight"
@@ -1306,30 +1437,35 @@ async def migrate_legacy_sessions(home: str | Path, memory_store: Any, *,
         # T01.3：经 MemoryStore 公开只读方法取 DISTINCT 会话清单
         # （authority-map 1.0，不再直摸 memory_store._db）。
         atlas_ids = {str(cid) for cid in await memory_store.list_conversation_ids()}
-        original_session_ids = await asyncio.to_thread(_existing_session_ids, atlas_path)
+        original_session_ids = await asyncio.to_thread(_existing_session_ids, session_db_path)
         pending_ids = atlas_ids - original_session_ids
         ignored_existing = len(atlas_ids & original_session_ids)
         if not pending_ids:
-            finish_session_migration(atlas_path.parent, "ready")
+            finish_session_migration(session_db_path.parent, "ready")
             settled = True
             return MigrationReport("ready", ignored_existing_sessions=ignored_existing)
 
         timestamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S-%f")
-        backups = Path(backup_root) if backup_root else atlas_path.parent / "backup" / timestamp
         phase = "backup"
-        atlas_path.parent.mkdir(parents=True, exist_ok=True)
-        stage_dir = Path(tempfile.mkdtemp(prefix=".session-migration-", dir=atlas_path.parent))
+        session_db_path.parent.mkdir(parents=True, exist_ok=True)
+        stage_dir = Path(tempfile.mkdtemp(prefix=".session-migration-", dir=session_db_path.parent))
         stage_db = stage_dir / "state.db"
-        backups = backups / timestamp if backup_root else backups
-        backups.mkdir(parents=True, exist_ok=False)
+        backup_dir = (
+            Path(backup_root).expanduser() / timestamp
+            if backup_root is not None
+            else session_db_path.parent / "backup" / timestamp
+        )
+        backup_dir.mkdir(parents=True, exist_ok=False)
         # SQLite backup APIs are blocking file I/O; keep them off the event loop.
+        # The atlas.sqlite3 backup must come from the legacy store — never from
+        # the canonical state.db (the B4 variable-overwrite regression).
         await asyncio.to_thread(
-            _copy_sqlite_backup, legacy_atlas_db, backups / "atlas.sqlite3",
+            _copy_sqlite_backup, legacy_store_db, backup_dir / "atlas.sqlite3",
         )
         await asyncio.to_thread(
-            _copy_sqlite_backup, atlas_path, backups / "state.db",
+            _copy_sqlite_backup, session_db_path, backup_dir / "state.db",
         )
-        await asyncio.to_thread(_copy_sqlite_backup, atlas_path, stage_db)
+        await asyncio.to_thread(_copy_sqlite_backup, session_db_path, stage_db)
         phase = "import"
         conversations = await memory_store.list_conversations(limit=None)
         # Gather the legacy rows on the loop (the MemoryStore API is async), then
@@ -1415,6 +1551,16 @@ async def migrate_legacy_sessions(home: str | Path, memory_store: Any, *,
                 phase = "verify"
                 for payload in payloads:
                     _verify_imported_session(db, payload)
+                # Imports copy message rows in bulk and therefore have no
+                # per-message ``message/append`` event. Mark the transcript as
+                # seeded so same-source reconciliation can tell an intentional
+                # import apart from a lost double write, and checkpoints stay
+                # fail-closed without refusing every migrated session.
+                for payload in payloads:
+                    db.append_session_event(
+                        str(payload["id"]), EVENT_IMPORT_COMPLETE,
+                        {"source": "atlas_legacy", "message_count": len(payload["messages"])},
+                    )
                 return {
                     "payloads": len(payloads),
                     "imported": int(result["imported"]),
@@ -1425,7 +1571,7 @@ async def migrate_legacy_sessions(home: str | Path, memory_store: Any, *,
         staged = await asyncio.to_thread(_stage_import)
         staged_ignored_existing = int(staged.get("ignored_existing") or 0)
         if not staged["payloads"]:
-            finish_session_migration(atlas_path.parent, "ready")
+            finish_session_migration(session_db_path.parent, "ready")
             settled = True
             return MigrationReport(
                 "ready", ignored_existing_sessions=staged_ignored_existing,
@@ -1441,19 +1587,19 @@ async def migrate_legacy_sessions(home: str | Path, memory_store: Any, *,
 
         await asyncio.to_thread(_checkpoint_and_cleanup)
         phase = "publish"
-        await asyncio.to_thread(_publish_staged_database, stage_db, atlas_path, stage_dir)
-        finish_session_migration(atlas_path.parent, "ready")
+        await asyncio.to_thread(_publish_staged_database, stage_db, session_db_path, stage_dir)
+        finish_session_migration(session_db_path.parent, "ready")
         settled = True
         return MigrationReport(
             "ready", imported, imported_messages,
             ignored_existing_sessions=staged_ignored_existing,
         )
     except asyncio.CancelledError:
-        finish_session_migration(atlas_path.parent, "failed")
+        finish_session_migration(session_db_path.parent, "failed")
         settled = True
         raise
     except (OSError, sqlite3.Error, RuntimeError, ValueError, TypeError, KeyError) as exc:
-        finish_session_migration(atlas_path.parent, "failed")
+        finish_session_migration(session_db_path.parent, "failed")
         settled = True
         return MigrationReport(
             "failed", error=(
@@ -1464,7 +1610,7 @@ async def migrate_legacy_sessions(home: str | Path, memory_store: Any, *,
         )
     finally:
         if not settled:
-            finish_session_migration(atlas_path.parent, "failed")
+            finish_session_migration(session_db_path.parent, "failed")
         if stage_dir is not None:
             shutil.rmtree(stage_dir, ignore_errors=True)
 
@@ -1504,6 +1650,13 @@ def restore_session(home: str | Path, payload: dict[str, Any] | None) -> None:
             if previous:
                 db.import_sessions([previous])
             raise RuntimeError(f"Atlas session restore failed: {result.get('errors', result)}")
+        if session_id:
+            # Bulk row copy again: record the seed so same-source reconciliation
+            # and checkpoints can distinguish this transcript from a lost write.
+            db.append_session_event(session_id, EVENT_IMPORT_COMPLETE, {
+                "source": "restore",
+                "message_count": len(payload.get("messages") or []),
+            })
 
 
 def delete_session(home: str | Path, conversation_id: str) -> bool:
@@ -1548,6 +1701,7 @@ def fork_session_through_turn(
     home: str | Path, source_id: str, fork_id: str, user_turns: int, *,
     branch_message_id: str | None = None,
     preamble: dict[str, Any] | None = None,
+    repair_open_turn: bool = False,
 ) -> None:
     """Direct SessionDB write: clone the durable transcript through the first
     ``user_turns`` user turns. The cut point is computed from the SessionDB
@@ -1556,6 +1710,13 @@ def fork_session_through_turn(
     ``preamble`` (an optional raw SessionDB message dict) is imported as the
     clone's FIRST message — the fork's context summary must sit ahead of the
     carried-over transcript, before the next user message.
+
+    Fail-closed open-turn guard (PACK-23): a cut that would inherit an
+    unanswered tool call (or a trailing tool result without its assistant
+    answer) refuses with :class:`SessionForkOpenTurnError` before any row is
+    written, so a fork can never surface as a half branch. ``repair_open_turn``
+    is the explicit alternative policy: the clone's tail receives the DSH
+    forked-cause synthetic tool results and its source transcript stays intact.
     """
     with _open_db(home) as db:
         payload = db.export_session(source_id, include_inactive=True)
@@ -1571,8 +1732,18 @@ def fork_session_through_turn(
                     break
                 seen_users += 1
         prefix = transcript[:stop]
-        if prefix and _has_open_turn(prefix):
-            raise ValueError("Cannot fork a session through an open turn")
+        open_turn = bool(prefix) and _has_open_turn(prefix)
+        repair = None
+        if open_turn:
+            if not repair_open_turn:
+                raise SessionForkOpenTurnError(
+                    "Cannot fork a session through an open turn: the cut inherits an "
+                    "unanswered tool call or a trailing tool result. Retry with "
+                    "repair_open_turn=True to close the clone's tail with synthetic "
+                    "unknown-outcome results."
+                )
+            repair = repair_model_history(prefix, cause=CAUSE_FORKED)
+            prefix = repair.messages
         model_config = payload.get("model_config") or {}
         if isinstance(model_config, str):
             try:
@@ -1595,6 +1766,15 @@ def fork_session_through_turn(
                     "inherited": True,
                     "source_session_id": source_id,
                     "source_message_count": len(prefix),
+                    # Present only under the explicit repair policy, so the
+                    # default fork payload stays byte-compatible with readers
+                    # that pin its exact shape.
+                    **({
+                        "repaired_open_turn": True,
+                        "synthetic_tool_results": [
+                            item["tool_call_id"] for item in repair.synthesized_tool_results
+                        ],
+                    } if repair is not None else {}),
                 },
             }],
         )
@@ -1633,6 +1813,53 @@ def _has_open_turn(messages: list[dict[str, Any]]) -> bool:
         if role not in {"system", "developer"}:
             last_role = role
     return bool(pending) or last_role == "tool"
+
+
+def create_session_checkpoint(
+    home: str | Path, conversation_id: str, *, label: str | None = None,
+) -> dict[str, Any]:
+    """Durably checkpoint one session; every failure is fail-closed (PACK-23).
+
+    DSH ``session-checkpoint-policy`` checkpoint rejections must never be
+    skipped: the caller gets a :class:`SessionCheckpointError` with a stable
+    code and must not cross its model/tool side-effect boundary. The marker and
+    the projection re-verification share one write transaction, so a rejected
+    checkpoint leaves no partial row behind.
+    """
+    try:
+        with _open_db(home) as db:
+            return checkpoint_on_db(db, conversation_id, label=label)
+    except SessionCheckpointError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - storage failure is the fail-closed signal
+        raise SessionCheckpointError(
+            SessionCheckpointError.CREATE_FAILED,
+            f"session checkpoint could not be created: {type(exc).__name__}: {exc}",
+            cause=exc,
+        ) from exc
+
+
+def restore_session_checkpoint(
+    home: str | Path, conversation_id: str, *, checkpoint_id: str | None = None,
+) -> dict[str, Any]:
+    """Read back a checkpoint and prove the store still satisfies it; fail-closed."""
+    try:
+        with _open_db(home) as db:
+            return restore_checkpoint_on_db(db, conversation_id, checkpoint_id=checkpoint_id)
+    except SessionCheckpointError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - restore failure must never degrade to a silent resume
+        raise SessionCheckpointError(
+            SessionCheckpointError.RESTORE_FAILED,
+            f"session checkpoint could not be restored: {type(exc).__name__}: {exc}",
+            cause=exc,
+        ) from exc
+
+
+def reconcile_session_transcript(home: str | Path, conversation_id: str) -> dict[str, Any]:
+    """Read-only event-projection vs ``messages`` same-source reconciliation."""
+    with _open_db(home) as db:
+        return reconcile_event_projection(db, conversation_id)
 
 
 def list_branch_tree(home: str | Path, conversation_id: str) -> list[dict[str, Any]]:
