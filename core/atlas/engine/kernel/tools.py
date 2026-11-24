@@ -650,14 +650,9 @@ def _call(call: Any) -> tuple[str, str, dict[str, Any]]:
 
 
 def is_error(output: Any) -> bool:
-    if isinstance(output, str):
-        try:
-            output = json.loads(output)
-        except ValueError:
-            return False
-    return isinstance(output, dict) and bool(
-        output.get("is_error") or output.get("error") or output.get("success") is False
-    )
+    from atlas.engine.tools.dispatch_contract import DispatchResultKind, classify_dispatch_result
+
+    return classify_dispatch_result(output) is DispatchResultKind.FAILURE
 
 
 def _error_code_of(output: Any) -> str | None:

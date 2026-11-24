@@ -1602,13 +1602,11 @@ class AtlasKernel:
                 call_id: str, name: str, args: dict[str, Any], output: Any,
             ) -> ToolDecision:
                 """Run the existing post-use hooks before a result enters the transcript."""
-                initial_error = (
-                    isinstance(output, dict) and bool(
-                        output.get("is_error") or output.get("error")
-                        or output.get("success") is False
-                        or output.get("outcome") not in {None, "completed", "cancelled"}
-                    )
-                )
+                from atlas.engine.tools.dispatch_contract import DispatchResultKind, classify_dispatch_result
+
+                kind = classify_dispatch_result(output)
+                if kind is DispatchResultKind.IN_PROGRESS:
+                    return ToolDecision()
                 payload = {
                     "tool_name": name, "tool_use_id": call_id,
                     "tool_input": copy.deepcopy(args),
@@ -1616,7 +1614,7 @@ class AtlasKernel:
                     "conversation_id": session_id, "run_id": run_id,
                     "cwd": request.workspace or "",
                 }
-                if not initial_error:
+                if kind is DispatchResultKind.SUCCESS:
                     outcome = await self._run_hook(request, "PostToolUse", payload)
                     updated = outcome.get("updated_tool_output")
                     for key in ("additional_context", "feedback"):
@@ -1643,7 +1641,11 @@ class AtlasKernel:
 
             def result_stage(call_id: str, name: str, _args: dict[str, Any], output: Any) -> ToolDecision:
                 """Revalidate the post-hook result against the tool's registered contract."""
+                from atlas.engine.tools.dispatch_contract import may_replace_result
                 from atlas.engine.tools.registry import registry
+
+                if not may_replace_result(output):
+                    return ToolDecision()
 
                 presentation = tool_output_contracts.get(name)
                 if presentation is None:
@@ -1651,10 +1653,6 @@ class AtlasKernel:
                 if registry.get_output_contract(name) is not None:
                     validated = registry.validate_output(name, output)
                     return ToolDecision.replace(validated) if validated is not output else ToolDecision()
-                if isinstance(output, dict) and (
-                    output.get("is_error") or output.get("error") or output.get("success") is False
-                ):
-                    return ToolDecision()
                 violation = _presentation_schema_violation(
                     output, presentation.get("schema") or {},
                 )
