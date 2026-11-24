@@ -1995,7 +1995,12 @@ class AtlasKernel:
                                   if key not in usage})
                     if purpose == "conversation" and live_surface_meter:
                         usage["surface_token_estimate"] = live_surface_meter.get("surface_tokens")
-                        usage["surface_node_tokens"] = copy.deepcopy(live_surface_meter.get("nodes", []))
+                        # Estimated visual tokens are additive telemetry: the
+                        # provider-reported input above remains the billed total.
+                        usage["surface_image_tokens"] = live_surface_meter.get("image_tokens")
+                        usage["surface_node_tokens"] = copy.deepcopy(
+                            live_surface_meter.get("nodes", []),
+                        )
                         # Anchor the provider-reported input back onto the same
                         # surface nodes: a pure projection over the estimates
                         # above, so per-node prices sum (modulo rounding) to the
@@ -2696,12 +2701,16 @@ class AtlasKernel:
                 live_surface_meter.clear()
                 live_surface_meter.update(price_surface_nodes(
                     [{"seq": index, "message": message} for index, message in enumerate(messages)],
-                    route={"model": turn_model,
-                           "provider": model_config.get("provider") or model_config.get("provider_name")},
+                    route={
+                        "model": turn_model,
+                        "provider": model_config.get("provider")
+                        or model_config.get("provider_name"),
+                    },
                     image_pricing=route_image_pricer(model_config),
                 ))
                 record("model_request_envelope", model=turn_model, attempt=turn_index + 1,
                        surface_token_estimate=live_surface_meter["surface_tokens"],
+                       surface_image_tokens=live_surface_meter.get("image_tokens"),
                        surface_node_tokens=live_surface_meter["nodes"], **envelope)
                 live_envelope_sha.clear()
                 live_envelope_sha["value"] = str(envelope.get("request_sha256") or "")

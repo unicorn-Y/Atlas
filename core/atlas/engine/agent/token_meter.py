@@ -13,14 +13,19 @@ comforting zero.
 
 from __future__ import annotations
 
-import structlog
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
+
+import structlog
 
 from atlas.engine.kernel.context import (
     DEFAULT_CONTEXT_WINDOW,
     ContextManager,
     ContextThresholds,
+)
+from atlas.models.image_tokens import (
+    MAX_IMAGE_TOKENS,
+    deepseek_image_tokens_for_part,
 )
 
 log = structlog.get_logger(__name__)
@@ -146,7 +151,9 @@ def measure(
     }, surface_nodes, route, image_pricing)
 
 
-def measure_session(session_usage: dict[str, Any], model_window: int | None = None) -> dict[str, Any]:
+def measure_session(
+    session_usage: dict[str, Any], model_window: int | None = None,
+) -> dict[str, Any]:
     """Measure from a stored usage row, for a session with no live agent.
 
     Stored rows carry whatever the provider reported last; the window is often
@@ -185,6 +192,7 @@ def price_surface_nodes(
         raise TypeError("route must be a mapping")
     output_nodes: list[dict[str, int]] = []
     surface_tokens = 0
+    surface_image_tokens = 0
     for index, node in enumerate(nodes):
         if not isinstance(node, Mapping):
             raise TypeError(f"surface node {index} must be a mapping")
@@ -221,9 +229,14 @@ def price_surface_nodes(
                 replacements[image_index] = text
             projected = _replace_image_parts(message, replacements)
             tokens = estimate_messages_tokens_rough([projected]) + visual_tokens
+            surface_image_tokens += visual_tokens
         surface_tokens += tokens
         output_nodes.append({"seq": seq, "tokens": tokens, "heuristic_tokens": heuristic_tokens})
-    return {"surface_tokens": surface_tokens, "nodes": output_nodes}
+    return {
+        "surface_tokens": surface_tokens,
+        "image_tokens": surface_image_tokens,
+        "nodes": output_nodes,
+    }
 
 
 def anchor_surface_to_usage(
@@ -278,6 +291,33 @@ def anchor_surface_to_usage(
         "surface_node_tokens_anchored": anchored_nodes,
     }
 
+_DEEPSEEK_MODEL_KEYS = ("wire_model", "model", "model_id", "id", "native_model", "litellm_model")
+
+
+def _is_deepseek_model_config(model_config: Mapping[str, Any]) -> bool:
+    """Whether a model entry routes to a DeepSeek vision endpoint.
+
+    Reads the provider and every id field a model entry may carry; custom relays
+    often keep ``provider`` generic while the bare id still starts with
+    ``deepseek-``. This decides *which* pricer to build; the per-request route
+    mapping still reaches the pricer for callers that only know the wire id.
+    """
+    provider = str(
+        model_config.get("provider") or model_config.get("provider_name")
+        or model_config.get("atlas_provider") or ""
+    ).lower()
+    if provider.startswith("deepseek"):
+        return True
+    for key in _DEEPSEEK_MODEL_KEYS:
+        value = str(model_config.get(key) or "").lower()
+        if (
+            value.startswith(("deepseek-", "deepseek/"))
+            or "/deepseek-" in value or "/deepseek/" in value
+        ):
+            return True
+    return False
+
+
 def route_image_pricer(model_config: Mapping[str, Any] | None) -> (
     Callable[[Mapping[str, Any], Sequence[Mapping[str, Any]]], Sequence[Mapping[str, Any]]] | None
 ):
@@ -286,15 +326,36 @@ def route_image_pricer(model_config: Mapping[str, Any] | None) -> (
     A model entry may declare ``image_pricing`` as a uniform per-image visual
     token cost (``"image_pricing": 800``) or as a mapping
     ``{"visual_tokens": int, "text": str}`` where ``text`` is the placeholder
-    substituted for each image occurrence before text estimation. Absent or
-    invalid configuration returns ``None`` so the request keeps the fixed
-    heuristic — metering must never break a request.
+    substituted for each image occurrence before text estimation. Without that
+    declaration a DeepSeek entry is priced per image by the published v41 grid:
+    the payload's intrinsic dimensions decide the visual tokens, and the
+    placeholder text is empty so the base64 payload is never also charged to
+    the text estimator. Absent/invalid configuration on any other model returns
+    ``None`` so the request keeps the fixed heuristic — metering must never
+    break a request.
     """
     if not isinstance(model_config, Mapping):
         return None
     pricing = model_config.get("image_pricing")
     if pricing is None:
-        return None
+        if not _is_deepseek_model_config(model_config):
+            return None
+
+        def _grid_price(
+            route: Mapping[str, Any], images: Sequence[Mapping[str, Any]],
+        ) -> list[dict[str, Any]]:
+            return [
+                {
+                    "visual_tokens": (
+                        deepseek_image_tokens_for_part(image)
+                        if isinstance(image, Mapping) else MAX_IMAGE_TOKENS
+                    ),
+                    "text": "",
+                }
+                for image in images
+            ]
+
+        return _grid_price
     visual: int | None
     text = ""
     if isinstance(pricing, bool):
@@ -317,7 +378,9 @@ def route_image_pricer(model_config: Mapping[str, Any] | None) -> (
         )
         return None
 
-    def _price(route: Mapping[str, Any], images: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    def _price(
+        route: Mapping[str, Any], images: Sequence[Mapping[str, Any]],
+    ) -> list[dict[str, Any]]:
         return [{"visual_tokens": visual, "text": text} for _ in images]
 
     return _price
@@ -341,7 +404,20 @@ def _with_surface_prices(
 
 
 def _image_parts(message: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """Every image occurrence in one message, matching the wire adapters' shapes.
+
+    Handles list content (OpenAI ``image_url`` / Anthropic ``image`` blocks) and
+    Atlas' ``_multimodal`` envelope, whose image blocks live under ``content``.
+    """
     content = message.get("content")
+    if isinstance(content, Mapping) and content.get("_multimodal"):
+        inner = content.get("content")
+        if isinstance(inner, Sequence) and not isinstance(inner, (str, bytes)):
+            return [
+                part for part in inner
+                if isinstance(part, Mapping) and part.get("type") in _IMAGE_PART_TYPES
+            ]
+        return []
     if not isinstance(content, list):
         return []
     return [
@@ -354,7 +430,17 @@ def _image_parts(message: Mapping[str, Any]) -> list[Mapping[str, Any]]:
 def _replace_image_parts(
     message: Mapping[str, Any], replacements: Mapping[int, str]
 ) -> dict[str, Any]:
+    """Project image occurrences to text so their payload never reaches the estimator."""
     content = message.get("content")
+    if isinstance(content, Mapping) and content.get("_multimodal"):
+        if not _image_parts(message):
+            return dict(message)
+        # The rough estimator already reads only ``text_summary`` from this
+        # envelope; projecting it to plain text preserves that count while the
+        # images are priced separately.
+        summary = content.get("text_summary")
+        text = summary if isinstance(summary, str) else replacements.get(0, "")
+        return {**message, "content": text}
     if not isinstance(content, list):
         return dict(message)
     projected_content: list[Any] = []

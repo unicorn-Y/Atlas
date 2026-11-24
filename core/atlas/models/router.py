@@ -24,6 +24,12 @@ from urllib.parse import urlsplit
 import httpx
 
 from atlas.models import catalog
+from atlas.models.image_tokens import (
+    deepseek_message_image_tokens,
+    is_deepseek_route,
+    iter_image_parts,
+    strip_image_payloads,
+)
 from atlas.models.network_transport import (
     ModelNetworkSettings,
     assert_transport_supported,
@@ -77,6 +83,40 @@ def _provider_timeout(route: Any, *, streaming: bool) -> httpx.Timeout:
         except (TypeError, ValueError):
             values[key] = default
     return httpx.Timeout(**values)
+
+
+def _request_budget_estimate(route: Any, messages: list[dict[str, Any]], wire_model: str) -> int:
+    """Estimated input tokens for one request, metering images separately.
+
+    Text-only requests keep the original joined-content estimate unchanged.
+    When image parts exist, their base64 payload is projected out of the text
+    side first; DeepSeek routes then add the published v41 grid price for each
+    occurrence, so one image is never charged both as text and as vision
+    tokens. Anything unexpected falls back to the original text estimate —
+    metering must never break a request.
+    """
+    from atlas.models.tokens import estimate_tokens
+
+    def _text_estimate(items: list[Any]) -> int:
+        request_text = "\n".join(str(item.get("content") or "") for item in items)
+        return max(1, estimate_tokens(request_text, model=wire_model))
+
+    try:
+        images = list(iter_image_parts(messages))
+    except Exception:  # noqa: BLE001 - an unreadable shape is simply "no images"
+        images = []
+    if not images:
+        return _text_estimate(messages)
+    try:
+        text_estimate = _text_estimate(strip_image_payloads(messages))
+        if is_deepseek_route(route):
+            text_estimate += deepseek_message_image_tokens(messages)
+        return text_estimate
+    except Exception:  # noqa: BLE001 - estimation must never block the request
+        import logging
+
+        logging.getLogger(__name__).warning("router.image_token_estimate_failed", exc_info=True)
+        return _text_estimate(messages)
 
 
 @dataclass(frozen=True)
@@ -402,9 +442,8 @@ class ModelRouter:
         """Run one auxiliary request over the same Atlas-owned HTTP transport."""
         wire_model = route.wire_model or route.model
         usage_callback = kwargs.pop("usage_callback", None) or _USAGE_CALLBACK.get()
-        from atlas.usage import env_run_usage_budget
-        from atlas.models.tokens import estimate_tokens
         from atlas.engine.agent.turn_usage import new_usage_request_id
+        from atlas.usage import env_run_usage_budget
 
         if route.purpose in _MEMORY_AUXILIARY_PURPOSES and kwargs.get("timeout") is None:
             kwargs["timeout"] = _MEMORY_AUXILIARY_TIMEOUT_SECONDS
@@ -427,8 +466,7 @@ class ModelRouter:
         )
         assert_transport_supported(network, provider=route.provider, api_mode=route.api_mode)
         budget = env_run_usage_budget()
-        request_text = "\n".join(str(item.get("content") or "") for item in messages)
-        estimate = max(1, estimate_tokens(request_text, model=wire_model))
+        estimate = _request_budget_estimate(route, messages, wire_model)
         if budget is not None and not budget.reserve(
             request_id, estimate, purpose=route.purpose,
             model=route.model_id or route.model, wire_model=wire_model,

@@ -41,6 +41,50 @@ def _stable_tool_definitions(tools: list[dict[str, Any]] | None) -> list[dict[st
     ))
 
 
+def _budget_input_estimate(
+    messages: list[dict[str, Any]], *, route: Any, wire_model: str,
+) -> int:
+    """Input-token estimate for one request, metering image payloads separately.
+
+    Text-only histories keep the original JSON estimate exactly. Image turns
+    project the base64 payload out of the text side; DeepSeek routes add the
+    published v41 grid price per occurrence, so an image is never charged both
+    as text and as vision tokens. Estimation must never block a request, so any
+    failure falls back to the original estimate.
+    """
+    import logging
+
+    from atlas.models.image_tokens import (
+        deepseek_message_image_tokens,
+        is_deepseek_route,
+        iter_image_parts,
+        strip_image_payloads,
+    )
+    from atlas.models.tokens import estimate_tokens
+
+    def _estimate(items: Any) -> int:
+        return max(1, estimate_tokens(
+            json.dumps(items, ensure_ascii=False, default=str), model=wire_model,
+        ))
+
+    try:
+        has_images = any(iter_image_parts(messages))
+    except Exception:  # noqa: BLE001 - an unreadable shape is simply "no images"
+        has_images = False
+    if not has_images:
+        return _estimate(messages)
+    try:
+        image_tokens = (
+            deepseek_message_image_tokens(messages) if is_deepseek_route(route) else 0
+        )
+        return _estimate(strip_image_payloads(messages)) + image_tokens
+    except Exception:  # noqa: BLE001 - estimation must never block the request
+        logging.getLogger(__name__).warning(
+            "model_call.image_token_estimate_failed", exc_info=True,
+        )
+        return _estimate(messages)
+
+
 @dataclass(slots=True)
 class ModelCallResult:
     text: str
@@ -847,7 +891,6 @@ async def complete_stream(
 ) -> ModelCallResult:
     """Stream one model response through Atlas ModelRouter and HTTPX transport."""
     from atlas.agent.fallback_cooldown import is_cooling, record_failure, record_success
-    from atlas.models.tokens import estimate_tokens
 
     router = agent._model_router
     retry_source = str(retry_source or getattr(agent, "source", "foreground")).lower()
@@ -953,9 +996,9 @@ async def complete_stream(
                 raise asyncio.CancelledError
             total_attempts += 1
             request_id = uuid.uuid4().hex
-            estimated = max(1, estimate_tokens(
-                json.dumps(request_messages, ensure_ascii=False, default=str), model=wire_model,
-            ))
+            estimated = _budget_input_estimate(
+                request_messages, route=route, wire_model=wire_model,
+            )
             if usage_budget is not None and not usage_budget.reserve(
                 request_id, estimated, purpose="conversation",
                 model=route.model_id or candidate, wire_model=wire_model,
