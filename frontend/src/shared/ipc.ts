@@ -59,6 +59,48 @@ export interface GlobalShortcutState {
 export interface CaptureWindowOption { id: string; title: string; thumbnail: string }
 export interface RecentScreenshot { id: string; title: string; capturedAt: number; dataUrl: string }
 
+/** Clipboard image readback result (main process reads the OS clipboard on demand only). */
+export type ClipboardImageFormat = 'png' | 'jpeg';
+export interface ClipboardImageSuccess {
+  status: 'ok';
+  format: ClipboardImageFormat;
+  width: number;
+  height: number;
+  byteLength: number;
+  dataUrl: string;
+  /** True when the source image was downscaled to fit the configured dimension limit. */
+  resized: boolean;
+}
+export interface ClipboardImageEmpty { status: 'empty' }
+export interface ClipboardImageTooLarge { status: 'too-large'; width: number; height: number; byteLength: number; limitBytes: number }
+export interface ClipboardImageError { status: 'error'; message: string }
+export type ClipboardImageResult = ClipboardImageSuccess | ClipboardImageEmpty | ClipboardImageTooLarge | ClipboardImageError;
+
+/** A dropped path that survived workspace/authorization validation. */
+export type DroppedPathKind = 'file' | 'directory';
+export interface DroppedPathAccepted { path: string; name: string; kind: DroppedPathKind; size: number }
+export interface DroppedPathRejected { path: string; reason: string }
+export interface FileDragValidationRequest { paths: string[]; workspaceRoot?: string }
+export interface FileDragValidationResult { accepted: DroppedPathAccepted[]; rejected: DroppedPathRejected[] }
+
+/** Atlas has two update channels today: packaged releases and source (git) updates. */
+export type UpdateChannel = 'source' | 'release';
+export type UpdateChannelError = 'read' | 'format' | 'channel' | 'cleanup';
+export interface UpdateChannelState {
+  channel: UpdateChannel | null;
+  packagedChannel: UpdateChannel;
+  changing: boolean;
+  error?: UpdateChannelError;
+}
+export interface UpdateChannelChangeResult { kind: 'applied' | 'unchanged' | 'failed'; state: UpdateChannelState; reason?: string }
+/** Main-process broadcast of the update-channel state to every Atlas window. */
+export const UPDATE_CHANNEL_CHANGED = 'update-channel:changed';
+
+/** Windows titlebar overlay appearance, resolved per window role. */
+export type TitlebarRole = 'main' | 'conversation' | 'side-chat';
+export interface TitlebarAppearance { color: string; symbolColor: string }
+export interface TitlebarAppearanceState extends TitlebarAppearance { role: TitlebarRole; height: number; applied: boolean }
+
 export interface PlatformSettingsState {
   alwaysOnTop: boolean;
   openAtLogin: boolean;
@@ -101,6 +143,21 @@ export interface AtlasDesktopApi {
   saveScreenRecording?(dataBase64: string, fileName: string): Promise<string | null>;
   deleteScreenRecording?(path: string): Promise<boolean>;
   onMaximizeChange(callback: (maximized: boolean) => void): () => void;
+  /** Read the current clipboard image through the main process (bounded PNG/JPEG; never a silent background read). */
+  readClipboardImage?(): Promise<ClipboardImageResult>;
+  /** Validate dropped paths against an explicit workspace or a user-authorized root; never reads file contents. */
+  validateFileDrag?(request: FileDragValidationRequest): Promise<FileDragValidationResult>;
+  /** Absolute path for a dropped File (Electron webUtils), or '' when the path is unavailable. */
+  getPathForFile?(file: File): string;
+  /** Minimal read-only machine description, `name=value` fields aligned with DSH device-info. */
+  getDeviceInfo?(): Promise<string>;
+  /** Read the persisted update channel (source or release). */
+  getUpdateChannel?(): Promise<UpdateChannelState>;
+  /** Switch the update channel; returns applied/unchanged/failed plus the broadcast state. */
+  setUpdateChannel?(channel: UpdateChannel): Promise<UpdateChannelChangeResult>;
+  onUpdateChannelChange?(callback: (state: UpdateChannelState) => void): () => void;
+  /** Apply a Windows titlebar overlay color to this window's role (main/conversation/side-chat). */
+  applyTitlebarColor?(appearance?: Partial<TitlebarAppearance>): Promise<TitlebarAppearanceState>;
   /** Follow the UI theme with the window/taskbar icon ('light' | 'aurora' | 'dark'). */
   setTheme?(theme: string): void;
   /** Source mode only: compare with the remote branch. */
