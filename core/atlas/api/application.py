@@ -98,6 +98,7 @@ from atlas.api.u6_router import router as u6_router
 from atlas.api.ultraplan_router import router as ultraplan_router
 from atlas.api.upstream_router import upstream_router
 from atlas.api.usage_router import router as usage_router
+from atlas.api.voice_router import router as voice_router
 from atlas.api.workbench_router import router as workbench_router
 from atlas.api.workflow_router import router as workflow_router
 from atlas.api.workspace_router import router as workspace_router
@@ -262,6 +263,9 @@ def create_app(
         terminal_pty_router,
         tools_router,
         usage_router,
+        # PACK-35: local SenseVoice voice notes. The router owns no services and
+        # creates its provider registry lazily on first request.
+        voice_router,
         u4_router,
         artifact_sites_router,
         workspace_router,
