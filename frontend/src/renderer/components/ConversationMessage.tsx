@@ -291,14 +291,14 @@ const ConversationMessage = memo(function ConversationMessage({ id, role, conten
     } catch (reason) { setCitationError(reason instanceof Error ? reason.message : String(reason)); }
   };
   const citationControl = role === 'assistant' && !streaming && memoryCitations.length > 0 && <div className="mt-2">
-    <button type="button" aria-expanded={citationOpen} onClick={() => void loadCitations()} className="inline-flex items-center gap-1 rounded-md border border-line px-2 py-1 text-[11px] text-fg-3 hover:bg-hover">记忆来源 · {memoryCitations.length}</button>
+    <button type="button" aria-expanded={citationOpen} onClick={() => void loadCitations()} className="pressable inline-flex items-center gap-1 rounded-md border border-line bg-card px-2 py-1 text-[11px] tabular-nums text-fg-2 hover:bg-hover">记忆来源 · {memoryCitations.length}</button>
     {citationOpen && <div className="mt-2 grid gap-2 rounded-lg border border-line bg-panel p-3 text-xs">
       {citationError && <p role="alert" className="m-0 text-danger">来源读取失败：{citationError}</p>}
       {memoryCitations.map((ref) => { const source = citationDetails[ref]; return <article key={ref} className="border-b border-line pb-2 last:border-0 last:pb-0">
         {source ? <><b>{source.path}</b><p className="my-1 whitespace-pre-wrap text-fg-2">{source.text}</p><button type="button" className="text-brand underline" onClick={async () => {
           try { const original = await api<{ messages?: Array<{ role?: string; text?: string; at?: string }> }>(apiBaseUrl, `/api/memlib/open?ref=${encodeURIComponent(ref)}&window=3`); const excerpt = (original.messages ?? []).map((message) => `${message.role ?? '消息'}：${message.text ?? ''}`).join('\n'); setCitationDetails((current) => ({ ...current, [ref]: { ...source, text: `${source.text}\n\n原对话出处：\n${excerpt || '原始对话片段暂不可用。'}` } })); }
           catch (reason) { setCitationError(reason instanceof Error ? reason.message : String(reason)); }
-        }}>展开原对话出处</button></> : <span className="text-fg-3">正在读取来源 {ref}…</span>}
+        }}>展开原对话出处</button></> : <span className="text-fg-2">正在读取来源 {ref}…</span>}
       </article>; })}
     </div>}
   </div>;
@@ -398,7 +398,7 @@ const ConversationMessage = memo(function ConversationMessage({ id, role, conten
     }} className="rounded-md px-2 py-1 text-[12px] text-fg hover:bg-hover">开启侧聊</button>
   </div>;
   const assistantContent = markdownSource && !streaming
-    ? <pre data-message-content className="my-2 max-h-[70vh] overflow-auto whitespace-pre-wrap break-words rounded-lg bg-code p-3 font-mono text-[12px] leading-[1.6] text-fg-2">{content}</pre>
+    ? <pre data-message-content className="scroll-contain my-2 max-h-[70vh] overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-lg bg-code p-3 font-mono text-[12px] leading-[1.6] text-fg-2">{content}</pre>
     : <MarkdownBody content={content} streaming={streaming} />;
   const assistantActions = <>
     {id && content && !streaming && <FeedbackActions messageId={id} />}
@@ -407,22 +407,22 @@ const ConversationMessage = memo(function ConversationMessage({ id, role, conten
       aria-label={markdownSource ? '查看渲染预览' : '查看 Markdown 源码'}
       title={markdownSource ? '查看渲染预览' : '查看 Markdown 源码'}
       onClick={() => setMarkdownSource((value) => !value)}
-      className="inline-flex h-7 items-center rounded-lg px-2 text-[11px] text-fg-3 hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand">
+      className="pressable inline-flex h-7 items-center rounded-lg px-2 text-[11px] text-fg-2 hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand">
       {markdownSource ? '预览' : '源码'}
     </button>}
   </>;
   if (role === 'assistant' && continued) {
     return <div ref={messageRootRef} className="group my-3" data-message-id={id} data-message-role="assistant" onContextMenu={openContextMenu} onMouseUp={showSelectionTooltip}>
-      {timestampLabel && <time dateTime={createdAt} className="mb-1 block text-[10.5px] text-fg-3">{timestampLabel}</time>}
+      {timestampLabel && <time dateTime={createdAt} className="mb-1 block text-[10.5px] tabular-nums text-fg-3">{timestampLabel}</time>}
       {assistantContent}
       {citationControl}
       {selectionActionTooltip}
-      {content && <div className="mt-1 flex gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+      {content && <div className="mt-1 flex gap-0.5 opacity-0 transition-opacity duration-150 ease-[var(--ease-out)] group-hover:opacity-100 group-focus-within:opacity-100">
         {assistantActions}
         {contextActions.length > 0 && <button ref={contextTriggerRef} type="button" aria-label="更多消息操作" title="更多消息操作"
           onMouseDown={() => { pendingSelectionRangeRef.current = selectionRangeWithin(messageRootRef.current); }}
           aria-haspopup="menu" aria-expanded={Boolean(contextMenu)} onClick={openContextMenuFromButton}
-          className="grid size-7 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand"><MoreHorizontal size={14} /></button>}
+          className="pressable grid size-7 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand"><MoreHorizontal size={14} /></button>}
       </div>}
       {contextMenu && <AccessibleContextMenu label="消息操作" items={currentContextActions} x={contextMenu.x} y={contextMenu.y}
         onClose={closeContextMenu} restoreFocus={() => contextTriggerRef.current?.focus()} />}
@@ -430,16 +430,18 @@ const ConversationMessage = memo(function ConversationMessage({ id, role, conten
   }
   if (role === 'user') {
     return <div ref={messageRootRef} className="group my-5 flex flex-col items-end gap-1" data-message-id={id} data-message-role="user" onContextMenu={openContextMenu} onMouseUp={showSelectionTooltip}>
-      {timestampLabel && <time dateTime={createdAt} className="text-[10.5px] text-fg-3">{timestampLabel}</time>}
-      {note && <span className="text-[11.5px] text-fg-3">{note}</span>}
-      <div data-message-content data-no-i18n className="max-w-[80%] whitespace-pre-wrap rounded-[18px] bg-[var(--user-bubble)] px-4 py-2 text-[14px] leading-[1.65]" style={{ color: 'var(--user-bubble-fg)' }} title={username}>{content}</div>
+      {timestampLabel && <time dateTime={createdAt} className="text-[10.5px] tabular-nums text-fg-3">{timestampLabel}</time>}
+      {note && <span className="text-[11.5px] text-fg-2">{note}</span>}
+      <div data-message-content data-no-i18n
+        className="max-w-[78%] min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere] rounded-[18px] rounded-br-[6px] bg-card px-4 py-2.5 text-[14px] leading-[1.65] text-fg ring-1 ring-line shadow-[inset_0_1px_0_var(--surface-edge),0_1px_2px_rgba(0,0,0,.05)]"
+        title={username}>{content}</div>
       {selectionActionTooltip}
-      {(content || actions) && <div className="flex gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+      {(content || actions) && <div className="flex gap-0.5 opacity-0 transition-opacity duration-150 ease-[var(--ease-out)] group-hover:opacity-100 group-focus-within:opacity-100">
         {content && <ClipboardAction text={content} />}{actions}
         {contextActions.length > 0 && <button ref={contextTriggerRef} type="button" aria-label="更多消息操作" title="更多消息操作"
           onMouseDown={() => { pendingSelectionRangeRef.current = selectionRangeWithin(messageRootRef.current); }}
           aria-haspopup="menu" aria-expanded={Boolean(contextMenu)} onClick={openContextMenuFromButton}
-          className="grid size-7 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand"><MoreHorizontal size={14} /></button>}
+          className="pressable grid size-7 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand"><MoreHorizontal size={14} /></button>}
       </div>}
       {contextMenu && <AccessibleContextMenu label="消息操作" items={currentContextActions} x={contextMenu.x} y={contextMenu.y}
         onClose={closeContextMenu} restoreFocus={() => contextTriggerRef.current?.focus()} />}
@@ -447,21 +449,21 @@ const ConversationMessage = memo(function ConversationMessage({ id, role, conten
   }
   // Replies read as plain text under the user's turn (Codex 26.1007, Claude 2.37337): no avatar, no name.
   return <div ref={messageRootRef} className="group my-5" data-message-id={id} data-message-role="assistant" aria-label="Atlas 的回复" onContextMenu={openContextMenu} onMouseUp={showSelectionTooltip}>
-    {timestampLabel && <time dateTime={createdAt} className="mb-1 block text-[10.5px] text-fg-3">{timestampLabel}</time>}
+    {timestampLabel && <time dateTime={createdAt} className="mb-1 block text-[10.5px] tabular-nums text-fg-3">{timestampLabel}</time>}
     <div className="min-w-0">
-      {(working || status) && <div className="mb-1.5 flex items-center gap-2 text-[12px] text-fg-3">
+      {(working || status) && <div className="mb-1.5 flex items-center gap-2 text-[12px] text-fg-2">
         {working && <Mark className="size-4" working />}
         {status && <span>{status}</span>}
       </div>}
       {assistantContent}
       {citationControl}
       {selectionActionTooltip}
-      {(content || actions) && <div className="mt-1 flex gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+      {(content || actions) && <div className="mt-1 flex gap-0.5 opacity-0 transition-opacity duration-150 ease-[var(--ease-out)] group-hover:opacity-100 group-focus-within:opacity-100">
         {assistantActions}{actions}
         {contextActions.length > 0 && <button ref={contextTriggerRef} type="button" aria-label="更多消息操作" title="更多消息操作"
           onMouseDown={() => { pendingSelectionRangeRef.current = selectionRangeWithin(messageRootRef.current); }}
           aria-haspopup="menu" aria-expanded={Boolean(contextMenu)} onClick={openContextMenuFromButton}
-          className="grid size-7 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand"><MoreHorizontal size={14} /></button>}
+          className="pressable grid size-7 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand"><MoreHorizontal size={14} /></button>}
       </div>}
       {contextMenu && <AccessibleContextMenu label="消息操作" items={currentContextActions} x={contextMenu.x} y={contextMenu.y}
         onClose={closeContextMenu} restoreFocus={() => contextTriggerRef.current?.focus()} />}

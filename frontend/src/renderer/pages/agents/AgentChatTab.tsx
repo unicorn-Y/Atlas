@@ -58,7 +58,7 @@ export default function AgentChatTab({ agent, username }: { agent: PersistentAge
     () => messages.filter((message) => message.role === 'user' || message.role === 'assistant'),
     [messages]);
   const mine = useMemo(
-    () => [...runs].reverse().find((run) => run.conversationId === activeConversationId),
+    () => runs.slice().reverse().find((run) => run.conversationId === activeConversationId),
     [runs, activeConversationId]);
   const runLive = Boolean(mine && !['completed', 'failed', 'cancelled'].includes(mine.status));
 
@@ -70,30 +70,30 @@ export default function AgentChatTab({ agent, username }: { agent: PersistentAge
   };
 
   const status = AGENT_STATUS_META[agent.status ?? 'offline'];
-  if (preparing && !activeConversationId) return <div className="grid flex-1 place-items-center text-[13px] text-fg-3">正在打开 {agent.name} 的会话…</div>;
+  if (preparing && !activeConversationId) return <div className="grid min-h-[280px] place-items-center text-[13px] text-fg-3">正在打开 {agent.name} 的会话…</div>;
 
-  return <div className="flex min-h-0 flex-1 flex-col">
-    <div className="mb-1 flex items-center gap-2.5 px-8 pt-3 text-[12.5px] text-fg-3">
-      <Mark className="size-[16px]" working={runLive && busy} />
-      <span className="text-fg-2">{agent.name}</span>
-      <span className={status.className}>· {status.label}</span>
-      {agent.agent?.enabled === false && <span className="text-danger">· 已停用：消息会照发，但后端可能不接</span>}
-      {runLive && <span className="text-brand">· 上一轮还在跑</span>}
+  return <div className="flex h-[min(640px,calc(100vh-260px))] min-h-[420px] min-w-0 flex-col">
+    <div className="mb-1 flex min-w-0 items-center gap-2.5 px-1 pt-1 text-[12.5px] text-fg-3">
+      <Mark className="size-[16px] shrink-0" working={runLive && busy} />
+      <span className="min-w-0 truncate text-fg-2" title={agent.name}>{agent.name}</span>
+      <span className={`shrink-0 whitespace-nowrap ${status.className}`}>· {status.label}</span>
+      {agent.agent?.enabled === false && <span className="min-w-0 truncate text-danger" title="已停用：消息会照发，但后端可能不接">· 已停用：消息会照发，但后端可能不接</span>}
+      {runLive && <span className="min-w-0 truncate text-brand" title="上一轮还在跑">· 上一轮还在跑</span>}
     </div>
     <MessageThread
       history={history}
       username={username}
       historyActions={noop}
-      emptyState={<div className="pt-[12vh] text-center">
+      emptyState={<div className="px-4 pt-[10vh] text-center">
         <Mark className="mx-auto mb-4 size-11" />
-        <h2 className="m-0 text-[22px] font-semibold text-heading">和 {agent.name} 说什么？</h2>
-        <p className="mt-2 text-[13.5px] text-fg-3">这条会话由 {agent.name} 负责：模型、技能和指令都按它的配置来。</p>
+        <h2 className="m-0 text-[18px] font-semibold text-heading text-balance">和 {agent.name} 说什么？</h2>
+        <p className="mx-auto mt-2 max-w-[46ch] text-[13px] leading-[1.6] text-fg-3 [overflow-wrap:anywhere]">这条会话由 {agent.name} 负责：模型、技能和指令都按它的配置来。</p>
       </div>}
       footerNote={null}
       threadRef={threadRef}
       setTab={noopTab}
     />
-    <div className="px-8 pb-5">
+    <div className="min-w-0 px-1 pb-1 pt-2">
       <div className="mx-auto w-[min(720px,100%)]">
         <Composer
           value={input} onChange={setInput} onSubmit={submit}

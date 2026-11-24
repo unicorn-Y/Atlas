@@ -7,7 +7,7 @@
  * Every function that decides a width or a shortcut is exported so the rules
  * can be tested without rendering the whole application.
  */
-import { useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { PanelLeft, PanelRight } from 'lucide-react';
 import { cn } from '../ui/cn';
 
@@ -16,7 +16,7 @@ export const LEFT_WIDTH_MIN = 180;
 export const LEFT_WIDTH_MAX = 430;
 export const RIGHT_WIDTH_MIN = 260;
 export const RIGHT_WIDTH_MAX = 760;
-export const DEFAULT_LEFT_WIDTH = 238;
+export const DEFAULT_LEFT_WIDTH = 256;
 /** 0 keeps the Inspector's own responsive width until the user drags the right rail. */
 export const DEFAULT_RIGHT_WIDTH = 0;
 export const LAYOUT_DEEP_LINK_EVENT = 'atlas:navigate';
@@ -151,7 +151,12 @@ export interface LayoutProps {
   className?: string;
 }
 
-const RIGHT_FILL_CSS = '[data-atlas-right-panel] > aside:not(.fixed){width:100%!important;max-width:100%!important}';
+const RIGHT_FILL_CSS = `
+  [data-atlas-right-panel] aside:not(.fixed) { max-width: 100%; }
+  [data-atlas-right-sized] aside:not(.fixed) { width: 100% !important; }
+  [data-atlas-right-panel]:has(aside.fixed) { width: 0 !important; }
+  [data-atlas-right-panel]:has(aside.fixed) > [role=separator] { display: none; }
+`;
 
 export default function Layout({
   left, right, children, leftWidth, rightWidth, leftCollapsed, rightCollapsed,
@@ -163,6 +168,11 @@ export default function Layout({
   const widthRef = useRef({ leftWidth, rightWidth });
   widthRef.current = { leftWidth, rightWidth };
   const rightPanelRef = useRef<HTMLDivElement | null>(null);
+  /** Purely visual: the separator line only appears while that side is being dragged. */
+  const [resizing, setResizing] = useState<PanelSide | null>(null);
+
+  // Never leave the document unselectable if the shell unmounts mid-drag.
+  useEffect(() => () => { document.body.style.userSelect = ''; }, []);
 
   // Persist every layout change; writeLayoutState already swallows unavailable storage.
   useEffect(() => {
@@ -204,6 +214,9 @@ export default function Layout({
   const startResize = (side: PanelSide) => (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
     event.preventDefault();
+    setResizing(side);
+    // Freeze selection for the duration of the drag so text does not highlight mid-resize.
+    document.body.style.userSelect = 'none';
     const handle = event.currentTarget;
     const startX = event.clientX;
     // The right rail starts from its natural width until the first drag stores an explicit one.
@@ -220,11 +233,15 @@ export default function Layout({
     const end = () => {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', end);
+      window.removeEventListener('pointercancel', end);
+      setResizing(null);
+      document.body.style.userSelect = '';
       try { handle.releasePointerCapture?.(event.pointerId); } catch { /* capture already released */ }
     };
     try { handle.setPointerCapture?.(event.pointerId); } catch { /* pointer capture unsupported */ }
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
   };
 
   const resizeByKeyboard = (side: PanelSide, event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -242,33 +259,35 @@ export default function Layout({
     (side === 'left' ? onLeftWidthChange : onRightWidthChange)(side === 'left' ? DEFAULT_LEFT_WIDTH : DEFAULT_RIGHT_WIDTH);
   };
 
-  return <div className={cn('flex h-full min-h-0', className)}>
+  return <div className={cn('relative z-10 flex h-full min-h-0 gap-2 p-2', className)}>
     <style>{RIGHT_FILL_CSS}</style>
     {leftCollapsed
       ? leftAvailable
         ? <button type="button" aria-label="展开左侧栏" title="展开左侧栏 (Ctrl+B)" onClick={() => onLeftCollapsedChange(false)}
-            className="my-auto ml-0.5 grid h-16 w-4 shrink-0 place-items-center rounded-md text-fg-3 hover:bg-hover hover:text-fg"><PanelLeft size={13} /></button>
+            className="my-auto grid h-16 w-5 shrink-0 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg"><PanelLeft size={13} /></button>
         : null
       : <div className="relative flex min-h-0 shrink-0">
           {left}
+          {/* The 8px gap is the hit area; a 1px line only appears on hover or while dragging. */}
           <div role="separator" aria-orientation="vertical" aria-label="拖动调整左侧栏宽度" tabIndex={0}
             title="拖动调整宽度，双击恢复默认"
             onPointerDown={startResize('left')} onKeyDown={(event) => resizeByKeyboard('left', event)} onDoubleClick={() => resetWidth('left')}
-            className="absolute inset-y-0 -right-1 z-20 w-2 cursor-col-resize after:absolute after:inset-y-0 after:left-[3px] after:w-0.5 after:rounded-full hover:after:bg-brand/50 focus-visible:after:bg-brand" />
+            className={cn('absolute inset-y-0 -right-2 z-20 w-2 cursor-col-resize touch-none after:absolute after:inset-y-1.5 after:left-1/2 after:w-px after:-translate-x-1/2 after:rounded-full after:bg-brand/0 after:transition-colors after:duration-150 after:ease-[var(--ease-out)] hover:after:bg-brand/40 focus-visible:after:bg-brand', resizing === 'left' && 'after:bg-brand')} />
         </div>}
-    <div className="flex min-w-0 flex-1 flex-col">{children}</div>
+    <div className={cn('flex min-w-0 flex-1 flex-col', !rightCollapsed && right && 'min-w-[min(440px,42vw)]')}>{children}</div>
     {!rightCollapsed && right
-      ? <div ref={rightPanelRef} {...(rightWidth > 0 ? { 'data-atlas-right-panel': '' } : {})} className="relative flex min-h-0 shrink-0" style={rightWidth > 0 ? { width: rightWidth } : undefined}>
+      ? <div ref={rightPanelRef} data-atlas-right-panel="" data-atlas-right-sized={rightWidth > 0 ? '' : undefined}
+          className="relative flex min-h-0 min-w-0 shrink" style={rightWidth > 0 ? { width: rightWidth } : undefined}>
           <div role="separator" aria-orientation="vertical" aria-label="拖动调整右侧栏宽度" tabIndex={0}
             title="拖动调整宽度，双击恢复默认"
             onPointerDown={startResize('right')} onKeyDown={(event) => resizeByKeyboard('right', event)} onDoubleClick={() => resetWidth('right')}
-            className="absolute inset-y-0 -left-1 z-20 w-2 cursor-col-resize after:absolute after:inset-y-0 after:left-[3px] after:w-0.5 after:rounded-full hover:after:bg-brand/50 focus-visible:after:bg-brand" />
+            className={cn('absolute inset-y-0 -left-2 z-20 w-2 cursor-col-resize touch-none after:absolute after:inset-y-1.5 after:left-1/2 after:w-px after:-translate-x-1/2 after:rounded-full after:bg-brand/0 after:transition-colors after:duration-150 after:ease-[var(--ease-out)] hover:after:bg-brand/40 focus-visible:after:bg-brand', resizing === 'right' && 'after:bg-brand')} />
           {right}
         </div>
       : null}
     {rightCollapsed && rightAvailable
       ? <button type="button" aria-label="展开右侧栏" title="展开右侧栏 (Ctrl/Cmd+Shift+B)" onClick={() => onRightCollapsedChange(false)}
-          className="my-auto mr-0.5 grid h-16 w-4 shrink-0 place-items-center rounded-md text-fg-3 hover:bg-hover hover:text-fg"><PanelRight size={13} /></button>
+          className="my-auto grid h-16 w-5 shrink-0 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg"><PanelRight size={13} /></button>
       : null}
   </div>;
 }

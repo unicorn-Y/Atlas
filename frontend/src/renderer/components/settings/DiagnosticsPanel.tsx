@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../../services/api';
 import styles from '../../App.module.css';
+import { cn } from '../../ui/cn';
 import DiagnosticsHub from './DiagnosticsHub';
 
 type DiagnosticCheck = {
@@ -41,6 +42,13 @@ async function saveReport(report: DiagnosticReport): Promise<string | null> {
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a'); anchor.href = url; anchor.download = name; anchor.click(); URL.revokeObjectURL(url);
   return 'browser-download';
+}
+
+function checkTone(status: string): { dot: string; text: string; label: string } {
+  if (status === 'ok') return { dot: 'bg-ok', text: 'text-ok', label: '正常' };
+  if (status === 'warning') return { dot: 'bg-warn', text: 'text-warn', label: '提示' };
+  if (status === 'error') return { dot: 'bg-danger', text: 'text-danger', label: '错误' };
+  return { dot: 'bg-fg-3', text: 'text-fg-3', label: '未知' };
 }
 
 // Behavior reference: Claude Code's /doctor and /status diagnostics are local,
@@ -145,10 +153,11 @@ export default function DiagnosticsPanel({ apiBaseUrl, workspacePath = '' }: { a
     return check.detail;
   };
 
-  return <><section className={styles.settingsCard} aria-label="诊断报告">
+  return <div className={styles.settingsPage}>
+    <section className={styles.settingsCard} aria-label="诊断报告">
     <div className={styles.settingsCardHeading}>
-      <h2>本机诊断</h2>
-      <div className="flex gap-2">
+      <h2>诊断报告</h2>
+      <div className="flex flex-wrap gap-2">
         <button className={styles.settingsActionSecondary} type="button" disabled={openingDashboard} onClick={() => void openDashboard()}>
           {openingDashboard ? '正在打开…' : '打开本地控制台'}
         </button>
@@ -158,24 +167,44 @@ export default function DiagnosticsPanel({ apiBaseUrl, workspacePath = '' }: { a
       </div>
     </div>
     <p>诊断报告只读取本机后端状态和配置文件格式，不上传报告。密钥、令牌、配置内容和本机路径不会写入报告。单独点击模型连通性测试时，会向当前模型发送一条短测试请求。</p>
-    <div className="my-3 grid gap-2 rounded-lg bg-sunken p-3" aria-label="安全模式控制">
-      <p className="m-0 text-[12.5px]">后端当前{safeMode ? '以安全模式运行：跳过 MCP、市场技能、插件和扩展自动启动。' : '以正常模式运行。'}</p>
-      <label className="flex items-center gap-2 text-[12.5px]"><input type="checkbox" checked={rememberSafeMode} onChange={(event) => void setRemember(event.target.checked)} />下次仍以安全模式启动</label>
-      <button className={styles.settingsActionSecondary} type="button" disabled={restartingSafeMode} onClick={() => void restart(!safeMode)}>
-        {restartingSafeMode ? '正在重启…' : safeMode ? '正常重启' : '以安全模式重启'}
-      </button>
+    <div className="set-list my-3" aria-label="安全模式控制">
+      <div className="set-row">
+        <div className="min-w-0">
+          <div className="text-fg">后端当前{safeMode ? '以安全模式运行' : '以正常模式运行'}</div>
+          <small>{safeMode ? '安全模式会跳过 MCP、市场技能、插件和扩展的自动启动。' : '正常模式会加载全部已启用的组件。'}</small>
+        </div>
+        <button className={styles.settingsActionSecondary} type="button" disabled={restartingSafeMode} onClick={() => void restart(!safeMode)}>
+          {restartingSafeMode ? '正在重启…' : safeMode ? '正常重启' : '以安全模式重启'}
+        </button>
+      </div>
+      <div className="set-row">
+        <div className="min-w-0"><div className="text-fg">下次仍以安全模式启动</div><small>重启后保留这个选择</small></div>
+        <button type="button" role="switch" aria-checked={rememberSafeMode} aria-label="下次仍以安全模式启动" className="switch" onClick={() => void setRemember(!rememberSafeMode)} />
+      </div>
     </div>
     {error && <p className={styles.settingsError} role="alert">{error}</p>}
-    {message && <p role="status">{message}</p>}
+    {message && <p role="status" className="text-[12.5px] text-fg-2 [overflow-wrap:anywhere]">{message}</p>}
     {report && <div aria-live="polite">
       <p className={report.summary.status === 'ok' ? styles.settingsSuccess : styles.settingsStatus} role="status">
-        检查于 {new Date(report.generated_at).toLocaleString()} · {report.summary.check_count} 项，{report.summary.warning_count} 个提示，{report.summary.error_count} 个错误
+        检查于 {new Date(report.generated_at).toLocaleString()} · <span className="tabular-nums">{report.summary.check_count} 项，{report.summary.warning_count} 个提示，{report.summary.error_count} 个错误</span>
       </p>
-      <ul>
-        {report.checks.map((check) => <li key={check.id}>
-          <strong>{check.label}</strong>：{check.detail}{advice(check) && <small className="block text-fg-3">建议：{advice(check)}</small>}
-        </li>)}
-      </ul>
+      <div className="set-list my-3">
+        {report.checks.map((check) => {
+          const tone = checkTone(check.status);
+          return <div key={check.id} className="set-row items-start">
+            <div className="grid min-w-0 gap-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <i className={cn('size-1.5 shrink-0 rounded-full', tone.dot)} aria-hidden />
+                <strong className="text-[13px] font-medium text-fg">{check.label}</strong>
+                <code className="rounded-md bg-code px-1.5 py-0.5 font-mono text-[10.5px] text-fg-3 [overflow-wrap:anywhere]">{check.id}</code>
+              </div>
+              <small className="[overflow-wrap:anywhere]">{check.detail}</small>
+              {advice(check) && <small className="text-fg-3 [overflow-wrap:anywhere]">建议：{advice(check)}</small>}
+            </div>
+            <span className={cn('shrink-0 text-[11.5px]', tone.text)}>{tone.label}</span>
+          </div>;
+        })}
+      </div>
       <div className="my-3 flex flex-wrap gap-2">
         <button className={styles.settingsActionSecondary} type="button" disabled={probingModel} onClick={() => void probeModel()}>{probingModel ? '测试模型连接中…' : '测试模型连通性'}</button>
         <button className={styles.settingsActionSecondary} type="button" onClick={() => void copyReport()}>复制 JSON</button>
@@ -183,10 +212,12 @@ export default function DiagnosticsPanel({ apiBaseUrl, workspacePath = '' }: { a
         <button className={styles.settingsActionSecondary} type="button" disabled={nativeAction !== ''} onClick={() => void captureHeap()}>{nativeAction === 'heap' ? '正在采集…' : '导出 Heap Snapshot'}</button>
         <button className={styles.settingsActionSecondary} type="button" disabled={nativeAction !== ''} onClick={() => void toggleTrace()}>{nativeAction === 'trace' ? '正在处理…' : traceActive ? '停止并导出性能追踪' : '开始性能追踪'}</button>
       </div>
-      {modelProbe && <p role={modelProbe.ok ? 'status' : 'alert'} className={modelProbe.ok ? styles.settingsSuccess : styles.settingsError}>{modelProbe.ok ? '模型连通性通过。' : `模型连通性失败：${modelProbe.message}`}</p>}
+      {modelProbe && <p role={modelProbe.ok ? 'status' : 'alert'} className={cn(modelProbe.ok ? styles.settingsSuccess : styles.settingsError, '[overflow-wrap:anywhere]')}>{modelProbe.ok ? '模型连通性通过。' : `模型连通性失败：${modelProbe.message}`}</p>}
       <label>可复制的诊断报告
-        <textarea readOnly rows={10} value={JSON.stringify(report, null, 2)} onFocus={(event) => event.currentTarget.select()} />
+        <textarea readOnly rows={10} aria-label="可复制的诊断报告 JSON" value={JSON.stringify(report, null, 2)} onFocus={(event) => event.currentTarget.select()} />
       </label>
     </div>}
-  </section><DiagnosticsHub apiBaseUrl={apiBaseUrl} workspacePath={workspacePath} /> </>;
+  </section>
+    <DiagnosticsHub apiBaseUrl={apiBaseUrl} workspacePath={workspacePath} />
+  </div>;
 }

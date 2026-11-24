@@ -23,13 +23,13 @@ function writePref(key: string, value: unknown) {
 function newId() {
   return typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
-/** Anchored to the window's top-right corner so it stays put when the window resizes. */
-interface Pos { right: number; top: number }
+/** Anchored to the window's bottom-right corner so it stays put when the window resizes. */
+interface Pos { right: number; bottom: number }
 function clampPos(pos: Pos, width: number): Pos {
   if (!window.innerWidth) return pos;
   return {
     right: Math.min(Math.max(8, pos.right), Math.max(8, window.innerWidth - width - 8)),
-    top: Math.min(Math.max(8, pos.top), Math.max(8, window.innerHeight - 48)),
+    bottom: Math.min(Math.max(8, pos.bottom), Math.max(8, window.innerHeight - 48)),
   };
 }
 
@@ -38,14 +38,18 @@ export default function PersonalTodos({ apiBaseUrl, connected }: { apiBaseUrl: s
   const [loaded, setLoaded] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState<string | null>(null);
-  const [open, setOpen] = useState(() => readPref(OPEN_KEY, true));
+  const [open, setOpen] = useState(() => readPref(OPEN_KEY, false));
   const [showDone, setShowDone] = useState(() => readPref(SHOW_DONE_KEY, false));
-  const [pos, setPos] = useState<Pos>(() => { const saved = readPref<Partial<Pos>>(POS_KEY, {}); return { right: saved.right ?? 20, top: saved.top ?? 56 }; });
+  const [pos, setPos] = useState<Pos>(() => { const saved = readPref<Partial<Pos>>(POS_KEY, {}); return { right: saved.right ?? 20, bottom: saved.bottom ?? 18 }; });
   const [draft, setDraft] = useState('');
   const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
   const dirty = useRef(false);
+  const suppressClickUntil = useRef(0);
   const drag = useRef<{ x: number; y: number; start: Pos; moved: boolean } | null>(null);
   const cardRef = useRef<HTMLDivElement>(null);
+  const pillRef = useRef<HTMLButtonElement>(null);
+  /** The visible width of whichever surface is mounted, for window-edge clamping. */
+  const surfaceWidth = () => cardRef.current?.offsetWidth ?? pillRef.current?.offsetWidth ?? CARD_WIDTH;
 
   // Load independently of the rest of the app's connection state; `connected` only re-triggers a retry.
   useEffect(() => {
@@ -70,7 +74,7 @@ export default function PersonalTodos({ apiBaseUrl, connected }: { apiBaseUrl: s
   }, [items, apiBaseUrl]);
 
   useEffect(() => {
-    const onResize = () => setPos((current) => clampPos(current, cardRef.current?.offsetWidth ?? CARD_WIDTH));
+    const onResize = () => setPos((current) => clampPos(current, surfaceWidth()));
     window.addEventListener('resize', onResize);
     onResize();
     return () => window.removeEventListener('resize', onResize);
@@ -107,7 +111,7 @@ export default function PersonalTodos({ apiBaseUrl, connected }: { apiBaseUrl: s
     const { x, y, start } = drag.current;
     if (Math.abs(event.clientX - x) + Math.abs(event.clientY - y) < 3) return;
     drag.current.moved = true;
-    setPos(clampPos({ right: start.right - (event.clientX - x), top: start.top + (event.clientY - y) }, cardRef.current?.offsetWidth ?? CARD_WIDTH));
+    setPos(clampPos({ right: start.right - (event.clientX - x), bottom: start.bottom - (event.clientY - y) }, surfaceWidth()));
   };
   const onPointerUp = () => {
     const wasDrag = drag.current?.moved;
@@ -120,23 +124,25 @@ export default function PersonalTodos({ apiBaseUrl, connected }: { apiBaseUrl: s
   const done = items.filter((item) => item.done).sort((a, b) => (b.done_at ?? '').localeCompare(a.done_at ?? ''));
 
   if (!open) return (
-    <div ref={cardRef} style={{ right: pos.right, top: pos.top }}
-      className="fixed z-40 flex select-none items-center gap-1.5 rounded-full border border-line bg-overlay px-3 py-1.5 text-[12.5px] text-fg-2 shadow-raised hover:text-fg cursor-grab active:cursor-grabbing"
+    <button ref={pillRef} type="button" style={{ right: pos.right, bottom: pos.bottom }} title="展开待办（可拖动）"
+      aria-label={pending.length > 0 ? `待办，${pending.length} 项未完成` : '待办'}
+      className="pressable fixed z-40 flex h-8 cursor-grab select-none items-center gap-1.5 rounded-full raised px-3 text-[12px] text-fg-2 hover:text-fg active:cursor-grabbing"
       onPointerDown={onPointerDown} onPointerMove={onPointerMove}
-      onPointerUp={() => { if (!onPointerUp()) toggleOpen(); }}
-      role="button" title="展开待办（可拖动）">
-      <ListTodo size={14} className="text-brand" />
-      <span>待办</span>
-      {pending.length > 0 && <span className="rounded-full bg-brand-soft px-1.5 text-[11px] font-medium text-brand">{pending.length}</span>}
-    </div>
+      onPointerUp={() => { if (onPointerUp()) suppressClickUntil.current = Date.now() + 250; }}
+      onClick={() => { if (Date.now() < suppressClickUntil.current) return; toggleOpen(); }}>
+      <ListTodo size={14} strokeWidth={1.75} className="shrink-0 text-brand" aria-hidden="true" />
+      <span className="whitespace-nowrap">待办</span>
+      {pending.length > 0 && <span className="min-w-4 shrink-0 rounded-full bg-brand-soft px-1.5 text-[11px] font-medium tabular-nums text-brand">{pending.length}</span>}
+    </button>
   );
 
   const row = (item: PersonalTodo) => (
-    <li key={item.id} className="group flex items-start gap-2 rounded-md px-1.5 py-1 hover:bg-hover">
+    <li key={item.id} className="group flex items-start gap-2 rounded-lg px-1.5 py-1 hover:bg-hover">
       <button data-no-drag type="button" onClick={() => toggleDone(item.id)} title={item.done ? '标记为未完成' : '标记为已完成'}
+        aria-label={item.done ? '标记为未完成' : '标记为已完成'} aria-pressed={item.done}
         className={cn('mt-[3px] grid size-[15px] shrink-0 place-items-center rounded-[4px] border',
           item.done ? 'border-brand bg-brand text-on-primary' : 'border-line-strong hover:border-brand')}>
-        {item.done && <Check size={11} strokeWidth={3} />}
+        {item.done && <Check size={11} strokeWidth={3} aria-hidden="true" />}
       </button>
       {editing?.id === item.id ? (
         <textarea data-no-drag autoFocus rows={1} value={editing.text}
@@ -147,46 +153,47 @@ export default function PersonalTodos({ apiBaseUrl, connected }: { apiBaseUrl: s
             if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); commitEdit(); }
             if (event.key === 'Escape') setEditing(null);
           }}
-          className="min-w-0 flex-1 resize-none rounded border border-brand bg-bg px-1 text-[13px] leading-[1.5] text-fg outline-none [field-sizing:content]" />
+          className="min-w-0 flex-1 resize-none rounded-lg border border-brand bg-bg px-1 text-[13px] leading-[1.5] text-fg [field-sizing:content]" />
       ) : (
         <span onDoubleClick={() => setEditing({ id: item.id, text: item.text })}
-          className={cn('min-w-0 flex-1 whitespace-pre-wrap break-words text-[13px] leading-[1.5]', item.done ? 'text-fg-3 line-through' : 'text-fg')}>
+          className={cn('min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere] text-[13px] leading-[1.5]', item.done ? 'text-fg-3 line-through' : 'text-fg')}>
           {item.text}
         </span>
       )}
       {editing?.id !== item.id && (
-        <span data-no-drag className="flex shrink-0 items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100">
-          <button type="button" title="修改" onClick={() => setEditing({ id: item.id, text: item.text })} className="rounded p-0.5 text-fg-3 hover:text-fg"><Pencil size={12} /></button>
-          <button type="button" title="删除" onClick={() => remove(item.id)} className="rounded p-0.5 text-fg-3 hover:text-danger"><Trash2 size={12} /></button>
+        <span data-no-drag className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-150 ease-[var(--ease-out)] group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100">
+          <button type="button" title="修改" aria-label="修改待办" onClick={() => setEditing({ id: item.id, text: item.text })} className="grid size-6 place-items-center rounded-md text-fg-3 hover:text-fg"><Pencil size={12} strokeWidth={1.75} aria-hidden="true" /></button>
+          <button type="button" title="删除" aria-label="删除待办" onClick={() => remove(item.id)} className="grid size-6 place-items-center rounded-md text-fg-3 hover:text-danger"><Trash2 size={12} strokeWidth={1.75} aria-hidden="true" /></button>
         </span>
       )}
     </li>
   );
 
   return (
-    <div ref={cardRef} style={{ right: pos.right, top: pos.top, width: CARD_WIDTH }}
-      className="fixed z-40 flex max-h-[min(560px,calc(100vh-80px))] flex-col rounded-xl border border-line bg-overlay shadow-pop">
-      <div className="flex select-none items-center gap-2 border-b border-line px-3 py-2 cursor-grab active:cursor-grabbing"
+    <div ref={cardRef} style={{ right: pos.right, bottom: pos.bottom, width: CARD_WIDTH }}
+      className="pop scroll-contain fixed z-40 flex max-h-[min(560px,calc(100vh-80px))] flex-col overflow-hidden rounded-2xl">
+      <div className="flex h-10 cursor-grab select-none items-center gap-2 border-b border-line px-3 active:cursor-grabbing"
         onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp}
         onDoubleClick={(event) => { if (!(event.target as HTMLElement).closest('[data-no-drag]')) toggleOpen(); }}>
-        <ListTodo size={15} className="text-brand" />
-        <span className="text-[13px] font-semibold text-heading">我的待办</span>
-        <span className="text-[12px] text-fg-3">{pending.length ? `${pending.length} 项未完成` : loaded ? '全部完成' : ''}</span>
-        <GripHorizontal size={14} className="ml-auto text-fg-3" />
-        <button data-no-drag type="button" onClick={toggleOpen} title="折叠" className="rounded p-0.5 text-fg-3 hover:bg-hover hover:text-fg"><Minus size={14} /></button>
+        <ListTodo size={15} strokeWidth={1.75} className="shrink-0 text-brand" aria-hidden="true" />
+        <span className="min-w-0 truncate text-[13px] font-semibold text-heading" title="我的待办">我的待办</span>
+        <span className="shrink-0 text-[12px] tabular-nums text-fg-3">{pending.length ? `${pending.length} 项未完成` : loaded ? '全部完成' : ''}</span>
+        <GripHorizontal size={14} strokeWidth={1.75} className="ml-auto shrink-0 text-fg-3" aria-hidden="true" />
+        <button data-no-drag type="button" onClick={toggleOpen} title="折叠" aria-label="折叠待办" className="pressable grid size-7 shrink-0 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg"><Minus size={14} strokeWidth={1.75} aria-hidden="true" /></button>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-1.5 py-1.5">
+      <div className="scroll-contain min-h-0 flex-1 overflow-y-auto px-2 py-1.5">
         {pending.length === 0 && loaded && <p className="px-2 py-3 text-center text-[12.5px] text-fg-3">没有待办，下面添加一条计划</p>}
         <ul className="m-0 list-none p-0">{pending.map(row)}</ul>
         {done.length > 0 && (
           <div className="mt-1 border-t border-line pt-1">
             <div className="flex items-center px-1">
               <button type="button" onClick={() => setShowDone((value) => { writePref(SHOW_DONE_KEY, !value); return !value; })}
-                className="flex items-center gap-1 rounded px-1 py-0.5 text-[12px] text-fg-3 hover:text-fg">
-                {showDone ? <ChevronDown size={12} /> : <ChevronRight size={12} />}已完成 {done.length}
+                aria-expanded={showDone} aria-label={`已完成 ${done.length} 项`}
+                className="flex h-7 items-center gap-1 rounded-md px-1.5 text-[12px] text-fg-3 hover:text-fg">
+                {showDone ? <ChevronDown size={12} strokeWidth={1.75} aria-hidden="true" /> : <ChevronRight size={12} strokeWidth={1.75} aria-hidden="true" />}已完成 <span className="tabular-nums">{done.length}</span>
               </button>
-              {showDone && <button type="button" onClick={clearDone} className="ml-auto rounded px-1 py-0.5 text-[11.5px] text-fg-3 hover:text-danger">清空已完成</button>}
+              {showDone && <button type="button" onClick={clearDone} className="ml-auto rounded-md px-1.5 py-0.5 text-[11.5px] text-fg-3 hover:text-danger">清空已完成</button>}
             </div>
             {showDone && <ul className="m-0 list-none p-0">{done.map(row)}</ul>}
           </div>
@@ -195,11 +202,11 @@ export default function PersonalTodos({ apiBaseUrl, connected }: { apiBaseUrl: s
 
       <form className="flex items-center gap-1.5 border-t border-line px-2 py-2" onSubmit={(event) => { event.preventDefault(); add(); }}>
         <input value={draft} onChange={(event) => setDraft(event.target.value)} placeholder={loaded ? '添加待办，回车保存' : '正在读取待办…'}
-          disabled={!loaded}
+          aria-label="添加待办" disabled={!loaded}
           onKeyDown={(event) => { if (event.key === 'Enter' && event.nativeEvent.isComposing) event.preventDefault(); }}
-          className="min-w-0 flex-1 rounded-md border border-line bg-bg px-2 py-1 text-[13px] text-fg outline-none placeholder:text-fg-3 focus:border-brand" />
-        <button type="submit" disabled={!draft.trim()} title="添加"
-          className="grid size-7 place-items-center rounded-md bg-brand text-on-primary disabled:opacity-40"><Plus size={14} /></button>
+          className="h-8 min-w-0 flex-1 rounded-lg border border-line bg-bg px-2.5 text-[13px] text-fg outline-none placeholder:text-fg-3 focus-visible:border-brand" />
+        <button type="submit" disabled={!draft.trim()} title="添加" aria-label="添加待办"
+          className="pressable grid size-8 shrink-0 place-items-center rounded-lg bg-brand text-on-primary disabled:opacity-40"><Plus size={14} strokeWidth={1.75} aria-hidden="true" /></button>
       </form>
       {error && <p className="m-0 border-t border-line px-3 py-1.5 text-[11.5px] text-danger">{error}</p>}
     </div>

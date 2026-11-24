@@ -1,7 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ChevronDown, SlidersHorizontal } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { cn } from '../ui/cn';
+import { Button } from '../ui/Button';
+import * as PopoverPrimitive from '@radix-ui/react-popover';
+import { Popover, PopoverContent, PopoverTrigger } from './primitives/Popover';
 
 export type ThreadClassId = 'messages' | 'model' | 'tools' | 'approvals' | 'plans' | 'checks' | 'files' | 'status';
 export type ThreadPresentationMode = 'normal' | 'thinking' | 'verbose' | 'everything' | 'detailed' | 'compact' | 'quiet' | 'messages' | 'custom';
@@ -36,7 +39,7 @@ const NONE_COLLAPSED: Record<ThreadClassId, boolean> = {
 export function settingsForMode(mode: ThreadPresentationMode): ThreadPresentationSettings {
   if (mode === 'normal') return {
     mode, show: { ...ALL_VISIBLE },
-    collapsed: { ...NONE_COLLAPSED, tools: true, checks: true, files: true, status: true },
+    collapsed: { ...NONE_COLLAPSED, model: true, tools: true, checks: true, files: true, status: true },
     groupByClass: true, announceCompletedReplies: true,
   };
   if (mode === 'thinking') return {
@@ -109,18 +112,6 @@ export function ThreadPresentationControls({ settings, onChange }: {
   hasReasoning: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      setOpen(false);
-      requestAnimationFrame(() => triggerRef.current?.focus());
-    };
-    document.addEventListener('keydown', closeOnEscape);
-    return () => document.removeEventListener('keydown', closeOnEscape);
-  }, [open]);
   const chooseMode = (mode: ThreadPresentationMode) => {
     onChange(mode === 'custom'
       ? { ...settings, mode }
@@ -130,14 +121,13 @@ export function ThreadPresentationControls({ settings, onChange }: {
     onChange({ ...settings, mode: 'custom', [field]: { ...settings[field], [id]: value } });
   };
 
-  return <div className="sticky top-2 z-30 h-0 overflow-visible pointer-events-none">
-    <div className="relative w-fit max-w-full pointer-events-auto">
-      <button ref={triggerRef} type="button" onClick={() => setOpen((value) => !value)} aria-expanded={open} aria-controls="thread-presentation-panel"
-        className="flex items-center gap-1.5 rounded-lg bg-[var(--sheet-solid)]/90 px-2 py-1 text-[12px] text-fg-3 backdrop-blur hover:bg-hover hover:text-fg"
-        aria-label="时间线显示设置">
-        <SlidersHorizontal size={14} aria-hidden="true" />显示方式 <span className="text-fg-3">· {MODE_LABELS[settings.mode]}</span><ChevronDown size={12} aria-hidden="true" />
-      </button>
-      {open && <div id="thread-presentation-panel" className="absolute left-0 top-9 w-[min(360px,calc(100vw-2rem))] rounded-xl border border-border bg-surface p-3 shadow-xl" role="group" aria-label="时间线显示选项">
+  return <Popover open={open} onOpenChange={setOpen}>
+    <PopoverTrigger asChild>
+      <Button size="sm" variant="ghost" aria-label="时间线显示设置">
+        <SlidersHorizontal aria-hidden="true" /><span>显示<span className="hidden @min-[460px]:inline"> · {MODE_LABELS[settings.mode]}</span></span><ChevronDown aria-hidden="true" />
+      </Button>
+    </PopoverTrigger>
+    <PopoverContent label="时间线显示选项" align="end" className="w-[min(350px,calc(100vw-24px))] overscroll-contain p-3">
         <fieldset className="m-0 border-0 p-0">
           <legend className="mb-2 text-[12px] font-semibold text-heading">预设</legend>
           <div className="grid grid-cols-2 gap-1.5">
@@ -169,13 +159,12 @@ export function ThreadPresentationControls({ settings, onChange }: {
             </label>
           </div>)}
         </div>
-        <div className="mt-3 flex items-center justify-between">
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-1">
           <button type="button" onClick={() => onChange(settingsForMode('everything'))} className="rounded-md px-2 py-1 text-[11.5px] text-fg-2 hover:bg-hover">重置为全部显示</button>
-          <button type="button" onClick={() => { setOpen(false); requestAnimationFrame(() => triggerRef.current?.focus()); }} className="rounded-md px-2 py-1 text-[11.5px] text-fg-2 hover:bg-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand">完成</button>
+          <PopoverPrimitive.Close asChild><Button size="sm" variant="ghost">完成</Button></PopoverPrimitive.Close>
         </div>
-      </div>}
-    </div>
-  </div>;
+    </PopoverContent>
+  </Popover>;
 }
 
 const MODES: Array<{ id: ThreadPresentationMode; label: string }> = [

@@ -18,11 +18,11 @@ interface Goal {
 interface GoalEvent { event_id: string; sequence: number; event: string; timestamp: string; data?: Record<string, unknown> }
 
 const STATUS: Record<string, { label: string; tone: string }> = {
-  active: { label: '进行中', tone: 'var(--brand)' },
-  paused: { label: '已暂停', tone: 'var(--ink3)' },
-  done: { label: '已达成', tone: 'var(--ok)' },
-  blocked: { label: '卡住了', tone: 'var(--danger)' },
-  cleared: { label: '已清除', tone: 'var(--ink3)' },
+  active: { label: '进行中', tone: 'text-brand' },
+  paused: { label: '已暂停', tone: 'text-fg-3' },
+  done: { label: '已达成', tone: 'text-ok' },
+  blocked: { label: '卡住了', tone: 'text-danger' },
+  cleared: { label: '已清除', tone: 'text-fg-3' },
 };
 const EVENT: Record<string, string> = {
   'goal.created': '创建目标',
@@ -71,6 +71,7 @@ export default function GoalsPanel({ apiBaseUrl, connected, onToast }: { apiBase
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState('');
   const [form, setForm] = useState({ name: '', goal: '', freq: 'hours' as Freq, hours: '2', time: '09:00', weekday: 0 });
+  const patchForm = (patch: Partial<typeof form>) => setForm((current) => Object.assign({}, current, patch));
 
   const refresh = useCallback(async () => {
     if (!connected) return;
@@ -102,10 +103,10 @@ export default function GoalsPanel({ apiBaseUrl, connected, onToast }: { apiBase
     const id = `goal-${Date.now().toString(36)}`;
     setBusy(true);
     try {
-      await api(apiBaseUrl, '/api/goals', { method: 'POST', json: { id, name: form.name.trim() || form.goal.trim().slice(0, 24), goal: form.goal.trim(), ...trigger } });
+      await api(apiBaseUrl, '/api/goals', { method: 'POST', json: Object.assign({ id, name: form.name.trim() || form.goal.trim().slice(0, 24), goal: form.goal.trim() }, trigger) });
       setCreating(false);
       setSelected(id);
-      setForm({ ...form, name: '', goal: '' });
+      patchForm({ name: '', goal: '' });
       onToast('已创建目标');
       setError('');
     } catch (exc) { setError(exc instanceof Error ? exc.message : String(exc)); }
@@ -134,91 +135,91 @@ export default function GoalsPanel({ apiBaseUrl, connected, onToast }: { apiBase
     ? 'blocked' : current?.goal_status;
 
   return <>
-    <div className="btns" style={{ justifyContent: 'flex-end', marginBottom: 12 }}>
-      <button className="btn ghost" onClick={() => void refresh()} disabled={busy || !connected} aria-label="刷新目标">{busy ? <LoaderCircle size={15} className="spin" /> : <RefreshCw size={15} />}</button>
-      <button className="btn primary" disabled={!connected || busy} onClick={() => setCreating(true)}><Plus size={15} />新建目标</button>
+    <div className="mb-3 flex items-center justify-end gap-1.5">
+      <button type="button" className="btn ghost h-8" onClick={() => void refresh()} disabled={busy || !connected} aria-label="刷新目标">{busy ? <LoaderCircle size={15} className="spin" /> : <RefreshCw size={15} />}</button>
+      <button type="button" className={`btn h-8 ${creating ? '' : 'primary'}`} disabled={!connected || busy} onClick={() => setCreating(true)}><Plus size={15} />新建目标</button>
     </div>
-    {error && <div className="error-note" role="alert"><span>{error}</span><button className="iconbtn" aria-label="关闭错误提示" onClick={() => setError('')}><X size={15} /></button></div>}
+    {error && <div className="error-note" role="alert"><span>{error}</span><button type="button" className="iconbtn" aria-label="关闭错误提示" onClick={() => setError('')}><X size={15} /></button></div>}
 
-    {creating && <form className="card glass form" onSubmit={(event) => void create(event)}>
+    {creating && <form className="card form" onSubmit={(event) => void create(event)}>
       <h2>新建持续目标</h2>
-      <label>要达成的结果<textarea required autoFocus value={form.goal} onChange={(event) => setForm({ ...form, goal: event.target.value })} placeholder="写清楚怎样算完成，例如：让 Atlas 仓库的前端测试全部通过，并且 npm run build 成功" /></label>
+      <label>要达成的结果<textarea required autoFocus value={form.goal} onChange={(event) => patchForm({ goal: event.target.value })} placeholder="写清楚怎样算完成，例如：让 Atlas 仓库的前端测试全部通过，并且 npm run build 成功" /></label>
       <div className="two">
-        <label>名称<input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} placeholder="留空则用目标开头" /></label>
-        <label>多久推进一轮<select value={form.freq} onChange={(event) => setForm({ ...form, freq: event.target.value as Freq })}><option value="hours">每隔几小时</option><option value="daily">每天</option><option value="weekly">每周</option></select></label>
+        <label>名称<input value={form.name} onChange={(event) => patchForm({ name: event.target.value })} placeholder="留空则用目标开头" /></label>
+        <label>多久推进一轮<select value={form.freq} onChange={(event) => patchForm({ freq: event.target.value as Freq })}><option value="hours">每隔几小时</option><option value="daily">每天</option><option value="weekly">每周</option></select></label>
       </div>
       <div className="two">
         {form.freq === 'hours'
-          ? <label>间隔（小时）<input type="number" min={1} max={168} value={form.hours} onChange={(event) => setForm({ ...form, hours: event.target.value })} /></label>
-          : <label>时间<input type="time" required value={form.time} onChange={(event) => setForm({ ...form, time: event.target.value })} /></label>}
-        {form.freq === 'weekly' && <label>星期<select value={form.weekday} onChange={(event) => setForm({ ...form, weekday: Number(event.target.value) })}>{WEEKDAYS.map((day, index) => <option key={day} value={index}>星期{day}</option>)}</select></label>}
+          ? <label>间隔（小时）<input type="number" min={1} max={168} value={form.hours} onChange={(event) => patchForm({ hours: event.target.value })} /></label>
+          : <label>时间<input type="time" required value={form.time} onChange={(event) => patchForm({ time: event.target.value })} /></label>}
+        {form.freq === 'weekly' && <label>星期<select value={form.weekday} onChange={(event) => patchForm({ weekday: Number(event.target.value) })}>{WEEKDAYS.map((day, index) => <option key={day} value={index}>星期{day}</option>)}</select></label>}
       </div>
-      <div className="foot"><button type="button" className="btn ghost" onClick={() => setCreating(false)}>取消</button><button className="btn primary" disabled={busy || !form.goal.trim()}>创建目标</button></div>
+      <div className="foot"><button type="button" className="btn ghost h-8" onClick={() => setCreating(false)}>取消</button><button type="submit" className="btn primary h-8" disabled={busy || !form.goal.trim()}>创建目标</button></div>
     </form>}
 
     <div className="split">
-      <div className="list glass" role="listbox" aria-label="持续目标">
+      <div className="list" role="listbox" aria-label="持续目标">
         {goals.map((goal) => {
           const value = goal.goal_status === 'paused' && goal.goal_progress?.last_verdict === 'blocked'
             ? 'blocked' : goal.goal_status;
-          const status = STATUS[value ?? ''] ?? { label: value ?? '未开始', tone: 'var(--ink3)' };
-          return <button className="row" role="option" key={goal.id} aria-selected={goal.id === selected} onClick={() => setSelected(goal.id)}>
-            <span className="ico ether"><Target size={17} /></span>
-            <span style={{ minWidth: 0 }}><p>{goal.name}</p><small>{goal.goal}</small></span>
-            <span className="when"><b style={{ color: status.tone }}>{status.label}</b>已推进 {goal.run_count ?? 0} 轮</span>
+          const status = STATUS[value ?? ''] ?? { label: value ?? '未开始', tone: 'text-fg-3' };
+          return <button type="button" className="row" role="option" key={goal.id} aria-selected={goal.id === selected} onClick={() => setSelected(goal.id)}>
+            <span className="ico brass" aria-hidden="true"><Target size={17} /></span>
+            <span className="min-w-0"><p title={goal.name}>{goal.name}</p><small title={goal.goal}>{goal.goal}</small></span>
+            <span className="when"><b className={status.tone}>{status.label}</b><span className="tabular-nums">已推进 {goal.run_count ?? 0} 轮</span></span>
           </button>;
         })}
-        {!goals.length && <div className="empty"><Target size={22} /><b>还没有持续目标</b>目标会一轮轮推进，直到 Atlas 检查确认完成。比如「让测试全部通过」。</div>}
+        {!goals.length && <div className="empty"><Target size={22} /><b>还没有持续目标</b>目标会一轮轮推进，直到 Atlas 检查确认完成。比如「让测试全部通过」。<div className="mt-3"><button type="button" className="btn h-8" disabled={!connected} onClick={() => setCreating(true)}><Plus size={14} />新建目标</button></div></div>}
       </div>
-      {current ? <aside className="detail glass" aria-label="目标详情">
+      {current ? <aside className="detail" aria-label="目标详情">
         <h2>{current.name}</h2>
         <div className="sub">{STATUS[currentStatus ?? '']?.label ?? '未开始'}，{describeSchedule(current)}推进一轮</div>
         <dl>
           <div><dt>目标</dt><dd>{editing
             ? <form onSubmit={(event) => { event.preventDefault(); const goal = editing.trim(); if (goal) void act(() => api(apiBaseUrl, `/api/goals/${encodeURIComponent(current.id)}`, { method: 'PUT', json: { goal } }), '目标已更新，会从头重新推进').then(() => setEditing('')); }}>
-              <textarea autoFocus value={editing} onChange={(event) => setEditing(event.target.value)} rows={3} style={{ width: '100%' }} />
-              <div className="btns"><button className="btn primary" disabled={busy || !editing.trim()}>保存</button><button type="button" className="btn ghost" onClick={() => setEditing('')}>取消</button></div>
+              <textarea autoFocus value={editing} onChange={(event) => setEditing(event.target.value)} rows={3} className="w-full rounded-lg bg-sunken px-2.5 py-2 text-[12.5px] text-fg ring-1 ring-line outline-none focus:ring-brand" />
+              <div className="btns mt-2"><button type="submit" className="btn primary h-8" disabled={busy || !editing.trim()}>保存</button><button type="button" className="btn ghost h-8" onClick={() => setEditing('')}>取消</button></div>
             </form>
             : current.goal}</dd></div>
           {(current.goal_progress?.last_reason || (currentStatus === 'blocked' && current.goal_progress?.paused_reason)) && <div><dt>{currentStatus === 'blocked' ? '卡住原因' : '上次评价'}</dt><dd>{currentStatus === 'blocked' ? current.goal_progress?.paused_reason : current.goal_progress?.last_reason}</dd></div>}
-          {current.goal_progress && <div><dt>推进轮数</dt><dd>{current.goal_progress.turns_used ?? 0} / {current.goal_progress.max_turns ?? 20}</dd></div>}
+          {current.goal_progress && <div><dt>推进轮数</dt><dd className="tabular-nums">{current.goal_progress.turns_used ?? 0} / {current.goal_progress.max_turns ?? 20}</dd></div>}
           {current.goal_progress?.needs_plan
-            ? <div><dt>当前阶段</dt><dd style={{ color: 'var(--brand)' }}>规划中 · 下一轮先拆解里程碑再动手（已用 {current.goal_progress.plan_attempts ?? 0}/{current.goal_progress.max_plan_attempts ?? 2} 轮）</dd></div>
+            ? <div><dt>当前阶段</dt><dd className="text-brand tabular-nums">规划中 · 下一轮先拆解里程碑再动手（已用 {current.goal_progress.plan_attempts ?? 0}/{current.goal_progress.max_plan_attempts ?? 2} 轮）</dd></div>
             : subgoals.length > 0
-              ? <div><dt>当前阶段</dt><dd>执行中 · 里程碑 {current.goal_progress?.completed_count ?? 0}/{subgoals.length} 完成</dd></div>
+              ? <div><dt>当前阶段</dt><dd className="tabular-nums">执行中 · 里程碑 {current.goal_progress?.completed_count ?? 0}/{subgoals.length} 完成</dd></div>
               : current.goal_progress?.decomposition_required === false
-                ? <div><dt>当前阶段</dt><dd style={{ color: 'var(--ink3)' }}>直接执行（已关闭拆解检查）</dd></div>
-                : <div><dt>当前阶段</dt><dd style={{ color: 'var(--ink3)' }}>直接执行（拆解轮次已用尽，未保存里程碑）</dd></div>}
-          <div><dt>下一轮</dt><dd>{current.next_run_at ? `${new Date(current.next_run_at).toLocaleString()}（${relativeTime(current.next_run_at)}）` : '未排期'}</dd></div>
+                ? <div><dt>当前阶段</dt><dd className="text-fg-3">直接执行（已关闭拆解检查）</dd></div>
+                : <div><dt>当前阶段</dt><dd className="text-fg-3">直接执行（拆解轮次已用尽，未保存里程碑）</dd></div>}
+          <div><dt>下一轮</dt><dd className="tabular-nums">{current.next_run_at ? `${new Date(current.next_run_at).toLocaleString()}（${relativeTime(current.next_run_at)}）` : '未排期'}</dd></div>
         </dl>
         {subgoals.length > 0 && <>
-          <h3 style={{ fontSize: 13, margin: '14px 0 6px' }}>检查条件</h3>
-          <ol style={{ listStyle: 'none', margin: 0, padding: 0, display: 'grid', gap: 6, fontSize: 13 }}>
+          <h3 className="mb-1.5 mt-3.5 text-[12.5px] font-semibold text-fg-2">检查条件</h3>
+          <ol className="m-0 grid list-none gap-1.5 p-0 text-[12.5px]">
             {subgoals.map((item, index) => {
               const done = (current.goal_progress?.completed_subgoals ?? []).includes(index + 1);
-              return <li key={`${index}:${item}`} style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
-                {done ? <CircleCheck size={15} color="var(--ok)" /> : <CircleDashed size={15} color="var(--ink3)" />}
-                <span style={done ? { color: 'var(--ink3)', textDecoration: 'line-through' } : undefined}>{item}</span>
+              return <li key={`${index}:${item}`} className="flex items-start gap-2">
+                {done ? <CircleCheck size={15} className="mt-0.5 shrink-0 text-ok" /> : <CircleDashed size={15} className="mt-0.5 shrink-0 text-fg-3" />}
+                <span className={done ? 'text-fg-3 line-through' : 'text-fg-2'}>{item}</span>
               </li>;
             })}
           </ol>
         </>}
         {trace.length > 0 && <>
-          <h3 style={{ fontSize: 13, margin: '14px 0 6px' }}>推进记录</h3>
-          <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'grid', gap: 6, fontSize: 12.5, maxHeight: 220, overflow: 'auto' }}>
+          <h3 className="mb-1.5 mt-3.5 text-[12.5px] font-semibold text-fg-2">推进记录</h3>
+          <ul className="m-0 grid max-h-[220px] list-none gap-1.5 overflow-auto scroll-contain p-0 text-[12px]">
             {trace.slice(0, 40).map((event) => <li key={event.event_id}>
-              <b style={{ fontWeight: 500 }}>{EVENT[event.event] ?? event.event}</b>
-              <span style={{ color: 'var(--ink3)' }}> · {relativeTime(event.timestamp)}</span>
-              {eventDetail(event) && <div style={{ color: 'var(--ink3)' }}>{eventDetail(event)}</div>}
+              <b className="font-medium text-fg-2">{EVENT[event.event] ?? event.event}</b>
+              <span className="tabular-nums text-fg-3"> · {relativeTime(event.timestamp)}</span>
+              {eventDetail(event) && <div className="text-fg-3">{eventDetail(event)}</div>}
             </li>)}
           </ul>
         </>}
         <div className="btns">
-          <button className="btn primary" disabled={busy || paused || currentStatus === 'done' || currentStatus === 'cleared'} onClick={() => void runNow(current)}><Play size={14} />{currentStatus === 'blocked' ? '重试' : '立即推进一轮'}</button>
-          <button className="btn ghost" disabled={busy} onClick={() => void act(() => api(apiBaseUrl, `/api/goals/${encodeURIComponent(current.id)}/${paused ? 'resume' : 'pause'}`, { method: 'POST' }), paused ? '已恢复' : '已暂停，不会再自动推进')}>{paused ? <Play size={14} /> : <Pause size={14} />}{paused ? '恢复' : '暂停'}</button>
-          {!editing && <button className="btn ghost" disabled={busy} onClick={() => setEditing(current.goal)}><Pencil size={14} />改目标</button>}
+          <button type="button" className="btn h-8" disabled={busy || paused || currentStatus === 'done' || currentStatus === 'cleared'} onClick={() => void runNow(current)}><Play size={14} />{currentStatus === 'blocked' ? '重试' : '立即推进一轮'}</button>
+          <button type="button" className="btn ghost h-8" disabled={busy} onClick={() => void act(() => api(apiBaseUrl, `/api/goals/${encodeURIComponent(current.id)}/${paused ? 'resume' : 'pause'}`, { method: 'POST' }), paused ? '已恢复' : '已暂停，不会再自动推进')}>{paused ? <Play size={14} /> : <Pause size={14} />}{paused ? '恢复' : '暂停'}</button>
+          {!editing && <button type="button" className="btn ghost h-8" disabled={busy} onClick={() => setEditing(current.goal)}><Pencil size={14} />改目标</button>}
         </div>
-      </aside> : <div />}
+      </aside> : <div className="rounded-2xl bg-card p-6 text-center text-[12.5px] text-fg-3 ring-1 ring-line">选择左侧一个持续目标，查看进度、检查条件和推进记录。</div>}
     </div>
   </>;
 }

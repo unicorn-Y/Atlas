@@ -5,6 +5,7 @@
  */
 import { ChevronDown, ChevronUp, Search, X } from 'lucide-react';
 import type { Ref } from 'react';
+import { Button } from '../../ui/Button';
 
 export interface ConversationSearchRow {
   id: string;
@@ -93,59 +94,47 @@ export function highlightConversationRow(root: HTMLElement, query: string, activ
 }
 
 export function ConversationSearch({
-  open,
-  query,
-  active,
-  total,
-  historyLoading,
-  historyIncomplete,
-  inputRef,
-  onOpen,
-  onQueryChange,
-  onPrevious,
-  onNext,
-  onClose,
+  query, active, total, historyLoading, historyIncomplete, inputRef, onQueryChange, onPrevious, onNext, onClose, onRetry,
 }: {
-  open: boolean;
-  query: string;
-  active: number;
-  total: number;
-  historyLoading: boolean;
-  historyIncomplete: boolean;
-  inputRef: Ref<HTMLInputElement>;
-  onOpen: () => void;
-  onQueryChange: (query: string) => void;
-  onPrevious: () => void;
-  onNext: () => void;
-  onClose: () => void;
+  query: string; active: number; total: number; historyLoading: boolean; historyIncomplete: boolean;
+  inputRef: Ref<HTMLInputElement>; onQueryChange: (query: string) => void;
+  onPrevious: () => void; onNext: () => void; onClose: () => void; onRetry: () => void;
 }) {
-  if (!open) return <div className="sticky top-2 z-30 h-0 overflow-visible pointer-events-none">
-    <button type="button" onClick={onOpen} className="ml-auto flex items-center gap-1.5 rounded-lg bg-[var(--sheet-solid)]/90 px-2 py-1 text-[12px] text-fg-3 backdrop-blur pointer-events-auto hover:bg-hover hover:text-fg" aria-label="在当前对话中查找">
-      <Search size={14} />查找
-    </button>
-  </div>;
-  return <>
+  const hasQuery = Boolean(query.trim());
+  return <div id="thread-search" className="grid min-w-0 gap-1.5" role="search" aria-label="在当前对话中查找"
+    onKeyDown={(event) => {
+      if (event.nativeEvent.isComposing) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+      }
+    }}>
     <style>{'::highlight(atlas-conversation-search-hit){background:rgba(250,204,21,.38);color:inherit}::highlight(atlas-conversation-search-active){background:rgba(249,115,22,.55);color:inherit;text-decoration:underline}'}</style>
-    <div className="sticky top-2 z-30 h-0 overflow-visible pointer-events-none">
-      <div className="ml-auto flex w-fit max-w-full items-center gap-1 rounded-lg border border-border bg-surface px-2 py-1.5 shadow-lg pointer-events-auto" role="search" aria-label="在当前对话中查找">
-        <Search size={14} className="shrink-0 text-fg-3" aria-hidden="true" />
-        <input
-          ref={inputRef}
-          autoFocus
-          type="search"
-          value={query}
+    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-xl border border-line bg-surface px-2 py-1.5 shadow-[inset_0_1px_0_var(--surface-edge)]">
+      <label className="flex min-w-0 flex-1 basis-28 items-center gap-1.5">
+        <Search size={15} className="ml-1 shrink-0 text-fg-2" aria-hidden="true" />
+        <input ref={inputRef} type="search" value={query} aria-label="查找对话内容" placeholder="查找对话内容…"
           onChange={(event) => onQueryChange(event.target.value)}
-          placeholder="查找对话内容"
-          aria-label="查找对话内容"
-          className="w-48 bg-transparent text-[13px] text-fg outline-none placeholder:text-fg-3"
-        />
-        <span className="min-w-12 text-center text-[11px] tabular-nums text-fg-3" aria-live="polite">
-          {historyLoading ? '载入中…' : historyIncomplete ? `${active ? active : 0} / ${total}+` : total ? `${active} / ${total}` : '0 / 0'}
+          onKeyDown={(event) => {
+            if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+            event.preventDefault();
+            if (event.shiftKey) onPrevious(); else onNext();
+          }}
+          className="h-7 w-full min-w-0 rounded-md bg-transparent px-1.5 text-[13px] text-fg placeholder:text-fg-2" />
+      </label>
+      <div className="ml-auto flex min-w-0 flex-wrap items-center gap-0.5">
+        <span className="px-1.5 text-[11.5px] tabular-nums text-fg-2" role="status">
+          {historyLoading ? '查找更早的消息…' : total ? `${active} / ${total}${historyIncomplete ? '+' : ''}` : hasQuery && !historyIncomplete ? '无匹配' : ''}
         </span>
-        <button type="button" onClick={onPrevious} disabled={!total} className="rounded p-1 text-fg-2 hover:bg-surface-2 disabled:opacity-40" aria-label="上一个匹配项"><ChevronUp size={14} /></button>
-        <button type="button" onClick={onNext} disabled={!total} className="rounded p-1 text-fg-2 hover:bg-surface-2 disabled:opacity-40" aria-label="下一个匹配项"><ChevronDown size={14} /></button>
-        <button type="button" onClick={onClose} className="rounded p-1 text-fg-2 hover:bg-surface-2" aria-label="关闭查找"><X size={14} /></button>
+        <Button size="icon-sm" variant="ghost" onClick={onPrevious} disabled={!total} aria-label="上一个匹配项" title="上一个匹配项（Shift + Enter）"><ChevronUp aria-hidden="true" /></Button>
+        <Button size="icon-sm" variant="ghost" onClick={onNext} disabled={!total} aria-label="下一个匹配项" title="下一个匹配项（Enter）"><ChevronDown aria-hidden="true" /></Button>
+        <Button size="icon-sm" variant="ghost" onClick={onClose} aria-label="关闭查找" title="关闭查找（Esc）"><X aria-hidden="true" /></Button>
       </div>
     </div>
-  </>;
+    {historyIncomplete && <div role="status" className="flex min-w-0 flex-wrap items-center gap-1.5 px-2 text-[12px] text-fg-2">
+      部分早期消息未载入
+      <Button size="sm" variant="ghost" onClick={onRetry}>重试</Button>
+    </div>}
+  </div>;
 }

@@ -1,29 +1,49 @@
-import { useEffect, useState, type CSSProperties } from 'react';
+import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { ArrowUpRight, Eye, EyeOff, Minus, X } from 'lucide-react';
+import { ArrowUpRight, MousePointer2, MousePointer2Off, Minus, X } from 'lucide-react';
+import { Button } from './ui/Button';
+import './desktop-surface';
 import './task-hud.css';
 
-type HudData = { state: 'running' | 'waiting' | 'idle'; summary: string };
+type HudData = { state: 'running' | 'waiting' | 'idle'; summary: string; conversationId?: string };
+const labels = { running: '运行中', waiting: '等待处理', idle: '空闲' };
+
 function TaskHud() {
-  const [data, setData] = useState<HudData>({ state: 'idle', summary: '空闲' });
+  const [data, setData] = useState<HudData>({ state: 'idle', summary: '' });
   const [through, setThrough] = useState(false);
+  const desktop = window.atlasDesktop;
   useEffect(() => {
-    const offData = window.atlasDesktop?.onTaskHudData?.(setData);
-    const offClickThrough = window.atlasDesktop?.onTaskHudClickThroughState?.(setThrough);
+    const offData = desktop?.onTaskHudData?.(setData);
+    const offClickThrough = desktop?.onTaskHudClickThroughState?.(setThrough);
+    desktop?.readyTaskHud?.();
     return () => { offData?.(); offClickThrough?.(); };
-  }, []);
-  const setClickThrough = (value: boolean) => { setThrough(value); window.atlasDesktop?.setTaskHudClickThrough?.(value); };
-  return <main className="task-hud" aria-label="Atlas 系统任务悬浮状态窗">
-    <div className="task-hud-card">
-      <div className={`task-hud-indicator ${data.state}`} aria-label={data.state} />
-      <div className="task-hud-info"><strong>Atlas · {data.state === 'running' ? '运行中' : data.state === 'waiting' ? '等待中' : '空闲'}</strong><span title={data.summary}>{data.summary}</span></div>
-      <div className={`task-hud-wave ${data.state === 'running' ? 'active' : ''}`} aria-label="任务活动波形">{[1,2,3,4,5,6,7,8,9].map((bar) => <i key={bar} style={{ '--n': bar } as CSSProperties} />)}</div>
-      <button title={through ? '关闭点击穿透' : '开启点击穿透'} aria-label={through ? '关闭点击穿透' : '开启点击穿透'} onClick={() => setClickThrough(!through)}>{through ? <EyeOff size={14}/> : <Eye size={14}/>}</button>
-      <button title="返回对应任务" aria-label="返回对应任务" onClick={() => window.atlasDesktop?.taskHudReturn?.()}><ArrowUpRight size={14}/></button>
-      <button title="隐藏" aria-label="隐藏任务悬浮窗" onClick={() => window.atlasDesktop?.hideTaskHud?.()}><Minus size={14}/></button>
-      <button title="关闭" aria-label="关闭任务悬浮窗" onClick={() => window.atlasDesktop?.closeTaskHud?.()}><X size={14}/></button>
+  }, [desktop]);
+
+  const throughLabel = through ? '恢复窗口交互' : '开启点击穿透';
+  const returnLabel = data.conversationId ? '返回对应任务' : '返回 Atlas';
+
+  return <main className="desktop-hud task-hud" aria-label="Atlas 任务浮窗" data-status={data.state} onKeyDown={(event) => {
+    if (event.key !== 'Escape') return;
+    if (through) desktop?.setTaskHudClickThrough?.(false);
+    else desktop?.hideTaskHud?.();
+  }}>
+    <div className="desktop-float">
+      <span className="task-hud-signal" aria-hidden="true"><i /></span>
+      <div className="desktop-hud-detail" role="status">
+        <p className="desktop-hud-title">任务 · {labels[data.state]}</p>
+        {through ? <p className="desktop-hud-caption task-hud-summary">点击穿透已开启。用 /hud 恢复交互。</p> :
+          data.summary && data.summary !== labels[data.state] && <p className="desktop-hud-caption task-hud-summary" title={data.summary}>{data.summary}</p>}
+      </div>
+      <div className="desktop-hud-actions">
+        <Button size="icon" variant={through ? 'secondary' : 'ghost'} aria-pressed={through} title={throughLabel} aria-label={throughLabel} onClick={() => desktop?.setTaskHudClickThrough?.(!through)}>
+          {through ? <MousePointer2Off aria-hidden="true" /> : <MousePointer2 aria-hidden="true" />}
+        </Button>
+        <Button size="icon" variant="secondary" title={returnLabel} aria-label={returnLabel} onClick={() => desktop?.taskHudReturn?.()}><ArrowUpRight aria-hidden="true" /></Button>
+        <Button size="icon" variant="ghost" title="隐藏任务浮窗（Esc）" aria-label="隐藏任务浮窗" onClick={() => desktop?.hideTaskHud?.()}><Minus aria-hidden="true" /></Button>
+        <Button size="icon" variant="ghost" title="关闭任务浮窗" aria-label="关闭任务浮窗" onClick={() => desktop?.closeTaskHud?.()}><X aria-hidden="true" /></Button>
+      </div>
     </div>
   </main>;
 }
 
-createRoot(document.getElementById('root')!).render(<TaskHud/>);
+createRoot(document.getElementById('root')!).render(<TaskHud />);

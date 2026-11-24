@@ -3,6 +3,8 @@ import {
   AudioLines, Download, FileSpreadsheet, FileText, Film, ImageIcon, LoaderCircle, Phone, Presentation, Sparkles, Wand2,
 } from 'lucide-react';
 import { api } from '../services/api';
+import { Button } from '../ui/Button';
+import { cn } from '../ui/cn';
 
 interface CreatePageProps {
   onDraft: (text: string) => void;
@@ -47,6 +49,10 @@ const COUNTS = [1, 2, 4];
 const IMAGE_MODEL = 'gpt-image-1';
 
 const shotSrc = (shot: Shot) => shot.url ?? (shot.b64 ? `data:image/png;base64,${shot.b64}` : '');
+const panel = 'rounded-2xl bg-card ring-1 ring-line shadow-[inset_0_1px_0_var(--surface-edge)]';
+const friendlyError = (text: string) => /failed to fetch/i.test(text)
+  ? '后端暂时没有回应，确认 Atlas 后端已启动后再试一次。'
+  : text;
 
 export default function CreatePage({ onDraft, onVoice, apiBaseUrl, connected, onToast, initialPrompt, workspace }: CreatePageProps) {
   const [tab, setTab] = useState<Tab>('image');
@@ -127,27 +133,27 @@ export default function CreatePage({ onDraft, onVoice, apiBaseUrl, connected, on
         <header className="page-head">
           <div>
             <h1>创作</h1>
-            <p>图像、视频、实时语音，集中在一处。描述你想要的，Atlas 帮你把它变出来。</p>
+            <p>从提示词生成图像和视频，或开始语音和文档创作。</p>
           </div>
         </header>
 
-        <div className="seg" role="tablist" style={{ marginBottom: 20 }}>
-          <button role="tab" aria-pressed={tab === 'image'} onClick={() => setTab('image')}>
-            <ImageIcon size={15} style={{ marginRight: 6, verticalAlign: '-2px' }} />图像
+        <div className="seg mb-5 max-w-full flex-wrap" role="group" aria-label="创作类型">
+          <button type="button" aria-pressed={tab === 'image'} onClick={() => setTab('image')}>
+            <ImageIcon size={15} />图像
           </button>
-          <button role="tab" aria-pressed={tab === 'video'} onClick={() => setTab('video')}>
-            <Film size={15} style={{ marginRight: 6, verticalAlign: '-2px' }} />视频
+          <button type="button" aria-pressed={tab === 'video'} onClick={() => setTab('video')}>
+            <Film size={15} />视频
           </button>
-          <button role="tab" aria-pressed={tab === 'voice'} onClick={() => setTab('voice')}>
-            <AudioLines size={15} style={{ marginRight: 6, verticalAlign: '-2px' }} />语音
+          <button type="button" aria-pressed={tab === 'voice'} onClick={() => setTab('voice')}>
+            <AudioLines size={15} />语音
           </button>
-          <button role="tab" aria-pressed={tab === 'office'} onClick={() => setTab('office')}>
-            <FileText size={15} style={{ marginRight: 6, verticalAlign: '-2px' }} />Office 起稿
+          <button type="button" aria-pressed={tab === 'office'} onClick={() => setTab('office')}>
+            <FileText size={15} />Office 起稿
           </button>
         </div>
 
         {tab === 'office' && (
-          <section className="glass panel grid gap-5" aria-label="Office 模板起稿">
+          <section className={cn(panel, 'grid gap-5 p-5')} aria-label="Office 模板起稿">
             <div>
               <h2 className="m-0 text-[17px] font-semibold text-heading">从模板开始起稿</h2>
               <p className="mb-0 mt-1 text-[13px] text-fg-3">选产物类型和结构，Atlas 会把起稿说明放进新对话，并调用现有 Office 生成工具。</p>
@@ -155,9 +161,9 @@ export default function CreatePage({ onDraft, onVoice, apiBaseUrl, connected, on
             <div className="grid gap-2">
               <span className="cap">产物类型</span>
               <div className="seg" role="group" aria-label="Office 产物类型">
-                <button aria-pressed={officeKind === 'docx'} onClick={() => selectOfficeKind('docx')}><FileText size={14} className="mr-1 inline" />Word 文档</button>
-                <button aria-pressed={officeKind === 'xlsx'} onClick={() => selectOfficeKind('xlsx')}><FileSpreadsheet size={14} className="mr-1 inline" />Excel 表格</button>
-                <button aria-pressed={officeKind === 'pptx'} onClick={() => selectOfficeKind('pptx')}><Presentation size={14} className="mr-1 inline" />PowerPoint</button>
+                <button aria-pressed={officeKind === 'docx'} onClick={() => selectOfficeKind('docx')}><FileText size={14} />Word 文档</button>
+                <button aria-pressed={officeKind === 'xlsx'} onClick={() => selectOfficeKind('xlsx')}><FileSpreadsheet size={14} />Excel 表格</button>
+                <button aria-pressed={officeKind === 'pptx'} onClick={() => selectOfficeKind('pptx')}><Presentation size={14} />PowerPoint</button>
               </div>
             </div>
             <label className="grid gap-2 text-[12px] text-fg-3">模板
@@ -181,20 +187,22 @@ export default function CreatePage({ onDraft, onVoice, apiBaseUrl, connected, on
             </div>
             <p className="m-0 text-[11.5px] text-fg-3">工作区：{workspace || '新对话将使用默认工作区'}。生成工具要求文件保存在工作区内。</p>
             <div className="flex justify-end">
-              <button className="btn primary" disabled={!officePath.trim()} onClick={startOfficeDraft}><Wand2 size={15} />带着模板开始写</button>
+              <Button variant="primary" disabled={!officePath.trim()} onClick={startOfficeDraft}><Wand2 />带着模板开始写</Button>
             </div>
           </section>
         )}
 
         {tab === 'image' && (
-          <div className="studio">
-            <div className="glass panel">
-              <div className="composer" style={{ boxShadow: 'none', marginBottom: 16 }}>
+          <div className="grid gap-4">
+            <div className={cn(panel, 'p-4')}>
+              <div className="rounded-xl bg-sunken p-3 focus-within:shadow-[inset_0_0_0_1px_var(--brand)]">
                 <textarea
                   value={prompt}
                   onChange={(e) => setPrompt(e.target.value)}
                   placeholder="描述你想要的画面，例如：黄昏时分海边的灯塔，暖色调，远处有归航的船"
                   rows={2}
+                  aria-label="画面描述"
+                  className="block min-h-[52px] w-full resize-none border-0 bg-transparent p-0 text-[15px] leading-[1.6] text-fg outline-none placeholder:text-fg-3"
                   onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) generate(); }}
                 />
               </div>
@@ -206,7 +214,7 @@ export default function CreatePage({ onDraft, onVoice, apiBaseUrl, connected, on
                 ))}
               </div>
 
-              <div className="studio-row">
+              <div className="mt-5 flex flex-wrap items-end gap-5">
                 <div>
                   <div className="cap">画幅</div>
                   <div className="seg">
@@ -223,17 +231,18 @@ export default function CreatePage({ onDraft, onVoice, apiBaseUrl, connected, on
                     ))}
                   </div>
                 </div>
-                <button className="btn primary" style={{ marginLeft: 'auto', alignSelf: 'flex-end', height: 40, padding: '0 22px' }} disabled={!connected || busy || !prompt.trim()} onClick={generate}>
-                  {busy ? <LoaderCircle size={16} className="spin" /> : <Sparkles size={16} />}
+                <Button variant="primary" size="lg" className="ml-auto" disabled={!connected || busy || !prompt.trim()} onClick={generate}>
+                  {busy ? <LoaderCircle className="animate-spin" /> : <Sparkles />}
                   {busy ? '生成中…' : '生成'}
-                </button>
+                </Button>
               </div>
             </div>
 
             {error && (
               <div className="error-note">
-                <span><Wand2 size={15} style={{ verticalAlign: '-2px', marginRight: 8 }} />{error}</span>
-                <button className="btn ghost" onClick={() => onDraft(`帮我把这个画面想法写成一段详细的英文图像生成提示词：${prompt}`)}>让 Atlas 优化提示词</button>
+                <span className="min-w-0 flex-1 [overflow-wrap:anywhere]"><Wand2 size={15} className="mr-2 inline align-[-2px] shrink-0 text-danger" />{friendlyError(error)}</span>
+                <Button variant="ghost" size="sm" onClick={() => void generate()} disabled={busy || !prompt.trim()}>重试</Button>
+                <Button variant="ghost" size="sm" onClick={() => onDraft(`帮我把这个画面想法写成一段详细的英文图像生成提示词：${prompt}`)}>让 Atlas 优化提示词</Button>
               </div>
             )}
 
@@ -250,47 +259,48 @@ export default function CreatePage({ onDraft, onVoice, apiBaseUrl, connected, on
                 {shots.map((shot, i) => (
                   <div key={i} className="shot" style={{ aspectRatio: ratio.box }}>
                     <img src={shotSrc(shot)} alt={`生成结果 ${i + 1}`} />
-                    <button className="shot-dl" title="下载" onClick={() => download(shot, i)}><Download size={15} /></button>
+                    <button className="shot-dl" title="下载" aria-label={`下载生成结果 ${i + 1}`} onClick={() => download(shot, i)}><Download size={15} /></button>
                   </div>
                 ))}
               </div>
             )}
 
             {!busy && shots.length === 0 && !error && (
-              <div className="studio-empty">
-                <ImageIcon size={26} style={{ marginBottom: 10, opacity: 0.6 }} />
-                <p style={{ margin: 0 }}>写下画面描述，选好风格与画幅，点「生成」。</p>
-                <p style={{ margin: '6px 0 0', fontSize: 12.5 }}>图像走 {IMAGE_MODEL}，需网关已开通图像生成权限。</p>
+              <div className={cn(panel, 'px-6 py-10 text-center')}>
+                <ImageIcon size={26} className="mx-auto mb-3 text-fg-3" />
+                <b className="block text-[15px] font-medium text-fg">先写一句画面描述</b>
+                <p className="mx-auto mb-3 mt-1 max-w-[420px] text-[13px] leading-relaxed text-fg-3">选好风格、画幅和数量，点「生成」。图像走 {IMAGE_MODEL}，需网关已开通图像生成权限。</p>
+                <Button variant="ghost" size="sm" onClick={() => onDraft('帮我想三个适合图像生成的画面创意，每个写一段可直接使用的中文提示词，并说明风格和画幅。')}>让 Atlas 帮我想画面</Button>
               </div>
             )}
           </div>
         )}
 
         {tab === 'video' && (
-          <div className="studio">
-            <div className="glass panel studio-hero">
+          <div className="grid gap-4">
+            <div className={cn(panel, 'studio-hero')}>
               <span className="ico ether"><Film size={20} /></span>
               <h3>视频生成</h3>
               <p>短片、产品演示、动态海报——从文字或图片生成。视频模型接入网关后即可在这里直接出片。</p>
               <span className="tag">尚未接入</span>
-              <div className="btns" style={{ marginTop: 16 }}>
-                <button className="btn primary" onClick={() => onDraft('帮我把这个视频想法写成分镜脚本，每个镜头写清画面、运镜、时长和字幕：')}>
-                  <Wand2 size={15} />先写分镜脚本
-                </button>
+              <div className="btns mt-4">
+                <Button variant="primary" onClick={() => onDraft('帮我把这个视频想法写成分镜脚本，每个镜头写清画面、运镜、时长和字幕：')}>
+                  <Wand2 />先写分镜脚本
+                </Button>
               </div>
             </div>
           </div>
         )}
 
         {tab === 'voice' && (
-          <div className="studio">
-            <div className="glass panel studio-hero">
+          <div className="grid gap-4">
+            <div className={cn(panel, 'studio-hero')}>
               <span className="ico ok"><AudioLines size={20} /></span>
               <h3>实时语音通话</h3>
               <p>像打电话一样和 Atlas 说话，可随时打断。目前使用本机语音识别与朗读。</p>
-              <span className="tag" style={{ color: 'var(--ok)', background: 'var(--ok-soft)' }}>可以使用</span>
-              <div className="btns" style={{ marginTop: 16 }}>
-                <button className="btn primary" onClick={onVoice}><Phone size={15} />开始通话</button>
+              <span className="inline-flex items-center rounded-full bg-ok-soft px-2.5 py-0.5 text-[12px] text-ok">可以使用</span>
+              <div className="btns mt-4">
+                <Button variant="primary" onClick={onVoice}><Phone />开始通话</Button>
               </div>
             </div>
           </div>

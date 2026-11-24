@@ -1,0 +1,47 @@
+.pet {
+  --pet-size: 96px;
+  --pet-state-color: var(--ok);
+  position: relative;
+  display: flex;
+  height: 100%;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 9px 12px;
+  user-select: none;
+  -webkit-app-region: drag;
+}
+
+.pet[data-status="running"] { --pet-state-color: var(--brand); }
+.pet[data-status="waiting"] { --pet-state-color: var(--warn); }
+
+.pet > .pet-avatar { box-shadow: 0 7px 16px -7px rgb(0 0 0 / 35%); }
+.pet[data-status="running"] > .pet-avatar { animation: pet-lift 720ms var(--ease-out); }
+.pet[data-status="waiting"] > .pet-avatar { animation: pet-nudge 640ms var(--ease-out); }
+
+.pet-caption {
+  display: grid;
+  max-width: 100%;
+  gap: 1px;
+  padding: 4px 10px 5px;
+  border-radius: 9px;
+  text-align: center;
+}
+.pet-name { overflow: hidden; color: var(--heading); font-size: 12px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.pet-state { display: flex; align-items: center; justify-content: center; gap: 5px; color: var(--fg-2); font-size: 11px; white-space: nowrap; }
+.pet-state i { width: 6px; height: 6px; border-radius: 50%; background: var(--pet-state-color); }
+
+.pet-close {
+  position: absolute;
+  z-index: 1;
+  top: 5px;
+  right: 5px;
+  color: var(--fg-2);
+  -webkit-app-region: no-drag;
+}
+.pet-close:hover { color: var(--heading); background: var(--overlay); }
+
+@keyframes pet-lift { 40% { transform: translateY(-5px); } }
+@keyframes pet-nudge { 35% { transform: rotate(-4deg); } 60% { transform: rotate(2deg); } }
+@media (prefers-reduced-motion: reduce) { .pet > .pet-avatar { animation: none !important; } }

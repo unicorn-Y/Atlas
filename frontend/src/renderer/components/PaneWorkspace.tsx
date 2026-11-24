@@ -78,6 +78,8 @@ export default function PaneWorkspace({ besideId, activeId, conversations, usern
     const stop = () => { window.removeEventListener('pointermove', update); window.removeEventListener('pointerup', stop); };
     window.addEventListener('pointermove', update); window.addEventListener('pointerup', stop, { once: true });
   };
+  // Keyboard equivalent for the separator: arrow keys nudge the ratio the same way a drag does.
+  const nudge = (node: Split, next: number) => setLayout((current) => current ? updateRatio(current, node, Math.max(0.18, Math.min(0.82, next))) : current);
   const addAt = (target: string, id: string, axis: Split['axis'], before = false) => {
     if (!layout || id === activeId || id === target) return;
     const without = remove(layout, id);
@@ -106,22 +108,34 @@ export default function PaneWorkspace({ besideId, activeId, conversations, usern
         onDragOver={(event) => event.preventDefault()} onDrop={(event) => acceptDrop(event, node.id)}
         className={`relative flex min-h-0 min-w-0 flex-1 flex-col ${focused === node.id && panes.length > 0 ? 'ring-1 ring-inset ring-brand/60' : ''}`}>{children}</section>;
       if (!conversation) return null;
-      return <section key={node.id} tabIndex={0} data-pane-id={node.id} onClick={() => { setFocused(node.id); window.dispatchEvent(new Event('atlas:focus-side-pane')); }} onDragOver={(event) => event.preventDefault()} onDrop={(event) => acceptDrop(event, node.id)}
+      return <section key={node.id} tabIndex={0} data-pane-id={node.id} onClick={() => { setFocused(node.id); window.dispatchEvent(new Event('atlas:focus-side-pane')); }}
+        onKeyDown={(event) => { if ((event.target as HTMLElement).closest('button,select,a,input,textarea,[role="tab"]')) return; if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setFocused(node.id); window.dispatchEvent(new Event('atlas:focus-side-pane')); } }}
+        onDragOver={(event) => event.preventDefault()} onDrop={(event) => acceptDrop(event, node.id)}
         className={`relative flex min-h-0 min-w-0 flex-1 flex-col ${focused === node.id ? 'ring-1 ring-inset ring-brand/60' : ''}`}
         onDragStart={(event) => { setDragged(node.id); event.dataTransfer.setData('text/plain', node.id); event.dataTransfer.effectAllowed = 'move'; }} draggable>
         <div className="no-drag flex h-7 shrink-0 items-center justify-end gap-1 border-b border-line px-1.5">
-          <select aria-label="添加分屏会话" value="" onChange={(event) => { if (event.target.value) addAt(node.id, event.target.value, 'row'); }} className="max-w-32 rounded bg-sunken px-1 py-0.5 text-[10px] text-fg-2">
+          <select aria-label="添加分屏会话" value="" onChange={(event) => { if (event.target.value) addAt(node.id, event.target.value, 'row'); }} className="min-w-0 max-w-32 shrink truncate rounded bg-sunken px-1 py-0.5 text-[11.5px] text-fg-2">
             <option value="">＋右侧会话</option>{conversations.filter((item) => item.id !== activeId && !panes.includes(item.id)).map((item) => <option key={item.id} value={item.id}>{item.title || '未命名'}</option>)}
           </select>
-          <button type="button" title="新增下方分屏" onClick={() => { const id = conversations.find((item) => item.id !== activeId && !panes.includes(item.id))?.id; if (id) addAt(node.id, id, 'column'); }} className="rounded p-1 text-fg-3 hover:bg-hover"><ArrowDown size={12} /></button>
-          <button type="button" aria-label="关闭分屏" onClick={() => { setLayout((current) => remove(current, node.id)); onRemove(node.id); if (focused === node.id) setFocused(activeId); }} className="rounded p-1 text-fg-3 hover:bg-hover"><X size={12} /></button>
+          <button type="button" aria-label="新增下方分屏" title="新增下方分屏" onClick={() => { const id = conversations.find((item) => item.id !== activeId && !panes.includes(item.id))?.id; if (id) addAt(node.id, id, 'column'); }} className="pressable grid size-7 shrink-0 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg"><ArrowDown size={12} aria-hidden="true" /></button>
+          <button type="button" aria-label="关闭分屏" title="关闭分屏" onClick={() => { setLayout((current) => remove(current, node.id)); onRemove(node.id); if (focused === node.id) setFocused(activeId); }} className="pressable grid size-7 shrink-0 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg"><X size={12} aria-hidden="true" /></button>
         </div>
         <div className="min-h-0 flex-1"><SidePane conversation={conversation} username={username} onClose={() => { setLayout((current) => remove(current, node.id)); onRemove(node.id); }} onSwitch={() => onSwitch(conversation)} /></div>
       </section>;
     }
     return <div key={node.splitId} className={`flex min-h-0 min-w-0 flex-1 ${node.axis === 'row' ? 'flex-row' : 'flex-col'}`}>
       <div className="flex min-h-0 min-w-0" style={{ flex: `${node.ratio} 1 0%` }}>{render(node.first)}</div>
-      <div role="separator" aria-orientation={node.axis === 'row' ? 'vertical' : 'horizontal'} aria-label="调整分屏比例" onPointerDown={(event) => resize(event, node)} className={`${node.axis === 'row' ? 'w-1 cursor-col-resize' : 'h-1 cursor-row-resize'} shrink-0 bg-line hover:bg-brand`} />
+      <div role="separator" aria-orientation={node.axis === 'row' ? 'vertical' : 'horizontal'} aria-label="调整分屏比例"
+        aria-valuemin={18} aria-valuemax={82} aria-valuenow={Math.round(node.ratio * 100)} tabIndex={0}
+        onPointerDown={(event) => resize(event, node)}
+        onKeyDown={(event) => {
+          const delta = node.axis === 'row'
+            ? (event.key === 'ArrowLeft' ? -0.02 : event.key === 'ArrowRight' ? 0.02 : 0)
+            : (event.key === 'ArrowUp' ? -0.02 : event.key === 'ArrowDown' ? 0.02 : 0);
+          if (!delta) return;
+          event.preventDefault(); nudge(node, node.ratio + delta);
+        }}
+        className={`${node.axis === 'row' ? 'w-1 cursor-col-resize' : 'h-1 cursor-row-resize'} shrink-0 bg-line hover:bg-brand`} />
       <div className="flex min-h-0 min-w-0" style={{ flex: `${1 - node.ratio} 1 0%` }}>{render(node.second)}</div>
     </div>;
   };

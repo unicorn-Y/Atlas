@@ -29,7 +29,9 @@ export function normalizeRuntimeEvent(envelope: RuntimeEventEnvelope): AgentEven
     'computer.foreground_required', 'computer.foreground_resumed', 'computer.foreground_denied', 'computer.step', 'computer.frame',
     // X2 浏览器代理：交接确认与结果、面板地址同步、录制中的每一步（供 BrowserHandoffCard / BrowserRecorderPanel）。
     'browser.handoff_required', 'browser.handoff_resolved', 'browser.panel.sync', 'browser.step', 'browser.artifact',
-    'browser.vault_fill_denied', 'mcp.startup.progress', 'mcp.resource.updated', 'media.ocr.progress', 'canvas.update', 'component.push',
+    'browser.vault_fill_denied', 'mcp.startup.progress', 'mcp.resource.updated', 'mcp.oauth.required', 'media.ocr.progress', 'canvas.update', 'component.push',
+    // W9: stream resilience degradation, deliverables and agent-team panels.
+    'model.stream.degraded', 'deliverable.presented', 'team.updated',
     // Already rendered elsewhere but dropped here — a name missing from this set is a silent
     // runtime drop, not a type error. Steer feedback (ConversationActivity:322) and the goal
     // notices (timeline goal case) both used to be unreachable for exactly that reason.

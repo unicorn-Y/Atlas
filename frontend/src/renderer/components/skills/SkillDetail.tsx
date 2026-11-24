@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { BookOpen, FileText, LoaderCircle, RefreshCw, User, X } from 'lucide-react';
 import { getMarketSkill, type MarketSearchHit, type MarketSkillDetail } from '../../services/skillsMarketApi';
+import { Button } from '../../ui/Button';
 import InstallButton from './InstallButton';
 
 const KINDS = [
@@ -33,28 +34,28 @@ export default function SkillDetail({ apiBaseUrl, hit, onClose, onInstalled }: {
 
   useEffect(() => { setDetail(null); void load(); }, [load]);
 
-  return <aside aria-label="技能详情" className="card-surface flex min-h-0 flex-col gap-3 rounded-2xl p-4">
+  return <aside aria-label="技能详情" className="flex min-h-0 min-w-0 flex-col gap-3 rounded-2xl bg-card p-4 ring-1 ring-line shadow-[inset_0_1px_0_var(--surface-edge)] lg:sticky lg:top-0">
     <div className="flex items-start gap-2">
       <div className="min-w-0 flex-1">
-        <h2 className="m-0 truncate text-[16px] font-semibold text-heading">{hit.name}</h2>
-        <p className="m-0 mt-0.5 text-[12px] text-fg-3">来源 {hit.source} · {hit.id}</p>
+        <h2 className="m-0 truncate text-[16px] font-semibold text-heading" title={hit.name}>{hit.name}</h2>
+        <p className="m-0 mt-0.5 truncate text-[12px] text-fg-3" title={`${hit.source} · ${hit.id}`}>来源 {hit.source} · {hit.id}</p>
       </div>
-      <button type="button" aria-label="关闭详情" className="iconbtn" onClick={onClose}><X size={15} /></button>
+      <Button variant="ghost" size="icon" aria-label="关闭详情" onClick={onClose}><X size={15} /></Button>
     </div>
 
-    {loading && <p role="status" className="m-0 flex items-center gap-2 text-[12.5px] text-fg-3"><LoaderCircle size={14} className="spin" />正在读取技能详情…</p>}
-    {error && <div role="alert" className="flex flex-wrap items-center gap-2 rounded-[10px] bg-danger-soft px-3 py-2 text-[12.5px] text-danger">
-      <span className="min-w-0 flex-1">{error}</span>
-      <button type="button" className="btn ghost" onClick={() => void load()}><RefreshCw size={14} />重试</button>
+    {loading && <p role="status" className="m-0 flex items-center gap-2 text-[12.5px] text-fg-3"><LoaderCircle size={14} className="animate-spin" />正在读取技能详情…</p>}
+    {error && <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg bg-danger-soft px-3 py-2 text-[12.5px] text-danger">
+      <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{error}</span>
+      <Button variant="ghost" size="sm" onClick={() => void load()}><RefreshCw size={14} />重试</Button>
     </div>}
 
     {detail && <>
       <p className="m-0 text-[13px] leading-relaxed text-fg-2">{detail.description || '作者没有写介绍。'}</p>
-      <dl className="m-0 grid grid-cols-2 gap-2 text-[12.5px]">
-        <div><dt className="text-fg-3">版本</dt><dd className="m-0 text-fg">{detail.version}</dd></div>
-        <div><dt className="text-fg-3">作者</dt><dd className="m-0 flex items-center gap-1 text-fg">{detail.author ? <><User size={12} />{detail.author}</> : '未知'}</dd></div>
-        <div><dt className="text-fg-3">文件数</dt><dd className="m-0 text-fg">{detail.files.length}</dd></div>
-        <div><dt className="text-fg-3">SKILL.md</dt><dd className="m-0 text-fg">{detail.skill_md ? '有说明文档' : '没有'}</dd></div>
+      <dl className="m-0 grid grid-cols-2 gap-2 rounded-xl bg-sunken p-3 text-[12.5px]">
+        <div className="min-w-0"><dt className="text-fg-3">版本</dt><dd className="m-0 truncate text-fg" title={detail.version}>{detail.version}</dd></div>
+        <div className="min-w-0"><dt className="text-fg-3">作者</dt><dd className="m-0 flex items-center gap-1 truncate text-fg" title={detail.author ?? '未知'}>{detail.author ? <><User size={12} className="shrink-0" />{detail.author}</> : '未知'}</dd></div>
+        <div className="min-w-0"><dt className="text-fg-3">文件数</dt><dd className="m-0 tabular-nums text-fg">{detail.files.length}</dd></div>
+        <div className="min-w-0"><dt className="text-fg-3">SKILL.md</dt><dd className="m-0 text-fg">{detail.skill_md ? '有说明文档' : '没有'}</dd></div>
       </dl>
 
       <fieldset className="m-0 border-0 p-0" aria-label="安装位置">
@@ -70,13 +71,13 @@ export default function SkillDetail({ apiBaseUrl, hit, onClose, onInstalled }: {
       </div>
 
       {detail.skill_md && <details open className="min-h-0">
-        <summary className="flex cursor-pointer select-none items-center gap-1.5 text-[12.5px] text-fg-2 hover:text-fg"><BookOpen size={14} />SKILL.md 预览</summary>
-        <pre className="mt-2 max-h-[280px] overflow-auto whitespace-pre-wrap break-words rounded-[10px] bg-sunken p-3 font-mono text-[11.5px] leading-[1.6] text-fg-2">{detail.skill_md}</pre>
+        <summary className="flex cursor-pointer select-none items-center gap-1.5 text-[12.5px] text-fg-2 transition-[color] duration-150 ease-[var(--ease-out)] hover:text-fg"><BookOpen size={14} />SKILL.md 预览</summary>
+        <pre className="mt-2 max-h-[280px] overflow-auto scroll-contain whitespace-pre-wrap break-words rounded-lg bg-code p-3 font-mono text-[11.5px] leading-[1.6] text-fg-2">{detail.skill_md}</pre>
       </details>}
       {detail.files.length > 0 && <details>
-        <summary className="flex cursor-pointer select-none items-center gap-1.5 text-[12.5px] text-fg-2 hover:text-fg"><FileText size={14} />文件清单（{detail.files.length}）</summary>
-        <ul className="m-0 mt-2 max-h-[180px] list-none overflow-auto p-0">
-          {detail.files.map((file) => <li key={file.path} className="truncate rounded-md px-2 py-1 font-mono text-[11.5px] text-fg-3 hover:bg-hover hover:text-fg-2">{file.path}</li>)}
+        <summary className="flex cursor-pointer select-none items-center gap-1.5 text-[12.5px] text-fg-2 transition-[color] duration-150 ease-[var(--ease-out)] hover:text-fg"><FileText size={14} />文件清单（{detail.files.length}）</summary>
+        <ul className="m-0 mt-2 max-h-[180px] list-none overflow-auto scroll-contain p-0">
+          {detail.files.map((file) => <li key={file.path} className="truncate rounded-md px-2 py-1 font-mono text-[11.5px] text-fg-3 transition-[background-color,color] duration-150 ease-[var(--ease-out)] hover:bg-hover hover:text-fg-2" title={file.path}>{file.path}</li>)}
         </ul>
       </details>}
     </>}

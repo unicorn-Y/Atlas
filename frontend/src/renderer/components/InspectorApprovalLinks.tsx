@@ -72,14 +72,14 @@ export default function InspectorApprovalLinks({ apiBaseUrl, connected }: { apiB
     <h3 className="inspector-panel-title m-0">审批记录定位</h3>
     <p className="m-0 text-[11.5px] text-fg-3">点击可直接打开右侧文件预览，或回到发起审批的会话。</p>
     <ul className="m-0 grid list-none gap-1 p-0">
-      {targets.slice(0, 8).map((target) => <li key={target.id} className="flex min-w-0 flex-wrap items-center gap-2 rounded-lg bg-sunken px-2.5 py-1.5 text-[12px]">
-        <b className="shrink-0 font-medium text-fg-2">{target.tool}</b>
-        {target.path && <code className="min-w-0 flex-1 truncate font-mono text-[11px] text-fg-3" title={target.path}>{target.path}{target.line ? `:${target.line}` : ''}</code>}
-        {target.outcome && <span className="shrink-0 text-[10.5px] text-fg-3">{target.outcome}</span>}
+      {targets.slice(0, 8).map((target) => <li key={target.id} className="flex min-w-0 flex-wrap items-center gap-2 rounded-lg bg-sunken px-2.5 py-2 text-[12px] hover:bg-hover">
+        <b className="max-w-[12rem] shrink-0 truncate font-medium text-fg-2" title={target.tool}>{target.tool}</b>
+        {target.path && <code className="min-w-0 flex-1 truncate font-mono text-[11px] tabular-nums text-fg-3" title={`${target.path}${target.line ? `:${target.line}` : ''}`} translate="no">{target.path}{target.line ? `:${target.line}` : ''}</code>}
+        {target.outcome && <span className="shrink-0 whitespace-nowrap text-[11.5px] text-fg-3">{target.outcome}</span>}
         {target.path && <button type="button" onClick={() => { emitAtlasNavigate({ target: 'file', path: target.path, line: target.line }); }}
-          className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-brand hover:bg-hover"><ExternalLink size={11} />打开文件</button>}
+          className="pressable inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-brand hover:bg-hover"><ExternalLink size={11} aria-hidden="true" />打开文件</button>}
         {target.conversationId && <button type="button" onClick={() => { emitAtlasNavigate({ target: 'chat-turn', conversationId: target.conversationId }); }}
-          className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-brand hover:bg-hover"><MessageSquareText size={11} />回到会话</button>}
+          className="pressable inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-brand hover:bg-hover"><MessageSquareText size={11} aria-hidden="true" />回到会话</button>}
       </li>)}
     </ul>
   </section>;

@@ -33,6 +33,20 @@
   --inspector-meta-size: 11.5px;
   --inspector-accent: var(--brand);
   --inspector-slot-surface: var(--card-bg);
+  /*
+   * Floating workbench surface. The Inspector root carries `.glass-panel`
+   * (panel-bg + panel-blur + top highlight + 1px line + offset shadow); these
+   * defaults keep the docked / floating / fullscreen variants coherent and give
+   * the inner panes an opaque face so transparency never stacks on transparency.
+   */
+  --inspector-panel-bg: var(--panel-bg);
+  --inspector-panel-blur: var(--panel-blur);
+  --inspector-panel-solid: var(--card-bg);
+  --inspector-panel-raised: var(--raised-bg);
+  --inspector-panel-line: var(--line);
+  --inspector-panel-edge: var(--surface-edge);
+  --inspector-panel-radius: var(--atlas-radius-2xl);
+  --inspector-panel-header-height: 44px;
 }
 
 [data-atlas-inspector][data-inspector-slot="stats"] { --inspector-accent: var(--brand); }
@@ -53,7 +67,7 @@
 }
 
 [data-atlas-inspector] .inspector-meta {
-  color: var(--inspector-fg-3);
+  color: var(--inspector-fg-2);
   font-size: var(--inspector-meta-size);
 }
 
@@ -64,7 +78,40 @@
 [data-atlas-inspector] .inspector-card {
   background: var(--inspector-card);
   border-radius: var(--inspector-radius);
-  box-shadow: 0 0 0 1px var(--inspector-line);
+  box-shadow: inset 0 1px 0 var(--surface-edge), 0 0 0 1px var(--inspector-line);
+}
+
+/* The root keeps the shared .glass-panel material, sourced through the panel
+   tokens so the workbench can be calibrated per theme without touching app.css. */
+[data-atlas-inspector].glass-panel {
+  background: var(--inspector-panel-bg);
+  -webkit-backdrop-filter: var(--inspector-panel-blur);
+  backdrop-filter: var(--inspector-panel-blur);
+}
+
+/* Keep the panel title and its controls at a fixed height above the tabs. */
+[data-atlas-inspector] .inspector-header {
+  height: var(--inspector-panel-header-height);
+  min-height: var(--inspector-panel-header-height);
+}
+
+/* The scroller itself stays transparent; its children carry the opaque faces. */
+[data-atlas-inspector] .inspector-scroll {
+  overscroll-behavior: contain;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Cards, code/diff blocks, terminal and browser panes: one solid face + ring,
+   never a translucent card stacked on the translucent panel. */
+[data-atlas-inspector] .card-surface,
+[data-atlas-inspector] .inspector-panel-surface {
+  background: var(--inspector-panel-solid);
+  box-shadow: inset 0 1px 0 var(--inspector-panel-edge), 0 0 0 1px var(--inspector-panel-line);
+}
+
+[data-atlas-inspector] .inspector-panel-surface {
+  background: var(--inspector-panel-raised);
+  border-radius: var(--inspector-panel-radius);
 }
 
 [data-atlas-inspector] .inspector-error {
@@ -89,5 +136,11 @@
 [data-atlas-inspector] .inspector-progress-fill {
   background: var(--inspector-accent);
   border-radius: 999px;
-  transition: width 200ms ease;
+  transition: width 200ms var(--ease-out);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-atlas-inspector] .inspector-progress-fill {
+    transition: none;
+  }
 }

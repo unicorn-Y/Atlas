@@ -109,7 +109,7 @@ function DoneLine({ item, events, store, setTab }: { item: Extract<TimelineItem,
   const tokens = summary ? null : tokenCount(item.usage);
   const cached = summary ? null : cacheShare(item.usage);
   const changed = item.changes && item.changes.files > 0 ? item.changes : null;
-  return <div className="my-4 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] text-fg-3">
+  return <div className="my-4 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] tabular-nums text-fg-2">
     <Check size={14} className="text-ok" />完成{item.startedAt ? `，用时 ${duration(item.startedAt, item.endedAt)}` : ''}
     {summary && <TokenUsageToggle usage={summary} open={usageOpen} onToggle={() => setUsageOpen((value) => !value)} />}
     {tokens && <span className="tabular-nums">· {tokens} tokens{cached ? `（${cached}）` : ''}</span>}
@@ -125,9 +125,9 @@ function DoneLine({ item, events, store, setTab }: { item: Extract<TimelineItem,
 
 export function RunChangesSummary({ changes, onOpen }: { changes: { files: number; additions: number; deletions: number }; onOpen: () => void }) {
   return <button type="button" onClick={onOpen} aria-label="查看本回合文件改动摘要"
-    className="card-surface mt-1 flex basis-full items-center gap-3 rounded-lg px-3 py-2 text-left text-[13px] text-fg-2 hover:bg-hover">
+    className="mt-1 flex basis-full items-center gap-3 rounded-lg bg-card px-3 py-2 text-left text-[13px] text-fg-2 ring-1 ring-line shadow-[inset_0_1px_0_var(--surface-edge)] hover:bg-hover">
     <FileText size={15} aria-hidden="true" />
-    <span className="min-w-0 flex-1">本回合改了 {changes.files} 个文件</span>
+    <span className="min-w-0 flex-1 tabular-nums">本回合改了 {changes.files} 个文件</span>
     <span className="tabular-nums text-ok">+{changes.additions}</span>
     <span className="tabular-nums text-danger">−{changes.deletions}</span>
     <ChevronRight size={13} aria-hidden="true" />
@@ -188,8 +188,8 @@ function RunTraceDetails({ events, usage }: { events: AgentEvent[]; usage: Retur
   const requests = usage?.requests ?? 0;
   const label = requests ? `模型与工具轨迹 · ${requests} 次模型调用 · ${steps.length} 个工具步骤` : `运行轨迹 · ${steps.length} 个工具步骤`;
   if (!usage && !steps.length && !switches.length) return null;
-  return <details className="basis-full rounded-lg border border-line/70 bg-surface/40 px-2.5 py-2">
-    <summary className="cursor-pointer text-[12px] text-fg-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand">{label}</summary>
+  return <details className="basis-full rounded-lg bg-card px-2.5 py-2 ring-1 ring-line shadow-[inset_0_1px_0_var(--surface-edge)]">
+    <summary className="cursor-pointer text-[12px] tabular-nums text-fg-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand">{label}</summary>
     <div className="mt-2 grid gap-2 text-left">
       <p className="m-0 text-[11.5px] text-fg-3">模型和用量来自 <code>run.usage</code>，工具步骤来自运行时工具事件。推理文本只有在 <code>run.status</code> 明确提供时才会单独显示。</p>
       {usage && <div className="grid gap-1 text-[12px] text-fg-2">
@@ -197,7 +197,7 @@ function RunTraceDetails({ events, usage }: { events: AgentEvent[]; usage: Retur
         <p className="m-0">推理 tokens：{reasoningTokens === null ? '提供方未返回' : reasoningTokens.toLocaleString()}{usage.cost !== null ? ` · 费用 $${usage.cost.toFixed(4)}` : ''}</p>
       </div>}
       {switches.map((event) => <p key={event.id} className="m-0 text-[12px] text-fg-2">模型切换：{String(event.data.from ?? '未知模型')} → {String(event.data.to ?? '未知模型')}{typeof event.data.reason === 'string' && event.data.reason ? `（${event.data.reason}）` : ''}</p>)}
-      {steps.length > 0 && <ol className="m-0 grid max-h-48 gap-1 overflow-auto pl-5 text-[12px] text-fg-2">
+      {steps.length > 0 && <ol className="scroll-contain m-0 grid max-h-48 gap-1 overflow-auto pl-5 text-[12px] text-fg-2">
         {steps.map((step) => <li key={step.id}>{step.verb}{step.target ? ` · ${step.target}` : ''} · {step.state === 'failed' ? `失败：${step.failureReason ?? '未提供原因'}` : step.state === 'cancelled' ? '已取消' : step.state === 'running' ? '进行中' : step.summary ?? '完成'}</li>)}
       </ol>}
       <button type="button" onClick={() => {
@@ -230,16 +230,19 @@ function StepTrack({ steps, live, runId, store, onCancelSubtask }: { steps: Step
   const expanded = !foldable || (open ?? running);
   const startedAt = steps[0]?.startedAt;
   const endedAt = steps.reduce<string | undefined>((latest, step) => (step.endedAt && (!latest || step.endedAt > latest) ? step.endedAt : latest), undefined);
-  return <div className="my-2">
+  const summary = summarizeSteps(steps, running);
+  return <div className="my-2 overflow-hidden rounded-xl bg-card ring-1 ring-line shadow-[inset_0_1px_0_var(--surface-edge)]">
     {foldable && <button type="button" onClick={() => setOpen(!expanded)} aria-expanded={expanded}
-      className="inline-flex max-w-full items-center gap-1.5 rounded-md py-1 pr-2 text-left text-[13px] text-fg-3 hover:text-fg">
-      <ChevronRight size={13} className={cn('shrink-0 transition-transform', expanded && 'rotate-90')} />
-      {running && <LoaderCircle size={13} className="spin shrink-0 text-brand" />}
-      <span className="min-w-0 truncate">{summarizeSteps(steps, running)}</span>
-      {failed > 0 && <span className="shrink-0 text-danger">· {failed} 步失败</span>}
-      {!running && startedAt && endedAt && <span className="shrink-0 tabular-nums">· {duration(startedAt, endedAt)}</span>}
+      className="pressable flex h-9 min-h-9 w-full max-w-full items-center gap-2 px-3 text-left text-[12.5px] text-fg-2 hover:bg-hover hover:text-fg">
+      {running
+        ? <LoaderCircle size={13} className="spin shrink-0 text-brand" aria-hidden="true" />
+        : <ListChecks size={13} aria-hidden="true" className={cn('shrink-0', failed > 0 ? 'text-danger' : 'text-fg-3')} />}
+      <span className="min-w-0 flex-1 truncate" title={summary}>{summary}</span>
+      {failed > 0 && <span className="shrink-0 tabular-nums text-danger">· {failed} 步失败</span>}
+      {!running && startedAt && endedAt && <span className="shrink-0 text-[11.5px] tabular-nums text-fg-2">· {duration(startedAt, endedAt)}</span>}
+      <ChevronRight size={13} className={cn('shrink-0 text-fg-3 transition-transform duration-150 ease-[var(--ease-out)]', expanded && 'rotate-90')} />
     </button>}
-    {expanded && <ol className={cn('m-0 list-none p-0', foldable && 'ml-[6px] border-l border-line pl-3')} aria-label="Atlas 的步骤">
+    {expanded && <ol className={cn('m-0 list-none p-0 px-2 py-1.5', foldable && 'border-t border-line bg-sunken/50')} aria-label="Atlas 的步骤">
       {steps.map((step) => step.subtaskId
         ? <SubtaskRow key={step.id} step={step} live={live} runId={runId} store={store} onCancelSubtask={onCancelSubtask} />
         : <StepLine key={step.id} step={step} live={live} runId={runId} />)}
@@ -275,15 +278,16 @@ function StepLine({ step, live, runId }: { step: Step; live: boolean; runId?: st
   const hasDetails = Boolean(step.input || step.result || step.output || step.fullOutputPath || step.summary);
   return <li className="min-w-0">
     <button type="button" onClick={() => { if (hasDetails) setOpen((value) => !value); }} aria-expanded={hasDetails ? open : undefined}
-      className={cn('group flex w-full min-w-0 items-center gap-2 rounded-md px-1.5 py-[3px] text-left text-[13px]', hasDetails && 'hover:bg-hover')}>
+      className={cn('pressable group flex min-h-7 w-full min-w-0 items-center gap-2 rounded-lg px-2 py-1 text-left text-[12.5px]', hasDetails && 'hover:bg-hover')}>
       {active ? <LoaderCircle size={13} className="spin shrink-0 text-brand" />
         : <Icon size={13} className={cn('shrink-0', step.state === 'failed' ? 'text-danger' : 'text-fg-3')} />}
       <span className={cn('shrink-0', step.state === 'failed' ? 'text-danger' : 'text-fg-2')}>{step.verb}</span>
-      {step.target && <span className="min-w-0 truncate font-mono text-[12px] text-fg-3" title={step.target}>{step.target}</span>}
-      <span className="flex-1" />
+      {step.target
+        ? <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-fg-2" title={step.target}>{step.target}</span>
+        : <span className="flex-1" />}
       {step.state === 'failed' ? <X size={12} className="shrink-0 text-danger" />
-        : step.state === 'cancelled' ? <span className="shrink-0 text-[11px] text-fg-3">已取消</span>
-          : step.endedAt ? <span className="shrink-0 text-[11px] tabular-nums text-fg-3 opacity-0 group-hover:opacity-100">{duration(step.startedAt, step.endedAt)}</span> : null}
+        : step.state === 'cancelled' ? <span className="shrink-0 text-[11px] text-fg-2">已取消</span>
+          : step.endedAt ? <span className="shrink-0 text-[11px] tabular-nums text-fg-2 opacity-0 group-hover:opacity-100">{duration(step.startedAt, step.endedAt)}</span> : null}
     </button>
     {step.failureReason && !open && <p className="m-0 ml-[29px] truncate text-[12px] text-danger" title={step.failureReason}>{step.failureReason}</p>}
     {open && <div className="anim-fade mb-1.5 ml-[29px] mt-1 grid gap-2 text-[12.5px]">
@@ -292,9 +296,9 @@ function StepLine({ step, live, runId }: { step: Step; live: boolean; runId?: st
       {step.input && <Detail label="输入参数" value={step.input} copyLabel="复制输入" />}
       {step.result && <Detail label="工具结果" value={step.result} copyLabel="复制结果" />}
       {step.output && <Detail label="运行输出" value={step.output} copyLabel="复制输出" />}
-      {step.fullOutputPath && <p className="m-0 text-[11.5px] text-fg-3">完整输出：{window.atlasDesktop?.openPath
-        ? <button type="button" onClick={() => void window.atlasDesktop!.openPath(step.fullOutputPath!)} className="break-all font-mono text-fg-2 underline decoration-line-strong underline-offset-2 hover:text-fg">{step.fullOutputPath}</button>
-        : <code className="break-all">{step.fullOutputPath}</code>}</p>}
+      {step.fullOutputPath && <p className="m-0 text-[11.5px] text-fg-2">完整输出：{window.atlasDesktop?.openPath
+        ? <button type="button" onClick={() => void window.atlasDesktop!.openPath(step.fullOutputPath!)} className="pressable font-mono text-fg-2 underline decoration-line-strong underline-offset-2 [overflow-wrap:anywhere] hover:text-fg">{step.fullOutputPath}</button>
+        : <code className="[overflow-wrap:anywhere]">{step.fullOutputPath}</code>}</p>}
     </div>}
     {step.state === 'failed' && <div className="ml-[29px]"><ToolFailureDiagnosis step={step} runId={runId} /></div>}
   </li>;
@@ -374,14 +378,15 @@ function approvalPromptFromEvent(event: AgentEvent): ApprovalPrompt {
   const args = data.input ?? data.arguments;
   const { verb, target } = describeTool(toolName, args);
   const sessionAllowed = data.allow_session_available === true || data.allow_always_available === true;
+  const warning = approvalWarningFor(data);
   return {
     requestKey: event.id,
     toolName,
     callId: typeof data.tool_call_id === 'string' ? data.tool_call_id : undefined,
     reason: typeof data.reason === 'string' ? data.reason : undefined,
     title: `需要你确认：${verb}${target ? ` ${target}` : ''}`,
-    description: typeof data.description === 'string' && data.description ? data.description : undefined,
-    warning: approvalWarningFor(data),
+    description: !warning && typeof data.description === 'string' && data.description ? data.description : undefined,
+    warning,
     status: 'pending',
     allowLabel: '允许一次',
     rejectLabel: '拒绝并说明',
@@ -393,14 +398,15 @@ function approvalPromptFromEvent(event: AgentEvent): ApprovalPrompt {
 /** One server-side pending ask (e.g. plugin build) as an ApprovalPanel prompt. */
 function approvalPromptFromServer(item: ServerPendingApproval): ApprovalPrompt {
   const risk = String(item.risk ?? 'medium').toLowerCase();
+  const warning = approvalWarningForRisk(risk, item.reason ?? undefined);
   return {
     requestKey: item.request_id,
     toolName: item.tool,
     callId: item.call_id ?? undefined,
     reason: item.reason ?? undefined,
     title: `需要你确认：${item.tool}`,
-    description: item.reason ?? undefined,
-    warning: approvalWarningFor({ risk, description: item.reason ?? undefined }),
+    description: warning ? undefined : item.reason ?? undefined,
+    warning,
     status: 'pending',
     allowLabel: '允许一次',
     rejectLabel: '拒绝并说明',
@@ -457,12 +463,12 @@ export function PendingApprovalDock({ events, store }: { events: AgentEvent[]; s
     setRejectReason('');
   };
   const rejectOpen = rejectingKey !== null && approvals.some((prompt) => prompt.requestKey === rejectingKey);
-  return <section aria-label="待处理审批" aria-live="polite" className="max-h-[min(50vh,28rem)] shrink-0 overflow-auto">
+  return <section aria-label="待处理审批" aria-live="polite" className="scroll-contain max-h-[min(65vh,28rem)] shrink-0 overflow-auto @min-[520px]:max-h-[min(50vh,28rem)]">
     <ApprovalPanel approvals={approvals} title="待审批操作"
       onAllow={(key) => respond(key, 'allow_once')}
       onReject={(key) => { setRejectingKey(key); setRejectReason(''); }}
       onAlways={(key) => respond(key, 'allow_always')} />
-    {rejectOpen && <form aria-label="拒绝理由" className="mt-2 rounded-xl card-surface px-4 py-3" onSubmit={(submitEvent) => {
+    {rejectOpen && <form aria-label="拒绝理由" className="mt-2 rounded-xl bg-card px-4 py-3 ring-1 ring-line shadow-[inset_0_1px_0_var(--surface-edge)]" onSubmit={(submitEvent) => {
       submitEvent.preventDefault();
       if (!rejectingKey || !rejectReason.trim()) return;
       respond(rejectingKey, 'deny', rejectReason.trim());
@@ -473,7 +479,7 @@ export function PendingApprovalDock({ events, store }: { events: AgentEvent[]; s
         placeholder="说明为什么拒绝这次操作"
         className="mt-1 block w-full resize-none rounded-lg bg-overlay px-2.5 py-1.5 text-[12.5px] text-fg outline-none shadow-[inset_0_0_0_1px_var(--line)] focus:shadow-[inset_0_0_0_1px_var(--brand)]" />
       <div className="mt-2 flex items-center justify-between gap-2">
-        <span className="text-[11px] text-fg-3">{rejectReason.length}/1000</span>
+        <span className="text-[11px] tabular-nums text-fg-3">{rejectReason.length}/1000</span>
         <span className="flex gap-2">
           <Button type="button" variant="ghost" onClick={() => { setRejectingKey(null); setRejectReason(''); }}>取消</Button>
           <Button type="submit" disabled={!rejectReason.trim()}>提交拒绝</Button>
@@ -497,7 +503,8 @@ function Approval({ event, store }: { event: AgentEvent; store: ReturnType<typeo
   const args = data.input ?? data.arguments;
   const warning = approvalWarningFor(data);
   const { verb, target } = describeTool(toolName, args);
-  return <div className="my-4 overflow-hidden rounded-xl card-surface" onKeyDown={(keyEvent) => {
+  return <div className={cn('my-4 overflow-hidden rounded-2xl bg-card ring-1 shadow-[inset_0_1px_0_var(--surface-edge),0_1px_2px_rgba(0,0,0,.05),0_10px_24px_-18px_rgba(0,0,0,.22)]',
+    warning !== undefined && !choice ? 'ring-danger/35' : 'ring-line')} onKeyDown={(keyEvent) => {
     if (!keyEvent.altKey || keyEvent.ctrlKey || keyEvent.metaKey || keyEvent.shiftKey || keyEvent.nativeEvent.isComposing || (keyEvent.nativeEvent as KeyboardEvent).keyCode === 229) return;
     const target = keyEvent.target;
     if (target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))) return;
@@ -505,14 +512,19 @@ function Approval({ event, store }: { event: AgentEvent; store: ReturnType<typeo
     else if (keyEvent.key === '2' && allowAlwaysAvailable) { keyEvent.preventDefault(); if (!choice) store.respondToApproval(event.id, 'allow_always'); }
     else if (keyEvent.key === '3') { keyEvent.preventDefault(); if (!choice) setRejecting(true); }
   }}>
-    <div className="flex gap-3.5 border-l-[3px] border-danger px-4 py-3.5">
-      <ShieldAlert size={18} className="mt-0.5 shrink-0 text-danger" />
-      <div className="min-w-0 flex-1">
-        <p className="m-0 text-[14px] font-semibold text-heading">需要你确认：{verb}{target ? <code className="ml-1.5 rounded-[5px] bg-code px-1.5 font-mono text-[12.5px] font-normal text-fg-2">{target}</code> : null}</p>
-        {typeof data.description === 'string' && data.description && <p className="mt-1 mb-0 text-[13px] text-fg-2">{data.description}</p>}
+    <div role="status" className={cn('flex items-center gap-2 border-b border-line px-4 py-2 text-[12px] font-medium text-fg', choice ? (choice === 'deny' ? 'bg-danger-soft' : 'bg-ok-soft') : 'bg-warn-soft')}>
+      {choice === 'deny' ? <X size={14} className="shrink-0 text-danger" aria-hidden="true" />
+        : choice ? <Check size={14} className="shrink-0 text-ok" aria-hidden="true" />
+          : <ShieldAlert size={14} className="shrink-0 text-warn" aria-hidden="true" />}
+      {choice === 'deny' ? '已拒绝' : choice === 'allow_always' ? '始终允许' : choice ? '已允许一次' : '等待审批'}
+    </div>
+    <div className="px-4 pb-3.5 pt-3">
+      <div className="min-w-0">
+        <p className="m-0 [overflow-wrap:anywhere] text-[14px] font-semibold text-heading">需要你确认：{verb}{target ? <code className="ml-1.5 rounded-[5px] bg-code px-1.5 font-mono text-[12.5px] font-normal text-fg-2">{target}</code> : null}</p>
+        {typeof data.description === 'string' && data.description && <p className="mt-1 mb-0 [overflow-wrap:anywhere] text-[13px] text-fg-2">{data.description}</p>}
         {warning !== undefined && <div className="mt-2"><ApprovalWarning warning={warning} /></div>}
-        {permissionScope && <p className="mt-1 mb-0 text-[12px] text-fg-3">始终允许范围：{String(permissionScope.workspace ?? '')} · {String(permissionScope.tool ?? toolName)}{permissionScope.resource ? ` · ${String(permissionScope.resource)}` : ' · 精确调用'}</p>}
-        {!permissionScope && Boolean(data.scope || data.resource) && <p className="mt-1 mb-0 text-[12px] text-fg-3">范围：{String(data.scope ?? '单次请求')}{data.resource ? ` · 资源：${String(data.resource)}` : ''}</p>}
+        {permissionScope && <p className="mt-1 mb-0 [overflow-wrap:anywhere] text-[12px] text-fg-2">始终允许范围：{String(permissionScope.workspace ?? '')} · {String(permissionScope.tool ?? toolName)}{permissionScope.resource ? ` · ${String(permissionScope.resource)}` : ' · 精确调用'}</p>}
+        {!permissionScope && Boolean(data.scope || data.resource) && <p className="mt-1 mb-0 [overflow-wrap:anywhere] text-[12px] text-fg-2">范围：{String(data.scope ?? '单次请求')}{data.resource ? ` · 资源：${String(data.resource)}` : ''}</p>}
         {choice
           ? <p className="mt-2.5 mb-0 flex items-center gap-1.5 text-[13px] text-fg-2">{choice === 'deny' ? <><X size={14} className="text-danger" />已拒绝{typeof response?.data.reason === 'string' && response.data.reason ? `：${response.data.reason}` : ''}</> : <><Check size={14} className="text-ok" />{choice === 'allow_always' ? response?.data.source === 'persisted_grant' ? '按已保存的始终允许规则通过' : '始终允许' : '已允许一次'}</>}</p>
           : <>
@@ -526,10 +538,10 @@ function Approval({ event, store }: { event: AgentEvent; store: ReturnType<typeo
               <label className="text-[12px] text-fg-2">拒绝理由</label>
               <textarea autoFocus rows={2} maxLength={1000} value={reason} onChange={(changeEvent) => setReason(changeEvent.target.value)} placeholder="说明为什么拒绝这次操作" className="rounded-lg bg-overlay px-2.5 py-1.5 text-[12.5px] text-fg outline-none shadow-[inset_0_0_0_1px_var(--line)] focus:shadow-[inset_0_0_0_1px_var(--brand)]"
                 onKeyDown={(keyEvent) => { const composing = keyEvent.nativeEvent.isComposing || (keyEvent.nativeEvent as KeyboardEvent).keyCode === 229; if (keyEvent.key === 'Enter' && (keyEvent.ctrlKey || keyEvent.metaKey) && !composing) { keyEvent.preventDefault(); if (reason.trim()) store.respondToApproval(event.id, 'deny', reason); } if (keyEvent.key === 'Escape' && !composing) setRejecting(false); }} />
-              <div className="flex items-center justify-between gap-2"><span className="text-[11px] text-fg-3">{reason.length}/1000</span><span className="flex gap-2"><Button type="button" variant="ghost" onClick={() => setRejecting(false)}>取消</Button><Button type="submit" disabled={!reason.trim()}>提交拒绝</Button></span></div>
+              <div className="flex items-center justify-between gap-2"><span className="text-[11px] tabular-nums text-fg-3">{reason.length}/1000</span><span className="flex gap-2"><Button type="button" variant="ghost" onClick={() => setRejecting(false)}>取消</Button><Button type="submit" disabled={!reason.trim()}>提交拒绝</Button></span></div>
             </form>}
           </>}
-        {details && args !== undefined && <pre className="anim-fade mt-3 mb-0 max-h-60 overflow-auto rounded-lg bg-code p-3 font-mono text-[12px] leading-[1.6] whitespace-pre-wrap text-fg-2">{typeof args === 'string' ? args : JSON.stringify(args, null, 2)}</pre>}
+        {details && args !== undefined && <pre className="scroll-contain anim-fade mt-3 mb-0 max-h-60 overflow-auto rounded-lg bg-code px-3 py-2.5 font-mono text-[12.5px] leading-[1.6] whitespace-pre-wrap [overflow-wrap:anywhere] text-fg-2 ring-1 ring-line ring-inset">{typeof args === 'string' ? args : JSON.stringify(args, null, 2)}</pre>}
       </div>
     </div>
   </div>;
@@ -573,11 +585,11 @@ function SessionProposal({ event, store }: { event: AgentEvent; store: Store }) 
     }
   };
   return <div className="my-4 overflow-hidden rounded-xl card-surface">
-    <div className="flex gap-3.5 border-l-[3px] border-brand px-4 py-3.5">
+    <div className="flex items-start gap-3.5 px-4 py-3.5">
       <MessageCircleQuestion size={18} className="mt-0.5 shrink-0 text-brand" />
       <div className="min-w-0 flex-1">
-        <p className="m-0 text-[14px] font-semibold text-heading">建议另开会话：{title}</p>
-        <p className="mt-1 mb-0 text-[13px] text-fg-2">{description}</p>
+        <p className="m-0 [overflow-wrap:anywhere] text-[14px] font-semibold text-heading">建议另开会话：{title}</p>
+        <p className="mt-1 mb-0 [overflow-wrap:anywhere] text-[13px] text-fg-2">{description}</p>
         {answer?.startsWith('started:') ? <div className="mt-3 flex items-center gap-2 text-[12.5px] text-fg-2">
           <span>{childStatus && !['completed', 'failed', 'cancelled'].includes(childStatus) ? '后台会话正在运行' : childStatus === 'completed' ? '后台会话已完成' : childStatus === 'failed' ? '后台会话失败' : childStatus === 'cancelled' ? '后台会话已停止' : '后台会话已启动'}</span>
           <Button size="sm" variant="ghost" onClick={openChild}>打开会话</Button>
@@ -609,8 +621,8 @@ function Plan({ event, store }: { event: AgentEvent; store: Store }) {
   const run = store.getRun(event.runId);
   const open = decided === undefined && (!run || !['completed', 'failed', 'cancelled'].includes(run.status));
   return <div className="my-4 overflow-hidden rounded-xl card-surface">
-    <div className="border-l-[3px] border-brand px-4 py-3.5">
-      <p className="m-0 flex items-center gap-2 text-[14px] font-semibold text-heading"><ListChecks size={17} className="text-brand" />计划：{plan.goal ?? '待确认'}</p>
+    <div className="px-4 py-3.5">
+      <p className="m-0 flex items-center gap-2 [overflow-wrap:anywhere] text-[14px] font-semibold text-heading"><ListChecks size={17} className="shrink-0 text-brand" />计划：{plan.goal ?? '待确认'}</p>
       {steps.length > 0
         ? <ol className="mt-3 mb-0 grid list-none gap-2 p-0 text-[13.5px]">
           {steps.map((step, index) => <li key={step.id ?? index} className="flex gap-2.5">
@@ -654,8 +666,8 @@ function WorkerGroup({ item }: { item: Extract<TimelineItem, { kind: 'group' }> 
   const ok = item.results.filter((result) => result.accepted === true).length;
   const unverified = item.results.filter((result) => result.accepted === undefined).length;
   return <div className="my-4 overflow-hidden rounded-xl card-surface px-4 py-3.5 text-[13px]">
-    <p className="m-0 flex items-center gap-2 font-semibold text-heading"><Users size={15} className="text-brand" />{item.results.length} 个 Worker 并行完成
-      <span className="font-normal text-fg-3">{ok} 个验收通过{unverified ? `，${unverified} 个未验收` : ''}{item.results.length - ok - unverified ? `，${item.results.length - ok - unverified} 个未通过` : ''}</span></p>
+    <p className="m-0 flex items-center gap-2 font-semibold text-heading"><Users size={15} className="shrink-0 text-brand" /><span className="tabular-nums">{item.results.length} 个 Worker 并行完成</span>
+      <span className="font-normal tabular-nums text-fg-3">{ok} 个验收通过{unverified ? `，${unverified} 个未验收` : ''}{item.results.length - ok - unverified ? `，${item.results.length - ok - unverified} 个未通过` : ''}</span></p>
     <ul className="m-0 mt-2 grid list-none gap-1 p-0">
       {item.results.map((result) => {
         const good = result.accepted === true;
@@ -666,7 +678,7 @@ function WorkerGroup({ item }: { item: Extract<TimelineItem, { kind: 'group' }> 
           {(result.summary || result.changed_files.length > 0) && <details className="basis-full pl-5 text-[12px] text-fg-3">
             <summary className="cursor-pointer">查看 Worker 结果和改动</summary>
             {result.summary && <p className="my-1 whitespace-pre-wrap text-fg-2">{result.summary}</p>}
-            {result.changed_files.length > 0 && <ul className="my-1 list-disc pl-4">{result.changed_files.map((path) => <li key={path} className="break-all">{path}</li>)}</ul>}
+            {result.changed_files.length > 0 && <ul className="my-1 list-disc pl-4">{result.changed_files.map((path) => <li key={path} className="[overflow-wrap:anywhere]">{path}</li>)}</ul>}
           </details>}
         </li>;
       })}
@@ -686,16 +698,16 @@ function Checks({ item }: { item: Extract<TimelineItem, { kind: 'checks' }> }) {
   return <div className="my-4 overflow-hidden rounded-xl card-surface text-[13px]">
     <button onClick={() => setOpen((value) => !value)} disabled={!results.items.length} className="flex w-full items-center gap-2 px-4 py-3 text-left">
       {failed ? <X size={15} className="shrink-0 text-danger" /> : <Check size={15} className="shrink-0 text-ok" />}
-      <b className="font-semibold text-heading">{CHECK_KIND[results.kind] ?? '检查'}</b>
-      <span className="text-fg-3">{results.tool}</span>
+      <b className="shrink-0 font-semibold text-heading">{CHECK_KIND[results.kind] ?? '检查'}</b>
+      <span className="min-w-0 truncate text-fg-3" title={results.tool}>{results.tool}</span>
       <span className="ml-auto flex items-center gap-2 tabular-nums text-[12.5px]">
         <span className="text-ok">通过 {results.passed}</span>
         {results.failed > 0 && <span className="text-danger">失败 {results.failed}</span>}
         {results.skipped > 0 && <span className="text-fg-3">跳过 {results.skipped}</span>}
-        {results.items.length > 0 && <ChevronRight size={14} className={cn('text-fg-3 transition-transform', open && 'rotate-90')} />}
+        {results.items.length > 0 && <ChevronRight size={14} className={cn('text-fg-3 transition-transform duration-150 ease-[var(--ease-out)]', open && 'rotate-90')} />}
       </span>
     </button>
-    {shown.length > 0 && <ul className="m-0 grid max-h-[320px] list-none gap-1 overflow-auto border-t border-line px-4 py-2.5 font-mono text-[12px]">
+    {shown.length > 0 && <ul className="scroll-contain m-0 grid max-h-[320px] list-none gap-1 overflow-auto border-t border-line px-4 py-2.5 font-mono text-[12px]">
       {shown.map((entry, index) => <li key={index} className="flex gap-2">
         <span className={cn('shrink-0', entry.severity === 'error' ? 'text-danger' : entry.severity === 'warning' ? 'text-brand' : 'text-fg-3')}>{entry.severity === 'error' ? '错误' : entry.severity === 'warning' ? '警告' : '提示'}</span>
         {entry.file && <span className="shrink-0 text-fg-2">{entry.file}{entry.line ? `:${entry.line}` : ''}</span>}
@@ -718,10 +730,10 @@ function LspNotice({ item }: { item: Extract<TimelineItem, { kind: 'lsp' }> }) {
   const truncated = item.count > item.diagnostics.length;
   return <div className="my-2 text-[12.5px] text-fg-2">
     <button type="button" onClick={() => setOpen((value) => !value)} aria-expanded={open}
-      className="-mx-2 flex items-center gap-2 rounded-lg px-2 py-0.5 text-left hover:bg-hover">
+      className="pressable -mx-2 flex w-[calc(100%+1rem)] items-center gap-2 rounded-lg px-2 py-0.5 text-left hover:bg-hover">
       <FileWarning size={13} className="shrink-0 text-brand" />
-      <span>发现 {item.count} 个新问题 · {name}</span>
-      <ChevronRight size={12} className={cn('shrink-0 text-fg-3 transition-transform', open && 'rotate-90')} />
+      <span className="min-w-0 flex-1 truncate tabular-nums" title={name}>发现 {item.count} 个新问题 · {name}</span>
+      <ChevronRight size={12} className={cn('shrink-0 text-fg-3 transition-transform duration-150 ease-[var(--ease-out)]', open && 'rotate-90')} />
     </button>
     {open && <div className="anim-fade mt-1.5 mb-1">
       <DiagnosticsList diagnostics={item.diagnostics} />
@@ -737,13 +749,13 @@ function Trust({ event, store }: { event: AgentEvent; store: Store }) {
   const answer = store.answers[eventId];
   const open = answer === undefined && store.getRun(event.runId)?.status === 'waiting';
   return <div className="my-4 overflow-hidden rounded-xl card-surface">
-    <div className="flex gap-3.5 border-l-[3px] border-brand px-4 py-3.5">
+    <div className="flex items-start gap-3.5 px-4 py-3.5">
       <FileCheck2 size={18} className="mt-0.5 shrink-0 text-brand" />
       <div className="min-w-0 flex-1">
         <p className="m-0 text-[14px] font-semibold text-heading">要不要信任这个目录的规则文件？</p>
-        <p className="mt-1 mb-0 text-[13px] text-fg-2">信任后，下面这些文件会作为指令交给 Atlas。规则文件可以让 Atlas 做任何事，只信任你了解的项目。</p>
+        <p className="mt-1 mb-0 [overflow-wrap:anywhere] text-[13px] text-fg-2">信任后，下面这些文件会作为指令交给 Atlas。规则文件可以让 Atlas 做任何事，只信任你了解的项目。</p>
         <p className="mt-1.5 mb-0 truncate font-mono text-[12px] text-fg-3" title={String(event.data.root ?? '')}>{String(event.data.root ?? '')}</p>
-        <ul className="mt-1 mb-0 list-none p-0 font-mono text-[12px] text-fg-2">{files.map((file) => <li key={file.path} title={file.path}>{relativeTo(String(event.data.root ?? ''), file.path ?? '')}{file.bytes ? `（${Math.max(1, Math.round(file.bytes / 1024))} KB）` : ''}</li>)}</ul>
+        <ul className="mt-1 mb-0 list-none p-0 font-mono text-[12px] tabular-nums text-fg-2">{files.map((file) => <li key={file.path} className="truncate" title={file.path}>{relativeTo(String(event.data.root ?? ''), file.path ?? '')}{file.bytes ? `（${Math.max(1, Math.round(file.bytes / 1024))} KB）` : ''}</li>)}</ul>
         {answer !== undefined
           ? <p className="mt-2.5 mb-0 flex items-center gap-1.5 text-[13px] text-fg-2">{answer === 'trusted' ? <><Check size={14} className="text-ok" />已信任，以后不再询问</> : <><X size={14} className="text-fg-3" />这次不加载规则文件</>}</p>
           : open ? <div className="mt-3 flex gap-2">
@@ -768,7 +780,7 @@ function builtinRenderer<K extends BuiltinKind>(
 }
 
 const builtinConversationNodeRenderers: Array<readonly [BuiltinKind, ComponentType<ConversationNodeProps>]> = [
-  builtinRenderer('user', ({ item, context }) => <ConversationMessage key={item.id} role="user" content={item.content} username={context.username} note={item.steered ? '插话' : undefined} createdAt={item.timestamp} />),
+  builtinRenderer('user', ({ item, context }) => <ConversationMessage key={item.id} id={item.id} role="user" content={item.content} username={context.username} note={item.steered ? '插话' : undefined} createdAt={item.timestamp} />),
   builtinRenderer('reply', ({ item, context, firstInTurn }) => <ConversationMessage key={item.id} role="assistant" content={item.content} username={context.username} continued={!firstInTurn} streaming={item.streaming} createdAt={item.timestamp}
     status={item.status ?? (item.streaming ? '正在回复' : undefined)} working={item.streaming && context.busy} />),
   builtinRenderer('reasoning', ({ item, context, firstInTurn, last }) => <div key={item.id}>
@@ -819,10 +831,10 @@ const builtinConversationNodeRenderers: Array<readonly [BuiltinKind, ComponentTy
     const failedEvent = context.events.find((event) => event.id === item.id && event.type === 'run.failed');
     const runId = failedEvent?.runId ?? '';
     const canRetry = Boolean(runId && context.store.runPrompts[runId]);
-    return <div key={item.id} role="alert" className="my-4 rounded-xl bg-danger-soft px-4 py-3 text-[13px] text-danger">
-      {item.reason && <p className="m-0 mb-1 font-medium">{item.service ? `服务 ${item.service}：` : ''}{item.reason}{item.status ? `（HTTP ${item.status}）` : ''}</p>}
-      <p className="m-0">没能完成：{item.detail}</p>
-      {item.reason && <p className="m-0 mt-2 text-[12px] text-fg-2">{item.retryAfterSeconds != null ? `约 ${Math.max(0, Math.ceil(item.retryAfterSeconds))} 秒后可以重试。` : '服务没有提供可用的重试时间，请稍后重试。'}{' '}发送补充说明可以续接这项任务。</p>}
+    return <div key={item.id} role="alert" className="my-4 rounded-xl bg-card px-4 py-3 text-[13px] text-fg-2 ring-1 ring-danger/30 shadow-[inset_0_1px_0_var(--surface-edge)]">
+      {item.reason && <p className="m-0 mb-1 font-medium tabular-nums text-danger">{item.service ? `服务 ${item.service}：` : ''}{item.reason}{item.status ? `（HTTP ${item.status}）` : ''}</p>}
+      <p className="m-0 text-fg">没能完成：{item.detail}</p>
+      {item.reason && <p className="m-0 mt-2 text-[12px] tabular-nums text-fg-2">{item.retryAfterSeconds != null ? `约 ${Math.max(0, Math.ceil(item.retryAfterSeconds))} 秒后可以重试。` : '服务没有提供可用的重试时间，请稍后重试。'}{' '}发送补充说明可以续接这项任务。</p>}
       {canRetry && <div className="mt-2">
         <Button size="sm" variant="secondary" aria-label="重试这次任务" onClick={() => context.store.retryRun(runId)}>
           <RotateCcw size={13} />重试这次任务

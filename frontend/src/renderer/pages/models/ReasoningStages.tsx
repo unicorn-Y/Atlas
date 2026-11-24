@@ -1,4 +1,5 @@
 import type { ReasoningEffort, ReasoningStagesConfig } from '@atlas/backend-adapter';
+import { cn } from '../../ui/cn';
 
 interface ReasoningStagesProps {
   config: ReasoningStagesConfig;
@@ -18,25 +19,27 @@ const STAGES: Array<[Stage, string, string]> = [
 
 /** Split the thinking budget per run phase; off = one effort for everything (the old behaviour). */
 export default function ReasoningStages({ config, busy, onChange }: ReasoningStagesProps) {
-  const field = 'h-9 rounded-[9px] bg-sunken px-3 text-[13px] text-fg outline-none shadow-[inset_0_0_0_1px_var(--line)] focus:shadow-[inset_0_0_0_1px_var(--brand)]';
   return <div className="grid gap-3 text-[13px] text-fg-2">
-    <label className="flex items-start gap-2.5">
-      <input type="checkbox" className="mt-1" checked={config.enabled} disabled={busy}
-        onChange={(event) => onChange({ ...config, enabled: event.target.checked })} />
-      <span>
-        <span className="block font-medium text-fg">开启分阶段思考量</span>
-        <small className="mt-0.5 block text-[12px] leading-[1.6] text-fg-3">关闭时和以前一样：整个任务共用一个推理档位。开启后，不同阶段可以给不同的思考量，省钱又稳。</small>
-      </span>
-    </label>
+    <div className="set-list">
+      <div className="set-row">
+        <div className="min-w-0">
+          <div className="font-medium text-fg">开启分阶段思考量</div>
+          <small className="mt-0.5 block text-[12px] leading-[1.6] text-fg-3">关闭时和以前一样：整个任务共用一个推理档位。开启后，不同阶段可以给不同的思考量，省钱又稳。</small>
+        </div>
+        <button type="button" role="switch" aria-checked={config.enabled} aria-label="开启分阶段思考量" disabled={busy}
+          className="switch" onClick={() => onChange({ ...config, enabled: !config.enabled })} />
+      </div>
+    </div>
     {config.enabled && <div className="grid gap-3 rounded-xl bg-sunken px-3.5 py-3 sm:grid-cols-3">
-      {STAGES.map(([stage, label, hint]) => <label key={stage} className="grid content-start gap-1">
+      {STAGES.map(([stage, label, hint]) => <div key={stage} className="grid min-w-0 content-start gap-1.5">
         <span className="text-[12.5px] font-medium text-fg-2">{label}</span>
-        <select value={config[stage]} disabled={busy} className={field}
-          onChange={(event) => onChange({ ...config, [stage]: event.target.value as ReasoningEffort })}>
-          {EFFORTS.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
-        </select>
+        <div role="radiogroup" aria-label={`${label}思考量`} className="inline-flex w-full gap-0.5 rounded-lg bg-surface p-[3px] shadow-[inset_0_0_0_1px_var(--line)]">
+          {EFFORTS.map(([value, text]) => <button key={value} type="button" role="radio" aria-checked={config[stage] === value} disabled={busy}
+            onClick={() => onChange({ ...config, [stage]: value })}
+            className={cn('h-7 min-w-0 flex-1 rounded-md px-1 text-[12px]', config[stage] === value ? 'bg-raised text-fg shadow-sm' : 'text-fg-2 hover:text-fg')}>{text}</button>)}
+        </div>
         <small className="text-[11.5px] leading-[1.55] text-fg-3">{hint}</small>
-      </label>)}
+      </div>)}
     </div>}
   </div>;
 }

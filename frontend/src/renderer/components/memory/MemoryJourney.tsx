@@ -1,5 +1,8 @@
 import { useEffect, useState } from 'react';
+import { GitBranch, LoaderCircle } from 'lucide-react';
 import { api } from '../../services/api';
+import { Button } from '../../ui/Button';
+import { EmptyState, PathChip } from './common';
 
 type JourneyItem = { id: string; kind: 'memory' | 'episode' | 'skill'; at: string; title: string; text: string; path: string; ref?: string; source: string };
 type Props = { apiBaseUrl: string; connected: boolean; onOpenRef: (ref: string) => void; onToast: (text: string) => void };
@@ -23,7 +26,7 @@ export default function MemoryJourney({ apiBaseUrl, connected, onOpenRef, onToas
       if (kind) params.set('kind', kind);
       if (query.trim()) params.set('q', query.trim());
       const result = await api<{ items: JourneyItem[]; next: string | null }>(apiBaseUrl, `/api/memlib/journey?${params}`);
-      setItems((current) => reset ? result.items : [...current, ...result.items]);
+      setItems((current) => reset ? result.items : current.concat(result.items));
       setBefore(result.next || ''); setHasMore(Boolean(result.next));
     } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
     finally { setLoading(false); }
@@ -45,16 +48,23 @@ export default function MemoryJourney({ apiBaseUrl, connected, onOpenRef, onToas
   };
 
   return <section aria-label="学习与记忆 journey" className="min-h-0">
-    <div className="mb-3 flex flex-wrap items-end justify-between gap-3"><div><h2 className="m-0 text-lg font-semibold">学习与记忆 Journey</h2><p className="mt-1 mb-0 text-xs text-fg-3">按时间追踪形成的记忆、经历和经过验证的技能学习，可回到原对话或学习文件。</p></div>
-      <div className="flex flex-wrap gap-2"><input aria-label="搜索 Journey" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索学习与记忆" className="h-8 rounded-md border border-[var(--line)] bg-[var(--panel)] px-2 text-sm"/><select aria-label="筛选 Journey 类型" value={kind} onChange={(event) => setKind(event.target.value)} className="h-8 rounded-md border border-[var(--line)] bg-[var(--panel)] px-2 text-sm"><option value="">全部类型</option><option value="memory">记忆</option><option value="episode">经历</option><option value="skill">技能学习</option></select></div>
+    <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
+      <div className="min-w-0"><h2 className="m-0 text-[15px] font-semibold text-heading">学习与记忆 Journey</h2><p className="mb-0 mt-1 text-[12px] leading-relaxed text-fg-3">按时间追踪形成的记忆、经历和经过验证的技能学习，可回到原对话或学习文件。</p></div>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <input aria-label="搜索 Journey" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索学习与记忆" className="h-8 min-w-0 rounded-lg bg-sunken px-2.5 text-[12.5px] text-fg ring-1 ring-line outline-none placeholder:text-fg-3 focus:ring-brand" />
+        <select aria-label="筛选 Journey 类型" value={kind} onChange={(event) => setKind(event.target.value)} className="h-8 rounded-lg bg-sunken px-2 text-[12.5px] text-fg ring-1 ring-line outline-none">
+          <option value="">全部类型</option><option value="memory">记忆</option><option value="episode">经历</option><option value="skill">技能学习</option>
+        </select>
+      </div>
     </div>
-    {error && <p role="alert" className="text-sm text-danger">Journey 读取失败：{error}</p>}
-    {!items.length && !loading && <div className="rounded-lg border border-[var(--line)] p-8 text-center text-sm text-fg-3">{error ? '暂时无法读取。' : '还没有学习或记忆事件。继续使用 Atlas 后，形成的记忆与采纳的技能会出现在这里。'}</div>}
-    <div className="grid gap-2">{items.map((item) => <article key={item.id} className="rounded-lg border border-[var(--line)] bg-[var(--panel)] p-3">
-      <div className="flex flex-wrap items-center justify-between gap-2"><div className="flex items-center gap-2"><span className="rounded-full bg-[var(--brand-soft)] px-2 py-0.5 text-[11px] text-[var(--brand)]">{item.kind === 'skill' ? '技能学习' : item.kind === 'episode' ? '经历' : '记忆'}</span><b className="text-sm">{item.title}</b></div><time className="text-xs text-fg-3">{new Date(item.at).toLocaleString('zh-CN')}</time></div>
-      <p className="mb-2 mt-2 whitespace-pre-wrap text-sm text-fg-2">{item.text}</p><div className="flex flex-wrap items-center gap-3 text-xs text-fg-3"><span>{item.source}</span><span className="font-mono">{item.path}</span><button className="text-[var(--brand)] underline" onClick={() => void openSource(item)}>{item.ref ? '打开原对话出处' : item.kind === 'skill' ? '打开学习文件' : '查看记忆出处'}</button></div>
-      {source?.id === item.id && <div className="mt-3 border-t border-[var(--line)] pt-2"><div className="mb-1 flex justify-between text-xs"><b>{source.path}</b><button onClick={() => setSource(null)}>关闭</button></div><pre className="max-h-72 overflow-auto whitespace-pre-wrap text-xs text-fg-2">{source.text}</pre></div>}
-    </article>)}</div>
-    {items.length > 0 && <div className="py-4 text-center"><button className="btn ghost" disabled={loading || !hasMore} onClick={() => void load()}>{loading ? '正在读取…' : hasMore ? '加载更早事件' : '已到最早记录'}</button></div>}
+    {error && <p role="alert" className="mb-3 rounded-lg bg-danger-soft px-3 py-2 text-[12px] break-words text-danger">Journey 读取失败：{error}</p>}
+    {!items.length && !loading && <EmptyState icon={<GitBranch size={18} />} title={error ? '暂时无法读取' : '还没有学习或记忆事件'} hint={error ? '后端暂时没有回应，稍后再试。' : '继续使用 Atlas 后，形成的记忆与采纳的技能会出现在这里。'} action={!error ? <Button variant="secondary" onClick={() => void load(true)}>重新读取</Button> : undefined} />}
+    {items.length > 0 && <div className="overflow-hidden rounded-2xl bg-card ring-1 ring-line">{items.map((item) => <article key={item.id} className="border-b border-line px-4 py-3 last:border-0">
+      <div className="flex flex-wrap items-center justify-between gap-2"><div className="flex min-w-0 items-center gap-2"><span className="shrink-0 rounded-full bg-brand-soft px-2 py-0.5 text-[10.5px] text-brand">{item.kind === 'skill' ? '技能学习' : item.kind === 'episode' ? '经历' : '记忆'}</span><b className="min-w-0 truncate text-[13px] font-medium text-fg" title={item.title}>{item.title}</b></div><time className="shrink-0 text-[11px] tabular-nums text-fg-3">{new Date(item.at).toLocaleString('zh-CN')}</time></div>
+      <p className="mb-2 mt-2 whitespace-pre-wrap text-[12.5px] leading-relaxed text-fg-2 [overflow-wrap:anywhere]">{item.text}</p>
+      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-fg-3"><span>{item.source}</span><PathChip value={item.path} className="max-w-[40ch]" /><button type="button" className="text-brand hover:underline" onClick={() => void openSource(item)}>{item.ref ? '打开原对话出处' : item.kind === 'skill' ? '打开学习文件' : '查看记忆出处'}</button></div>
+      {source?.id === item.id && <div className="mt-3 rounded-lg bg-sunken p-2.5 ring-1 ring-line"><div className="mb-1 flex items-center justify-between gap-2 text-[11px]"><b className="min-w-0 truncate font-mono font-medium text-fg-2" title={source.path}>{source.path}</b><button type="button" className="shrink-0 rounded-md px-1.5 py-0.5 text-fg-3 hover:bg-hover hover:text-fg" onClick={() => setSource(null)}>关闭</button></div><pre className="m-0 max-h-72 overflow-auto scroll-contain whitespace-pre-wrap font-mono text-[11.5px] leading-relaxed text-fg-2 [overflow-wrap:anywhere]">{source.text}</pre></div>}
+    </article>)}</div>}
+    {items.length > 0 && <div className="mt-3 text-center">{loading && <LoaderCircle size={15} className="mr-1 inline animate-spin text-fg-3" aria-hidden="true" />}<Button variant="ghost" disabled={loading || !hasMore} onClick={() => void load()}>{loading ? '正在读取…' : hasMore ? '加载更早事件' : '已到最早记录'}</Button></div>}
   </section>;
 }

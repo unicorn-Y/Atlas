@@ -21,17 +21,18 @@ code, pre, kbd, samp { font-family: var(--atlas-mono-font, ui-monospace, SFMono-
   --atlas-radius-3xl: 24px;
   font-size: var(--atlas-font-size, 16px);
   font-family: var(--atlas-font, inherit);
-  --bg: #F4F3F0;
+  --bg: #F3F0EA;
   --desk: var(--bg);
-  --sheet-bg: #FFFFFF;
+  --sheet-bg: transparent;
   --sheet-solid: #FFFFFF;
   --sheet-blur: none;
-  --shadow-sheet: 0 0 0 .5px rgba(26,26,24,.08), 0 4px 16px rgba(0,0,0,.05);
+  --shadow-sheet: none;
   --rail-bg: transparent;
-  --panel-bg: rgba(255,255,255,.55);
+  --panel-bg: rgba(252,251,248,.92);
+  --panel-blur: none;
   --raised-bg: #FFFFFF;
   --shadow-raised: 0 0 0 1px rgba(26,26,24,.08), 0 1px 2px rgba(26,26,24,.05), 0 4px 14px -4px rgba(26,26,24,.08);
-  --card-bg: #FAFAF8;
+  --card-bg: rgba(255,255,255,.82);
   --card-ring: 0 0 0 1px rgba(26,26,24,.07);
   --overlay: #FFFFFF;
   --shadow-pop: 0 0 0 1px rgba(26,26,24,.08), 0 8px 24px rgba(0,0,0,.12), 0 2px 6px rgba(0,0,0,.06);
@@ -44,8 +45,8 @@ code, pre, kbd, samp { font-family: var(--atlas-mono-font, ui-monospace, SFMono-
   --fg-2: #52514E;
   --fg-3: #898781;
   --heading: #111110;
-  --brand: #A8762E;
-  --brand-soft: rgba(168,118,46,.12);
+  --brand: #9C6A26;
+  --brand-soft: rgba(156,106,38,.12);
   --info: #256ABF;
   --info-soft: rgba(37,106,191,.1);
   --primary-bg: #1A1A19;
@@ -63,83 +64,102 @@ code, pre, kbd, samp { font-family: var(--atlas-mono-font, ui-monospace, SFMono-
   --orb-filter: grayscale(1) contrast(1.1);
   --mark-1: #F0D08F; --mark-2: #C8964A; --mark-3: #8A5E22; --core-1: #F6DFA8; --core-2: #9C6B27;
   --avatar-bg: linear-gradient(145deg, #E3C17F, #9E6E2A); --avatar-fg: #1A1206;
+  /* Emil motion curves; every transition names its curve instead of inventing one. */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  /* Light catching the top edge of a material (apple-design §12). */
+  --surface-edge: rgba(255,255,255,.88);
+  --shadow-composer: inset 0 1px 0 var(--surface-edge), 0 0 0 1px rgba(26,26,24,.09), 0 2px 5px -1px rgba(26,26,24,.05), 0 12px 26px -12px rgba(26,26,24,.10);
+  --shadow-composer-focus: inset 0 1px 0 var(--surface-edge), 0 0 0 1px rgba(26,26,24,.22), 0 4px 10px -2px rgba(26,26,24,.07), 0 16px 32px -14px rgba(26,26,24,.12);
   color-scheme: light;
 }
 
-/* 晨光: the light theme on a soft lilac shell, translucent page, periwinkle accents. */
+/* 晨光: morning light on a cool-to-warm sky. Cool blue light behind, warm apricot light low right,
+   one brass anchor. Glass only on the sheet; cards and raised surfaces stay nearly opaque so text
+   never greys out through stacked translucency (apple-design §12). */
 [data-theme=aurora] {
-  --bg: #F1F0F8;
-  --desk: radial-gradient(55% 45% at 8% 0%, #E6E1FB 0%, transparent 70%), radial-gradient(45% 40% at 100% 6%, #FBE6DB 0%, transparent 70%), radial-gradient(60% 55% at 85% 100%, #DCEAFB 0%, transparent 72%), #F1F0F8;
-  --sheet-bg: rgba(255,255,255,.78);
-  --sheet-solid: #FBFAFE;
-  --sheet-blur: blur(28px) saturate(1.4);
-  --shadow-sheet: 0 0 0 .5px rgba(60,56,110,.1), 0 8px 30px -10px rgba(88,76,170,.22);
+  --bg: #E9EDF4;
+  --desk: var(--bg);
+  --sheet-bg: transparent;
+  --sheet-solid: #FBFAFC;
+  --sheet-blur: none;
+  --shadow-sheet: none;
   --rail-bg: transparent;
-  --panel-bg: rgba(255,255,255,.4);
-  --raised-bg: #FFFFFF;
-  --shadow-raised: 0 0 0 1px rgba(60,56,110,.09), 0 1px 2px rgba(60,56,110,.05), 0 4px 14px -4px rgba(88,76,170,.16);
-  --card-bg: rgba(255,255,255,.7);
-  --card-ring: 0 0 0 1px rgba(60,56,110,.08);
+  --panel-bg: rgba(255,255,255,.56);
+  --panel-blur: blur(28px) saturate(1.45);
+  --raised-bg: rgba(255,255,255,.92);
+  --shadow-raised: inset 0 1px 0 rgba(255,255,255,.9), 0 0 0 1px rgba(27,34,50,.07), 0 2px 4px -1px rgba(27,34,50,.05), 0 8px 22px -8px rgba(38,50,82,.14);
+  --card-bg: rgba(255,255,255,.84);
+  --card-ring: 0 0 0 1px rgba(27,34,50,.07);
   --overlay: #FFFFFF;
-  --shadow-pop: 0 0 0 1px rgba(60,56,110,.1), 0 10px 28px -6px rgba(88,76,170,.26);
-  --sunken: rgba(60,56,110,.05);
-  --hover: rgba(91,108,240,.07);
-  --selected: rgba(91,108,240,.12);
-  --line: rgba(60,56,110,.09);
-  --line-strong: rgba(60,56,110,.17);
-  --fg: #1C1D30;
-  --fg-2: #56597A;
-  --fg-3: #8B8DA8;
-  --heading: #15162B;
-  --brand: #5B6CF0;
-  --brand-soft: rgba(91,108,240,.13);
-  --info: #4C5FE6;
-  --info-soft: rgba(76,95,230,.11);
-  --primary-bg: #1C1D30;
+  --shadow-pop: 0 0 0 1px rgba(27,34,50,.09), 0 4px 10px -3px rgba(27,34,50,.10), 0 18px 44px -14px rgba(38,50,82,.24);
+  --sunken: rgba(27,34,50,.045);
+  --hover: rgba(27,34,50,.055);
+  --selected: rgba(27,34,50,.085);
+  --line: rgba(27,34,50,.09);
+  --line-strong: rgba(27,34,50,.16);
+  --fg: #1B2232;
+  --fg-2: #555C6C;
+  --fg-3: #868D9C;
+  --heading: #141A26;
+  --brand: #9C6A26;
+  --brand-soft: rgba(156,106,38,.13);
+  --info: #4E68C2;
+  --info-soft: rgba(78,104,194,.11);
+  --primary-bg: #1B2232;
   --on-primary: #FFFFFF;
-  --ok: #2E9B7A;
-  --ok-soft: rgba(46,155,122,.12);
-  --warn: #C07214;
-  --warn-soft: rgba(192,114,20,.12);
-  --danger: #D2534B;
-  --danger-soft: rgba(210,83,75,.1);
-  --code-bg: rgba(255,255,255,.7);
-  --user-bubble: rgba(91,108,240,.08);
-  --user-bubble-fg: #1C1D30;
-  --orb-opacity: .3;
+  --ok: #2E8B6B;
+  --ok-soft: rgba(46,139,107,.12);
+  --warn: #B4701A;
+  --warn-soft: rgba(180,112,26,.12);
+  --danger: #C9503F;
+  --danger-soft: rgba(201,80,63,.1);
+  --code-bg: #F7F8FA;
+  --user-bubble: rgba(27,34,50,.06);
+  --user-bubble-fg: #1B2232;
+  --orb-opacity: .26;
   --orb-filter: none;
-  --mark-1: #D9DEFF; --mark-2: #8E9BFA; --mark-3: #5A5FD6; --core-1: #F1E6FF; --core-2: #7C82F0;
-  --avatar-bg: linear-gradient(145deg, #B9C3FF, #6C74E6); --avatar-fg: #FFFFFF;
+  --mark-1: #F0D08F; --mark-2: #C8964A; --mark-3: #8A5E22; --core-1: #F6DFA8; --core-2: #9C6B27;
+  --avatar-bg: linear-gradient(145deg, #E3C17F, #9E6E2A); --avatar-fg: #1A1206;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --surface-edge: rgba(255,255,255,.78);
+  --shadow-composer: inset 0 1px 0 var(--surface-edge), 0 0 0 1px rgba(27,34,50,.09), 0 4px 12px -2px rgba(38,50,82,.07), 0 18px 38px -16px rgba(38,50,82,.17);
+  --shadow-composer-focus: inset 0 1px 0 var(--surface-edge), 0 0 0 1px rgba(156,106,38,.36), 0 6px 14px -3px rgba(38,50,82,.09), 0 20px 42px -16px rgba(38,50,82,.20);
   color-scheme: light;
 }
 
-/* 夜航: Claude's neutral dark ramp (#0b0b0b → #20201f) with the page surface one step above the shell. */
+/* 夜航: deep indigo night navigation. The sky layer carries the depth; surfaces sit one step
+   above it and every card stays nearly opaque so code and terminal text never greys out. */
 [data-theme=dark] {
-  --bg: #0D0D0C;
+  --bg: #0B1120;
   --desk: var(--bg);
-  --sheet-bg: #171716;
-  --sheet-solid: #171716;
+  --sheet-bg: transparent;
+  --sheet-solid: #141A2B;
   --sheet-blur: none;
-  --shadow-sheet: 0 0 0 .5px rgba(255,255,255,.07), 0 6px 24px rgba(0,0,0,.45);
+  --shadow-sheet: none;
   --rail-bg: transparent;
-  --panel-bg: transparent;
-  --raised-bg: #1F1F1E;
-  --shadow-raised: 0 0 0 1px rgba(255,255,255,.08), 0 2px 8px rgba(0,0,0,.35);
-  --card-bg: #1C1C1B;
+  --panel-bg: rgba(19,26,44,.64);
+  --panel-blur: blur(26px) saturate(1.3);
+  --raised-bg: rgba(28,36,58,.90);
+  --shadow-raised: inset 0 1px 0 rgba(255,255,255,.06), 0 0 0 1px rgba(255,255,255,.08), 0 2px 8px rgba(0,0,0,.35);
+  --card-bg: rgba(23,30,49,.80);
   --card-ring: 0 0 0 1px rgba(255,255,255,.065);
-  --overlay: #222221;
+  --overlay: #1B2438;
   --shadow-pop: 0 0 0 1px rgba(255,255,255,.09), 0 8px 24px rgba(0,0,0,.5), 0 2px 6px rgba(0,0,0,.3);
   --sunken: rgba(255,255,255,.045);
   --hover: rgba(255,255,255,.055);
   --selected: rgba(255,255,255,.085);
   --line: rgba(255,255,255,.08);
   --line-strong: rgba(255,255,255,.15);
-  --fg: #ECECEA;
-  --fg-2: #A9A8A3;
-  --fg-3: #74736E;
-  --heading: #F6F6F4;
-  --brand: #D9AF69;
-  --brand-soft: rgba(217,175,105,.14);
+  --fg: #E8ECF4;
+  --fg-2: #AAB3C5;
+  --fg-3: #7E88A0;
+  --heading: #F6F8FC;
+  --brand: #D8A660;
+  --brand-soft: rgba(216,166,96,.14);
   --info: #7FA7F0;
   --info-soft: rgba(127,167,240,.13);
   --primary-bg: #ECECEA;
@@ -150,13 +170,19 @@ code, pre, kbd, samp { font-family: var(--atlas-mono-font, ui-monospace, SFMono-
   --warn-soft: rgba(225,160,75,.13);
   --danger: #E8806A;
   --danger-soft: rgba(232,128,106,.13);
-  --code-bg: #121211;
+  --code-bg: #101728;
   --user-bubble: rgba(255,255,255,.07);
-  --user-bubble-fg: #ECECEA;
+  --user-bubble-fg: #E8ECF4;
   --orb-opacity: .35;
   --orb-filter: none;
   --avatar-bg: linear-gradient(145deg, #E3C17F, #9E6E2A); --avatar-fg: #1A1206;
   --mark-1: #F0D08F; --mark-2: #C8964A; --mark-3: #8A5E22; --core-1: #F6DFA8; --core-2: #9C6B27;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --surface-edge: rgba(255,255,255,.065);
+  --shadow-composer: inset 0 1px 0 var(--surface-edge), 0 0 0 1px rgba(255,255,255,.09), 0 8px 24px -8px rgba(0,0,0,.55);
+  --shadow-composer-focus: inset 0 1px 0 var(--surface-edge), 0 0 0 1px rgba(216,166,96,.40), 0 10px 28px -8px rgba(0,0,0,.62);
   color-scheme: dark;
 }
 
@@ -170,6 +196,7 @@ code, pre, kbd, samp { font-family: var(--atlas-mono-font, ui-monospace, SFMono-
   --radius-3xl: var(--atlas-radius-3xl);
   --color-bg: var(--bg);
   --color-overlay: var(--overlay);
+  --color-raised: var(--raised-bg);
   --color-sunken: var(--sunken);
   --color-hover: var(--hover);
   --color-selected: var(--selected);
@@ -192,6 +219,9 @@ code, pre, kbd, samp { font-family: var(--atlas-mono-font, ui-monospace, SFMono-
   --color-panel: var(--overlay);
   --color-card: var(--card-bg);
   --color-border: var(--line);
+  --color-canvas: var(--bg);
+  --color-edge: var(--line);
+  --color-sheet: var(--sheet-solid);
   --color-info: var(--info);
   --color-info-soft: var(--info-soft);
   --color-warn: var(--warn);
@@ -214,8 +244,14 @@ code, pre, kbd, samp { font-family: var(--atlas-mono-font, ui-monospace, SFMono-
     overflow: hidden;
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
+    /* Browser surfaces belong to the design system too (craft-floor §Verify). */
+    caret-color: var(--brand);
   }
-  ::selection { background: var(--brand-soft); }
+  ::selection { background: var(--brand-soft); color: var(--fg); }
+  a { text-underline-offset: 3px; }
+  /* Windows dark mode paints native <select> white without this. */
+  select { background-color: var(--sunken); color: var(--fg); }
+  [data-theme=dark] select option { background-color: var(--overlay); color: var(--fg); }
   :focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; border-radius: var(--atlas-radius-md); }
   button { cursor: pointer; }
   button:disabled { cursor: default; }
@@ -227,14 +263,84 @@ html[data-input-modality='pointer'] body :focus-visible:not(:read-write) {
 }
 
 @layer components {
-  .sheet { background: var(--sheet-bg); box-shadow: var(--shadow-sheet); -webkit-backdrop-filter: var(--sheet-blur); backdrop-filter: var(--sheet-blur); }
+  /* Every material carries the top edge highlight; the shadow token supplies the offset depth. */
+  .sheet { background: var(--sheet-bg); box-shadow: inset 0 1px 0 var(--surface-edge), var(--shadow-sheet); -webkit-backdrop-filter: var(--sheet-blur); backdrop-filter: var(--sheet-blur); }
   .orb-bg { opacity: var(--orb-opacity); filter: var(--orb-filter); }
-  .raised { background: var(--raised-bg); box-shadow: var(--shadow-raised); }
-  .card-surface { background: var(--card-bg); box-shadow: var(--card-ring); }
-  .pop { background: var(--overlay); box-shadow: var(--shadow-pop); }
+  .raised { background: var(--raised-bg); box-shadow: inset 0 1px 0 var(--surface-edge), var(--shadow-raised); }
+  .card-surface { background: var(--card-bg); box-shadow: inset 0 1px 0 var(--surface-edge), var(--card-ring); }
+  .pop { background: var(--overlay); box-shadow: inset 0 1px 0 var(--surface-edge), var(--shadow-pop); }
   .primary-fill { background: var(--primary-bg); color: var(--on-primary); }
   .drag { -webkit-app-region: drag; }
   .no-drag { -webkit-app-region: no-drag; }
+
+  /*
+   * Ambient sky (AtmosphereSky): a fixed, aria-hidden wash behind the shell.
+   * Four low-saturation light domains cross-fade per view; one paper grain.
+   * No star dots, no watermark — content stays the loudest thing on screen.
+   */
+  .atlas-sky { position: fixed; inset: 0; z-index: 0; overflow: hidden; pointer-events: none; }
+  .atlas-sky > .sky-layer { position: absolute; inset: -2%; opacity: 0; transition: opacity 700ms var(--ease-out); }
+  .sky-dawn {
+    background:
+      radial-gradient(90% 55% at 78% 108%, rgba(245,211,184,.82) 0%, rgba(245,211,184,0) 62%),
+      radial-gradient(60% 45% at 8% 0%, rgba(201,216,238,.88) 0%, rgba(201,216,238,0) 70%),
+      linear-gradient(180deg, #E4EBF5 0%, #EFF1F4 58%, #F5EAE0 100%);
+  }
+  .sky-work {
+    background:
+      radial-gradient(70% 50% at 100% 0%, rgba(204,215,238,.55) 0%, rgba(204,215,238,0) 70%),
+      radial-gradient(80% 50% at 0% 110%, rgba(220,224,236,.45) 0%, rgba(220,224,236,0) 70%),
+      linear-gradient(180deg, #E3E9F2 0%, #EAEDF2 100%);
+  }
+  .sky-warm {
+    background:
+      radial-gradient(80% 60% at 20% 105%, rgba(242,201,180,.75) 0%, rgba(242,201,180,0) 65%),
+      radial-gradient(60% 50% at 95% 10%, rgba(220,211,238,.7) 0%, rgba(220,211,238,0) 70%),
+      linear-gradient(180deg, #EDE6EE 0%, #F1E9E4 100%);
+  }
+  .sky-night {
+    background:
+      radial-gradient(70% 38% at 50% 112%, rgba(56,68,108,.45) 0%, rgba(56,68,108,0) 70%),
+      radial-gradient(55% 45% at 85% 0%, rgba(40,58,100,.50) 0%, rgba(40,58,100,0) 70%),
+      linear-gradient(180deg, #0C101B 0%, #111624 55%, #161B2B 100%);
+  }
+  .sky-grain {
+    mix-blend-mode: overlay;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.55'/%3E%3C/svg%3E");
+  }
+  /* 晨光: full-spectrum morning light per domain. */
+  .atlas-sky[data-sky-theme=aurora][data-sky-domain=dawn] .sky-dawn,
+  .atlas-sky[data-sky-theme=aurora][data-sky-domain=work] .sky-work,
+  .atlas-sky[data-sky-theme=aurora][data-sky-domain=warm] .sky-warm { opacity: 1; }
+  .atlas-sky[data-sky-theme=aurora] .sky-grain { opacity: .14; }
+  /* 宣纸: the paper base shows through; domain tints stay a whisper. */
+  .atlas-sky[data-sky-theme=light] { background: linear-gradient(180deg, #F4F1EB 0%, #EFECE5 100%); }
+  .atlas-sky[data-sky-theme=light][data-sky-domain=dawn] .sky-dawn { opacity: .5; }
+  .atlas-sky[data-sky-theme=light][data-sky-domain=work] .sky-work { opacity: .38; }
+  .atlas-sky[data-sky-theme=light][data-sky-domain=warm] .sky-warm { opacity: .45; }
+  .atlas-sky[data-sky-theme=light] .sky-grain { opacity: .10; }
+  /* 夜航: one deep indigo domain, whatever the view. */
+  .atlas-sky[data-sky-theme=dark] .sky-night { opacity: 1; }
+  .atlas-sky[data-sky-theme=dark] .sky-grain { opacity: .08; }
+
+  /* Floating shell panels: the one sanctioned translucent material (sidebar, Inspector). */
+  .glass-panel {
+    background: var(--panel-bg);
+    -webkit-backdrop-filter: var(--panel-blur);
+    backdrop-filter: var(--panel-blur);
+    box-shadow: inset 0 1px 0 var(--surface-edge), 0 0 0 1px var(--line), 0 20px 50px -26px rgba(24,34,62,.28), 0 2px 6px -2px rgba(24,34,62,.06);
+  }
+  [data-theme=dark] .glass-panel {
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.07), 0 0 0 1px var(--line), 0 26px 60px -28px rgba(0,0,0,.62), 0 2px 8px -2px rgba(0,0,0,.45);
+  }
+
+  /* Composer input capsule: focus is a crisper border, never a zero-offset coloured glow. */
+  .composer-shell { border-radius: var(--atlas-radius-2xl); background: var(--raised-bg); box-shadow: var(--shadow-composer); transition: box-shadow 160ms var(--ease-out); }
+  .composer-shell:focus-within { box-shadow: var(--shadow-composer-focus); }
+  /* Press feedback for every pressable surface (pointer-down, sub-160ms). */
+  .pressable { transition-property: transform, background-color, color, box-shadow; transition-duration: 150ms; transition-timing-function: var(--ease-out); }
+  .pressable:active:not(:disabled) { transform: scale(.97); }
+  .scroll-contain { overscroll-behavior: contain; }
 
   /* Reply text: the UI face at reading size (Codex 14/22.75, Claude 14/20). */
   .prose-atlas { font: 14px/1.7 var(--font-sans); color: var(--fg); overflow-wrap: anywhere; }
@@ -294,11 +400,12 @@ html[data-input-modality='pointer'] body :focus-visible:not(:read-write) {
 .arm-working .arm-r2 { animation: arm-turn 15s linear infinite reverse; }
 .arm-r1, .arm-r2 { transform-origin: 24px 24px; transform-box: view-box; }
 
-@keyframes pop-in { from { opacity: 0; transform: translateY(4px) scale(.985); } }
+@keyframes pop-in { from { opacity: 0; transform: translateY(4px) scale(.96); } }
 @keyframes fade-in { from { opacity: 0; } }
 @keyframes shimmer { to { background-position: -200% 0; } }
-.anim-pop { animation: pop-in .16s cubic-bezier(.2,.7,.2,1); }
-.anim-fade { animation: fade-in .16s ease-out; }
+/* Popovers scale in from their trigger; never from scale(0). */
+.anim-pop { animation: pop-in .16s var(--ease-out); transform-origin: var(--radix-popover-content-transform-origin, center); }
+.anim-fade { animation: fade-in .16s var(--ease-out); }
 /* Live "思考中" label: a light sweep across muted text (ZCode animated-gradient-text / assistant-ui tw-shimmer). */
 @keyframes text-sweep { from { background-position: 100% 0; } to { background-position: -100% 0; } }
 .text-shimmer {
@@ -312,10 +419,18 @@ html[data-input-modality='pointer'] body :focus-visible:not(:read-write) {
 @keyframes collapsible-down { from { height: 0; } to { height: var(--radix-collapsible-content-height); } }
 @keyframes collapsible-up { from { height: var(--radix-collapsible-content-height); } to { height: 0; } }
 .reasoning-collapsible { overflow: hidden; }
-.reasoning-collapsible[data-state='open'] { animation: collapsible-down .3s ease-in-out; }
-.reasoning-collapsible[data-state='closed'] { animation: collapsible-up .3s ease-in-out forwards; }
-.reasoning-collapsible[data-state='open'] > .reasoning-collapsible-fade { animation: fade-in .3s ease-in-out; }
-.reasoning-collapsible[data-state='closed'] > .reasoning-collapsible-fade { animation: fade-in .3s ease-in-out reverse forwards; }
+.reasoning-collapsible[data-state='open'] { animation: collapsible-down .3s var(--ease-in-out); }
+.reasoning-collapsible[data-state='closed'] { animation: collapsible-up .3s var(--ease-in-out) forwards; }
+.reasoning-collapsible[data-state='open'] > .reasoning-collapsible-fade { animation: fade-in .3s var(--ease-in-out); }
+.reasoning-collapsible[data-state='closed'] > .reasoning-collapsible-fade { animation: fade-in .3s var(--ease-in-out) reverse forwards; }
+
+/* Frostier, solid materials when the user asks for less transparency (apple-design §14). */
+@media (prefers-reduced-transparency: reduce) {
+  [data-theme=light] { --panel-bg: #FBFAF7; --panel-blur: none; --raised-bg: #FFFFFF; --card-bg: #FFFFFF; }
+  [data-theme=aurora] { --sheet-bg: #FBFAFC; --sheet-blur: none; --panel-bg: #F7F8FB; --panel-blur: none; --raised-bg: #FFFFFF; --card-bg: #FFFFFF; }
+  [data-theme=dark] { --panel-bg: #161D2F; --panel-blur: none; --raised-bg: #1D2539; --card-bg: #18202F; }
+  .glass-panel { -webkit-backdrop-filter: none; backdrop-filter: none; }
+}
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
