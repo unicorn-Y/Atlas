@@ -142,6 +142,19 @@ async def list_team_tasks(
     return {"team_id": team_id, "count": len(tasks), "tasks": tasks}
 
 
+@router.get("/api/teams/{team_id}/tasks/{task_id}")
+async def get_team_task(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    team_id: str,
+    task_id: str,
+) -> dict[str, Any]:
+    """One task plus the derived readiness/claimability a panel renders."""
+    try:
+        return _coordinator(services).task_view(team_id, task_id)
+    except _TEAM_ERRORS as exc:
+        raise _error(exc) from exc
+
+
 @router.post("/api/teams/{team_id}/tasks")
 async def upsert_team_task(
     services: Annotated[AppServices, Depends(get_app_services)],
@@ -229,6 +242,32 @@ async def dispatch_team_task(
     """Claim and run in the background; progress arrives as ``team.updated``."""
     try:
         return _coordinator(services).dispatch_task(team_id, task_id, body.owner)
+    except _TEAM_ERRORS as exc:
+        raise _error(exc) from exc
+
+
+@router.post("/api/teams/{team_id}/dispatch-ready")
+async def dispatch_ready_team_task(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    team_id: str,
+    body: TeamTaskClaimBody,
+) -> dict[str, Any]:
+    """Dispatch the oldest ready task; dependencies are respected server-side."""
+    try:
+        return _coordinator(services).dispatch_next_ready(team_id, body.owner)
+    except _TEAM_ERRORS as exc:
+        raise _error(exc) from exc
+
+
+@router.post("/api/teams/{team_id}/tasks/{task_id}/cancel")
+async def cancel_team_task(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    team_id: str,
+    task_id: str,
+) -> dict[str, Any]:
+    """Cancel a dispatched run and return its claim to the board."""
+    try:
+        return await _coordinator(services).cancel_task(team_id, task_id)
     except _TEAM_ERRORS as exc:
         raise _error(exc) from exc
 

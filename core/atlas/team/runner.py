@@ -30,7 +30,7 @@ import structlog
 
 log = structlog.get_logger()
 
-__all__ = ["TeamAgentRunner", "install_team_runner", "team_address"]
+__all__ = ["TeamAgentRunner", "TeamRunner", "install_team_runner", "team_address"]
 
 _ADDRESS_UNSAFE = re.compile(r"[^A-Za-z0-9_.:-]+")
 _SUBTASK_ID_UNSAFE = re.compile(r"[^A-Za-z0-9_-]+")
@@ -292,6 +292,31 @@ def _board_snapshot(coordinator: Any, team_id: str) -> dict[str, Any]:
     }
 
 
+def _live_mailbox(services: Any, coordinator: Any) -> Any | None:
+    """Resolve the one mailbox the coordinator and the runner must share.
+
+    The orchestrator-owned delegation mailbox only exists after the
+    orchestrator does, so this is called both at install time and on every
+    bound run. One implementation keeps those two paths from drifting apart
+    (they were two copies of the same six statements).
+    """
+    orchestrator = getattr(services, "orchestrator", None)
+    delegation = getattr(orchestrator, "_delegation", None)
+    delegate_mailbox = getattr(delegation, "mailbox", None)
+    coordinator_mailbox = getattr(coordinator, "_mailbox", None)
+    return coordinator_mailbox if coordinator_mailbox is not None else delegate_mailbox
+
+
+def _bind_mailbox(coordinator: Any, runner: TeamAgentRunner, mailbox: Any | None) -> None:
+    """Point the coordinator and the runner at the same mailbox object."""
+    if mailbox is None:
+        return
+    setter = getattr(coordinator, "set_mailbox", None)
+    if callable(setter) and getattr(coordinator, "_mailbox", None) is not mailbox:
+        setter(mailbox)
+    runner.set_mailbox(mailbox)
+
+
 def install_team_runner(services: Any, coordinator: Any | None = None) -> TeamAgentRunner | None:
     """Bind the native runner and live mailbox to the app's team coordinator.
 
@@ -299,6 +324,12 @@ def install_team_runner(services: Any, coordinator: Any | None = None) -> TeamAg
     missing orchestrator is not an error at install time: the provider resolves
     lazily and ``run_task`` keeps returning ``runner_not_configured`` semantics
     until the executor exists.
+
+    Wiring contract (proved end to end in the PACK-43 tests):
+    coordinator.dispatch_task → run_task → claim on the durable board →
+    ``TeamAgentRunner`` → canonical child run → board row updated →
+    ``team.updated`` emitted. The runner enriches the team row with the board
+    snapshot it passes as model context.
     """
     coordinator = coordinator if coordinator is not None else getattr(services, "team_coordinator", None)
     if coordinator is None:
@@ -307,19 +338,12 @@ def install_team_runner(services: Any, coordinator: Any | None = None) -> TeamAg
     def provider() -> Any:
         return getattr(services, "orchestrator", None)
 
-    runner = TeamAgentRunner(provider)
+    runner = TeamAgentRunner(provider, mailbox=_live_mailbox(services, coordinator))
 
     async def bound(team: dict[str, Any], task: dict[str, Any]) -> dict[str, Any]:
-        orchestrator = provider()
-        delegation = getattr(orchestrator, "_delegation", None)
-        delegate_mailbox = getattr(delegation, "mailbox", None)
-        set_mailbox = getattr(coordinator, "set_mailbox", None)
-        coordinator_mailbox = getattr(coordinator, "_mailbox", None)
-        mailbox = coordinator_mailbox if coordinator_mailbox is not None else delegate_mailbox
-        if mailbox is not None and callable(set_mailbox) and coordinator_mailbox is not mailbox:
-            set_mailbox(mailbox)
-        if mailbox is not None:
-            runner.set_mailbox(mailbox)
+        # Re-resolve: the orchestrator (and therefore the delegation mailbox)
+        # may have been created after this runner was installed.
+        _bind_mailbox(coordinator, runner, _live_mailbox(services, coordinator))
         enriched = {**team, **_board_snapshot(coordinator, str(team.get("team_id") or ""))}
         return await runner(enriched, task)
 
@@ -329,10 +353,10 @@ def install_team_runner(services: Any, coordinator: Any | None = None) -> TeamAg
     else:  # pragma: no cover - older coordinator shape
         coordinator._runner = bound
 
-    orchestrator = provider()
-    delegation = getattr(orchestrator, "_delegation", None)
-    mailbox = getattr(delegation, "mailbox", None)
-    set_mailbox = getattr(coordinator, "set_mailbox", None)
-    if mailbox is not None and callable(set_mailbox):
-        set_mailbox(mailbox)
+    _bind_mailbox(coordinator, runner, _live_mailbox(services, coordinator))
     return runner
+
+
+#: Documented production name for the team executor. The class keeps its
+#: historical ``TeamAgentRunner`` name so existing imports continue to work.
+TeamRunner = TeamAgentRunner
