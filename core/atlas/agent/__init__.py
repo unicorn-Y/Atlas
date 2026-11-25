@@ -47,8 +47,8 @@ from atlas.agent.results import (
     frame_subagent_result as frame_subagent_result,
 )
 from atlas.agent.error_classifier import classify_api_error as classify_api_error
-from atlas.agent.fallback_cooldown import cool
-from atlas.agent.fallback_cooldown import is_cooling as is_cooling
+from atlas.models.credential_pool.cooldown import cool
+from atlas.models.credential_pool.cooldown import is_cooling as is_cooling
 from atlas.agent.retry_utils import jittered_backoff as jittered_backoff
 from atlas.agent.verification_stop import (
     is_verification_command as is_verification_command,

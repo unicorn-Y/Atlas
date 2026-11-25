@@ -1,6 +1,6 @@
 """Small proof for bounded retries, status classification, and model breaker."""
 
-from atlas.agent.fallback_cooldown import clear, is_cooling, record_failure, record_success
+from atlas.models.credential_pool.cooldown import clear, is_cooling, record_failure, record_success
 from atlas.kernel.model_call import _task_retry_budget, classify_error
 
 

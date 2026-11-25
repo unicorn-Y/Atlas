@@ -3,7 +3,7 @@
 from types import SimpleNamespace
 
 from atlas.agent.error_classifier import FailoverReason, classify_api_error
-from atlas.agent.fallback_cooldown import clear, cool, is_cooling
+from atlas.models.credential_pool.cooldown import clear, cool, is_cooling
 from atlas.agent.retry_utils import jittered_backoff
 
 
@@ -18,8 +18,8 @@ def test_error_classification_selects_retry_and_fallback_policy() -> None:
 def test_retry_backoff_is_bounded_and_cooldown_expires(monkeypatch) -> None:
     assert 1 <= jittered_backoff(1, base_delay=1, max_delay=2, jitter_ratio=0) <= 2
     clear()
-    monkeypatch.setattr("atlas.agent.fallback_cooldown.time.monotonic", lambda: 100)
+    monkeypatch.setattr("atlas.models.credential_pool.cooldown.time.monotonic", lambda: 100)
     cool("model-a", 10)
     assert is_cooling("model-a")
-    monkeypatch.setattr("atlas.agent.fallback_cooldown.time.monotonic", lambda: 111)
+    monkeypatch.setattr("atlas.models.credential_pool.cooldown.time.monotonic", lambda: 111)
     assert not is_cooling("model-a")

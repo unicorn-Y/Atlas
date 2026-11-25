@@ -344,113 +344,10 @@ def _provider_error_detail(exc: BaseException, *, secret: str = "") -> str:
 
 
 def classify_error(exc: BaseException) -> tuple[str, bool, int | None]:
-    # Keep the previously orphaned provider-neutral classifier in the live path;
-    # the transport classifier below adds response/header-aware distinctions.
-    from atlas.agent.error_classifier import classify_api_error
+    """Delegate to Atlas's one provider-neutral classifier (HPACK-04)."""
+    from atlas.agent.error_classifier import classify_error as _classify_error
 
-    generic = classify_api_error(exc)
-    status = _status(exc)
-    text = _error_text(exc)
-    if any(marker in text for marker in (
-        "max_output_tokens", "max output tokens", "output token limit",
-        "maximum output tokens", "output_tokens_exceeded",
-    )):
-        return "max_output_tokens", False, _status(exc)
-    name = type(exc).__name__.lower()
-    if status == 413 or any(marker in text for marker in (
-        "context_length_exceeded", "context_window_exceeded", "context_length_error",
-        "context window", "context length", "maximum context", "prompt is too long",
-        "prompt_too_long", "input is too long", "too many tokens", "request_too_large",
-    )):
-        return "context_window_exceeded", False, status
-    if any(marker in text for marker in (
-        "content_filter", "content filter", "safety filter", "content was blocked",
-        "content policy", "moderation_blocked", "blocked by policy",
-    )):
-        return "content_filter", True, status
-    if status == 403 and any(marker in text for marker in (
-        "request illegal", "bad_response_status_code",
-    )):
-        # Some relays reject an individual request with 403 even though the
-        # account/key is valid. Keep this narrow so ordinary 403 and every 401
-        # retain the non-retryable authentication behavior.
-        return "upstream_rejection", True, status
-    if status == 402 or any(marker in text for marker in (
-        "insufficient_quota", "credit_balance_exhausted", "spend_limit_exceeded",
-        "usage_limit_reached", "billing_error", "billing limit", "spend limit",
-        "usage limit", "credit balance is too low", "insufficient balance",
-        "quota exhausted", "exceeded your current quota",
-    )):
-        return "billing", False, status
-    if status in {401, 403} or any(marker in text for marker in (
-        "authentication_error", "invalid_api_key", "unauthorized", "permission_denied",
-        "authentication failed",
-    )):
-        return "authentication", False, status
-    if status == 404 or any(marker in text for marker in (
-        "model_not_found", "model not found", "unknown model",
-    )):
-        return "model_not_found", False, status
-    if status == 429 or any(marker in text for marker in (
-        "rate_limit_error", "rate_limit_exceeded", "rate limit", "too many requests",
-        "slow_down", "http 429", "(429)",
-    )) or re.search(r"(?<!\d)429(?!\d)", text):
-        # Status-code boundary match: a bare substring test matched identifiers
-        # such as "request_id=142900" and classified an unrelated failure as a
-        # rate limit (retry storms against a healthy quota).
-        return "rate_limit", True, status or 429
-    if status == 529 or "overload" in text or "server_is_overloaded" in text:
-        return "overloaded", True, status
-    if status in {408, 425, 504} or "timeout" in name or "timed out" in text:
-        return "timeout", True, status
-    if status is not None and status >= 500 and _is_non_json_server_error(exc):
-        return "connection", True, status
-    if status is not None and (status >= 500 or status == 409):
-        return "provider", True, status
-    if any(marker in name or marker in text for marker in (
-        "connection", "connecterror", "incompleteread", "streamclosed", "remoteprotocol",
-        "network", "unexpected eof", "server disconnected", "connection reset", "broken pipe",
-        "incomplete chunked read", "streamerror", "response stream",
-        # A TLS stream cut mid-response (relay dropped it): httpx.ReadError with
-        # "[SSL: RECORD_LAYER_FAILURE]" / "EOF occurred in violation of protocol".
-        "readerror", "writeerror", "[ssl", "record layer", "eof occurred",
-    )):
-        return "connection", True, status
-    if status in {400, 422}:
-        return "invalid_request", False, status
-    if generic.retryable:
-        return generic.reason.value, True, status
-    return "model", False, status
-
-
-def _is_non_json_server_error(exc: BaseException) -> bool:
-    """Treat HTML/plain proxy 5xx pages as a broken network hop, not provider JSON."""
-    current: Any = exc
-    for _ in range(4):
-        response = _get(current, "response")
-        if response is not None:
-            headers = _get(response, "headers") or {}
-            try:
-                content_type = str(headers.get("content-type", "")).lower()
-            except (ValueError, TypeError, KeyError, AttributeError, RuntimeError, OSError):
-                content_type = ""
-            if content_type and "json" not in content_type:
-                return True
-            body = _get(response, "text")
-            if body is None:
-                body = _get(response, "content")
-            if isinstance(body, bytes):
-                body = body[:2048].decode("utf-8", errors="replace")
-            if isinstance(body, str) and body.strip():
-                try:
-                    json.loads(body)
-                except (TypeError, ValueError):
-                    return True
-            return False
-        current = _get(current, "__cause__") or _get(current, "__context__")
-        if current is None:
-            break
-    return False
+    return _classify_error(exc)
 
 
 def _header(exc: BaseException, name: str) -> str | None:
@@ -993,7 +890,7 @@ async def complete_stream(
     cache_bypass_nonce: str | None = None,
 ) -> ModelCallResult:
     """Stream one model response through Atlas ModelRouter and HTTPX transport."""
-    from atlas.agent.fallback_cooldown import is_cooling, record_failure, record_success
+    from atlas.models.credential_pool.cooldown import is_cooling, record_failure, record_success
 
     router = agent._model_router
     retry_source = str(retry_source or getattr(agent, "source", "foreground")).lower()
@@ -2012,7 +1909,7 @@ async def complete_with_retry(
     ``delays`` has budget, honouring ``Retry-After`` inside the cap. A
     provider delay beyond the cap advances the chain instead of idling.
     """
-    from atlas.agent.fallback_cooldown import record_failure, record_success
+    from atlas.models.credential_pool.cooldown import record_failure, record_success
 
     chain = [str(item) for item in (fallback_models or []) if item]
     if not chain:

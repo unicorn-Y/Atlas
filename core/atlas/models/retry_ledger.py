@@ -23,6 +23,15 @@ This module is Atlas's single definition of that contract:
 Only ``atlas.engine.kernel.model_call`` schedules retries. Everything else
 (``atlas.models.resilient``, auxiliary multi-step features) delegates to it;
 there is exactly one retry policy and one ledger in the process.
+
+Classification contract (HPACK-04): the category vocabulary is owned by
+``atlas.agent.error_classifier.classify_error`` (and its structured sibling
+``classify_api_error``). :func:`classify_retry_reason` is the one mapping from
+that vocabulary onto a durable retry reason and :func:`classify_exception`
+derives the reason straight from an exception. The module stays importable on
+its own (no ``atlas.agent`` import at module scope); the mapping is validated
+against ``atlas.agent.error_classifier.retry_reason_for_category`` by the unit
+tests so the two tables can never drift.
 """
 
 from __future__ import annotations
@@ -60,7 +69,9 @@ __all__ = [
     "RETRYABLE_REASONS",
     "RetryAttempt",
     "RetryLedger",
+    "ADVANCING_REASONS",
     "backoff_delay",
+    "classify_exception",
     "classify_retry_reason",
     "endpoint_host",
     "get_retry_state",
@@ -146,12 +157,51 @@ def classify_retry_reason(
     result is stable, provider-neutral and what the durable ledger stores: a
     retryable transport/429/5xx/overloaded failure is distinguishable from a
     non-retryable auth/context/content/quota verdict.
+
+    Precedence is category first, status second. A classified billing/quota
+    verdict therefore stays non-retryable even when it arrived as a 429, and a
+    model-not-found/entitlement verdict stays fatal (it advances the candidate
+    chain instead of retrying the same route).
     """
     normalized = str(category or "").strip().lower()
-    if normalized in {"rate_limit", "rate_limit_exceeded"} or status == 429:
-        return REASON_RATE_LIMIT
+    if normalized in {
+        "billing", "quota", "insufficient_quota", "billing_error",
+        "spend_limit_exceeded", "credit_balance_exhausted", "usage_limit_reached",
+    } or status == 402:
+        return REASON_QUOTA
+    if normalized in {
+        "authentication", "auth", "auth_permanent", "authentication_error",
+        "permission_denied",
+    }:
+        return REASON_AUTH
+    if normalized in {
+        "content_filter", "content_policy", "refusal", "content_blocked",
+        "guardrail_blocked",
+    }:
+        return REASON_CONTENT
+    if normalized in {
+        "invalid_request", "bad_request", "unsupported_option", "format_error",
+        "role_alternation", "multimodal_tool_content_unsupported",
+        "reasoning_mandatory", "thinking_signature", "invalid_encrypted_content",
+        "image_corrupt",
+    }:
+        return REASON_INVALID_REQUEST
+    if normalized in {
+        "model_not_found", "model_not_available", "invalid_model", "model_entitlement",
+        "max_output_tokens", "ssl_cert_verification", "model", "route",
+    }:
+        return REASON_FATAL
+    if normalized in {
+        "context_window_exceeded", "context_budget", "request_too_large",
+        "context_overflow", "payload_too_large", "image_too_large",
+    } or status == 413:
+        return REASON_CONTEXT_OVERFLOW
     if normalized in {"overloaded", "server_overloaded"} or status == 529:
         return REASON_OVERLOADED
+    if normalized in {
+        "rate_limit", "rate_limit_exceeded", "upstream_rate_limit",
+    } or status == 429:
+        return REASON_RATE_LIMIT
     if normalized in {"timeout", "stream_timeout"} or status in {408, 425, 504}:
         return REASON_TIMEOUT
     if normalized in {
@@ -161,25 +211,27 @@ def classify_retry_reason(
         return REASON_TRANSPORT
     if normalized in {"provider", "server", "server_error"}:
         return REASON_SERVER_ERROR if (status is None or status >= 500) else REASON_FATAL
-    if normalized in {"context_window_exceeded", "context_budget", "request_too_large"}:
-        return REASON_CONTEXT_OVERFLOW
-    if normalized in {"authentication", "auth", "permission_denied"}:
-        return REASON_AUTH
-    if normalized in {"billing", "quota", "insufficient_quota"} or status == 402:
-        return REASON_QUOTA
-    if normalized in {"content_filter", "content_policy", "refusal"}:
-        return REASON_CONTENT
-    if normalized in {"invalid_request", "bad_request", "unsupported_option"}:
-        return REASON_INVALID_REQUEST
     if normalized in {"malformed_response", "empty_response"}:
         return REASON_TRANSPORT if retryable else REASON_FATAL
     if status is not None and status >= 500:
         return REASON_SERVER_ERROR
     if status in {401, 403}:
         return REASON_AUTH
-    if status == 413:
-        return REASON_CONTEXT_OVERFLOW
     return REASON_FATAL
+
+
+def classify_exception(exc: BaseException) -> str:
+    """Classify an exception straight into the ledger's retry reason.
+
+    The category comes from the unified ``atlas.agent.error_classifier`` (its
+    transport-aware triple); this module only maps it. The import is function
+    local so ``retry_ledger`` never depends on the agent package at import
+    time (``atlas.models.router`` imports this module at module scope).
+    """
+    from atlas.agent.error_classifier import classify_error
+
+    category, retryable, status = classify_error(exc)
+    return classify_retry_reason(category, status=status, retryable=retryable)
 
 
 def is_retryable_reason(reason: str) -> bool:
