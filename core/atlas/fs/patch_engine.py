@@ -33,6 +33,13 @@ from pathlib import Path
 from typing import Any
 
 from atlas import atomic_io
+from atlas.fs.encoding_preserve import (
+    DecodedFile,
+    UndecodableTextError,
+    decode_exact,
+    encode_exact,
+    restore_newlines,
+)
 from atlas.fs.observation_policy import (
     FileVersion,
     StaleObservationError,
@@ -635,7 +642,8 @@ class _PreparedOperation:
         return self.operation.kind == "delete"
 
 
-def _read_text_file(path: Path, encoding: str) -> tuple[str, bytes]:
+def _read_text_file(path: Path, encoding: str) -> tuple[DecodedFile, bytes]:
+    """Decode a patch target for editing, keeping its codec/BOM/newline proof."""
     if not path.is_file():
         raise FileNotFoundError(f"patch target does not exist: {path}")
     size = path.stat().st_size
@@ -645,8 +653,8 @@ def _read_text_file(path: Path, encoding: str) -> tuple[str, bytes]:
         )
     raw = path.read_bytes()
     try:
-        return raw.decode(encoding), raw
-    except UnicodeDecodeError as exc:
+        return decode_exact(raw, encoding=encoding), raw
+    except UndecodableTextError as exc:
         raise PatchConflictError(f"cannot patch {path!r}: not {encoding} text") from exc
 
 
@@ -698,6 +706,8 @@ def _prepare_operation(
     before_bytes: bytes | None = None
     after_bytes: bytes | None = None
     mode: int | None = None
+    #: Codec/BOM/newline proof for the bytes published by this operation.
+    decoded: DecodedFile | None = None
 
     if operation.kind == "add":
         if destination is not None:
@@ -706,23 +716,29 @@ def _prepare_operation(
             raise PatchConflictError(f"cannot add {source!r}: file already exists")
         if source.exists():
             mode = _existing_mode(source)
-            before, before_bytes = _read_text_file(source, encoding)
-        after = operation.content
+            decoded, before_bytes = _read_text_file(source, encoding)
+            before = decoded.raw_text
+        after = (
+            restore_newlines(operation.content, decoded.newline)
+            if decoded is not None
+            else operation.content
+        )
     elif operation.kind == "delete":
-        before, before_bytes = _read_text_file(source, encoding)
+        decoded, before_bytes = _read_text_file(source, encoding)
+        before = decoded.raw_text
         mode = _existing_mode(source)
         after = None
     elif operation.kind == "update":
-        before, before_bytes = _read_text_file(source, encoding)
+        decoded, before_bytes = _read_text_file(source, encoding)
+        before = decoded.raw_text
         mode = _existing_mode(source)
-        style = detect_line_endings(before)
-        updated = normalize_line_endings(before)
+        updated = decoded.text
         if operation.hunks:
             result = apply_hunks(updated, operation.hunks)
             if not result.ok:
                 _raise_mismatch(source, result)
             updated = result.after
-        after = restore_line_endings(updated, style)
+        after = restore_newlines(updated, decoded.newline)
         if destination is not None:
             if destination.exists() and not overwrite_add:
                 raise PatchConflictError(f"cannot move to {destination!r}: destination already exists")
@@ -732,7 +748,11 @@ def _prepare_operation(
         raise PatchConflictError(f"unsupported patch operation: {operation.kind}")
 
     if after is not None:
-        after_bytes = after.encode(encoding)
+        if decoded is not None:
+            # Existing file (or a move): keep its exact codec, BOM and newlines.
+            after_bytes = encode_exact(decoded, after)
+        else:
+            after_bytes = after.encode(encoding)
         if len(after_bytes) > MAX_PATCH_FILE_BYTES:
             raise PatchConflictError(
                 f"cannot write {source!r}: result exceeds the {MAX_PATCH_FILE_BYTES}-byte patch limit"
@@ -911,12 +931,12 @@ def apply_unified_patch_file(
         )
     raw = target.read_bytes()
     try:
-        original = raw.decode(encoding)
-    except UnicodeDecodeError as exc:
+        decoded = decode_exact(raw, encoding=encoding)
+    except UndecodableTextError as exc:
         raise PatchConflictError(f"cannot patch {target!r}: not {encoding} text") from exc
     hunks = parse_unified_diff(patch)
-    updated, added, removed, drifted = apply_unified_diff(original, hunks)
-    payload = updated.encode(encoding)
+    updated, added, removed, drifted = apply_unified_diff(decoded.text, hunks)
+    payload = encode_exact(decoded, updated)
     if not dry_run:
         atomic_write_file(target, payload, mode=_existing_mode(target))
     return {
@@ -927,7 +947,11 @@ def apply_unified_patch_file(
         "bytes_written": len(payload),
         "drifted_hunks": drifted,
         "format": "unified",
-        **({"dry_run": True, "after": updated} if dry_run else {}),
+        **(
+            {"dry_run": True, "after": restore_newlines(updated, decoded.newline)}
+            if dry_run
+            else {}
+        ),
     }
 
 
