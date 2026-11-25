@@ -417,8 +417,13 @@ function extensionClaimFor(event: AgentEvent): ExtensionNodeClaim | null {
 }
 
 /** Keeps the reducer's open reply, steps and tool-call state across incoming event batches. */
-export function createTimelineAssembler(): { append: (events: readonly AgentEvent[]) => TimelineItem[] } {
+export function createTimelineAssembler(): {
+  append: (events: readonly AgentEvent[]) => TimelineItem[];
+  /** 本批事件原地改写过的节点 id；增量投影只克隆这些节点，其余保持引用稳定。 */
+  drainMutated: () => ReadonlySet<string>;
+} {
   const items: TimelineItem[] = [];
+  const mutated = new Set<string>();
   const byExecution = new Map<string, Step>();
   let track: { kind: 'steps'; id: string; steps: Step[] } | null = null;
   let reply: { kind: 'reply'; id: string; content: string; streaming: boolean; status?: string; timestamp?: string } | null = null;
@@ -426,11 +431,23 @@ export function createTimelineAssembler(): { append: (events: readonly AgentEven
   let earlyRules: Step | null = null;
   // Text Atlas streamed before a tool call. The final message.completed repeats it, so it is trimmed off there.
   let spoken = '';
-  const closeReply = () => { if (reply) { reply.streaming = false; spoken += reply.content; reply = null; } };
+  const closeReply = () => { if (reply) { reply.streaming = false; mutated.add(reply.id); spoken += reply.content; reply = null; } };
 
   const stepsBlock = (id: string) => {
     if (!track) { track = { kind: 'steps', id: `steps-${id}`, steps: [] }; items.push(track); }
+    mutated.add(track.id);
     return track;
+  };
+  // 增量投影按时间线条目 id 判定脏节点；步骤 id 与它所处的 steps 块 id 不同，单独记归属。
+  const stepOwner = new Map<string, string>();
+  const addStep = (id: string, step: Step) => {
+    const block = stepsBlock(id);
+    block.steps.push(step);
+    stepOwner.set(step.id, block.id);
+  };
+  const markStep = (step: Step) => {
+    const owner = stepOwner.get(step.id);
+    if (owner) mutated.add(owner);
   };
   const closeBlocks = () => { track = null; };
   // Placeholder rows shown while the model is still streaming a tool call's arguments (tool.preparing).
@@ -439,7 +456,10 @@ export function createTimelineAssembler(): { append: (events: readonly AgentEven
   const dropPreparing = (keep?: (entry: { attempt: number }) => boolean) => {
     for (const [key, entry] of preparing) {
       if (entry.resolved || keep?.(entry)) continue;
-      for (const item of items) if (item.kind === 'steps') { const at = item.steps.indexOf(entry.step); if (at >= 0) item.steps.splice(at, 1); }
+      for (const item of items) if (item.kind === 'steps') {
+        const at = item.steps.indexOf(entry.step);
+        if (at >= 0) { item.steps.splice(at, 1); mutated.add(item.id); }
+      }
       preparing.delete(key);
     }
   };
@@ -456,6 +476,7 @@ export function createTimelineAssembler(): { append: (events: readonly AgentEven
         const snippet = data.text;
         // The kernel streams thinking as raw chunks, so they join without a separator.
         if (previous?.kind === 'reasoning') {
+          mutated.add(previous.id);
           previous.eventCount += 1;
           previous.endedAt = event.timestamp;
           if (!previous.truncated) {
@@ -481,7 +502,7 @@ export function createTimelineAssembler(): { append: (events: readonly AgentEven
         }
         closeBlocks(); reply = null; spoken = '';
         // The backend reports loaded rules just before the run starts; show them after the request.
-        if (earlyRules) { stepsBlock(earlyRules.id).steps.push(earlyRules); earlyRules = null; }
+        if (earlyRules) { addStep(earlyRules.id, earlyRules); earlyRules = null; }
         break;
       case 'run.background':
         closeReply(); closeBlocks();
@@ -501,9 +522,10 @@ export function createTimelineAssembler(): { append: (events: readonly AgentEven
           entry = { step, callId: '', attempt, resolved: false };
           preparing.set(key, entry);
           closeReply();
-          stepsBlock(event.id).steps.push(step);
+          addStep(event.id, step);
         }
         if (data.tool_call_id) entry.callId = String(data.tool_call_id);
+        markStep(entry.step);
         entry.step.target = `正在生成参数 · ${chars < 1000 ? `${chars} 字` : `${(chars / 1000).toFixed(1)}K 字`}`;
         entry.step.input = typeof data.preview === 'string' && data.preview ? `…${data.preview}` : undefined;
         break;
@@ -521,10 +543,11 @@ export function createTimelineAssembler(): { append: (events: readonly AgentEven
         if (placeholder) {
           placeholder.resolved = true;
           step = Object.assign(placeholder.step, fields);
+          markStep(step);
         } else {
           step = { id: event.id, startedAt: event.timestamp, ...fields };
           closeReply();
-          stepsBlock(event.id).steps.push(step);
+          addStep(event.id, step);
         }
         byExecution.set(key, step);
         if (!data.tool_call_id) byExecution.set(`name:${String(data.name)}`, step);
@@ -542,13 +565,14 @@ export function createTimelineAssembler(): { append: (events: readonly AgentEven
           const args = data.arguments ?? execution?.command;
           const { verb, target } = describeTool(toolName, args);
           step = { id: event.id, toolName, category: classifyTool(toolName, args), verb, target, state: 'running', startedAt: event.timestamp, input: cap(text(args)), output: '' };
-          stepsBlock(event.id).steps.push(step);
+          addStep(event.id, step);
         }
         const result = resultRecord(data.result);
         const outputContract = data.output_contract && typeof data.output_contract === 'object'
           ? data.output_contract as Step['outputContract'] : undefined;
         const failed = Boolean(data.is_error) || result?.is_error === true || execution?.state === 'failed' || execution?.state === 'error'
           || data.status === 'failed' || (typeof execution?.exit_code === 'number' && execution.exit_code !== 0);
+        markStep(step);
         step.state = execution?.state === 'cancelled' ? 'cancelled' : failed ? 'failed' : 'done';
         step.endedAt = event.timestamp;
         const image = imageToolResult(data.result);
@@ -566,7 +590,7 @@ export function createTimelineAssembler(): { append: (events: readonly AgentEven
       }
       case 'tool.output': {
         const step = byExecution.get(String(data.tool_call_id ?? '')) ?? byExecution.get(`name:${String(data.name)}`);
-        if (step) step.output = appendCapped(step.output, String(data.text ?? ''));
+        if (step) { markStep(step); step.output = appendCapped(step.output, String(data.text ?? '')); }
         break;
       }
       case 'artifact.updated':
@@ -587,12 +611,13 @@ export function createTimelineAssembler(): { append: (events: readonly AgentEven
         break;
       case 'message.delta':
         if (!reply) { reply = { kind: 'reply', id: event.id, content: '', streaming: true, timestamp: event.timestamp }; items.push(reply); closeBlocks(); }
+        mutated.add(reply.id);
         reply.content += String(data.content ?? '');
         break;
       case 'message.completed': {
         const full = String(data.content ?? reply?.content ?? '');
         const body = spoken && full.startsWith(spoken) ? full.slice(spoken.length).trimStart() : full;
-        if (reply) { reply.content = body; reply.streaming = false; }
+        if (reply) { reply.content = body; reply.streaming = false; mutated.add(reply.id); }
         else if (body.trim()) items.push({ kind: 'reply', id: event.id, content: body, streaming: false, timestamp: event.timestamp });
         reply = null; closeBlocks();
         break;
@@ -604,18 +629,19 @@ export function createTimelineAssembler(): { append: (events: readonly AgentEven
           input: [data.backend && `执行者：${String(data.backend)}`, data.goal && `目标：${String(data.goal)}`].filter(Boolean).join('\n') };
         byExecution.set(`subtask:${id}`, step);
         closeReply();
-        stepsBlock(event.id).steps.push(step);
+        addStep(event.id, step);
         break;
       }
       case 'subtask.progress':
       case 'subtask.output': {
         const step = byExecution.get(`subtask:${String(data.subtask_id ?? '')}`);
-        if (step) step.output = appendCapped(step.output, `${String(data.text ?? '')}\n`);
+        if (step) { markStep(step); step.output = appendCapped(step.output, `${String(data.text ?? '')}\n`); }
         break;
       }
       case 'subtask.completed': {
         const step = byExecution.get(`subtask:${String(data.subtask_id ?? '')}`);
         if (!step) break;
+        markStep(step);
         step.state = data.status === 'failed' ? 'failed' : data.status === 'cancelled' ? 'cancelled' : 'done';
         step.endedAt = event.timestamp;
         step.result = cap(text(data.summary));
@@ -758,7 +784,7 @@ export function createTimelineAssembler(): { append: (events: readonly AgentEven
         break;
       case 'hook.ran': {
         const failed = typeof data.exit_code === 'number' && data.exit_code !== 0;
-        stepsBlock(event.id).steps.push({
+        addStep(event.id, {
           id: event.id, toolName: 'hook.ran', category: 'other', verb: data.exit_code === 2 ? 'Hook 拦下了这一步' : '运行 Hook', target: `${String(data.hook_id ?? '')} · ${String(data.event ?? '')}`,
           state: failed ? 'failed' : 'done', startedAt: event.timestamp, endedAt: event.timestamp,
           summary: `退出码 ${String(data.exit_code ?? '?')}，用时 ${String(data.duration_ms ?? '?')} ms`,
@@ -768,7 +794,7 @@ export function createTimelineAssembler(): { append: (events: readonly AgentEven
         break;
       }
       case 'run.steered':
-        if (data.immediate && reply) reply.status = '被用户打断';
+        if (data.immediate && reply) { reply.status = '被用户打断'; mutated.add(reply.id); }
         closeReply(); closeBlocks();
         if (isTodoEdit(String(data.content ?? ''))) items.push({ kind: 'notice', id: event.id, tone: 'todo', text: todoEditNotice(String(data.content ?? '')) });
         else items.push({ kind: 'user', id: event.id, content: String(data.content ?? ''), steered: true });
@@ -780,7 +806,7 @@ export function createTimelineAssembler(): { append: (events: readonly AgentEven
           id: event.id, toolName: 'rules.loaded', category: 'file-read', verb: '读取项目规则', target: files.map((file) => shortPath(String(file.path ?? ''))).join('、'),
           state: 'done', startedAt: event.timestamp, endedAt: event.timestamp, summary: `加载了 ${files.length} 个规则文件`, output: '',
         };
-        if (runStartedAt) stepsBlock(event.id).steps.push(step); else earlyRules = step;
+        if (runStartedAt) addStep(event.id, step); else earlyRules = step;
         break;
       }
       case 'input.required':
@@ -863,14 +889,108 @@ export function createTimelineAssembler(): { append: (events: readonly AgentEven
   };
   return {
     append(events) {
+      mutated.clear();
       for (const event of events) applyEvent(event);
       return items;
     },
+    drainMutated: () => mutated,
   };
 }
 
 export function buildTimeline(events: AgentEvent[]): TimelineItem[] {
   return createTimelineAssembler().append(events);
+}
+
+/**
+ * 回滚边界后的时间线重放：把被 message.rollback 撤销的 attempt 的流式块移出重放序列，
+ * 旧 attempt 的残文就不会拼进重新生成的回复。rollback 事件本身仍保留（内置时间线忽略它）。
+ */
+export function compactRolledBackAttempts(events: readonly AgentEvent[]): AgentEvent[] {
+  const compacted: AgentEvent[] = [];
+  for (const event of events) {
+    if (event.type === 'message.rollback') {
+      const attemptId = String(event.data.attempt_id ?? '');
+      if (attemptId) {
+        for (let index = compacted.length - 1; index >= 0; index -= 1) {
+          const candidate = compacted[index];
+          const retractable = candidate.type === 'message.delta' || candidate.type === 'tool.preparing'
+            || (candidate.type === 'run.status' && candidate.data.status === 'reasoning');
+          if (candidate.runId === event.runId && retractable && candidate.data.attempt_id === attemptId) compacted.splice(index, 1);
+        }
+      }
+      compacted.push(event);
+      continue;
+    }
+    compacted.push(event);
+  }
+  return compacted;
+}
+
+/** 增量时间线投影：只把新事件喂给 reducer，避免每次 delta 都重放整段事件。 */
+export interface IncrementalTimeline {
+  /**
+   * 投影当前事件前缀；内容未变的时间线条目保持引用稳定（memo 行可跳过重渲染）。
+   * 头部被有界裁剪、事件被回溯或出现 message.rollback 时自动全量重建。
+   */
+  project: (events: readonly AgentEvent[]) => TimelineItem[];
+  /** 丢弃全部缓存（切换 run 或手动重放时使用）。 */
+  reset: () => void;
+}
+
+export function createIncrementalTimeline(): IncrementalTimeline {
+  let assembler = createTimelineAssembler();
+  let items: TimelineItem[] = [];
+  let snapshots = new Map<string, TimelineItem>();
+  let consumed = 0;
+  let firstId: string | null = null;
+  let lastId: string | null = null;
+  let lastSequence = -1;
+
+  const reset = () => {
+    assembler = createTimelineAssembler();
+    items = [];
+    snapshots = new Map();
+    consumed = 0;
+    firstId = null;
+    lastId = null;
+    lastSequence = -1;
+  };
+
+  return {
+    project(events) {
+      const rewound = consumed > events.length || (consumed > 0 && (
+        events[0]?.id !== firstId
+        || (consumed <= events.length && (events[consumed - 1]?.id !== lastId || events[consumed - 1]?.sequence !== lastSequence))));
+      const rollback = consumed > 0 && events.slice(consumed).some((event) => event.type === 'message.rollback');
+      if (rewound || rollback) reset();
+      const full = rewound || rollback;
+      const incoming = full ? events.slice() : events.slice(consumed);
+      if (incoming.length) {
+        const raw = assembler.append(full ? compactRolledBackAttempts(incoming) : incoming);
+        const mutated = assembler.drainMutated();
+        const rebuilt: TimelineItem[] = [];
+        const next = new Map<string, TimelineItem>();
+        let changed = raw.length !== items.length;
+        for (let index = 0; index < raw.length; index += 1) {
+          const item = raw[index];
+          const prior = snapshots.get(item.id);
+          const snapshot = prior !== undefined && !mutated.has(item.id) ? prior : structuredClone(item);
+          if (snapshot !== prior) changed = true;
+          next.set(item.id, snapshot);
+          rebuilt.push(snapshot);
+          if (!changed && items[index] !== snapshot) changed = true;
+        }
+        snapshots = next;
+        if (changed) items = rebuilt;
+        consumed = events.length;
+        firstId = events[0]?.id ?? null;
+        lastId = events[events.length - 1]?.id ?? null;
+        lastSequence = events[events.length - 1]?.sequence ?? -1;
+      }
+      return items;
+    },
+    reset,
+  };
 }
 
 /** Share of input tokens served from the provider's prompt cache, e.g. "缓存 62%"; null when unknown or zero. */

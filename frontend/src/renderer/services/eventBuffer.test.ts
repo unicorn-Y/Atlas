@@ -2,14 +2,24 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BackendAdapter, type RunStartRequest } from '@atlas/backend-adapter';
 import { createEventBuffer } from './eventBuffer';
 import { applyRuntimeEvent } from './runtimeEvents';
+import { TimelineProjection } from '../components/timelineProjection';
 import type { AgentEvent, AgentRun } from '../../types/runtime';
 
-const delta = (sequence: number, content: string): AgentEvent =>
-  ({ id: `e${sequence}`, runId: 'r1', sequence, type: 'message.delta', timestamp: '2026-10-02T00:00:00Z', data: { content } });
+const delta = (sequence: number, content: string, id = `e${sequence}`): AgentEvent =>
+  ({ id, runId: 'r1', sequence, type: 'message.delta', timestamp: '2026-10-02T00:00:00Z', data: { content } });
 const attemptDelta = (sequence: number, content: string, attemptId: string): AgentEvent =>
   ({ id: `e${sequence}`, runId: 'r1', sequence, type: 'message.delta', timestamp: '2026-10-02T00:00:00Z', data: { content, attempt_id: attemptId } });
+const thinking = (sequence: number, text: string, id = `t${sequence}`, attemptId?: string): AgentEvent =>
+  ({ id, runId: 'r1', sequence, type: 'run.status', timestamp: '2026-10-02T00:00:00Z', data: { status: 'reasoning', text, ...(attemptId ? { attempt_id: attemptId } : {}) } });
 const event = (sequence: number, type: AgentEvent['type'], data: Record<string, unknown> = {}): AgentEvent =>
   ({ id: `e${sequence}`, runId: 'r1', sequence, type, timestamp: '2026-10-02T00:00:00Z', data });
+
+function emptyRun(): AgentRun {
+  return {
+    id: 'r1', conversationId: 'c1', title: 't', status: 'running', phase: 'execution',
+    startedAt: '2026-10-02T00:00:00Z', updatedAt: '2026-10-02T00:00:00Z', lastEventSequence: 0, events: [],
+  };
+}
 
 describe('eventBuffer', () => {
   beforeEach(() => vi.useFakeTimers());
@@ -104,6 +114,114 @@ describe('eventBuffer', () => {
     }
     expect(run.events).toHaveLength(1);
     expect(run.events[0].data.content).toBe('字字字');
+  });
+
+  it('drops a duplicate sequence inside the same batching window instead of appending its text twice', () => {
+    const out: AgentEvent[] = [];
+    const buffer = createEventBuffer((events) => out.push(...events), { intervalMs: 80 });
+    // The reconnect supervisor can deliver the same chunk twice before the flush timer fires;
+    // the event ids differ (a replayed envelope may be wrapped again), only the sequence is authoritative.
+    buffer.push(delta(5, 'a', 'first-5'));
+    buffer.push(delta(5, 'a', 'replay-5'));
+    buffer.push(delta(6, 'b'));
+    vi.advanceTimersByTime(81);
+    expect(out).toHaveLength(1);
+    expect(out[0].data.content).toBe('ab');
+    expect(out[0].sequence).toBe(6);
+    expect(out[0].data.merged_sequence_range).toEqual([5, 6]);
+  });
+
+  it('keeps thinking chunks batched with a replay range and never doubles replayed thinking text', () => {
+    const out: AgentEvent[] = [];
+    const buffer = createEventBuffer((events) => out.push(...events), { intervalMs: 80 });
+    buffer.push(thinking(10, '先看'));
+    buffer.push(thinking(10, '先看', 'replay-10'));
+    buffer.push(thinking(11, '目录'));
+    buffer.push(thinking(12, '结构'));
+    vi.advanceTimersByTime(81);
+    expect(out).toHaveLength(1);
+    expect(out[0].type).toBe('run.status');
+    expect(out[0].data.text).toBe('先看目录结构');
+    expect(out[0].sequence).toBe(12);
+    expect(out[0].data.merged_sequence_range).toEqual([10, 12]);
+
+    // Even if a raw replay bypasses the buffer, the stored projection interval drops it.
+    let run = applyRuntimeEvent(emptyRun(), out[0]);
+    for (const replayed of [thinking(10, '先看'), thinking(11, '目录'), thinking(12, '结构')]) run = applyRuntimeEvent(run, replayed);
+    expect(run.events).toHaveLength(1);
+    expect(run.events[0].data.text).toBe('先看目录结构');
+  });
+
+  it('does not merge across a rollback boundary and keeps regenerated text out of the old attempt', () => {
+    const out: AgentEvent[] = [];
+    const buffer = createEventBuffer((events) => out.push(...events), { intervalMs: 80 });
+    buffer.push(attemptDelta(1, '旧的半句', 'attempt-a'));
+    buffer.push(event(2, 'message.rollback', { attempt_id: 'attempt-a' }));
+    buffer.push(attemptDelta(3, '新的完整回复', 'attempt-b'));
+    buffer.push(event(4, 'message.completed', { content: '新的完整回复' }));
+    vi.advanceTimersByTime(81);
+    expect(out.map((item) => item.type)).toEqual(['message.delta', 'message.rollback', 'message.delta', 'message.completed']);
+    expect(out[0].data.content).toBe('旧的半句');
+    expect(out[2].data.content).toBe('新的完整回复');
+    // The timeline ignores the rollback event itself; it must not see the rolled-back attempt's text.
+    const items = new TimelineProjection().project(out);
+    const reply = items.find((item) => item.kind === 'reply');
+    expect(reply?.kind === 'reply' && reply.content).toBe('新的完整回复');
+  });
+
+  it('never merges non-increasing sequences, so an out-of-order replay cannot widen a false interval', () => {
+    const out: AgentEvent[] = [];
+    const buffer = createEventBuffer((events) => out.push(...events), { intervalMs: 80 });
+    buffer.push(delta(8, 'late'));
+    buffer.push(delta(6, 'earlier'));
+    vi.advanceTimersByTime(81);
+    expect(out).toHaveLength(2);
+    expect(out[0].data.content).toBe('late');
+    expect(out[1].data.content).toBe('earlier');
+    // Replayed 6/8 are already covered; an unseen 7 still gets through.
+    buffer.push(delta(6, 'earlier'));
+    buffer.push(delta(8, 'late'));
+    buffer.push(delta(7, 'middle'));
+    vi.advanceTimersByTime(81);
+    expect(out).toHaveLength(3);
+    expect(out[2].sequence).toBe(7);
+    expect(out[2].data.content).toBe('middle');
+  });
+
+  it('flushes pending chunks in arrival order before a terminal event and drops replayed chunks after dispose', () => {
+    const out: AgentEvent[] = [];
+    const buffer = createEventBuffer((events) => out.push(...events), { intervalMs: 80 });
+    buffer.push(thinking(1, '想'));
+    buffer.push(delta(2, '答'));
+    buffer.push(event(3, 'run.completed', {}));
+    expect(out.map((item) => item.type)).toEqual(['run.status', 'message.delta', 'run.completed']);
+    expect(out[0].data.text).toBe('想');
+    expect(out[1].data.content).toBe('答');
+    // After dispose a repeated chunk is still deduped; genuinely new tail text passes through.
+    buffer.push(delta(2, '答'));
+    buffer.push(delta(4, 'tail'));
+    expect(out.map((item) => item.type)).toEqual(['run.status', 'message.delta', 'run.completed', 'message.delta']);
+    expect(out[3].data.content).toBe('tail');
+  });
+
+  it('flushes two different attempts as separate replies in one batch', () => {
+    const out: AgentEvent[] = [];
+    const buffer = createEventBuffer((events) => out.push(...events), { intervalMs: 80 });
+    buffer.push(attemptDelta(1, 'A1', 'attempt-a'));
+    buffer.push(attemptDelta(2, 'A2', 'attempt-a'));
+    buffer.push(attemptDelta(3, 'B1', 'attempt-b'));
+    buffer.push(attemptDelta(4, 'B2', 'attempt-b'));
+    buffer.push(thinking(5, '思考'));
+    buffer.push(thinking(6, '思考 A', 't6', 'attempt-a'));
+    buffer.push(thinking(7, '思考 B', 't7', 'attempt-b'));
+    vi.advanceTimersByTime(81);
+    expect(out.map((item) => item.data.content ?? item.data.text)).toEqual(['A1A2', 'B1B2', '思考', '思考 A', '思考 B']);
+    expect(out[0].data.merged_sequence_range).toEqual([1, 2]);
+    expect(out[1].data.merged_sequence_range).toEqual([3, 4]);
+    // A single chunk needs no range: its own sequence is the interval.
+    expect(out[2].data.merged_sequence_range).toBeUndefined();
+    expect(out[3].data.merged_sequence_range).toBeUndefined();
+    expect(out[4].data.merged_sequence_range).toBeUndefined();
   });
 });
 

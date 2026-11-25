@@ -15,7 +15,7 @@ vi.mock('node:child_process', async (importOriginal) => {
   return { ...actual, spawn: h.spawn };
 });
 
-import { ensureBackendRunning } from './backendProcess.js';
+import { ensureBackendRunning, readRunningBackendPidAsync } from './backendProcess.js';
 
 /** Repository root (this file lives at <root>/frontend/src/main/). */
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -240,5 +240,147 @@ describe('backendProcess startup (H8 §10.3)', () => {
     stubHealth(() => ({ status: 'degraded', components: { mcp: 'failed' } }));
     await expect(ensureBackendRunning()).resolves.toMatchObject({ ready: true, managed: false });
     expect(h.spawn).not.toHaveBeenCalled();
+  });
+
+  // B7 regression: an instantly refused connection used to win the Promise.race against
+  // the 250 ms throttle and `continue` straight into the next probe, spinning the loop at
+  // 0 ms until the test's 5000 ms timeout. Every round must now wait the interval.
+  it('paces health polls so an instantly refused connection cannot spin the loop', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('ECONNREFUSED'); }));
+    const child = makeChild();
+    stubSpawn(child);
+    const promise = ensureBackendRunning();
+    const settled = promise.catch(() => undefined);
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    const polls = vi.mocked(fetch).mock.calls.filter(([input]) => String(input).includes('/api/health')).length;
+    // 5000 ms at a 250 ms floor is 20 rounds (plus the fast-path probes before spawn).
+    expect(polls).toBeGreaterThan(10);
+    expect(polls).toBeLessThanOrEqual(25);
+
+    // Process death still cuts the pacing short instead of sleeping to the deadline.
+    child.exitCode = 1;
+    child.emit('exit', 1, null);
+    await expect(settled).resolves.toBeUndefined();
+    expect(child.kill).not.toHaveBeenCalled();
+  }, 15_000);
+
+  it('does not start the next poll until the probe itself has settled', async () => {
+    // Prep probes refuse immediately; the managed wait's probe hangs. No amount of fake
+    // time may start a second poll: a round ends only when the probe settles *and* the
+    // interval elapsed (probe && sleep), not when either one wins a race.
+    const pending: Array<() => void> = [];
+    vi.stubGlobal('fetch', vi.fn(() => new Promise((_resolve, reject) => {
+      if (h.spawn.mock.calls.length === 0) { reject(new Error('ECONNREFUSED')); return; }
+      pending.push(() => reject(new Error('ECONNREFUSED')));
+    })));
+    const child = makeChild();
+    stubSpawn(child);
+    const promise = ensureBackendRunning();
+    const settled = promise.then(() => 'resolved', () => 'rejected');
+
+    await vi.advanceTimersByTimeAsync(50);
+    expect(h.spawn).toHaveBeenCalledTimes(1);
+    const polls = () => vi.mocked(fetch).mock.calls.filter(([input]) => String(input).includes('/api/health')).length;
+    const firstPoll = polls();
+    expect(pending).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(polls()).toBe(firstPoll);
+
+    // Release the probe; the loop must still wait the full interval before probing again.
+    pending.shift()?.();
+    await vi.advanceTimersByTimeAsync(249);
+    expect(polls()).toBe(firstPoll);
+    await vi.advanceTimersByTimeAsync(251);
+    expect(polls()).toBe(firstPoll + 1);
+
+    pending.shift()?.();
+    child.exitCode = 0;
+    child.emit('exit', 0, null);
+    await expect(settled).resolves.toBe('rejected');
+  }, 15_000);
+
+  it('shares a single spawn between concurrent callers (single-flight)', async () => {
+    let health: unknown = { status: 'starting' };
+    stubManagedHealth(() => health);
+    const child = makeChild();
+    stubSpawn(child);
+
+    const first = ensureBackendRunning();
+    const second = ensureBackendRunning();
+    const third = ensureBackendRunning();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(h.spawn).toHaveBeenCalledTimes(1);
+
+    health = { status: 'ok' };
+    await vi.advanceTimersByTimeAsync(1_000);
+    const results = await Promise.all([first, second, third]);
+    for (const result of results) expect(result).toEqual({ ready: true, managed: true, pid: 4242 });
+    expect(h.spawn).toHaveBeenCalledTimes(1);
+    expect(child.kill).not.toHaveBeenCalled();
+  });
+
+  it('joins an attempt re-entered from its own progress callback instead of spawning twice', async () => {
+    let health: unknown = { status: 'starting' };
+    stubManagedHealth(() => health);
+    const child = makeChild();
+    stubSpawn(child);
+    let nested: Promise<unknown> | null = null;
+    const first = ensureBackendRunning({
+      onProgress: (progress) => {
+        if (progress.phase === 'probing' && nested === null) nested = ensureBackendRunning();
+      },
+    });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(nested).toBe(first);
+    expect(h.spawn).toHaveBeenCalledTimes(1);
+
+    health = { status: 'ok' };
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(first).resolves.toMatchObject({ managed: true });
+    expect(h.spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets a retry start a fresh attempt after the previous one failed', async () => {
+    const backendChildren: FakeChild[] = [];
+    h.spawn.mockImplementation((command: string) => {
+      if (command === 'taskkill' || command === 'taskkill.exe') {
+        const killer = new EventEmitter();
+        queueMicrotask(() => killer.emit('close'));
+        return killer;
+      }
+      const child = makeChild();
+      child.pid = 5_000 + backendChildren.length;
+      backendChildren.push(child);
+      return child;
+    });
+    // Health only answers while an attempt's process is alive, like a real backend.
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      const alive = backendChildren.some((child) => child.exitCode === null && child.signalCode === null);
+      if (!alive) throw new Error('ECONNREFUSED');
+      return { status: 200, json: async () => ({ status: 'starting' }) };
+    }));
+
+    const first = ensureBackendRunning();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(backendChildren).toHaveLength(1);
+    backendChildren[0].exitCode = 1;
+    backendChildren[0].emit('exit', 1, null);
+    await expect(first).rejects.toThrow(/exited before becoming healthy/);
+
+    const retry = ensureBackendRunning();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(backendChildren).toHaveLength(2);
+    backendChildren[1].exitCode = 0;
+    backendChildren[1].emit('exit', 0, null);
+    await expect(retry).rejects.toThrow(/exited before becoming healthy/);
+  });
+
+  it('reads the running pid asynchronously without shelling out when no pid file exists', async () => {
+    const root = fs.mkdtempSync(resolve(REPO_ROOT, '.tmp', 'async-pid-'));
+    vi.stubEnv('ATLAS_DATA_DIR', root);
+    await expect(readRunningBackendPidAsync()).resolves.toBeNull();
+    await expect(readRunningBackendPidAsync(resolve(root, 'data', 'runtime'))).resolves.toBeNull();
   });
 });

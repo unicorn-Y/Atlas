@@ -86,7 +86,7 @@ const mocks = vi.hoisted(() => {
     webContents: { fromId: vi.fn(() => null) },
     clipboard: { read: vi.fn(async () => [] as unknown[]), writeText: vi.fn() },
     backend: {
-      ensureBackendRunning: vi.fn(async () => ({ ready: true })), readRunningBackendPid: vi.fn(() => null),
+      ensureBackendRunning: vi.fn(async () => ({ ready: true })), readRunningBackendPid: vi.fn(() => null), readRunningBackendPidAsync: vi.fn(async () => null),
       stopManagedBackend: vi.fn(async () => undefined), terminateBackendPid: vi.fn(async () => undefined),
     },
     writeFileSync: vi.fn(),

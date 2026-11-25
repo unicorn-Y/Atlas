@@ -21,7 +21,7 @@ const mocks = vi.hoisted(() => {
     nativeImage: { createFromPath: vi.fn(() => ({ isEmpty: () => true })), createEmpty: vi.fn(), createFromDataURL: vi.fn() },
     dialog: { showMessageBox: vi.fn(async () => ({ response: 0 })) },
     backend: {
-      ensureBackendRunning: vi.fn(async () => ({ ready: true })), readRunningBackendPid: vi.fn(() => null),
+      ensureBackendRunning: vi.fn(async () => ({ ready: true })), readRunningBackendPid: vi.fn(() => null), readRunningBackendPidAsync: vi.fn(async () => null),
       stopManagedBackend: vi.fn(async () => undefined), terminateBackendPid: vi.fn(async () => undefined),
     },
     writeFileSync: vi.fn(),

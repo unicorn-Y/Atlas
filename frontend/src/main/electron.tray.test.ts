@@ -30,7 +30,7 @@ const mocks = vi.hoisted(() => ({
   dialog: { showMessageBox: vi.fn(async () => ({ response: 0 })), showErrorBox: vi.fn() },
   shell: { openExternal: vi.fn(async () => undefined), openPath: vi.fn(async () => '') },
   backend: {
-    ensureBackendRunning: vi.fn(async () => ({ ready: true })), readRunningBackendPid: vi.fn(() => null),
+    ensureBackendRunning: vi.fn(async () => ({ ready: true })), readRunningBackendPid: vi.fn(() => null), readRunningBackendPidAsync: vi.fn(async () => null),
     stopManagedBackend: vi.fn(async () => undefined), terminateBackendPid: vi.fn(async () => undefined),
   },
 }));
@@ -75,20 +75,20 @@ describe('tray runtime state idempotency', () => {
 
     // First transition to running: one debounced apply.
     runtimeHandler?.(senderEvent(), 'running');
-    vi.advanceTimersByTime(200);
+    vi.advanceTimersByTime(700);
     const iconsAfterRunning = tray.setImage.mock.calls.length;
     expect(iconsAfterRunning).toBeGreaterThan(initialIcons);
     expect(tray.setToolTip).toHaveBeenLastCalledWith('Atlas · 运行中');
 
     // 50 identical reports (what a per-delta renderer used to send) change nothing.
     for (let index = 0; index < 50; index += 1) runtimeHandler?.(senderEvent(), 'running');
-    vi.advanceTimersByTime(200);
+    vi.advanceTimersByTime(700);
     expect(tray.setImage.mock.calls.length).toBe(iconsAfterRunning);
     expect(tray.setContextMenu.mock.calls.length).toBe(initialMenus);
 
     // A real transition still applies exactly once.
     runtimeHandler?.(senderEvent(), 'idle');
-    vi.advanceTimersByTime(200);
+    vi.advanceTimersByTime(700);
     expect(tray.setImage.mock.calls.length).toBe(iconsAfterRunning + 1);
     expect(tray.setToolTip).toHaveBeenLastCalledWith('Atlas · 空闲');
   });
@@ -99,7 +99,7 @@ describe('tray runtime state idempotency', () => {
     runtimeHandler?.(senderEvent(1), 'running');
     runtimeHandler?.(senderEvent(1), 'waiting');
     runtimeHandler?.(senderEvent(1), 'idle');
-    vi.advanceTimersByTime(200);
+    vi.advanceTimersByTime(700);
     expect(tray.setImage.mock.calls.length).toBe(before);
     expect(tray.setToolTip).toHaveBeenLastCalledWith('Atlas · 空闲');
   });

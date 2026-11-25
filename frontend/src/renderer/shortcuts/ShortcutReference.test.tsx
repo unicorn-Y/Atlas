@@ -217,6 +217,27 @@ describe('ShortcutReference', () => {
     act(() => view.unmount());
   });
 
+  it('marks duplicate and OS-reserved bindings with inline conflict badges', async () => {
+    state = { bindings: { palette: ['Ctrl+K'], newTask: ['Ctrl+K'], settings: ['Alt+F4'] }, revision: 'rev-1', updated_at: 1 };
+    const view = await renderReference();
+    const summary = view.root.findByProps({ 'data-reference-conflict-summary': true });
+    expect(summary.children.join('')).toBe('3 项快捷键冲突');
+    expect(view.root.findAllByProps({ 'data-reference-conflict': 'duplicate' })).toHaveLength(2);
+    expect(view.root.findAllByProps({ 'data-reference-conflict': 'reserved' })).toHaveLength(1);
+    act(() => view.unmount());
+  });
+
+  it('rejects an OS-reserved chord in the recorder without writing', async () => {
+    const view = await renderReference();
+    await changeBinding(view, { 'aria-label': '修改「搜索与命令」的第 1 组快捷键' }, {
+      key: 'F4', ctrlKey: false, altKey: true, metaKey: false, shiftKey: false, isComposing: false,
+    });
+    expect(JSON.stringify(view.toJSON())).toContain('系统保留');
+    expect(writes).toHaveLength(0);
+    expect(state.bindings.palette).toEqual(['Ctrl+K']);
+    act(() => view.unmount());
+  });
+
   it('shares one KeybindingsSync between the reference and Settings so sequential edits never self-conflict', async () => {
     let view!: ReactTestRenderer;
     await act(async () => {
