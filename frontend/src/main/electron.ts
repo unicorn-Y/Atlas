@@ -8,9 +8,14 @@ import { setImmediate } from 'node:timers';
 import path from 'node:path';
 import { injectBackendPort } from './backendPort.js';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { ensureBackendRunning, readRunningBackendPidAsync, stopManagedBackend, terminateBackendPid } from './backendProcess.js';
+import { ensureBackendRunning, readRunningBackendPidAsync, shouldRetryBackendStartup, stopManagedBackend, terminateBackendPid } from './backendProcess.js';
 import { checkSourceUpdate, launchSourceUpdater, sourceRoot } from './sourceUpdate.js';
 import { buildSideChatLoadTarget } from './lifecycle/sideChatUrl.js';
+import { createExpectedExitStore, installCrashForensics, type ExpectedExitReason } from './lifecycle/crashForensics.js';
+import { createQuitFinalization } from './lifecycle/quitFinalization.js';
+import { createStreamThrottle } from './lifecycle/streamThrottle.js';
+import { shouldAllowWindowFocus, shouldRetryWithSoftwareRendering } from './lifecycle/windowsRuntimeGuard.js';
+import { expandWindowsEnvRefs, readWindowsUserEnvVar } from './lifecycle/windowsUserEnv.js';
 import { DeepLinkQueue, findDeepLinkArgument, parseDeepLinkIntent } from './lifecycle/deepLinkQueue.js';
 import { claimSingleInstance } from './lifecycle/singleInstance.js';
 import { createNodeDataRootDeps, switchDataRoot } from './lifecycle/dataRootSwitch.js';
@@ -36,10 +41,10 @@ import {
   isTrustedAuxiliaryPageUrl,
   type IpcSenderPolicy,
 } from './securityBridge/index.js';
-import { checkReleaseUpdate, downloadVerifiedInstaller, launchVerifiedInstaller, setReleasePreference } from './releaseUpdate.js';
+import { checkReleaseUpdate, createUpdateLifecycleStore, downloadVerifiedInstaller, launchVerifiedInstaller, setReleasePreference } from './releaseUpdate.js';
 import { DesktopUpdateCoordinator } from './updateCoordinator.js';
-import { clipboardImageLimits, readClipboardImage } from './clipboardImage.js';
-import { readDeviceInfo } from './deviceInfo.js';
+import { clipboardImageLimits, readClipboardImage, readWslWindowsClipboardImage, wslPathToWindowsPath } from './clipboardImage.js';
+import { readHostDeviceInfo } from './deviceInfo.js';
 import { FileDragGrants, validateDroppedPaths } from './fileDrag.js';
 import { OwnerScopedFileActions } from './fileActions/index.js';
 import { initialUpdateChannelState, packagedUpdateChannel, isUpdateChannel } from './updateChannel.js';
@@ -83,6 +88,9 @@ process.env.ATLAS_LOG_ROOT ??= app.isPackaged
 // Automation-only: keep BrowserWindows off-screen/hidden so a GUI smoke run
 // cannot steal focus from the user. Playwright still drives them over CDP.
 const GUI_HIDDEN = process.env.ATLAS_GUI_HIDDEN === '1';
+const SOFTWARE_RENDERING_ARG = '--atlas-software-rendering';
+let softwareRenderingRetry = process.argv.includes(SOFTWARE_RENDERING_ARG);
+if (process.platform === 'win32' && softwareRenderingRetry) app.disableHardwareAcceleration();
 
 /**
  * Safe custom scheme for pdf.js static assets (cMaps and standard fonts).
@@ -268,6 +276,23 @@ let quitActivitySummary = { runningTasks: 0, scheduledTasks: 0 };
 // the quit prompt uses the sum. A conversation window must never overwrite the
 // main window's runtime state with its own idle.
 const runtimeStateByWindow = new Map<number, 'running' | 'waiting' | 'idle'>();
+const streamingWindows = new Set<number>();
+const streamThrottle = createStreamThrottle();
+function syncStreamThrottle(): void {
+  streamThrottle.update([...streamingWindows].some((id) => runtimeStateByWindow.get(id) === 'running'));
+}
+function registerStreamingWindow(win: BrowserWindow): void {
+  if (typeof win.webContents.setBackgroundThrottling !== 'function') return;
+  const id = win.webContents.id;
+  streamingWindows.add(id);
+  streamThrottle.register(win);
+  const refresh = () => streamThrottle.refresh(win);
+  win.on('show', refresh);
+  win.on('hide', refresh);
+  win.on('minimize', refresh);
+  win.on('restore', refresh);
+  win.on('closed', () => { streamThrottle.unregister(win); streamingWindows.delete(id); syncStreamThrottle(); });
+}
 const quitActivityByWindow = new Map<number, { runningTasks: number; scheduledTasks: number }>();
 function aggregateRuntimeState(): 'running' | 'waiting' | 'idle' {
   const states = [...runtimeStateByWindow.values()];
@@ -352,6 +377,10 @@ function saveDesktopCrashReport(reason: string, details: Record<string, unknown>
       details: Object.fromEntries(Object.entries(details).filter(([key]) => !/(key|token|secret|password|credential)/i.test(key))) };
     writeFileSync(path.join(directory, `crash-${report.id}.json`), `${JSON.stringify(report, null, 2)}\n`, 'utf8');
   } catch { /* a crash archive must never prevent window recovery or shutdown */ }
+}
+
+function markExpectedExit(reason: ExpectedExitReason): void {
+  if (process.versions.electron) createExpectedExitStore(app.getPath('userData')).mark(reason);
 }
 
 function applySavedDataRoot(): void {
@@ -787,7 +816,7 @@ function startBackend(manual = false): void {
     const detail = message.slice(-6000);
     publishBackendLifecycle({ kind: 'fatal', detail });
     publishProgress({ phase: 'failed', managed: false, elapsedMs: lastProgress.elapsedMs, detail, message: detail, logPath: backendLogPath() });
-    if (retryCount < 3) {
+    if (retryCount < 3 && shouldRetryBackendStartup(error)) {
       const delay = [1_000, 3_000, 10_000][retryCount++];
       pendingRetry = setTimeout(() => { pendingRetry = null; startBackend(); }, delay);
     }
@@ -824,6 +853,13 @@ function focusAtlasWindow(): void {
   if (windowRef.isMinimized()) windowRef.restore();
   windowRef.show();
   windowRef.focus();
+}
+
+function showChatWindowWhenReady(win: BrowserWindow): void {
+  if (GUI_HIDDEN || explicitQuit || win.isDestroyed()) return;
+  const focused = BrowserWindow.getFocusedWindow?.();
+  if (shouldAllowWindowFocus({ appIsFocused: Boolean(focused), windowIsFocused: focused === win })) win.show();
+  else win.showInactive();
 }
 
 function showPetOverlay(): boolean {
@@ -941,6 +977,7 @@ export function openConversationWindow(conversationId?: string, newSession = fal
   }
   const devUrl = process.env.VITE_DEV_SERVER_URL;
   const win = new BrowserWindow(windowOptionsForSpec({ spec: CONVERSATION_WINDOW_SPEC, mainDir: here, guiHidden: GUI_HIDDEN }));
+  registerStreamingWindow(win);
   if (conversationId) windows.set(conversationWindowKey(conversationId), win);
   bindTitlebarAppearance(win, 'conversation');
   // Credential and navigation guards are attached before the first load. The token
@@ -958,13 +995,14 @@ export function openConversationWindow(conversationId?: string, newSession = fal
     query: conversationId ? { conversationId } : newSession ? { newSession: '1' } : {},
     ...(hash ? { hash } : {}),
   });
-  win.once('ready-to-show', () => { if (!GUI_HIDDEN) { win.show(); win.focus(); } });
+  win.once('ready-to-show', () => showChatWindowWhenReady(win));
 }
 
 function openSideChatWindow(conversationId: string, initialQuestion?: string): void {
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(conversationId)) throw new Error('无效的会话 ID。');
   const devUrl = process.env.VITE_DEV_SERVER_URL;
   const win = new BrowserWindow(windowOptionsForSpec({ spec: SIDE_CHAT_WINDOW_SPEC, mainDir: here, guiHidden: GUI_HIDDEN }));
+  registerStreamingWindow(win);
   // Packaged builds live in dist-electron/main, so the renderer bundle is ../../dist/index.html
   // (never the dev-only ../renderer/index.html that made side chat blank in packaged builds).
   const target = buildSideChatLoadTarget({
@@ -980,7 +1018,7 @@ function openSideChatWindow(conversationId: string, initialQuestion?: string): v
   bindTitlebarAppearance(win, 'side-chat');
   win.on('closed', () => { sideChatWindows.delete(win); });
   void win.loadURL(target.url);
-  win.once('ready-to-show', () => { if (!GUI_HIDDEN) { win.show(); win.focus(); } });
+  win.once('ready-to-show', () => showChatWindowWhenReady(win));
 }
 
 export function createApplicationMenu(): void {
@@ -1339,14 +1377,16 @@ function lockDownWebviews() {
     },
   });
   app.on('web-contents-created', (_event, contents) => {
-    contents.once('destroyed', () => {
+    const clearReports = () => {
       const runtimeChanged = runtimeStateByWindow.delete(contents.id);
       const taskChanged = taskHudDataByWindow.delete(contents.id);
       const activityChanged = quitActivityByWindow.delete(contents.id);
-      if (runtimeChanged) updateRuntimeState(aggregateRuntimeState());
+      if (runtimeChanged) { syncStreamThrottle(); updateRuntimeState(aggregateRuntimeState()); }
       if (taskChanged) syncTaskHudData();
       if (activityChanged) quitActivitySummary = aggregateQuitActivity();
-    });
+    };
+    contents.once('destroyed', clearReports);
+    contents.on('render-process-gone', clearReports);
     if (contents.getType() === 'webview') {
       // Guest navigation is screened by installWebviewPolicy; this listener only adds the panel UX.
       contents.setZoomMode('manual');
@@ -1449,6 +1489,7 @@ export function createWindow() {
   }
   const bounds = restoredWindowBounds();
   windowRef = new BrowserWindow(mainWindowOptions({ bounds, mainDir: here, guiHidden: GUI_HIDDEN, icon: themeIcon('dark') }));
+  registerStreamingWindow(windowRef);
   windowRef.once('ready-to-show', () => { if (!GUI_HIDDEN && !explicitQuit && !process.argv.includes('--background')) windowRef?.show(); });
   windowRef.setAlwaysOnTop(platformPreferences.alwaysOnTop);
   bindTitlebarAppearance(windowRef, 'main');
@@ -1537,7 +1578,7 @@ export function createWindow() {
     }
   });
   windowRef.on('close', (event) => {
-    if (explicitQuit) return;
+    if (explicitQuit || shutdownStarted) return;
     event.preventDefault();
     disposeVoiceHud();
     if (quitActivitySummary.runningTasks === 0 && quitActivitySummary.scheduledTasks === 0) {
@@ -1581,6 +1622,25 @@ const hasSingleInstanceLock = claimSingleInstance(app, {
     return true;
   },
 }, { knownConversations: () => windows.conversationIds() });
+
+if (hasSingleInstanceLock && process.versions.electron) {
+  installCrashForensics({
+    log: (detail) => saveDesktopCrashReport('main-process-error', { detail }),
+    flush: () => { /* The crash report is written synchronously. */ },
+    fatalExit: (code) => app.exit(code),
+  });
+  app.on('child-process-gone', (_event, details) => {
+    if (explicitQuit || shutdownStarted || !shouldRetryWithSoftwareRendering({
+      platform: process.platform, processType: details.type, exitCode: details.exitCode, alreadyRetried: softwareRenderingRetry,
+    })) return;
+    softwareRenderingRetry = true;
+    saveDesktopCrashReport('windows-gpu-process-gone', { ...details });
+    markExpectedExit('software-rendering');
+    app.relaunch({ args: [...process.argv.slice(1), SOFTWARE_RENDERING_ARG] });
+    explicitQuit = true;
+    app.quit();
+  });
+}
 
 ipcMain.handle('deep-link:subscribe', (event) => {
   assertTrustedAppSender(event);
@@ -1681,19 +1741,21 @@ async function readClipboardNativeImage(): Promise<Electron.NativeImage | null> 
   const legacy = (clipboard as unknown as { readImage?: () => Electron.NativeImage }).readImage;
   if (typeof legacy === 'function') {
     const image = legacy.call(clipboard);
-    return image && !image.isEmpty() ? image : null;
+    if (image && !image.isEmpty()) return image;
+  } else {
+    const items = await clipboard.read();
+    for (const item of items) {
+      const type = item.types.find((value) => value.toLowerCase().startsWith('image/'));
+      if (type === undefined) continue;
+      const payload = await item.getType(type);
+      if (typeof payload === 'string' || typeof (payload as { arrayBuffer?: unknown }).arrayBuffer !== 'function') continue;
+      const bytes = Buffer.from(await (payload as Blob).arrayBuffer());
+      const image = nativeImage.createFromBuffer(bytes);
+      if (!image.isEmpty()) return image;
+    }
   }
-  const items = await clipboard.read();
-  for (const item of items) {
-    const type = item.types.find((value) => value.toLowerCase().startsWith('image/'));
-    if (type === undefined) continue;
-    const payload = await item.getType(type);
-    if (typeof payload === 'string' || typeof (payload as { arrayBuffer?: unknown }).arrayBuffer !== 'function') continue;
-    const bytes = Buffer.from(await (payload as Blob).arrayBuffer());
-    const image = nativeImage.createFromBuffer(bytes);
-    return image.isEmpty() ? null : image;
-  }
-  return null;
+  const bytes = await readWslWindowsClipboardImage();
+  return bytes ? nativeImage.createFromBuffer(bytes) : null;
 }
 
 ipcMain.handle('platform:get-settings', (event) => {
@@ -1707,7 +1769,7 @@ ipcMain.handle('clipboard:read-image', async (event) => {
 });
 ipcMain.handle('device:info', (event) => {
   assertTrustedAppSender(event);
-  return readDeviceInfo();
+  return readHostDeviceInfo();
 });
 const fileDropGrants = new WeakMap<Electron.WebContents, FileDragGrants>();
 ipcMain.handle('file-drag:validate', (event, request: unknown) => {
@@ -1795,6 +1857,7 @@ ipcMain.on('runtime:set-state', (event, state: unknown) => {
   if (state === 'running' || state === 'waiting' || state === 'idle') {
     if (runtimeStateByWindow.get(event.sender.id) === state) return;
     runtimeStateByWindow.set(event.sender.id, state);
+    if (streamingWindows.has(event.sender.id)) syncStreamThrottle();
     if (aggregateRuntimeState() === runtimeState) return;
     scheduleRuntimeStateUpdate();
   }
@@ -1926,7 +1989,7 @@ ipcMain.handle('data-root:switch', async (event, rawTarget: unknown) => {
     currentRoot: currentDataRoot,
     preferencePath: dataRootPreferencePath,
     setDataRoot: (target) => { process.env.ATLAS_DATA_DIR = target; },
-    relaunch: () => { app.relaunch(); app.exit(0); },
+    relaunch: () => { markExpectedExit('data-root-switch'); app.relaunch(); app.exit(0); },
   });
   await switchDataRoot(rawTarget, deps);
   return { restarting: true };
@@ -2070,6 +2133,7 @@ ipcMain.on('window:close', (event) => senderWindow(event)?.close());
 const updateRoot = () => (!app.isPackaged && !process.env.VITE_DEV_SERVER_URL ? sourceRoot(app.getAppPath()) : null);
 let releaseUpdateSource = '';
 let releaseUpdateCoordinator: DesktopUpdateCoordinator | null = null;
+let sourceUpdateApply: Promise<boolean> | undefined;
 
 function selectReleaseUpdateSource(source: string): void {
   const next = source.trim();
@@ -2084,6 +2148,7 @@ function selectReleaseUpdateSource(source: string): void {
  */
 function updateCoordinator(): DesktopUpdateCoordinator {
   if (releaseUpdateCoordinator) return releaseUpdateCoordinator;
+  const lifecycle = createUpdateLifecycleStore(app.getPath('userData'), () => hasSingleInstanceLock);
   releaseUpdateCoordinator = new DesktopUpdateCoordinator(
     (state) => {
       if (state.percent !== undefined && windowRef && !windowRef.isDestroyed()) {
@@ -2097,13 +2162,23 @@ function updateCoordinator(): DesktopUpdateCoordinator {
       download: (source, version, onProgress, signal) =>
         downloadVerifiedInstaller(source, version, app.getPath('userData'), onProgress, { signal }),
       install: (installer) => launchVerifiedInstaller(
-        installer, app.getPath('exe'),
-        () => { explicitQuit = true; app.quit(); },
-        (error) => console.error(`Release installer failed to start: ${error.message}`),
+        installer, app.getPath('exe'), () => {
+          markExpectedExit('release-update');
+          explicitQuit = true;
+          setImmediate(() => app.quit());
+        }, () => { /* The returned promise carries the launch error. */ },
       ),
-      beforeRestart: async () => { await stopManagedBackend(); return true; },
+      beforeRestart: async () => { await stopManagedBackend('release-update'); return true; },
+      restoreAfterInstallFailure: () => { if (!explicitQuit && !shutdownStarted) startBackend(true); },
       isSwitching: () => updateChannelState.changing,
       isQuitting: () => explicitQuit || shutdownStarted,
+      acquireOwner: lifecycle.acquireOwner,
+      releaseOwner: lifecycle.releaseOwner,
+      persistStage: lifecycle.persistStage,
+      recoverInterrupted: () => {
+        const stage = lifecycle.recoverInterrupted();
+        if (stage && stage.ownerPid !== process.pid) recordDesktopLifecycle('update.stage-recovered', { phase: stage.phase });
+      },
     },
     () => releaseUpdateSource,
   );
@@ -2113,11 +2188,23 @@ ipcMain.handle('update:check', (event) => { assertStrictAppSender(event); return
 ipcMain.handle('update:apply', async (event) => {
   assertStrictAppSender(event);
   const root = updateRoot();
-  if (!root) return false;
-  await stopManagedBackend();
-  launchSourceUpdater(root);
-  setImmediate(() => { explicitQuit = true; app.quit(); });
-  return true;
+  if (!root || explicitQuit || shutdownStarted) return false;
+  sourceUpdateApply ??= (async () => {
+    try {
+      await stopManagedBackend('source-update');
+      if (explicitQuit || shutdownStarted) return false;
+      await launchSourceUpdater(root);
+      markExpectedExit('source-update');
+      explicitQuit = true;
+      setImmediate(() => app.quit());
+      return true;
+    } catch (error) {
+      sourceUpdateApply = undefined;
+      if (!explicitQuit && !shutdownStarted) startBackend(true);
+      throw error;
+    }
+  })();
+  return sourceUpdateApply;
 });
 ipcMain.handle('update:release-check', async (event, source: unknown) => {
   assertStrictAppSender(event);
@@ -2296,12 +2383,14 @@ ipcMain.handle('screen-recording:delete', (event, target: unknown) => {
 });
 ipcMain.handle('shell:open-path', async (event, target?: unknown) => {
   if (event.sender !== windowRef?.webContents || event.senderFrame !== event.sender.mainFrame
-      || typeof target !== 'string' || !path.isAbsolute(target)) return 'invalid path';
+      || typeof target !== 'string') return 'invalid path';
+  const hostPath = process.platform === 'win32' ? wslPathToWindowsPath(target) ?? target : target;
+  if (!path.isAbsolute(hostPath)) return 'invalid path';
   // UNC paths make Explorer contact an attacker-controlled SMB host (NTLM leak / remote
   // code execution via search connectors). Refuse them outright.
-  if (target.startsWith('\\\\') || target.startsWith('//')) return 'invalid path';
-  if (RUNNABLE.test(target)) { shell.showItemInFolder(target); return 'revealed'; }
-  const error = await shell.openPath(target);
+  if (hostPath.startsWith('\\\\') || hostPath.startsWith('//')) return 'invalid path';
+  if (RUNNABLE.test(hostPath)) { shell.showItemInFolder(hostPath); return 'revealed'; }
+  const error = await shell.openPath(hostPath);
   return error || 'opened';
 });
 ipcMain.handle('shell:open-external', async (event, target?: unknown) => {
@@ -2425,8 +2514,21 @@ ipcMain.handle('skill-center:token', (event) => {
 
 app.whenReady().then(async () => {
   if (!hasSingleInstanceLock) return;
+  if (process.versions.electron && process.platform === 'win32') {
+    const missing = (['ATLAS_DATA_ROOT', 'ATLAS_HOME'] as const).filter((name) => !process.env[name]?.trim());
+    const values = await Promise.all(missing.map((name) => readWindowsUserEnvVar(name)));
+    missing.forEach((name, index) => {
+      const value = values[index];
+      if (value) process.env[name] = expandWindowsEnvRefs(value);
+    });
+    if (process.env.ATLAS_DATA_ROOT) process.env.ATLAS_DATA_DIR ??= process.env.ATLAS_DATA_ROOT;
+  }
   await injectBackendPort();
   applySavedDataRoot();
+  if (process.versions.electron) {
+    const reason = createExpectedExitStore(app.getPath('userData')).consume();
+    if (reason) recordDesktopLifecycle('desktop.expected-exit', { reason });
+  }
   platformPreferences = loadPlatformPreferences();
   initializeUpdateChannelState();
   registerHostStartupIntegrations();
@@ -2527,12 +2629,16 @@ app.whenReady().then(async () => {
 
 let shutdownStarted = false;
 let shutdownComplete = false;
+const quitFinalization = createQuitFinalization({ isWindows: process.platform === 'win32', hardExit: (code) => app.exit(code) });
+app.on('will-quit', () => quitFinalization.arm());
+app.on('quit', () => quitFinalization.cancel());
 app.on('before-quit', (event) => {
   if (shutdownComplete) return;
   event.preventDefault();
   if (shutdownStarted) return;
   shutdownStarted = true;
-  releaseUpdateCoordinator?.cancelDownload();
+  releaseUpdateCoordinator?.dispose();
+  streamThrottle.dispose();
   if (pendingRetry) { clearTimeout(pendingRetry); pendingRetry = null; }
   if (trayRefreshTimer) { clearInterval(trayRefreshTimer); trayRefreshTimer = null; }
   trayController?.dispose();
