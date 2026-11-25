@@ -37,6 +37,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from atlas.channels.burst_control import BurstableIngress, burst_key, is_command
 from atlas.channels.contract import (
     Attachment,
     ChannelAdapter,
@@ -45,6 +46,7 @@ from atlas.channels.contract import (
 )
 from atlas.channels.credentials import ChannelCredentialStore, channel_credentials
 from atlas.channels.delivery import DeliveryQueue, OutboundRecord
+from atlas.channels.delivery_guards import DeliveryGuards
 from atlas.channels.gating import (
     MentionFacts,
     MentionPolicy,
@@ -54,6 +56,7 @@ from atlas.channels.gating import (
 )
 from atlas.channels.ingress import IngressQueue
 from atlas.channels.routing import resolve_route
+from atlas.engine.agent.redact import redact_for_egress
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +78,15 @@ DEFAULT_POLICY: dict[str, Any] = {
     "group_allowlist": [],
     "require_mention": False,
 }
+
+#: Approval answers must bypass the burst window: a delayed "允许"/"拒绝" stalls
+#: the run that is already parked on the approval future.
+_CONTROL_REPLY_WORDS = frozenset({"允许", "拒绝"})
+
+
+def _is_control_reply(text: str) -> bool:
+    parts = str(text or "").strip().split()
+    return bool(parts) and parts[0] in _CONTROL_REPLY_WORDS
 
 
 class AdapterAuthError(ChannelAdapterError):
@@ -136,7 +148,19 @@ class ChannelManager:
         rng: random.Random | None = None,
     ) -> None:
         self.ingress = IngressQueue(db_path)
-        self.delivery = DeliveryQueue(db_path)
+        # HPACK-16: a `sending` row whose lease expired is an unobserved outcome,
+        # never a licence to resend; only an explicit operator resolve requeues it.
+        self.delivery = DeliveryQueue(db_path, fence_stale_sending=True)
+        self.guards = DeliveryGuards.from_paths(
+            dead_targets_path=Path(db_path).with_name("channel_dead_targets.sqlite"),
+        )
+        # HPACK-23: one debounce/hard-cap coalescer per sender+kind, with a
+        # command barrier so a slash command never overtakes held input.
+        self._burst_gate = BurstableIngress(self._accept_event)
+        self._burst_task: asyncio.Task[None] | None = None
+        # Burst keys with input already admitted and not yet drained: the only
+        # follow-ups that may be coalesced are the sender's own still-queued ones.
+        self._inflight_burst_keys: set[tuple[str, ...]] = set()
         self.config_path = Path(config_path) if config_path else None
         self.credentials = credentials or channel_credentials
         self.registry: dict[str, AdapterFactory] = {}
@@ -409,6 +433,10 @@ class ChannelManager:
     async def start(self) -> None:
         self._stopping = False
         self._started = True
+        # Startup fence: this process owns no in-flight send yet, so every
+        # `sending` row belongs to a dead owner — including a fast restart
+        # inside the lease window. Fence them as unknown, never resend.
+        self.delivery.recover_after_crash(fence_all=True)
         self._pending_reconcile.clear()
         self._reconcile_task = None
         for name in self.registry:
@@ -424,6 +452,9 @@ class ChannelManager:
         self._delivery_task = asyncio.create_task(
             self._delivery_loop(), name="atlas-channel-delivery"
         )
+        self._burst_task = asyncio.create_task(
+            self._burst_gate.run_forever(), name="atlas-channel-burst"
+        )
 
     async def stop(self) -> None:
         self._stopping = True
@@ -435,17 +466,25 @@ class ChannelManager:
             self._reconcile_task.cancel()
             await asyncio.gather(self._reconcile_task, return_exceptions=True)
         self._reconcile_task = None
+        # Held burst input is promoted into the durable ingress queue before the
+        # workers stop, so a shutdown inside the debounce window loses nothing.
+        with contextlib.suppress(Exception):
+            await self._burst_gate.flush_all()
         tasks = list(self._supervisor_tasks.values())
         if self._delivery_task is not None:
             tasks.append(self._delivery_task)
         if self._drain_task is not None:
             tasks.append(self._drain_task)
+        if self._burst_task is not None:
+            tasks.append(self._burst_task)
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         self._supervisor_tasks.clear()
         self._delivery_task = None
         self._drain_task = None
+        self._burst_task = None
+        self._inflight_burst_keys.clear()
         for adapter in list(self.adapters.values()):
             with contextlib.suppress(Exception):
                 await adapter.stop()
@@ -510,35 +549,82 @@ class ChannelManager:
 
     def _event_sink(self) -> Callable[[MessageEvent], Awaitable[None]]:
         async def sink(event: MessageEvent) -> None:
-            state = self._state(event.channel)
-            state.received += 1
-            admitted, reason = self.ingress.admit_bot_event(event)
-            if not admitted:
-                state.dropped += 1
-                logger.warning(
-                    "丢弃 bot 回环消息 channel=%s account=%s chat=%s sender=%s event=%s reason=%s causal_id=%s",
-                    event.channel, event.account, event.chat_id, event.sender_id,
-                    event.event_id, reason, event.causal_id,
-                )
+            text = str(event.text or "")
+            if is_command(text):
+                # Command barrier: everything this chat already held is emitted
+                # first, so a /stop can never overtake the input before it.
+                for merged in self._burst_gate.controller.flush(event):
+                    await self._accept_event(merged.event)
+                await self._accept_event(event)
                 return
-            accepted = self.ingress.enqueue_inbound(event)
-            if not accepted:
-                logger.debug("丢弃重复入站事件 %s/%s", event.channel, event.event_id)
+            # Approval answers must never wait behind the burst window; other
+            # input coalesces only while the channel is actually busy — an idle
+            # single message keeps its immediate path.
+            if (
+                _is_control_reply(text)
+                or self.ingress.is_duplicate(event)
+                or not self._burst_should_hold(event)
+            ):
+                await self._accept_event(event)
                 return
-            if self.audio_transcriber is not None:
-                from atlas.channels.audio import enrich_audio_event
-
-                adapter = self.adapters.get(event.channel)
-                downloader = getattr(adapter, "download_inbound_audio", None)
-                if await enrich_audio_event(event, self.audio_transcriber, downloader):
-                    self.ingress.update_inbound_event(event)
-            if self._control_handler is not None and self._admit(event):
-                if await self._control_handler(event):
-                    self.ingress.ack_event(event)
-                    return
-            self._schedule_drain()
+            await self._burst_gate.handle(event)
 
         return sink
+
+    def _burst_should_hold(self, event: MessageEvent) -> bool:
+        """Whether this event must wait for the burst window.
+
+        Only a *busy* sender's follow-up buffers: the same key already has held
+        events, or the previous message of this exact sender/kind is still
+        queued (drain in flight). Other senders, duplicates and an idle first
+        message keep the immediate path.
+        """
+        if self._burst_task is None or self._burst_task.done():
+            return False
+        key = burst_key(event)
+        if key in self._burst_gate.controller.pending_keys():
+            return True
+        if self._drain_task is None or self._drain_task.done():
+            return False
+        return key in self._inflight_burst_keys
+
+    async def _accept_event(self, event: MessageEvent) -> None:
+        state = self._state(event.channel)
+        state.received += 1
+        loop_ok, loop_state = self.guards.bot_loop.admit(event)
+        if not loop_ok:
+            state.dropped += 1
+            logger.warning(
+                "bot loop guard 抑制入站 channel=%s chat=%s sender=%s state=%s",
+                event.channel, event.chat_id, event.sender_id, loop_state,
+            )
+            return
+        admitted, reason = self.ingress.admit_bot_event(event)
+        if not admitted:
+            state.dropped += 1
+            logger.warning(
+                "丢弃 bot 回环消息 channel=%s account=%s chat=%s sender=%s event=%s reason=%s causal_id=%s",
+                event.channel, event.account, event.chat_id, event.sender_id,
+                event.event_id, reason, event.causal_id,
+            )
+            return
+        accepted = self.ingress.enqueue_inbound(event)
+        if not accepted:
+            logger.debug("丢弃重复入站事件 %s/%s", event.channel, event.event_id)
+            return
+        self._inflight_burst_keys.add(burst_key(event))
+        if self.audio_transcriber is not None:
+            from atlas.channels.audio import enrich_audio_event
+
+            adapter = self.adapters.get(event.channel)
+            downloader = getattr(adapter, "download_inbound_audio", None)
+            if await enrich_audio_event(event, self.audio_transcriber, downloader):
+                self.ingress.update_inbound_event(event)
+        if self._control_handler is not None and self._admit(event):
+            if await self._control_handler(event):
+                self.ingress.ack_event(event)
+                return
+        self._schedule_drain()
 
     def _schedule_drain(self) -> None:
         # Flag + single worker: a drain that is already exiting re-checks the
@@ -579,6 +665,9 @@ class ChannelManager:
                 while True:
                     batch = self.ingress.claim_batch(limit=8, worker_id="gateway")
                     if not batch:
+                        # Everything admitted so far is dispatched; the next
+                        # message from a sender starts a fresh burst episode.
+                        self._inflight_burst_keys.clear()
                         break
                     for record in batch:
                         event = record.event
@@ -648,9 +737,18 @@ class ChannelManager:
         key: str | None = None,
     ) -> str:
         """Queue one outbound message; returns its idempotency key."""
+        # HPACK-38: every channel-bound reply leaves through the one egress
+        # scrub. Adapters repeat it defensively; here it covers every caller
+        # (gateway bridge, manual send, test message) before the durable queue.
+        content = redact_for_egress(str(content or ""))
         cause = _CURRENT_CAUSALITY.get()
-        if cause is not None:
+        if cause is not None or reply_to:
             metadata = dict(metadata or {})
+            if reply_to:
+                # The channel contract carries the thread in `reply_to`; the
+                # delivery guards use it to kill one topic, never the whole chat.
+                metadata.setdefault("thread_id", str(reply_to))
+        if cause is not None:
             metadata["_atlas"] = {**cause, "bot_depth": min(100, int(cause.get("bot_depth", 0)) + 1)}
         payload = None
         if attachments:
@@ -691,6 +789,25 @@ class ChannelManager:
             for record in due:
                 sent += 1
                 state = self._state(record.channel)
+                thread_id = str(
+                    (record.metadata or {}).get("thread_id") or record.reply_to or ""
+                )
+                verdict = self.guards.is_dead_target(
+                    record.channel, record.chat_id, thread_id
+                )
+                if verdict.dead:
+                    self.delivery.mark_dead(
+                        record.id,
+                        f"dead_{verdict.scope}: {verdict.reason}",
+                        dead_target=True,
+                    )
+                    state.dropped += 1
+                    logger.info(
+                        "跳过不可达目标 channel=%s chat=%s thread=%s scope=%s reason=%s",
+                        record.channel, record.chat_id, thread_id,
+                        verdict.scope, verdict.reason,
+                    )
+                    continue
                 adapter = self.adapters.get(record.channel)
                 if adapter is None:
                     self.delivery.fail(record.id, f"渠道 {record.channel} 未运行", retryable=True)
@@ -718,11 +835,30 @@ class ChannelManager:
                     await self._report_delivery_failure(record, "渠道鉴权失败，消息未送达。")
                 except Exception as exc:
                     logger.exception("渠道消息发送失败 %s", record.channel)
-                    self.delivery.fail(record.id, f"{type(exc).__name__}: {exc}", retryable=True)
-                    await self._report_delivery_failure(record, "渠道发送失败，消息已排队重试。")
+                    error = f"{type(exc).__name__}: {exc}"
+                    failure = self.guards.record_send_failure(
+                        record.channel, record.chat_id, thread_id, error
+                    )
+                    self.delivery.fail(
+                        record.id, error,
+                        retryable=not failure.dead,
+                        dead_target=failure.dead,
+                    )
+                    await self._report_delivery_failure(
+                        record,
+                        "渠道目标不可达，消息不再重试。"
+                        if failure.dead else "渠道发送失败，消息已排队重试。",
+                    )
                 else:
                     if result.ok:
                         self.delivery.mark_delivered(record.id, result.message_id)
+                        self.guards.record_send_success(
+                            record.channel, record.chat_id, thread_id
+                        )
+                        self.guards.record_outbound(
+                            record.chat_id, record.content, record.metadata,
+                            channel=record.channel,
+                        )
                         state.delivered += 1
                         if not (record.metadata or {}).get("test"):
                             self.ingress.record_outbound_bot_content(
@@ -732,10 +868,20 @@ class ChannelManager:
                             )
                     else:
                         logger.warning("渠道发送未成功 %s", record.channel)
-                        self.delivery.fail(
-                            record.id, result.error or "发送失败", retryable=result.retryable
+                        error = result.error or "发送失败"
+                        failure = self.guards.record_send_failure(
+                            record.channel, record.chat_id, thread_id, error
                         )
-                        await self._report_delivery_failure(record, "渠道发送失败，消息未送达。")
+                        self.delivery.fail(
+                            record.id, error,
+                            retryable=bool(result.retryable) and not failure.dead,
+                            dead_target=failure.dead,
+                        )
+                        await self._report_delivery_failure(
+                            record,
+                            "渠道目标不可达，消息不再重试。"
+                            if failure.dead else "渠道发送失败，消息未送达。",
+                        )
 
     # -- webhook ingress ------------------------------------------------------------------
 
@@ -820,6 +966,7 @@ class ChannelManager:
     def close(self) -> None:
         self.ingress.close()
         self.delivery.close()
+        self.guards.close()
 
 
 __all__ = [

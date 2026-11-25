@@ -440,15 +440,20 @@ def _scrub_attribute_value(key: str, value: Any, secrets_store: Any) -> Any:
         }
     if isinstance(value, (list, tuple, set, frozenset)):
         return [_scrub_attribute_value(key, item, secrets_store) for item in value]
-    if secrets_store is None:
-        return value
     if isinstance(value, str):
         # ``scrub`` applies the name rule and the numeric exemption together:
         # ``api_key`` is masked, ``max_output_tokens = "8192"`` stays readable.
-        return secrets_store.scrub(value, key)
+        # Telemetry is an external egress, so the one egress scrub always runs too.
+        from atlas.engine.agent.redact import redact_for_egress
+
+        scrubbed = secrets_store.scrub(value, key) if secrets_store is not None else value
+        return redact_for_egress(scrubbed)
     if value is None or isinstance(value, (bool, int, float)):
         return value
-    return secrets_store.scrub(str(value), key)
+    from atlas.engine.agent.redact import redact_for_egress
+
+    scrubbed = secrets_store.scrub(str(value), key) if secrets_store is not None else str(value)
+    return redact_for_egress(scrubbed)
 
 
 def _otel_attributes(attributes: dict[str, Any]) -> dict[str, Any]:

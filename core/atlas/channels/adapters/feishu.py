@@ -29,12 +29,16 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import hmac
 import json
 import logging
+import time
 import uuid
+from collections.abc import Mapping
 from typing import Any
 
 from atlas.channels.adapters._vendor.credentials_bridge import get_channel_secret
+from atlas.channels.chunking import plan_long_reply
 from atlas.channels.contract import (
     Attachment,
     ChannelAdapter,
@@ -44,13 +48,62 @@ from atlas.channels.contract import (
     SendResult,
     causality_fields,
 )
+from atlas.engine.agent.redact import redact_for_egress
 
 logger = logging.getLogger(__name__)
 
 _MAX_MESSAGE_LENGTH = 15_000
+MAX_REPLY_MESSAGES = 6
 _OUTBOUND_PREFIXES = {"interactive": "interactive:", "post": "post:", "image": "image:"}
 # Feishu error codes the delivery queue may retry (transient server-side conditions).
 _RETRYABLE_CODES = {99991400, 99991401, 99991402}
+
+#: Event-callback signature headers (``X-Lark-Signature`` etc.).
+LARK_SIGNATURE_HEADER = "x-lark-signature"
+LARK_TIMESTAMP_HEADER = "x-lark-request-timestamp"
+LARK_NONCE_HEADER = "x-lark-request-nonce"
+LARK_SIGNATURE_TOLERANCE_SECONDS = 300.0
+
+
+def verify_lark_signature(
+    encrypt_key: str,
+    timestamp: str,
+    nonce: str,
+    body: bytes | str,
+    signature: str,
+    *,
+    now: float | None = None,
+    tolerance: float = LARK_SIGNATURE_TOLERANCE_SECONDS,
+) -> bool:
+    """Validate Feishu/Lark's HTTP event signature.
+
+    ``signature = sha256(timestamp + nonce + encrypt_key + raw_body)`` (hex).
+    The request timestamp must be inside *tolerance* so a captured delivery
+    cannot be replayed.  Webhook mode is the only HTTP-shaped Feishu ingress in
+    this adapter; the default WebSocket mode is authenticated by the SDK.
+    """
+    if not encrypt_key or not timestamp or not signature:
+        return False
+    try:
+        stamp = float(str(timestamp).strip())
+    except (TypeError, ValueError):
+        return False
+    if stamp > 10_000_000_000:  # milliseconds
+        stamp /= 1000.0
+    current = time.time() if now is None else float(now)
+    if abs(current - stamp) > float(tolerance):
+        return False
+    raw = body if isinstance(body, bytes) else str(body).encode("utf-8")
+    expected = hashlib.sha256(
+        str(timestamp).encode("utf-8")
+        + str(nonce or "").encode("utf-8")
+        + str(encrypt_key).encode("utf-8")
+        + raw
+    ).hexdigest()
+    try:
+        return hmac.compare_digest(expected, str(signature).strip().lower())
+    except (TypeError, ValueError):
+        return False
 
 
 def _get(obj: Any, *path: str) -> Any:
@@ -97,6 +150,7 @@ class FeishuAdapter(ChannelAdapter):
 
     name = "feishu"
     max_message_length = _MAX_MESSAGE_LENGTH
+    max_reply_messages = MAX_REPLY_MESSAGES
 
     def __init__(self, config: dict[str, Any], dispatcher) -> None:
         super().__init__(config, dispatcher)
@@ -216,14 +270,29 @@ class FeishuAdapter(ChannelAdapter):
         except Exception:
             logger.exception("[feishu] dispatcher failed for event %s", event.event_id)
 
-    async def handle_webhook(self, payload: dict[str, Any]) -> dict[str, Any] | None:
+    async def handle_webhook(
+        self,
+        payload: dict[str, Any],
+        headers: Mapping[str, Any] | None = None,
+        *,
+        raw_body: bytes | str | None = None,
+        now: float | None = None,
+    ) -> dict[str, Any] | None:
         """Webhook-mode ingress for the gateway route (``/api/channels/feishu/inbound``).
 
         Answers Feishu's ``url_verification`` handshake (``{"challenge": ...}``; the
         encrypted variant is decrypted with ``encrypt_key``), otherwise normalizes the
-        event and dispatches it. Returns the JSON response body (or ``None``)."""
+        event and dispatches it. Returns the JSON response body (or ``None``).
+
+        When *headers* are supplied (an HTTP route), the Lark signature headers and the
+        raw request body are required and verified against the request timestamp; a
+        stale, unsigned or unverifiable delivery raises :class:`ChannelAdapterError`
+        so the route answers 401.
+        """
         if not isinstance(payload, dict):
             return None
+        if headers is not None:
+            self._verify_request_signature(headers, raw_body, now=now)
         if payload.get("type") == "url_verification":
             challenge = str(payload.get("challenge") or "")
             encrypt = payload.get("encrypt")
@@ -245,6 +314,33 @@ class FeishuAdapter(ChannelAdapter):
         if event is not None:
             await self._safe_dispatch(event)
         return None
+
+    def _verify_request_signature(
+        self,
+        headers: Mapping[str, Any],
+        raw_body: bytes | str | None,
+        *,
+        now: float | None = None,
+    ) -> None:
+        """Fail-closed signature check for an HTTP event delivery."""
+        values: dict[str, str] = {}
+        for key, value in headers.items():
+            values[str(key).lower()] = str(value)
+        if not self._encrypt_key:
+            raise ChannelAdapterError(
+                "feishu: webhook signature validation requires encrypt_key")
+        if raw_body is None:
+            raise ChannelAdapterError(
+                "feishu: raw request body is required for signature validation")
+        if not verify_lark_signature(
+            self._encrypt_key,
+            values.get(LARK_TIMESTAMP_HEADER, ""),
+            values.get(LARK_NONCE_HEADER, ""),
+            raw_body,
+            values.get(LARK_SIGNATURE_HEADER, ""),
+            now=now,
+        ):
+            raise ChannelAdapterError("feishu: webhook signature invalid or expired")
 
     def _decrypt_event(self, encrypt: str) -> str:
         """Feishu event decryption: AES-256-CBC, key = SHA-256(encrypt_key), base64 body,
@@ -418,7 +514,52 @@ class FeishuAdapter(ChannelAdapter):
     ) -> SendResult:
         if self._client is None or self._lark is None:
             return SendResult(ok=False, error="not connected")
-        msg_type, body_obj = self._build_outbound(content)
+        body = redact_for_egress(str(content or ""))
+        if body.startswith(tuple(_OUTBOUND_PREFIXES.values())) \
+                and len(body) <= self.max_message_length:
+            # Enhanced (interactive/post/image) bodies are structured JSON: valid
+            # only whole, so an oversized one is delivered as plain text instead.
+            msg_type, body_obj = self._build_outbound(body)
+            return await self._post_message(
+                chat_id, msg_type, body_obj, reply_to=reply_to)
+        plan = plan_long_reply(body, self.max_message_length, self.max_reply_messages)
+        if plan.as_file:
+            uploaded = await self.send_text_as_file(chat_id, body, reply_to=reply_to)
+            if uploaded is not None:
+                return uploaded
+        first_id = ""
+        pieces = plan.messages or [""]
+        for index, piece in enumerate(pieces):
+            result = await self._post_message(
+                chat_id, "text", {"text": piece},
+                reply_to=reply_to if index == 0 else "")
+            if not result.ok:
+                return result
+            if index == 0:
+                first_id = result.message_id
+        return SendResult(ok=True, message_id=first_id)
+
+    async def send_text_as_file(
+        self,
+        chat_id: str,
+        content: str,
+        *,
+        reply_to: str = "",
+        metadata: dict[str, Any] | None = None,
+    ) -> SendResult | None:
+        """lark-oapi's bundled ``im.v1`` client exposes no file-upload resource in
+        this tree, so an over-cap reply is delivered as the complete chunk list;
+        nothing is ever truncated."""
+        return None
+
+    async def _post_message(
+        self,
+        chat_id: str,
+        msg_type: str,
+        body_obj: dict[str, Any],
+        *,
+        reply_to: str = "",
+    ) -> SendResult:
         content_json = json.dumps(body_obj, ensure_ascii=False)
         lark = self._lark
         try:
@@ -459,7 +600,7 @@ class FeishuAdapter(ChannelAdapter):
                         return msg_type, parsed
                 except (TypeError, ValueError):
                     break
-        return "text", {"text": content[: self.max_message_length]}
+        return "text", {"text": content}
 
     @staticmethod
     def _response_succeeded(response: Any) -> bool:

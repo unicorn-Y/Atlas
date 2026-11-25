@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from atlas.channels import AdapterAuthError
+from atlas.channels.chunking import EMAIL_MAX_REPLY_MESSAGES, plan_long_reply
 from atlas.channels.contract import (
     Attachment,
     ChannelAdapter,
@@ -30,12 +31,16 @@ from atlas.channels.contract import (
     SendResult,
 )
 from atlas.channels.credentials import channel_credentials
+from atlas.engine.agent.redact import redact_for_egress
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_POLL_INTERVAL = 60.0
 DEFAULT_IMAP_PORT = 993
 DEFAULT_SMTP_PORT = 465
+#: Email bodies are effectively unbounded; this only bounds a single call.
+EMAIL_MAX_MESSAGE_LENGTH = 100_000
+MAX_REPLY_MESSAGES = EMAIL_MAX_REPLY_MESSAGES
 
 
 def default_state_path() -> Path:
@@ -123,6 +128,8 @@ class ChannelRuntimeError(RuntimeError):
 
 class EmailAdapter(ChannelAdapter):
     name = "email"
+    max_message_length = EMAIL_MAX_MESSAGE_LENGTH
+    max_reply_messages = MAX_REPLY_MESSAGES
 
     def __init__(self, config: dict[str, Any], dispatcher) -> None:
         super().__init__(config, dispatcher)
@@ -299,7 +306,59 @@ class EmailAdapter(ChannelAdapter):
     ) -> SendResult:
         metadata = metadata or {}
         subject = str(metadata.get("subject") or "Atlas 消息")
+        body = redact_for_egress(str(content or ""))
+        plan = plan_long_reply(body, self.max_message_length, self.max_reply_messages)
+        if plan.as_file:
+            uploaded = await self.send_text_as_file(
+                chat_id, body, reply_to=reply_to, metadata={**metadata, "subject": subject})
+            if uploaded is not None:
+                return uploaded
+        pieces = plan.messages or [""]
+        first_id = ""
+        for index, piece in enumerate(pieces):
+            piece_subject = subject if len(pieces) == 1 else f"{subject}（{index + 1}/{len(pieces)}）"
+            result = await self._send_mail(
+                chat_id,
+                piece,
+                subject=piece_subject,
+                reply_to=reply_to if index == 0 else "",
+                attachments=attachments if index == 0 else None,
+            )
+            if not result.ok:
+                return result
+            if index == 0:
+                first_id = result.message_id
+        return SendResult(ok=True, message_id=first_id)
 
+    async def send_text_as_file(
+        self,
+        chat_id: str,
+        content: str,
+        *,
+        reply_to: str = "",
+        metadata: dict[str, Any] | None = None,
+    ) -> SendResult | None:
+        """Mail the complete reply as an ``atlas-reply.md`` attachment."""
+        subject = str((metadata or {}).get("subject") or "Atlas 长回复")
+        return await self._send_mail(
+            chat_id,
+            "完整回复见附件 atlas-reply.md。",
+            subject=subject,
+            reply_to=reply_to,
+            attachments=None,
+            inline=[("atlas-reply.md", str(content).encode("utf-8"), "text/markdown")],
+        )
+
+    async def _send_mail(
+        self,
+        chat_id: str,
+        body: str,
+        *,
+        subject: str,
+        reply_to: str = "",
+        attachments: list[Attachment] | None = None,
+        inline: list[tuple[str, bytes, str]] | None = None,
+    ) -> SendResult:
         def _send_sync() -> str:
             message = EmailMessage()
             message["From"] = self.user
@@ -307,7 +366,7 @@ class EmailAdapter(ChannelAdapter):
             message["Subject"] = subject
             if reply_to:
                 message["In-Reply-To"] = str(reply_to)
-            message.set_content(str(content))
+            message.set_content(str(body))
             for item in attachments or []:
                 if item.local_path:
                     from pathlib import Path as _Path
@@ -319,6 +378,14 @@ class EmailAdapter(ChannelAdapter):
                         subtype=(item.mime_type.split("/")[1] or "octet-stream"),
                         filename=item.filename or path.name,
                     )
+            for filename, data, mime in inline or []:
+                maintype, _, subtype = str(mime).partition("/")
+                message.add_attachment(
+                    data,
+                    maintype=maintype or "application",
+                    subtype=subtype or "octet-stream",
+                    filename=filename,
+                )
             client = self._smtp_factory()
             try:
                 client.login(self.user, self._password())
@@ -342,4 +409,11 @@ class EmailAdapter(ChannelAdapter):
         return SendResult(ok=True, message_id=message_id)
 
 
-__all__ = ["EmailAdapter", "ChannelRuntimeError", "parse_mail", "default_state_path"]
+__all__ = [
+    "EMAIL_MAX_MESSAGE_LENGTH",
+    "EmailAdapter",
+    "MAX_REPLY_MESSAGES",
+    "ChannelRuntimeError",
+    "parse_mail",
+    "default_state_path",
+]

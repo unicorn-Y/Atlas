@@ -32,10 +32,11 @@ import re
 import time
 import uuid
 from typing import Any
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, unquote_plus
 
 from atlas.channels.adapters._vendor import dingtalk_inbound
 from atlas.channels.adapters._vendor.credentials_bridge import get_channel_secret
+from atlas.channels.chunking import plan_long_reply
 from atlas.channels.contract import (
     Attachment,
     ChannelAdapter,
@@ -44,15 +45,62 @@ from atlas.channels.contract import (
     MessageType,
     SendResult,
 )
+from atlas.engine.agent.redact import redact_for_egress
 
 logger = logging.getLogger(__name__)
 
 MAX_MESSAGE_LENGTH = 20_000
+MAX_REPLY_MESSAGES = 6
+#: Anti-replay window for a signed callback timestamp (milliseconds or seconds).
+CALLBACK_TIMESTAMP_TOLERANCE_SECONDS = 300.0
 RECONNECT_BACKOFF = [2, 5, 10, 30, 60]
 RECONNECT_CIRCUIT_BREAKER_TRIPS = 5  # identical errors escaping start() before the breaker trips
 RECONNECT_CIRCUIT_BREAKER_DELAY = 300  # seconds between attempts while tripped (hermes parity)
 _SESSION_WEBHOOKS_MAX = 500
 _DEDUP_MAX = 1000
+
+
+def verify_callback_signature(
+    secret: str,
+    timestamp: str,
+    sign: str,
+    *,
+    now: float | None = None,
+    tolerance: float = CALLBACK_TIMESTAMP_TOLERANCE_SECONDS,
+) -> bool:
+    """Validate a signed DingTalk callback (``timestamp`` + ``sign``).
+
+    The signature is ``base64(HMAC-SHA256(secret, f"{timestamp}\\n{secret}"))``
+    with URL-encoding, and the timestamp (ms or s) must be inside
+    *tolerance* of *now* — a replayed pair outside that window is rejected.
+
+    Stream Mode — this adapter's only real inbound transport — is a long-lived
+    authenticated WebSocket and carries no timestamp/sign headers, so this is
+    used only when a signed callback/robot surface posts to Atlas.
+    """
+    if not secret or not timestamp or not sign:
+        return False
+    try:
+        stamp = float(str(timestamp).strip())
+    except (TypeError, ValueError):
+        return False
+    if stamp > 10_000_000_000:  # milliseconds
+        stamp /= 1000.0
+    current = time.time() if now is None else float(now)
+    if abs(current - stamp) > float(tolerance):
+        return False
+    expected = base64.b64encode(
+        hmac.new(
+            str(secret).encode("utf-8"),
+            f"{timestamp}\n{secret}".encode("utf-8"),
+            digestmod=hashlib.sha256,
+        ).digest()
+    ).decode("ascii")
+    provided = unquote_plus(str(sign)).strip()
+    try:
+        return hmac.compare_digest(expected.encode("ascii"), provided.encode("ascii"))
+    except UnicodeEncodeError:
+        return False
 
 
 def _dingtalk_mentions(message: Any) -> list[str]:
@@ -95,6 +143,7 @@ class DingTalkAdapter(ChannelAdapter):
 
     name = "dingtalk"
     max_message_length = MAX_MESSAGE_LENGTH
+    max_reply_messages = MAX_REPLY_MESSAGES
 
     def __init__(self, config: dict[str, Any], dispatcher) -> None:
         super().__init__(config, dispatcher)
@@ -323,18 +372,48 @@ class DingTalkAdapter(ChannelAdapter):
         if self._http_client is None:
             return SendResult(ok=False, error="not connected")
         metadata = metadata or {}
+        body = redact_for_egress(str(content or ""))
+        plan = plan_long_reply(body, self.max_message_length, self.max_reply_messages)
+        if plan.as_file:
+            uploaded = await self.send_text_as_file(chat_id, body, metadata=metadata)
+            if uploaded is not None:
+                return uploaded
         session_webhook = (str(metadata.get("session_webhook") or "")
                            or self._get_valid_webhook(chat_id))
-        if not session_webhook:
-            if self._webhook_url:
-                return await self._send_via_robot_webhook(content, metadata)
+        if not session_webhook and not self._webhook_url:
             return SendResult(
                 ok=False, error="no valid session_webhook; a reply must follow an inbound message")
+        first_id = ""
+        for index, piece in enumerate(plan.messages):
+            if session_webhook:
+                result = await self._send_via_session_webhook(session_webhook, piece, metadata)
+            else:
+                result = await self._send_via_robot_webhook(piece, metadata)
+            if not result.ok:
+                return result
+            if index == 0:
+                first_id = result.message_id
+        return SendResult(ok=True, message_id=first_id)
+
+    async def send_text_as_file(
+        self,
+        chat_id: str,
+        content: str,
+        *,
+        metadata: dict[str, Any] | None = None,
+    ) -> SendResult | None:
+        """DingTalk has no robot message type for an arbitrary text file: a reply
+        over the message cap falls back to the complete chunk list."""
+        return None
+
+    async def _send_via_session_webhook(
+        self, session_webhook: str, content: str, metadata: dict[str, Any],
+    ) -> SendResult:
         payload = {
             "msgtype": "markdown",
             "markdown": {
                 "title": str(metadata.get("title") or "Atlas"),
-                "text": _normalize_markdown(content[: self.max_message_length]),
+                "text": _normalize_markdown(content),
             },
         }
         try:
@@ -379,7 +458,7 @@ class DingTalkAdapter(ChannelAdapter):
             "msgtype": "markdown",
             "markdown": {
                 "title": str(metadata.get("title") or "Atlas"),
-                "text": _normalize_markdown(content[: self.max_message_length]),
+                "text": _normalize_markdown(content),
             },
         }
         try:
