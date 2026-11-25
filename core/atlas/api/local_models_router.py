@@ -5,7 +5,7 @@ singleton :class:`~atlas.engine.local_runtime_adapter.LocalRuntimeAdapter`. The 
 owns Atlas's own ``atlas.engine.local_runtime`` package (binary validation, isolated
 ``DATA_ROOT`` layout, process lifecycle, readiness/touch, GGUF identity); this module
 only shapes HTTP requests/responses. Long tasks (runtime install, model downloads)
-follow the hermes job concept: the POST returns ``{job_id}`` and clients poll
+follow the local-runtime job concept: the POST returns ``{job_id}`` and clients poll
 ``/jobs/{job_id}``; ``/download/pause`` + ``/download/resume`` ride the same resumable
 transfer.
 
