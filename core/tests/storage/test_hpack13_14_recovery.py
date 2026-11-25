@@ -195,6 +195,10 @@ def _orphan_and_authority(source: Path, target: Path) -> Path:
         conn.execute(
             "INSERT INTO messages (session_id, role, content, timestamp) VALUES (?, ?, ?, ?)",
             ("sess-0", "", "blank role payload", now))
+        # The wired seed already creates the real ledger; this fixture replaces them with simplified
+        # authority shells so the recovery inventory has rows it must exclude without replaying.
+        for table in ("worker_receipts", "worker_executions", "session_admissions"):
+            conn.execute(f"DROP TABLE IF EXISTS {table}")
         conn.execute("CREATE TABLE session_admissions (target_session_id TEXT, status TEXT)")
         conn.executemany("INSERT INTO session_admissions VALUES (?, ?)",
                          [("sess-0", "accepted"), ("sess-1", "started")])
@@ -365,10 +369,17 @@ def test_recover_orphans_into_placeholders_and_lost_and_found(tmp_path):
     assert report["copy"]["messages"]["copied_rows"] == source_messages - 2
 
     output_tables = _source_table_names(output)
-    assert authority_tables & output_tables == set()
+    # The destination is a canonical wired store: the ledger shells exist so a later SessionDB open
+    # is consistent, but they must stay EMPTY — accepted work is never replayed by recovery.
+    assert authority_tables <= output_tables
+    with sqlite3.connect(str(output), timeout=5.0) as authority_conn:
+        assert {
+            table: authority_conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            for table in authority_tables
+        } == {table: 0 for table in authority_tables}
     assert report["excluded_tables"]["session_admissions"]["rows"] == 2
     assert report["runtime_state"]["excluded_tables"]["session_admissions"]["copied"] is False
-    assert report["verification"]["excluded_runtime_tables"]["session_admissions"]["present"] is False
+    assert report["verification"]["excluded_runtime_tables"]["session_admissions"]["rows"] == 0
 
     conn = sqlite3.connect(str(output), timeout=5.0)
     try:

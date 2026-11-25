@@ -16,10 +16,8 @@ import pytest
 from atlas.engine.state.atlas_state import SessionDB
 from atlas.engine.state.atlas_state_admissions import (
     ADMISSION_REQUEUED,
-    SessionAdmissionsMixin,
     ensure_persistence_ledger_schema,
 )
-from atlas.engine.state.atlas_state_worker_executions import SessionWorkerExecutionsMixin
 from atlas.storage import (
     AdmissionConflict,
     AtlasSessionBackend,
@@ -35,12 +33,13 @@ from atlas.storage import (
 pytestmark = pytest.mark.unit
 
 
-class LedgerDB(SessionAdmissionsMixin, SessionWorkerExecutionsMixin, SessionDB):
-    """The store with the HPACK-11 mixins wired, as the controller will wire them."""
+class LedgerDB(SessionDB):
+    """The concrete store; the controller's integration commit wires the HPACK-11 mixins in."""
 
 
 def _open_ledger(db_path: Path) -> LedgerDB:
     db = LedgerDB(db_path)
+    # Idempotent: the wired open already created the ledger; this pins the DDL hook contract too.
     db._execute_write(ensure_persistence_ledger_schema)
     return db
 

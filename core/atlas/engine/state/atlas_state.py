@@ -64,9 +64,11 @@ from atlas.engine.state.atlas_state_dbfile import (
     _connect_tracked_db, _fd_is_truly_unlinked, _prepare_connection_retirement,
     _read_sqlite_application_id, _stat_sqlite_sidecar_identity,
     _watched_sqlite_sidecar_paths, has_invalid_sqlite_header_preopen, quarantine_cross_process_lock,
-    quarantine_invalid_state_db,
+    quarantine_invalid_state_db, refuse_planted_state_db_link,
     RetiredGenerationCaptureError, capture_retired_wal_generation, refuse_deleted_wal_generation,
 )
+from atlas.engine.state.atlas_state_admissions import SessionAdmissionsMixin
+from atlas.engine.state.atlas_state_worker_executions import SessionWorkerExecutionsMixin
 from atlas.engine.state.atlas_state_messages import SessionMessagesMixin
 from atlas.engine.state.atlas_state_coverage import SessionCoverageMixin
 from atlas.engine.state.atlas_state_rewind import SessionRewindMixin
@@ -464,6 +466,7 @@ def _foreign_state_db_holders(db_path: Path) -> list[tuple[int, str]]:
 
 
 class SessionDB(
+    SessionAdmissionsMixin, SessionWorkerExecutionsMixin,
     SessionSessionsMixin, SessionFtsSetupMixin, SessionSearchMixin, SessionSchemaMixin,
     SessionPortabilityMixin, SessionTelegramTopicsMixin, SessionCompressionMixin,
     SessionGatewayMixin, SessionMaintenanceMixin, SessionUsageMixin, SessionTitlesMixin,
@@ -690,6 +693,10 @@ class SessionDB(
     def _open_writer(self) -> None:
         """Writable open: preflight, zero-byte quarantine, connect + schema (one in-place repair of a
         malformed sqlite_master), generation stamp."""
+        # Path integrity before ANY filesystem mutation (a quarantine rename included): a state.db name
+        # that is a symlink/junction/reparse point, or a file with another hard link, would redirect the
+        # store (HPACK-15). The tracked connect repeats this immediately before SQLite opens.
+        refuse_planted_state_db_link(self.db_path)
         # Never materialize a deleted/archived named profile's home: a multiplexer or Desktop backend
         # still holding the profile's route would otherwise re-scaffold it on the next turn (#94590).
         mkdir_under_atlas_home(self.db_path.parent)
