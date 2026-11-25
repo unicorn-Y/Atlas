@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import logging
+import shutil
 import sqlite3
 import time
 from pathlib import Path
@@ -21,6 +22,18 @@ logger = logging.getLogger("atlas_state")
 _LAST_ACTIVE_SQL = _sql_session_last_active("s")
 _TOKENS_SQL = "(COALESCE(s.input_tokens, 0) + COALESCE(s.output_tokens, 0))"
 _COST_SQL = "COALESCE(s.actual_cost_usd, s.estimated_cost_usd, 0)"
+
+# Explicit retention verb: the optional VACUUM needs a temporary full copy plus a reserve, and must
+# never run under another holder (a VACUUM plus its TRUNCATE checkpoint retire the WAL generation a
+# sibling writer still holds).  Patchable for tests: no real disk exhaustion is ever required.
+_VACUUM_SPACE_FACTOR = 2
+_VACUUM_MIN_HEADROOM_BYTES = 32 * 1024 * 1024
+_VACUUM_HEADROOM_FRACTION = 0.05
+
+
+def _free_disk_bytes(path: Path) -> int:
+    """Free bytes on the volume holding *path* (patchable: tests never fill a real disk)."""
+    return int(shutil.disk_usage(path).free)
 
 
 def _like(value: str) -> str:
@@ -532,3 +545,122 @@ class SessionMaintenanceMixin:
             _release_auto_maintenance_lock(maintenance_lock)
         return result
 
+    # ── Explicit retention verb (HPACK-14) ───────────────────────────────────────────────────
+    def retention_maintenance(
+        self, *, older_than_days: float = 90.0, source: Optional[str] = None,
+        archived: Optional[bool] = False, dry_run: bool = False, vacuum: bool = False,
+        min_vacuum_freelist_ratio: float = AUTO_VACUUM_MIN_FREELIST_RATIO,
+        exclude_active_write_guards: bool = True, sessions_dir: Optional[Path] = None,
+    ) -> dict[str, Any]:
+        """One explicit, idempotent retention pass over ended session lineages.
+
+        Selection reuses the canonical prune filter surface with the invariants this verb must keep:
+
+        * only **ended** rows are candidates (open sessions are counted, never deleted);
+        * ``older_than_days`` is inactivity (freshest of ``last_activity_at`` / latest message /
+          ``started_at``), never a future cutoff;
+        * pinned rows — and the unpinned continuations a pinned segment covers — are protected;
+        * archives are protected by default (``archived=False``); ``archived=None`` spans both and
+          ``archived=True`` selects only archived rows;
+        * **whole lineages**: a compression ancestor is deleted only together with every continuation
+          after it, so an old segment of a live conversation is never cut off;
+        * live turn leases / compression locks are skipped (``exclude_active_write_guards``).
+
+        ``dry_run`` reports the candidates and mutates nothing.  With ``vacuum`` the pass checks
+        holders and disk headroom **before** the rewrite and skips it (recording why) instead of
+        failing halfway; a second run selects nothing and is a no-op.  Default automatic maintenance
+        (:meth:`maybe_auto_prune_and_vacuum`) is untouched and keeps its own throttle.
+        """
+        started = time.monotonic()
+        if older_than_days is None or float(older_than_days) < 0:
+            raise ValueError(
+                f"older_than_days must be >= 0, got {older_than_days!r}: a negative retention builds a "
+                "future cutoff that would match every ended session.")
+        older_than_days = float(older_than_days)
+        scope = "unarchived" if archived is False else ("archived_only" if archived is True else "both")
+
+        def _candidates() -> list[dict[str, Any]]:
+            return self.list_prune_candidates(
+                older_than_days, source, whole_lineages=True, archived=archived)
+
+        candidates = _candidates()
+        candidate_ids = [str(row["id"]) for row in candidates]
+        open_skipped = self.count_open_prune_matches(older_than_days, source, archived=archived)
+        pinned_protected = self.count_prune_matches(
+            older_than_days, source, archived=archived, pinned_only=True)
+        report: dict[str, Any] = {
+            "dry_run": bool(dry_run),
+            "older_than_days": older_than_days,
+            "source": source,
+            "archived_scope": scope,
+            "whole_lineages": True,
+            "candidates": [
+                {
+                    "id": str(row["id"]), "source": row.get("source"), "title": row.get("title"),
+                    "started_at": row.get("started_at"), "last_active": row.get("last_active"),
+                    "message_count": row.get("message_count"), "archived": row.get("archived"),
+                }
+                for row in candidates
+            ],
+            "candidate_count": len(candidate_ids),
+            "open_skipped": int(open_skipped or 0),
+            "pinned_protected": int(pinned_protected or 0),
+            "exclude_active_write_guards": bool(exclude_active_write_guards),
+            "deleted": 0,
+            "deleted_ids": [],
+            "remaining_candidates": len(candidate_ids),
+            "vacuum_requested": bool(vacuum),
+            "vacuumed": False,
+            "vacuum_skipped": None,
+            "freelist_ratio": None,
+            "elapsed_seconds": 0.0,
+        }
+        if not dry_run and candidate_ids:
+            deleted = self.prune_sessions(
+                older_than_days=older_than_days, source=source, sessions_dir=sessions_dir,
+                exclude_active_write_guards=exclude_active_write_guards, archived=archived)
+            remaining_ids = {str(row["id"]) for row in _candidates()}
+            report["deleted"] = int(deleted or 0)
+            report["deleted_ids"] = [session_id for session_id in candidate_ids if session_id not in remaining_ids]
+            report["remaining_candidates"] = len(remaining_ids)
+        if vacuum and report["deleted"]:
+            report.update(self._retention_vacuum_admission(min_vacuum_freelist_ratio))
+        report["elapsed_seconds"] = round(time.monotonic() - started, 3)
+        return report
+
+    def _retention_vacuum_admission(self, min_vacuum_freelist_ratio: float) -> dict[str, Any]:
+        """Decide (never force) the ambiguous VACUUM: holders first, then disk headroom, then freelist."""
+        from atlas.engine.state.atlas_state_holders import foreign_state_db_holders, in_process_state_db_holders
+
+        result: dict[str, Any] = {"vacuumed": False, "vacuum_skipped": None, "freelist_ratio": None}
+        # `exclude=self`: this handle's own connection is not an "other holder".
+        holders = (foreign_state_db_holders(self.db_path)
+                   + in_process_state_db_holders(self.db_path, exclude=self))
+        if holders:
+            result["vacuum_skipped"] = "holders"
+            return result
+        try:
+            main_bytes = int(self.db_path.stat().st_size)
+            free_bytes = _free_disk_bytes(self.db_path.parent)
+        except OSError:
+            result["vacuum_skipped"] = "disk_headroom"
+            return result
+        headroom = max(_VACUUM_MIN_HEADROOM_BYTES, int(main_bytes * _VACUUM_HEADROOM_FRACTION))
+        if free_bytes < (_VACUUM_SPACE_FACTOR * main_bytes) + headroom:
+            result["vacuum_skipped"] = "disk_headroom"
+            return result
+        ratio = self._freelist_ratio()
+        result["freelist_ratio"] = ratio
+        if ratio is not None and ratio <= float(min_vacuum_freelist_ratio):
+            result["vacuum_skipped"] = "freelist_below_threshold"
+            return result
+        try:
+            optimized = self.vacuum()
+        except (sqlite3.Error, OSError, ValueError, TypeError, RuntimeError, AttributeError) as exc:
+            logger.warning("state.db retention VACUUM failed: %s", exc)
+            result["vacuum_skipped"] = "vacuum_failed"
+            result["vacuum_error"] = str(exc)
+            return result
+        result["vacuumed"] = True
+        result["fts_optimized"] = int(optimized or 0)
+        return result

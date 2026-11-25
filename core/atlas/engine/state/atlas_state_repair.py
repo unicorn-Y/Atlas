@@ -717,6 +717,46 @@ def _copy_database_snapshot(source_path: Path, destination_path: Path, *,
         source.backup(destination, pages=256, progress=_check_deadline, sleep=_REPAIR_LOCK_POLL_SECONDS)
 
 
+def snapshot_state_db(source_path: Path, destination_path: Path, *, timeout_seconds: Optional[float] = None,
+                      source_connection: Optional[sqlite3.Connection] = None,
+                      destination_connection: Optional[sqlite3.Connection] = None) -> None:
+    """One consistent snapshot of *source_path* into *destination_path* through the online backup API.
+
+    The public entry point for callers outside the repair ladder (the physical backup lane): committed
+    WAL frames are folded into the image, a foreign writer cannot produce a torn copy (SQLite restarts
+    the stepped copy), and the destination is written inside one SQLite transaction, so an interrupted
+    call leaves the destination rolled back rather than half-applied.  Opening the source is the
+    caller's choice: without a ``source_connection`` this opens a **read-only** tracked connection, so a
+    backup never takes a write lock or replays a hot journal on the live file.  ``timeout_seconds``
+    defaults to the size-bounded repair budget; when it elapses SQLite aborts the copy and
+    ``TimeoutError`` propagates (nothing is published).
+    """
+    deadline_seconds = (max(1.0, float(timeout_seconds)) if timeout_seconds is not None
+                        else _repair_snapshot_timeout_seconds(source_path))
+    deadline = time.monotonic() + deadline_seconds
+
+    def _check_deadline(_status: int, _remaining: int, _total: int) -> None:
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"timed out copying a SQLite snapshot after {deadline_seconds:.0f}s")
+
+    with contextlib.ExitStack() as owned:
+        source = source_connection
+        if source is None:
+            from atlas.engine.state.sqlite_safe_read import connect_tracked
+            source = owned.enter_context(contextlib.closing(
+                connect_tracked(read_only_db_uri(source_path), uri=True, timeout=0.0,
+                                tracking_path=source_path)))
+        if destination_connection is not None and destination_connection.in_transaction:
+            raise sqlite3.ProgrammingError("SQLite snapshot destination has an active transaction")
+        destination = destination_connection
+        if destination is None:
+            destination = owned.enter_context(contextlib.closing(
+                sqlite3.connect(str(destination_path), timeout=5.0)))
+        # pages=-1: one step. A WAL reader never blocks a writer and SQLite restarts a stepped copy
+        # internally, so the image is always one consistent generation.
+        source.backup(destination, pages=-1, progress=_check_deadline, sleep=_REPAIR_LOCK_POLL_SECONDS)
+
+
 def _schema_not_built(exc: BaseException) -> bool:
     """``no such table/column``: FTS5 / core tables not created yet (brand new file mid-init)."""
     return any(m in str(exc).lower() for m in ("no such table", "no such column"))
