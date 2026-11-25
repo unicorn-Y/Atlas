@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Boxes, RefreshCw, Search, Terminal } from 'lucide-react';
 import { Button } from '../../ui/Button';
 import styles from '../../App.module.css';
+import { usePanelAlive } from './panelLifecycle';
 
 /**
  * Atlas inspecting itself.
@@ -83,6 +84,7 @@ function summarize(answer: unknown): string {
 }
 
 export default function IntrospectionPanel({ apiBaseUrl }: { apiBaseUrl: string }) {
+  const alive = usePanelAlive();
   const [manifest, setManifest] = useState<IntrospectManifest | null>(null);
   const [manifestError, setManifestError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -104,13 +106,14 @@ export default function IntrospectionPanel({ apiBaseUrl }: { apiBaseUrl: string 
       const response = await fetch(`${base}/api/introspect/providers`);
       const text = await response.text();
       if (!response.ok) throw new Error(text || `HTTP ${response.status}`);
+      if (!alive.current) return;
       setManifest(JSON.parse(text) as IntrospectManifest);
     } catch (error) {
-      setManifestError(error instanceof Error ? error.message : String(error));
+      if (alive.current) setManifestError(error instanceof Error ? error.message : String(error));
     } finally {
-      setLoading(false);
+      if (alive.current) setLoading(false);
     }
-  }, [base]);
+  }, [alive, base]);
 
   useEffect(() => { void loadManifest(); }, [loadManifest]);
 

@@ -6,6 +6,7 @@ import asyncio
 import base64
 import glob
 import hashlib
+import inspect
 import json
 import os
 import posixpath
@@ -23,6 +24,13 @@ from urllib.parse import quote, unquote, urlsplit
 
 import logging
 
+from atlas.ssh_lifecycle import (
+    DEFAULT_MAX_PROCESS_STREAM_BYTES,
+    BoundedOutputBuffer,
+    ProcessOutputAccess,
+    classify_remote_command,
+)
+
 try:  # asyncssh is a declared dependency; keep the module importable without it
     import asyncssh
 except ImportError:  # pragma: no cover - asyncssh is a declared dependency
@@ -39,11 +47,14 @@ _SSH_FILE_ERRORS: tuple[type[Exception], ...] = (
 
 #: A remote command that never returns must not pin the caller forever.
 DEFAULT_REMOTE_COMMAND_TIMEOUT_SECONDS = 120.0
-_READ_ONLY_REMOTE_COMMAND = re.compile(
-    r"^\s*(?:cd\s+\S+\s*&&\s*)?"
-    r"(?:git\s+(?:status|diff|log|show|branch)|pwd|ls|cat|stat|grep|find|echo|wc|head|tail)\b",
-    re.IGNORECASE,
-)
+
+#: Upper bound for one line-paged ``read_file`` response from an SSH workspace.
+_MAX_REMOTE_READ_PAGE_BYTES = 1024 * 1024
+
+#: Finished managed-process records keep their bounded output this long before
+#: the idle reaper drops them; the newest records are always retained.
+_PROCESS_RECORD_RETENTION_SECONDS = 30 * 60.0
+_MAX_RETAINED_PROCESS_RECORDS = 256
 
 
 @dataclass(frozen=True)
@@ -91,7 +102,7 @@ class _SSHProcessRecord:
     cwd: str
     started_monotonic: float
     started_at: str
-    owner_run_id: str | None
+    access: ProcessOutputAccess
     detached: bool
     pty: bool
     state: str = "starting"
@@ -99,11 +110,15 @@ class _SSHProcessRecord:
     cancelled: bool = False
     cancel_requested: bool = False
     cancel_note: str = ""
+    terminate_requested: bool = False
     last_output_monotonic: float = 0.0
-    streams: dict[str, bytearray] = field(
-        default_factory=lambda: {"stdout": bytearray(), "stderr": bytearray()}
+    streams: dict[str, BoundedOutputBuffer] = field(
+        default_factory=lambda: {
+            "stdout": BoundedOutputBuffer(DEFAULT_MAX_PROCESS_STREAM_BYTES),
+            "stderr": BoundedOutputBuffer(DEFAULT_MAX_PROCESS_STREAM_BYTES),
+        }
     )
-    total_bytes: dict[str, int] = field(default_factory=lambda: {"stdout": 0, "stderr": 0})
+    finished_monotonic: float | None = None
     reader_tasks: list[asyncio.Task[None]] = field(default_factory=list)
     wait_task: asyncio.Task[None] | None = None
     start_task: asyncio.Task[Any] | None = None
@@ -113,6 +128,10 @@ class _SSHProcessRecord:
     lease_released: bool = False
     sandbox_backend: str | None = None
     sandbox_permissions: str | None = None
+
+    @property
+    def owner_run_id(self) -> str | None:
+        return self.access.owner_run_id
 
     def summary(self) -> dict[str, Any]:
         return {
@@ -130,7 +149,9 @@ class _SSHProcessRecord:
             "authority_id": self.connection.authority_id,
             "sandbox_backend": self.sandbox_backend,
             "sandbox_permissions": self.sandbox_permissions,
-            "output_bytes_total": sum((self.total_bytes or {}).values()),
+            "output_bytes_total": sum(
+                (buffer.total_bytes for buffer in self.streams.values()), 0
+            ),
             "cancel_note": self.cancel_note,
         }
 
@@ -540,7 +561,7 @@ class SSHLspWorkspace:
 class SSHWorkspaceManager:
     """Pool key-authenticated SSH connections by configured host alias."""
 
-    _MAX_PROCESS_STREAM_BYTES = 4 * 1024 * 1024
+    _MAX_PROCESS_STREAM_BYTES = DEFAULT_MAX_PROCESS_STREAM_BYTES
     _PROCESS_STOP_TIMEOUT_SECONDS = 3.0
     _PROCESS_START_ACK_TIMEOUT_SECONDS = 10.0
     _PROCESS_START_RECOVERY_TIMEOUT_SECONDS = 4.0
@@ -601,7 +622,10 @@ class SSHWorkspaceManager:
         path = unquote(parsed.path)
         if not path.startswith("/") or "\x00" in path:
             raise ValueError("SSH workspace path must be absolute")
-        return parsed.hostname.casefold(), path
+        # Canonicalize the root spelling once: a trailing slash, backslash
+        # spelling from a Windows host, or an interior "." would otherwise
+        # make every lexical containment check reject its own children.
+        return parsed.hostname.casefold(), posixpath.normpath(path.replace("\\", "/"))
 
     def _has_configured_alias(self, alias: str) -> bool:
         """Find exact Host declarations, following OpenSSH Include patterns."""
@@ -789,8 +813,46 @@ class SSHWorkspaceManager:
                 conn.client.close()
                 with suppress(Exception):
                     await conn.client.wait_closed()
+        self._prune_process_records(current)
+
+    def _prune_process_records(self, now: float | None = None) -> None:
+        """Drop finished records only after their bounded output can expire.
+
+        Long-lived servers would otherwise accumulate every managed process
+        ever started by this manager.  Running/unknown records and records
+        whose lease has not been released are never pruned.
+        """
+        current = time.monotonic() if now is None else now
+        terminal = {"completed", "failed", "cancelled", "unknown"}
+        for execution_id, record in list(self._processes.items()):
+            if record.state not in terminal or not record.lease_released:
+                continue
+            if record.wait_task is not None and not record.wait_task.done():
+                continue
+            finished = record.finished_monotonic or record.started_monotonic
+            if current - finished >= _PROCESS_RECORD_RETENTION_SECONDS:
+                self._processes.pop(execution_id, None)
+        overflow = len(self._processes) - _MAX_RETAINED_PROCESS_RECORDS
+        if overflow > 0:
+            finished_records = sorted(
+                (
+                    (execution_id, record) for execution_id, record in self._processes.items()
+                    if record.state in terminal and record.lease_released
+                    and (record.wait_task is None or record.wait_task.done())
+                ),
+                key=lambda item: item[1].started_monotonic,
+            )
+            for execution_id, _record in finished_records[:overflow]:
+                self._processes.pop(execution_id, None)
 
     async def run(self, host: str, command: str) -> str:
+        """Run one one-shot remote command and return its stdout.
+
+        Compatibility runner for call sites that cannot use a managed process
+        (``remote_tasks``, workspace search, ``local_git``/``local_shell``).
+        New code should use :meth:`call_process`, which owns a handle, bounded
+        output and disconnect cleanup instead of a single blocking exec.
+        """
         result = await self.run_result(host, command)
         if result["exit_code"]:
             raise RuntimeError(result["stderr"] or f"remote command exited {result['exit_code']}")
@@ -803,12 +865,14 @@ class SSHWorkspaceManager:
         """Run one remote command with a deadline.
 
         A connection failure is retried once (nothing was executed).  A failure
-        *after* the command started is retried only when the command is one of
-        the known read-only shapes: replaying a write (git push, rm, a script)
-        can duplicate its side effects, and a timeout leaves the remote state
-        unknown.
+        *after* the command started is retried only when
+        :func:`atlas.ssh_lifecycle.classify_remote_command` proves the command
+        read-only: replaying a write (git push, rm, a script) can duplicate its
+        side effects, and a timeout leaves the remote state unknown.  The old
+        regex allowlist was removed because it accepted ``echo x > f`` and
+        ``find . -delete`` as "read-only".
         """
-        retry_command = bool(_READ_ONLY_REMOTE_COMMAND.match(command))
+        retry_command = classify_remote_command(command).idempotent
         for attempt in range(2):
             try:
                 conn = await self._connect(host)
@@ -976,20 +1040,28 @@ class SSHWorkspaceManager:
                         await target.write(await source.read())
                     data = {"path": path, "destination": destination}
                 elif action == "delete":
+                    # The workspace root is never a deletion target, even when
+                    # the configured root itself is a symlink to elsewhere.
+                    if posixpath.normpath(path) == posixpath.normpath(root):
+                        raise PermissionError("Refusing to delete the SSH workspace root")
 
                     async def remove_tree(target: str) -> None:
                         attrs = await self._lstat_or_none(sftp, target)
-                        if attrs is not None and self._attrs_is_symlink(attrs):
+                        kind = self._remote_entry_kind(attrs)
+                        if kind == "symlink":
                             # A symlink is removed as a link only. Recursing
                             # through it would delete whatever it points at,
                             # which may live outside the workspace.
                             await sftp.remove(target)
                             return
-                        if attrs is not None and attrs.permissions is not None and stat.S_ISREG(
-                            attrs.permissions
-                        ):
+                        if kind in {"file", "other"}:
                             await sftp.remove(target)
                             return
+                        if kind == "unknown":
+                            raise PermissionError(
+                                "Remote entry type could not be determined; "
+                                "refusing to recurse into a possible symlink"
+                            )
                         try:
                             entries = await sftp.readdir(target)
                         except Exception as exc:
@@ -1004,22 +1076,41 @@ class SSHWorkspaceManager:
                             child_attrs = await self._lstat_or_none(sftp, child)
                             if child_attrs is None:
                                 continue
-                            permissions = child_attrs.permissions
+                            permissions = getattr(child_attrs, "permissions", None)
                             if permissions is not None and stat.S_ISLNK(permissions):
+                                # Never readdir()/stat() through a child link.
                                 await sftp.remove(child)
                             elif permissions is not None and stat.S_ISDIR(permissions):
-                                await remove_tree(child)
-                            else:
+                                # Windows junctions/reparse points may lstat as
+                                # directories; realpath is the cross-platform
+                                # containment re-check before recursing.
+                                canonical_root, canonical_child = (
+                                    await self._canonical_workspace_target(sftp, root, child)
+                                )
+                                if canonical_child == canonical_root:
+                                    raise PermissionError(
+                                        "Refusing to delete the SSH workspace root"
+                                    )
+                                await remove_tree(canonical_child)
+                            elif permissions is not None:
                                 await sftp.remove(child)
+                            else:
+                                raise PermissionError(
+                                    "Remote entry type could not be determined; "
+                                    "refusing to delete through a possible symlink"
+                                )
                         await sftp.rmdir(target)
 
                     top_attrs = await self._lstat_or_none(sftp, path)
-                    if top_attrs is not None and self._attrs_is_symlink(top_attrs):
+                    top_kind = self._remote_entry_kind(top_attrs)
+                    if top_kind == "symlink":
                         await sftp.remove(path)
                     else:
                         _canonical_root, path = await self._canonical_workspace_target(
                             sftp, root, path,
                         )
+                        if path == _canonical_root:
+                            raise PermissionError("Refusing to delete the SSH workspace root")
                         await remove_tree(path)
                     data = {"path": path, "deleted": True}
                 elif action == "stat":
@@ -1190,6 +1281,19 @@ class SSHWorkspaceManager:
                 return
             conn = await self._connect(host)
             async with conn.client.start_sftp_client() as sftp:
+                # A checkpoint must not copy content through a symlink that
+                # points outside the workspace, nor snapshot a directory.
+                canonical_root, canonical_path = await self._canonical_workspace_target(
+                    sftp, root, path,
+                )
+                if canonical_path == canonical_root:
+                    return
+                attrs = await self._lstat_or_none(sftp, canonical_path)
+                if attrs is not None and self._remote_entry_kind(attrs) != "file":
+                    return
+                relative = posixpath.relpath(canonical_path, canonical_root)
+                if relative == ".." or relative.startswith("../"):
+                    return
                 manifest_path = posixpath.join(root, ".atlas-checkpoints", run_id, "manifest.json")
                 try:
                     manifest = json.loads((await self.read_bytes(host, manifest_path)).decode())
@@ -1198,7 +1302,7 @@ class SSHWorkspaceManager:
                 if any(item.get("path") == relative for item in manifest["files"]):
                     return
                 try:
-                    raw = await self.read_bytes(host, path)
+                    raw = await self.read_bytes(host, canonical_path)
                     exists = True
                 except _SSH_FILE_ERRORS:
                     raw, exists = b"", False
@@ -1225,16 +1329,46 @@ class SSHWorkspaceManager:
         import difflib
 
         for item in manifest.get("files", []):
-            relative = item["path"]
-            current_path = posixpath.join(root, relative)
-            before_path = posixpath.join(root, ".atlas-checkpoints", run_id, "files", relative)
+            relative = str(item["path"])
             try:
-                after = await self.read_bytes(host, current_path)
-                exists_after = True
+                current_path = self._remote_path(root, relative)
+            except ValueError:
+                # A tampered manifest cannot widen the read boundary.
+                continue
+            before_relative = posixpath.normpath(
+                posixpath.join(".atlas-checkpoints", run_id, "files", relative),
+            )
+            checkpoint_prefix = posixpath.join(".atlas-checkpoints", run_id, "files")
+            if not before_relative.startswith(checkpoint_prefix + "/"):
+                safe_before = None
+            else:
+                before_path = self._remote_path(root, before_relative)
+                conn = await self._connect(host)
+                async with conn.client.start_sftp_client() as sftp:
+                    try:
+                        _canonical_root, safe_before = await self._canonical_workspace_target(
+                            sftp, root, before_path,
+                        )
+                    except Exception:
+                        safe_before = None
+            conn = await self._connect(host)
+            async with conn.client.start_sftp_client() as sftp:
+                try:
+                    _canonical_root, safe_current = await self._canonical_workspace_target(
+                        sftp, root, current_path,
+                    )
+                except Exception:
+                    safe_current = None
+            try:
+                after = await self.read_bytes(host, safe_current) if safe_current else b""
+                exists_after = safe_current is not None
             except _SSH_FILE_ERRORS:
                 after, exists_after = b"", False
             try:
-                before = await self.read_bytes(host, before_path) if item.get("exists") else b""
+                before = (
+                    await self.read_bytes(host, safe_before)
+                    if item.get("exists") and safe_before else b""
+                )
             except _SSH_FILE_ERRORS:
                 before = b""
             old = before.decode("utf-8", errors="replace").splitlines(keepends=True)
@@ -1359,13 +1493,19 @@ class SSHWorkspaceManager:
         for item in manifest.get("files", []):
             relative = str(item["path"])
             target = self._remote_path(root, relative)
+            conn = await self._connect(host)
+            async with conn.client.start_sftp_client() as sftp:
+                # Never restore through a symlinked parent or a new symlink:
+                # the manifest path is workspace-relative but the disk state
+                # may have changed since the snapshot was written.
+                canonical_target = await self._canonical_create_target(sftp, root, target)
             if item.get("exists"):
                 source = posixpath.join(parent, "files", relative)
-                await self.write_bytes(host, target, await self.read_bytes(host, source))
+                await self.write_bytes(host, canonical_target, await self.read_bytes(host, source))
             else:
                 conn = await self._connect(host)
                 async with conn.client.start_sftp_client() as sftp:
-                    await sftp.remove(target)
+                    await sftp.remove(canonical_target)
             restored.append(relative)
         return {"id": checkpoint_id, "restored": restored}
 
@@ -1417,9 +1557,23 @@ class SSHWorkspaceManager:
         return canonical_root, canonical_target
 
     @staticmethod
-    def _attrs_is_symlink(attrs: Any) -> bool:
+    def _remote_entry_kind(attrs: Any) -> str:
+        """Classify an lstat result without ever following the final link."""
+        if attrs is None:
+            return "missing"
         permissions = getattr(attrs, "permissions", None)
-        return bool(permissions is not None and stat.S_ISLNK(permissions))
+        if permissions is None:
+            # Fail closed: recursing into an entry of unknown type could follow
+            # a symlink out of the workspace.
+            return "unknown"
+        file_type = stat.S_IFMT(permissions)
+        if file_type == stat.S_IFLNK:
+            return "symlink"
+        if file_type == stat.S_IFDIR:
+            return "dir"
+        if file_type == stat.S_IFREG:
+            return "file"
+        return "other"
 
     @staticmethod
     def _missing_remote_path_error(exc: BaseException) -> bool:
@@ -1451,8 +1605,8 @@ class SSHWorkspaceManager:
         directory, and refuse a final target that is itself a symlink.
         """
         existing = await self._lstat_or_none(sftp, target)
-        if existing is not None and self._attrs_is_symlink(existing):
-            raise PermissionError("Refusing to write through a symbolic link")
+        if self._remote_entry_kind(existing) in {"symlink", "unknown"}:
+            raise PermissionError("Refusing to write through a symbolic link or unknown entry")
         parent = posixpath.dirname(target) or "/"
         probe = parent
         while probe not in {"", "/"}:
@@ -1474,9 +1628,56 @@ class SSHWorkspaceManager:
             await sftp.makedirs(canonical_parent, exist_ok=True)
         canonical_target = posixpath.join(canonical_parent, posixpath.basename(target))
         final = await self._lstat_or_none(sftp, canonical_target)
-        if final is not None and self._attrs_is_symlink(final):
-            raise PermissionError("Refusing to write through a symbolic link")
+        if self._remote_entry_kind(final) in {"symlink", "unknown"}:
+            raise PermissionError("Refusing to write through a symbolic link or unknown entry")
         return canonical_target
+
+    async def _read_workspace_lines(self, stream: Any, offset: int, limit: int | None) -> str:
+        """Stream a remote file into a bounded line page.
+
+        Only the requested page is retained in memory (at most
+        :data:`_MAX_REMOTE_READ_PAGE_BYTES`), while every byte still feeds the
+        returned digest so edit observations keep covering the whole file.
+        Returns ``(text, sha256_digest)``.
+        """
+        digest = hashlib.sha256()
+        selected: list[bytes] = []
+        pending = bytearray()
+        line_index = 0
+        selected_bytes = 0
+        truncated = False
+        while True:
+            chunk = await stream.read(65536)
+            if not chunk:
+                break
+            digest.update(chunk)
+            pending.extend(chunk)
+            while True:
+                newline = pending.find(b"\n")
+                if newline < 0:
+                    break
+                line = bytes(pending[: newline + 1])
+                del pending[: newline + 1]
+                if line_index >= offset and not truncated:
+                    if limit is not None and len(selected) >= int(limit):
+                        truncated = True
+                    elif selected_bytes + len(line) > _MAX_REMOTE_READ_PAGE_BYTES:
+                        truncated = True
+                    else:
+                        selected.append(line)
+                        selected_bytes += len(line)
+                line_index += 1
+            if len(pending) > _MAX_REMOTE_READ_PAGE_BYTES:
+                # A single line larger than one page cannot be returned whole;
+                # drop it instead of growing the heap with the rest of the file.
+                pending.clear()
+                truncated = True
+        if not truncated and pending:
+            line = bytes(pending)
+            if (line_index >= offset and (limit is None or len(selected) < int(limit))
+                    and selected_bytes + len(line) <= _MAX_REMOTE_READ_PAGE_BYTES):
+                selected.append(line)
+        return b"".join(selected).decode("utf-8-sig", "replace"), digest.hexdigest()
 
     async def read_workspace_file(
         self, workspace: str, raw_path: str, *, offset: int = 0,
@@ -1512,20 +1713,17 @@ class SSHWorkspaceManager:
                 if attrs.permissions is not None and not stat.S_ISREG(attrs.permissions):
                     raise ValueError("SSH read_file target must be a regular file")
                 async with sftp.open(canonical_target, "rb") as stream:
-                    raw = await stream.read()
+                    text, digest = await self._read_workspace_lines(
+                        stream, int(offset), limit,
+                    )
                 if observation_owner_id:
                     self._remote_file_observations[
                         (str(observation_owner_id), authority.id, canonical_target)
-                    ] = hashlib.sha256(raw).hexdigest()
+                    ] = digest
         finally:
             conn.active_leases = max(0, conn.active_leases - 1)
             conn.last_used = time.monotonic()
-
-        text = raw.decode("utf-8-sig", errors="replace")
-        lines = text.splitlines(keepends=True)
-        start = int(offset)
-        end = len(lines) if limit is None else min(len(lines), start + int(limit))
-        return "".join(lines[start:end])
+        return text
 
     async def write_bytes(self, host: str, path: str, data: bytes) -> None:
         conn = await self._connect(host)
@@ -1694,19 +1892,20 @@ class SSHWorkspaceManager:
         ]
 
     @staticmethod
-    def _process_owner_allowed(record: _SSHProcessRecord, run_id: str | None) -> bool:
-        return record.owner_run_id is None or (
-            run_id is not None and record.owner_run_id == run_id
-        )
-
-    @staticmethod
     def _ssh_process_result(data: dict[str, Any], *, is_error: bool = False) -> dict[str, Any]:
         return {
             "data": data,
             "content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False, default=str)}],
             "is_error": is_error,
-            "outcome": data.get("state", "unknown"),
+            "outcome": data.get("state", "failed" if is_error else "completed"),
         }
+
+    @staticmethod
+    def _record_matches_host(record: _SSHProcessRecord, host: str) -> bool:
+        """True when the record's live connection was opened for this alias."""
+        authority = getattr(record.connection, "authority", None)
+        alias = str(getattr(authority, "alias", "") or "")
+        return bool(alias) and alias.casefold() == host.casefold()
 
     def _process_cwd(self, workspace: str, cwd_value: Any) -> tuple[str, str]:
         host, root = self.parse_workspace(workspace)
@@ -1738,11 +1937,8 @@ class SSHWorkspaceManager:
         return f"cd {shlex.quote(cwd)} && {body}"
 
     def _append_process_output(self, record: _SSHProcessRecord, stream: str, chunk: bytes) -> None:
-        target = record.streams[stream]
-        record.total_bytes[stream] += len(chunk)
-        target.extend(chunk)
-        if len(target) > self._MAX_PROCESS_STREAM_BYTES:
-            del target[:len(target) - self._MAX_PROCESS_STREAM_BYTES]
+        buffer = record.streams[stream]
+        buffer.append(chunk)
         record.last_output_monotonic = time.monotonic()
 
     async def _read_process_stream(self, record: _SSHProcessRecord, stream: str) -> None:
@@ -1790,6 +1986,7 @@ class SSHWorkspaceManager:
             record.state = "unknown"
             record.cancel_note = f"Remote process outcome is unknown ({type(exc).__name__})."
         finally:
+            record.finished_monotonic = time.monotonic()
             self._release_process_lease(record)
 
     async def _attach_process(self, record: _SSHProcessRecord, process: Any) -> None:
@@ -1969,9 +2166,21 @@ class SSHWorkspaceManager:
             "workspace_target": canonical_root,
         }
 
+    @staticmethod
+    def _accepts_keyword(candidate: Any, name: str) -> bool:
+        """Whether an overridable seam accepts ``name``.
+
+        Production ``call_process`` owns conversation binding; older test
+        doubles and out-of-tree adapters may not have grown the keyword yet.
+        """
+        try:
+            return name in inspect.signature(candidate).parameters
+        except (TypeError, ValueError):
+            return True
+
     async def call_sandboxed_process(
         self, arguments: dict[str, Any], workspace: str, run_id: str | None, *,
-        runner: dict[str, str], mode: str, network: bool,
+        runner: dict[str, str], mode: str, network: bool, conversation_id: str | None = None,
     ) -> dict[str, Any]:
         action = str(arguments.get("action") or "start")
         if action != "start":
@@ -1981,7 +2190,14 @@ class SSHWorkspaceManager:
                 return self._ssh_process_result(
                     {"error": "Unknown sandboxed SSH execution_id."}, is_error=True,
                 )
-            return await self.call_process(arguments, workspace, run_id)
+            call_kwargs: dict[str, Any] = {
+                "expected_authority_id": runner["authority_id"],
+            }
+            if self._accepts_keyword(self.call_process, "conversation_id"):
+                call_kwargs["conversation_id"] = conversation_id
+            return await self.call_process(
+                arguments, workspace, run_id, **call_kwargs,
+            )
 
         host, lexical_cwd = self._process_cwd(workspace, arguments.get("cwd"))
         if host != runner.get("host"):
@@ -2018,9 +2234,11 @@ class SSHWorkspaceManager:
             "action": "start", "executable": runner["bwrap"], "args": wrapped_argv[1:],
             "cwd": lexical_cwd, "env": {},
         })
+        start_kwargs: dict[str, Any] = {"expected_authority_id": runner["authority_id"]}
+        if self._accepts_keyword(self.call_process, "conversation_id"):
+            start_kwargs["conversation_id"] = conversation_id
         result = await self.call_process(
-            process_args, workspace, run_id,
-            expected_authority_id=runner["authority_id"],
+            process_args, workspace, run_id, **start_kwargs,
         )
         data = result.get("data")
         if isinstance(data, dict):
@@ -2035,7 +2253,7 @@ class SSHWorkspaceManager:
 
     async def _start_process(
         self, arguments: dict[str, Any], workspace: str, run_id: str | None,
-        *, expected_authority_id: str | None = None,
+        *, expected_authority_id: str | None = None, conversation_id: str | None = None,
     ) -> dict[str, Any]:
         host, cwd = self._process_cwd(workspace, arguments.get("cwd"))
         command = await self._process_command(
@@ -2050,11 +2268,16 @@ class SSHWorkspaceManager:
             raise ValueError("SSH process env must map environment names to string values")
 
         conn = await self._connect(host, expected_authority_id=expected_authority_id)
+        if conn.authority is None:
+            raise PermissionError("A verified SSH authority is required to start a managed process.")
+        if not run_id and not conversation_id:
+            raise PermissionError("A run or conversation is required to own a managed SSH process.")
         execution_id = str(uuid.uuid4())
         record = _SSHProcessRecord(
             execution_id=execution_id, process=None, connection=conn, command=command,
             cwd=cwd, started_monotonic=time.monotonic(), started_at=datetime.now(UTC).isoformat(),
-            owner_run_id=run_id, detached=bool(arguments.get("detached")),
+            access=ProcessOutputAccess(conn.authority.id, run_id, conversation_id),
+            detached=bool(arguments.get("detached")),
             pty=bool(arguments.get("pty")), last_output_monotonic=time.monotonic(),
         )
         conn.active_leases += 1
@@ -2128,22 +2351,18 @@ class SSHWorkspaceManager:
     ) -> dict[str, Any]:
         if stream not in {"stdout", "stderr"}:
             raise ValueError("stream must be stdout or stderr")
-        output = record.streams[stream]
-        total = record.total_bytes[stream]
-        retained_start = max(0, total - len(output))
-        effective = max(max(0, int(offset)), retained_start)
-        local_start = min(len(output), effective - retained_start)
-        end = min(len(output), local_start + max(0, min(int(limit), 1024 * 1024)))
-        next_offset = retained_start + end
+        chunk = record.streams[stream].read(
+            offset, limit, running=record.state == "running",
+        )
         return {
             "execution_id": record.execution_id,
             "stream": stream,
-            "offset": effective,
-            "next_offset": next_offset,
-            "text": bytes(output[local_start:end]).decode("utf-8", "replace"),
-            "total_bytes": total,
-            "omitted_bytes": retained_start,
-            "complete": record.state != "running" and next_offset >= total,
+            "offset": chunk.offset,
+            "next_offset": chunk.next_offset,
+            "text": chunk.text,
+            "total_bytes": chunk.total_bytes,
+            "omitted_bytes": chunk.omitted_bytes,
+            "complete": chunk.complete,
         }
 
     async def _cancel_process(self, record: _SSHProcessRecord) -> dict[str, Any]:
@@ -2170,7 +2389,12 @@ class SSHWorkspaceManager:
                     record.state = "unknown"
                     return record.summary()
             try:
-                record.process.terminate()
+                # Repeated cancel/close calls observe one termination request;
+                # re-signalling an already-terminated channel is not idempotent
+                # on every SSH server.
+                if not record.terminate_requested:
+                    record.terminate_requested = True
+                    record.process.terminate()
                 await asyncio.wait_for(
                     asyncio.shield(record.wait_task), timeout=self._PROCESS_STOP_TIMEOUT_SECONDS,
                 )
@@ -2190,29 +2414,64 @@ class SSHWorkspaceManager:
 
     async def call_process(
         self, arguments: dict[str, Any], workspace: str, run_id: str | None = None, *,
-        expected_authority_id: str | None = None,
+        expected_authority_id: str | None = None, conversation_id: str | None = None,
     ) -> dict[str, Any]:
         action = str(arguments.get("action") or "start")
         if action == "start":
             return await self._start_process(
-                arguments, workspace, run_id, expected_authority_id=expected_authority_id,
+                arguments, workspace, run_id,
+                expected_authority_id=expected_authority_id, conversation_id=conversation_id,
             )
         host, _ = self.parse_workspace(workspace)
+        authority = None
+        try:
+            authority = await self.resolve_authority(host)
+        except Exception:
+            # Cleanup must survive a missing/unreadable SSH config. The record's
+            # pinned authority plus its host alias still gate access below.
+            logger.debug("atlas.ssh: authority resolution failed for a managed-process action",
+                         exc_info=True)
+        if authority is not None and expected_authority_id and authority.id != expected_authority_id:
+            return self._ssh_process_result({"error": "SSH authority changed during the run."}, is_error=True)
+        resolved_authority_id = authority.id if authority is not None else None
+        access_context = {
+            "authority_id": resolved_authority_id,
+            "run_id": run_id,
+            "conversation_id": conversation_id,
+        }
         execution_id = str(arguments.get("execution_id") or arguments.get("session_id") or "")
         if action == "list":
             processes = [
                 record.summary() for record in self._processes.values()
-                if record.connection.authority and record.connection.authority.alias == host
-                and record.state == "running"
-                and (record.owner_run_id is None or record.owner_run_id == run_id)
+                if record.state == "running"
+                and self._record_matches_host(record, host)
+                and record.access.allows(
+                    authority_id=resolved_authority_id or record.access.authority_id,
+                    run_id=run_id, conversation_id=conversation_id,
+                )
             ]
             return self._ssh_process_result({"processes": processes})
         record = self._processes.get(execution_id)
         if record is None:
             return self._ssh_process_result({"error": "Unknown SSH execution_id."}, is_error=True)
-        if not record.connection.authority or record.connection.authority.alias != host:
-            return self._ssh_process_result({"error": "SSH process belongs to a different authority."}, is_error=True)
-        if not self._process_owner_allowed(record, run_id):
+        if record.access.authority_id != resolved_authority_id:
+            if resolved_authority_id is None:
+                # Config unavailable: keep operating on the record's pinned
+                # authority as long as the live connection is for this alias.
+                if not self._record_matches_host(record, host):
+                    return self._ssh_process_result(
+                        {"error": "SSH process belongs to a different authority."}, is_error=True,
+                    )
+                access_context["authority_id"] = record.access.authority_id
+            elif action == "cancel" and self._record_matches_host(record, host):
+                # A stale record under a reconfigured alias may still be
+                # cleaned up; reads and stdin remain denied below.
+                access_context["authority_id"] = record.access.authority_id
+            else:
+                return self._ssh_process_result(
+                    {"error": "SSH process belongs to a different authority."}, is_error=True,
+                )
+        if not record.access.allows(**access_context):
             return self._ssh_process_result({"error": "SSH process belongs to a different run."}, is_error=True)
         if action in {"status", "poll"}:
             data = record.summary()
@@ -2276,8 +2535,11 @@ class SSHWorkspaceManager:
         if action == "handoff":
             if record.state != "running":
                 return self._ssh_process_result({"error": "Only a running process can be handed off."}, is_error=True)
+            try:
+                record.access.handoff(**access_context)
+            except PermissionError as error:
+                return self._ssh_process_result({"error": str(error)}, is_error=True)
             record.detached = True
-            record.owner_run_id = None
             return self._ssh_process_result(record.summary())
         return self._ssh_process_result({"error": f"Unsupported SSH process action: {action}"}, is_error=True)
 
@@ -2313,10 +2575,26 @@ class SSHWorkspaceManager:
             try:
                 await asyncio.wait_for(asyncio.gather(*pending, return_exceptions=True), timeout=3.0)
             except TimeoutError:
+                # Do not leak reader/wait tasks behind a transport that never
+                # reports closure. Cancelling them is idempotent: a task which
+                # already finished is a no-op.
+                stragglers: list[asyncio.Task[Any]] = []
                 for record in self._processes.values():
-                    if record.state == "running":
+                    if record.state in {"starting", "running"}:
                         record.state = "unknown"
                         record.cancel_note = "SSH manager closed before remote process exit was confirmed."
+                    for task in record.reader_tasks:
+                        if not task.done():
+                            task.cancel()
+                            stragglers.append(task)
+                    if record.wait_task is not None and not record.wait_task.done():
+                        record.wait_task.cancel()
+                        stragglers.append(record.wait_task)
+                if stragglers:
+                    with suppress(TimeoutError):
+                        await asyncio.wait_for(
+                            asyncio.gather(*stragglers, return_exceptions=True), timeout=3.0,
+                        )
         if self._reaper:
             self._reaper.cancel()
             with suppress(asyncio.CancelledError):

@@ -1,6 +1,7 @@
 import { useEffect, useState, type ChangeEvent } from 'react';
 import { api } from '../../services/api';
 import { readLocale } from '../../services/i18n';
+import { usePanelAlive } from './panelLifecycle';
 
 interface Preset { id: string; label: string; workspace?: string; model?: string; reasoning_effort?: string; env?: Record<string, string>; skills?: string[] }
 interface Props {
@@ -11,6 +12,7 @@ const channels = ['telegram', 'discord', 'slack', 'feishu', 'wecom'];
 const settingKey = 'atlas.preference.u4-appearance';
 
 export default function U4SettingsPanel({ apiBaseUrl, models, currentModel, onApplyPreset, onToast, onImported }: Props) {
+  const alive = usePanelAlive();
   const [settings, setSettings] = useState<Record<string, any>>({});
   const [presets, setPresets] = useState<Preset[]>([]);
   const [preset, setPreset] = useState<Preset>({ id: '', label: '', workspace: '', model: currentModel, reasoning_effort: '', env: {}, skills: [] });
@@ -23,14 +25,15 @@ export default function U4SettingsPanel({ apiBaseUrl, models, currentModel, onAp
   });
   const [notice, setNotice] = useState('');
   const refresh = () => {
-    void api<{ presets: Preset[] }>(apiBaseUrl, '/api/u4/presets').then((value) => setPresets(value.presets)).catch(() => setPresets([]));
+    void api<{ presets: Preset[] }>(apiBaseUrl, '/api/u4/presets').then((value) => { if (alive.current) setPresets(value.presets); }).catch(() => { if (alive.current) setPresets([]); });
   };
   useEffect(() => {
     refresh();
     void api<Record<string, any>>(apiBaseUrl, '/api/u4/settings').then((value) => {
+      if (!alive.current) return;
       setSettings(value); if (value.mobile_push) setPush(value.mobile_push);
     }).catch(() => undefined);
-  }, [apiBaseUrl]);
+  }, [alive, apiBaseUrl]);
   useEffect(() => {
     const root = document.documentElement;
     root.style.setProperty('--atlas-font-size', `${appearance.fontSize ?? 16}px`);

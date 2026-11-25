@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../../services/api';
+import { usePanelAlive } from './panelLifecycle';
 
 /**
  * Capability health: "what can Atlas actually do right now?"
@@ -43,6 +44,7 @@ const TONE: Record<string, string> = {
 const LABEL: Record<string, string> = { ok: '正常', degraded: '降级', unavailable: '不可用' };
 
 export default function CapabilityPanel({ apiBaseUrl }: { apiBaseUrl: string }) {
+  const alive = usePanelAlive();
   const [report, setReport] = useState<Report | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -52,13 +54,15 @@ export default function CapabilityPanel({ apiBaseUrl }: { apiBaseUrl: string }) 
     setError('');
     try {
       const query = options.recheckModel ? '?refresh=true&recheck_model=true' : '?refresh=true';
-      setReport(await api<Report>(apiBaseUrl, `/api/capabilities${query}`));
+      const next = await api<Report>(apiBaseUrl, `/api/capabilities${query}`);
+      if (!alive.current) return;
+      setReport(next);
     } catch (problem) {
-      setError(problem instanceof Error ? problem.message : String(problem));
+      if (alive.current) setError(problem instanceof Error ? problem.message : String(problem));
     } finally {
-      setBusy(false);
+      if (alive.current) setBusy(false);
     }
-  }, [apiBaseUrl]);
+  }, [alive, apiBaseUrl]);
 
   useEffect(() => { void load(); }, [load]);
 

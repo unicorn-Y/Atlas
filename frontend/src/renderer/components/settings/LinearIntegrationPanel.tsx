@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { CheckCircle2, LoaderCircle, MessageSquare, Plus, Unplug } from 'lucide-react';
 import { Button } from '../../ui/Button';
+import { usePanelAlive } from './panelLifecycle';
 
 interface LinearTeam { id: string; name: string }
 interface LinearViewer { id: string; name: string; email: string }
@@ -37,6 +38,7 @@ const inputClass = 'w-full rounded-lg border border-line bg-surface px-3 py-2 te
 
 /** Explicit-action Linear personal-key setup, issue creation, and comment posting. */
 export default function LinearIntegrationPanel({ apiBaseUrl }: { apiBaseUrl: string }) {
+  const alive = usePanelAlive();
   const [status, setStatus] = useState<LinearStatus>(EMPTY_STATUS);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState('');
@@ -54,15 +56,16 @@ export default function LinearIntegrationPanel({ apiBaseUrl }: { apiBaseUrl: str
     setError('');
     try {
       const next = await request<LinearStatus>(apiBaseUrl, '/api/integrations/linear/status');
+      if (!alive.current) return;
       setStatus(next);
       setTeamId((current) => next.teams.some((team) => team.id === current) ? current : next.teams[0]?.id ?? '');
       if (next.error) setError(next.error);
     } catch (exc) {
-      setError(exc instanceof Error ? exc.message : String(exc));
+      if (alive.current) setError(exc instanceof Error ? exc.message : String(exc));
     } finally {
-      setLoading(false);
+      if (alive.current) setLoading(false);
     }
-  }, [apiBaseUrl]);
+  }, [alive, apiBaseUrl]);
 
   useEffect(() => { void reload(); }, [reload]);
 

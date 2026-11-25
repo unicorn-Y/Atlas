@@ -3,8 +3,9 @@ import RemoteAccessPanel from './RemoteAccessPanel';
 import RemoteTasksPanel from './RemoteTasksPanel';
 import DnsDomainPanel from './DnsDomainPanel';
 import CapabilityPortalPanel from './CapabilityPortalPanel';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../../services/api';
+import { usePanelAlive } from './panelLifecycle';
 
 function Entry({ icon: Icon, title, description, action, onClick, disabled = false }: {
   icon: typeof GitPullRequest;
@@ -37,24 +38,34 @@ export default function SettingsIntegrationsPanel({ onOpenCode, onOpenChannels, 
   onOpenAutomation: () => void;
   onImportCloudDocument: (name: string, content: string) => Promise<void> | void;
 }) {
+  const alive = usePanelAlive();
+  const pollTimer = useRef<number | null>(null);
   const [clientId, setClientId] = useState('');
   const [google, setGoogle] = useState<{ configured: boolean; client_id: string; connected: boolean; account: string; authorizing: boolean; auth_error: string }>({ configured: false, client_id: '', connected: false, account: '', authorizing: false, auth_error: '' });
   const [source, setSource] = useState<'drive' | 'gmail'>('drive');
   const [query, setQuery] = useState('');
   const [items, setItems] = useState<Array<{ id: string; name: string; mimeType?: string; modifiedTime?: string; webViewLink?: string; snippet?: string; from?: string; date?: string }>>([]);
   const [busy, setBusy] = useState(false);
-  const refreshGoogle = () => void api<typeof google>(apiBaseUrl, '/api/cloud-documents/google/status').then((status) => { setGoogle(status); if (status.client_id) setClientId(status.client_id); }).catch(() => undefined);
+  useEffect(() => () => {
+    if (pollTimer.current !== null) window.clearInterval(pollTimer.current);
+    pollTimer.current = null;
+  }, []);
+  const refreshGoogle = () => void api<typeof google>(apiBaseUrl, '/api/cloud-documents/google/status').then((status) => {
+    if (!alive.current) return;
+    setGoogle(status); if (status.client_id) setClientId(status.client_id);
+  }).catch(() => undefined);
   useEffect(() => { refreshGoogle(); }, [apiBaseUrl]);
   useEffect(() => {
     if (!google.connected) { setItems([]); return; }
-    let alive = true;
+    let active = true;
     void api<{ items: typeof items }>(apiBaseUrl, `/api/cloud-documents/google/items?source=${source}&q=${encodeURIComponent(query)}`)
-      .then((result) => { if (alive) setItems(result.items); })
-      .catch((error) => { if (alive) { setItems([]); onToast(`读取 Google ${source === 'drive' ? 'Drive' : 'Gmail'} 失败：${error instanceof Error ? error.message : String(error)}`); } });
-    return () => { alive = false; };
+      .then((result) => { if (active) setItems(result.items); })
+      .catch((error) => { if (active) { setItems([]); onToast(`读取 Google ${source === 'drive' ? 'Drive' : 'Gmail'} 失败：${error instanceof Error ? error.message : String(error)}`); } });
+    return () => { active = false; };
   }, [apiBaseUrl, google.connected, source, query]);
   const saveClient = async () => {
     await api(apiBaseUrl, '/api/cloud-documents/google/client', { method: 'PUT', json: { client_id: clientId } });
+    if (!alive.current) return;
     refreshGoogle(); onToast('Google OAuth Client ID 已保存在本机设置中');
   };
   const connectGoogle = async () => {
@@ -64,29 +75,36 @@ export default function SettingsIntegrationsPanel({ onOpenCode, onOpenChannels, 
       const result = await api<{ authorization_url: string }>(apiBaseUrl, '/api/cloud-documents/google/authorize', { method: 'POST' });
       const opened = await window.atlasDesktop?.openExternal?.(result.authorization_url);
       if (!opened) throw new Error('无法打开系统浏览器');
+      if (!alive.current) return;
       onToast('已在浏览器打开 Google 登录；完成授权后此处会自动连接');
       let attempts = 0;
-      const timer = window.setInterval(() => {
+      if (pollTimer.current !== null) window.clearInterval(pollTimer.current);
+      pollTimer.current = window.setInterval(() => {
         attempts += 1;
         void api<typeof google>(apiBaseUrl, '/api/cloud-documents/google/status').then((status) => {
+          if (!alive.current) return;
           setGoogle(status);
-          if ((!status.authorizing && (status.connected || status.auth_error)) || attempts >= 150) window.clearInterval(timer);
+          if ((!status.authorizing && (status.connected || status.auth_error)) || attempts >= 150) {
+            if (pollTimer.current !== null) { window.clearInterval(pollTimer.current); pollTimer.current = null; }
+          }
           if (!status.authorizing && status.auth_error) onToast(status.auth_error);
           else if (status.connected && !status.authorizing) onToast(`Google 已连接${status.account ? `：${status.account}` : ''}`);
         });
       }, 2000);
-    } catch (error) { onToast(error instanceof Error ? error.message : String(error)); }
-    finally { setBusy(false); }
+    } catch (error) { if (alive.current) onToast(error instanceof Error ? error.message : String(error)); }
+    finally { if (alive.current) setBusy(false); }
   };
   const disconnectGoogle = async () => {
     await api(apiBaseUrl, '/api/cloud-documents/google', { method: 'DELETE' });
+    if (!alive.current) return;
     setGoogle((value) => ({ ...value, connected: false, account: '' })); setItems([]); onToast('已删除本机 Google OAuth token');
   };
   const importItem = async (item: (typeof items)[number]) => {
     try {
       const document = await api<{ name: string; content: string; source_url: string }>(apiBaseUrl, `/api/cloud-documents/google/import/${source}/${encodeURIComponent(item.id)}`);
+      if (!alive.current) return;
       await onImportCloudDocument(`${document.name}\n来源：${document.source_url}`, document.content);
-    } catch (error) { onToast(`导入云端内容失败：${error instanceof Error ? error.message : String(error)}`); }
+    } catch (error) { if (alive.current) onToast(`导入云端内容失败：${error instanceof Error ? error.message : String(error)}`); }
   };
   return <section className="grid max-w-[820px] gap-3 text-fg-2" aria-label="任务与外部集成入口">
     <p className="m-0 mb-1 text-[12.5px] leading-relaxed text-fg-3">

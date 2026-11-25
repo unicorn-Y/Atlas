@@ -1,18 +1,24 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../../services/api';
+import { usePanelAlive } from './panelLifecycle';
 
 type Category = { id: string; label: string; bytes: number; can_clear: boolean };
 type Retention = { days: number; action: 'archive' | 'delete'; exclude_pinned: boolean; exclude_projects: boolean };
 const bytesLabel = (bytes: number) => bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 
 export default function StorageRetentionPanel({ apiBaseUrl, onToast }: { apiBaseUrl: string; onToast: (message: string) => void }) {
+  const alive = usePanelAlive();
   const [categories, setCategories] = useState<Category[]>([]);
   const [retention, setRetention] = useState<Retention>({ days: 0, action: 'archive', exclude_pinned: true, exclude_projects: true });
   const [error, setError] = useState('');
   const refresh = useCallback(async () => {
-    try { const [storage, policy] = await Promise.all([api<{ categories: Category[] }>(apiBaseUrl, '/api/u6/storage'), api<Retention>(apiBaseUrl, '/api/u6/retention')]); setCategories(storage.categories); setRetention(policy); setError(''); }
-    catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
-  }, [apiBaseUrl]);
+    try {
+      const [storage, policy] = await Promise.all([api<{ categories: Category[] }>(apiBaseUrl, '/api/u6/storage'), api<Retention>(apiBaseUrl, '/api/u6/retention')]);
+      if (!alive.current) return;
+      setCategories(storage.categories); setRetention(policy); setError('');
+    }
+    catch (cause) { if (alive.current) setError(cause instanceof Error ? cause.message : String(cause)); }
+  }, [alive, apiBaseUrl]);
   useEffect(() => { void refresh(); }, [refresh]);
   const clear = async (category: Category) => {
     const warning = category.id === 'sessions' ? '这会永久删除所有已归档（且未置顶）的会话和消息，正在使用的会话不受影响。' : '';

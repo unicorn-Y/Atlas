@@ -4,6 +4,7 @@ import { api } from '../../services/api';
 import { Button } from '../../ui/Button';
 import { cn } from '../../ui/cn';
 import styles from '../../App.module.css';
+import { usePanelAlive } from './panelLifecycle';
 
 interface OllamaModel {
   name: string;
@@ -41,6 +42,7 @@ const bytes = (value?: number | null) => {
 };
 
 export default function LocalModelsPanel({ apiBaseUrl }: LocalModelsPanelProps) {
+  const alive = usePanelAlive();
   const [models, setModels] = useState<OllamaModel[]>([]);
   const [modelName, setModelName] = useState('');
   const [job, setJob] = useState<OllamaPullJob | null>(null);
@@ -62,6 +64,7 @@ export default function LocalModelsPanel({ apiBaseUrl }: LocalModelsPanelProps) 
         api<{ models: OllamaModel[] }>(apiBaseUrl, '/api/local/models/ollama/tags'),
         api<LlamaStatus>(apiBaseUrl, '/api/local/models/llama/status'),
       ]);
+      if (!alive.current) return;
       if (ollama.status === 'fulfilled') setModels(ollama.value.models);
       else setError(ollama.reason instanceof Error ? ollama.reason.message : String(ollama.reason));
       if (llamaResult.status === 'fulfilled') {
@@ -69,11 +72,11 @@ export default function LocalModelsPanel({ apiBaseUrl }: LocalModelsPanelProps) 
         setLlama(llamaState); setLlamaBinary(llamaState.binary_path); setLlamaModel(llamaState.model_path); setLlamaPort(String(llamaState.port));
       }
     } catch (exc) {
-      setError(exc instanceof Error ? exc.message : String(exc));
+      if (alive.current) setError(exc instanceof Error ? exc.message : String(exc));
     } finally {
-      setLoading(false);
+      if (alive.current) setLoading(false);
     }
-  }, [apiBaseUrl]);
+  }, [alive, apiBaseUrl]);
 
   useEffect(() => { void refresh(); }, [refresh]);
 

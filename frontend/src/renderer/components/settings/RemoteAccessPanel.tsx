@@ -1,32 +1,44 @@
 import { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
 import { api } from '../../services/api';
+import { usePanelAlive } from './panelLifecycle';
 
 type Grant = { session_id: string; url: string; expires_at: number; host: string };
 type Status = { active_sessions: number; latest_expiry: number | null; host: string };
 
 export default function RemoteAccessPanel({ apiBaseUrl, onToast }: { apiBaseUrl: string; onToast: (text: string) => void }) {
+  const alive = usePanelAlive();
   const [status, setStatus] = useState<Status | null>(null);
   const [grant, setGrant] = useState<Grant | null>(null);
   const [qr, setQr] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [host, setHost] = useState('');
-  const load = async () => { const value = await api<Status>(apiBaseUrl, '/api/remote/status'); setStatus(value); setHost(value.host); };
-  useEffect(() => { void load().catch((exc) => setError(exc instanceof Error ? exc.message : String(exc))); }, [apiBaseUrl]);
+  const load = async () => {
+    const value = await api<Status>(apiBaseUrl, '/api/remote/status');
+    if (!alive.current) return;
+    setStatus(value); setHost(value.host);
+  };
+  useEffect(() => { void load().catch((exc) => { if (alive.current) setError(exc instanceof Error ? exc.message : String(exc)); }); }, [alive, apiBaseUrl]);
   const start = async () => {
     setBusy(true); setError('');
     try {
       const value = await api<Grant>(apiBaseUrl, '/api/remote/access', { method: 'POST', json: { host: host.trim() || undefined, ttl_seconds: 8 * 60 * 60 } });
-      setGrant(value); setQr(await QRCode.toDataURL(value.url, { width: 220, margin: 1 })); await load(); onToast('远程会话已开启，二维码有效 8 小时');
-    } catch (exc) { setError(exc instanceof Error ? exc.message : String(exc)); }
-    finally { setBusy(false); }
+      const qrCode = await QRCode.toDataURL(value.url, { width: 220, margin: 1 });
+      if (!alive.current) return;
+      setGrant(value); setQr(qrCode); await load(); onToast('远程会话已开启，二维码有效 8 小时');
+    } catch (exc) { if (alive.current) setError(exc instanceof Error ? exc.message : String(exc)); }
+    finally { if (alive.current) setBusy(false); }
   };
   const stop = async () => {
     setBusy(true); setError('');
-    try { await api(apiBaseUrl, '/api/remote/stop', { method: 'POST', json: grant ? { session_id: grant.session_id } : {} }); setGrant(null); setQr(''); await load(); onToast('远程会话凭据已撤销'); }
-    catch (exc) { setError(exc instanceof Error ? exc.message : String(exc)); }
-    finally { setBusy(false); }
+    try {
+      await api(apiBaseUrl, '/api/remote/stop', { method: 'POST', json: grant ? { session_id: grant.session_id } : {} });
+      if (!alive.current) return;
+      setGrant(null); setQr(''); await load(); onToast('远程会话凭据已撤销');
+    }
+    catch (exc) { if (alive.current) setError(exc instanceof Error ? exc.message : String(exc)); }
+    finally { if (alive.current) setBusy(false); }
   };
   const copy = async () => { if (grant) { await navigator.clipboard.writeText(grant.url); onToast('远程会话链接已复制'); } };
   return <section className="grid gap-3 rounded-xl border border-line p-4" aria-label="本机远程会话">

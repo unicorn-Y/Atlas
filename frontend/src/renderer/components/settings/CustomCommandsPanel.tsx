@@ -5,6 +5,7 @@ import { api } from '../../services/api';
 import { Button } from '../../ui/Button';
 import { cn } from '../../ui/cn';
 import { useAtlasStore } from '../../store/useAtlasStore';
+import { usePanelAlive } from './panelLifecycle';
 
 type CommandListItem = {
   id: string;
@@ -31,6 +32,7 @@ const sourceLabel = (source: string) => source === 'atlas' ? 'Atlas 用户' : so
 
 /** Read/write Atlas user command Markdown, with all other discovered commands shown read-only. */
 export default function CustomCommandsPanel({ apiBaseUrl }: { apiBaseUrl: string }) {
+  const alive = usePanelAlive();
   const workspace = useAtlasStore((state) => state.conversations.find((item) => item.id === state.activeConversationId)?.workspace);
   const [commands, setCommands] = useState<CommandListItem[]>([]);
   const [selectedId, setSelectedId] = useState('');
@@ -52,12 +54,13 @@ export default function CustomCommandsPanel({ apiBaseUrl }: { apiBaseUrl: string
     try {
       const suffix = workspace ? `?${new URLSearchParams({ workspace })}` : '';
       const result = await api<{ commands: CommandListItem[] }>(apiBaseUrl, `/api/commands${suffix}`);
+      if (!alive.current) return [];
       setCommands(result.commands ?? []);
       if (!selectedId && result.commands?.length) setSelectedId(result.commands[0].id);
       return result.commands ?? [];
-    } finally { setLoading(false); }
+    } finally { if (alive.current) setLoading(false); }
   };
-  useEffect(() => { void load().catch(fail); }, [apiBaseUrl, workspace]);
+  useEffect(() => { void load().catch((error) => { if (alive.current) fail(error); }); }, [alive, apiBaseUrl, workspace]);
   useEffect(() => {
     setDeleteArmed(false);
     if (isNew) return;

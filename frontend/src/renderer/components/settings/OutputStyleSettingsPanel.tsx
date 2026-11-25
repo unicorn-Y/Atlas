@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { MessageSquareText, Save } from 'lucide-react';
 import { api } from '../../services/api';
 import { Button } from '../../ui/Button';
+import { usePanelAlive } from './panelLifecycle';
 import { cn } from '../../ui/cn';
 
 type OutputStylePreset = 'concise' | 'balanced' | 'detailed' | 'custom';
@@ -21,6 +22,7 @@ const PRESETS: Array<{ id: OutputStylePreset; label: string; description: string
 ];
 
 export default function OutputStyleSettingsPanel({ apiBaseUrl }: { apiBaseUrl: string }) {
+  const alive = usePanelAlive();
   const [settings, setSettings] = useState<OutputStyleSettings | null>(null);
   const [preset, setPreset] = useState<OutputStylePreset>('balanced');
   const [customPersona, setCustomPersona] = useState('');
@@ -34,17 +36,18 @@ export default function OutputStyleSettingsPanel({ apiBaseUrl }: { apiBaseUrl: s
     setError(null);
     try {
       const result = await api<OutputStyleSettings>(apiBaseUrl, '/api/settings/output-style');
+      if (!alive.current) return;
       setSettings(result);
       setPreset(result.preset);
       setCustomPersona(result.custom_persona);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      if (alive.current) setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
-      setLoading(false);
+      if (alive.current) setLoading(false);
     }
   };
 
-  useEffect(() => { void load(); }, [apiBaseUrl]);
+  useEffect(() => { void load(); }, [alive, apiBaseUrl]);
 
   const save = async (event: FormEvent) => {
     event.preventDefault();

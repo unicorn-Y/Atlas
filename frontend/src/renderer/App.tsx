@@ -1,4 +1,4 @@
-import { lazy, startTransition, Suspense, useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type ReactNode } from 'react';
+import { lazy, startTransition, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent as ReactDragEvent, type ReactNode } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import {
   AudioLines, Bell, BookMarked, Brain, CalendarClock, Copy, Cpu, Keyboard, Monitor, Radio, Smartphone, Wrench, Sparkles, Laptop, Webhook, Server, ShieldCheck, ShieldAlert as ShieldAsk, Lock, Download, FolderOpen, GitBranch, GitBranchPlus, MessagesSquare, UserCog, Image as ImageIcon, ListChecks, MessageCircle, MessageSquareX, Undo2, Minus, Moon, Columns3, PanelLeft, PanelRight, PanelsTopLeft, PanelTop, Pause, Pencil, Play, Plus, Puzzle, RotateCcw, Settings,
@@ -35,6 +35,7 @@ const SideChat = lazy(() => import('./components/SideChat'));
 const PaneWorkspace = lazy(() => import('./components/PaneWorkspace'));
 const UltraplanPanel = lazy(() => import('./components/UltraplanPanel'));
 const RemoteFolderDialog = lazy(() => import('./components/RemoteFolderDialog'));
+const VoiceInputPanel = lazy(() => import('./components/voiceInput'));
 const InitDialog = lazy(() => import('./components/InitDialog'));
 const LspStatusSection = lazy(() => import('./components/LspStatusSection'));
 const TimelineNav = lazy(() => import('./components/TimelineNav'));
@@ -144,7 +145,7 @@ import HomeView, { type Suggestion } from './shell/HomeView';
 import type { InspectorTab } from './shell/Inspector';
 import type { PickedElement } from './shell/panels/BrowserPanel';
 import { THEMES, applyStoredTheme, clearCustomTheme, initialTheme, nextTheme, themeInfo, type Theme } from './shell/themes';
-import { observeLocalizedCopy, readLocale, saveLocale, t } from './services/i18n';
+import { getLocaleCatalogRevision, readLocale, saveLocale, subscribeLocaleCatalog, subscribeLocalePreference, t } from './services/i18n';
 import { api, relativeTime } from './services/api';
 import { isReadyComponent, probeBackendHealth, WebConnectionSupervisor } from './services/webConnection';
 import { extractMemoryMarkers } from './services/memoryMarkers';
@@ -674,6 +675,13 @@ function startVisibleInterval(callback: () => void, intervalMs: number, options:
   };
 }
 
+/** 语言偏好或英文目录懒加载完成时重渲染壳层；壳层的 t() 没有别的重渲染来源。 */
+function useLocaleRefresh(): void {
+  const locale = useSyncExternalStore(subscribeLocalePreference, readLocale);
+  useSyncExternalStore(subscribeLocaleCatalog, getLocaleCatalogRevision);
+  useEffect(() => { document.documentElement.lang = locale; }, [locale]);
+}
+
 function AppContent() {
   // 窄选择器：只订阅这个界面真正要读的离散字段；动作函数恒定，从 getState 合入。
   // runs / conversationMessages 这种每次流式 delta 都会变的字段不再进入根订阅：
@@ -742,19 +750,8 @@ function AppContent() {
   const [previewFile, setPreviewFile] = useState('');
   const [fullScreenDiff, setFullScreenDiff] = useState(false);
   const [theme, setTheme] = useState<Theme>(() => initialTheme());
-  useEffect(() => {
-    saveLocale(readLocale());
-    const root = document.getElementById('root');
-    if (!root) return;
-    let stop = observeLocalizedCopy(root, readLocale());
-    const onLocaleChange = (event: Event) => {
-      stop();
-      const locale = (event as CustomEvent<'zh-CN' | 'en-US'>).detail;
-      stop = observeLocalizedCopy(root, locale);
-    };
-    window.addEventListener('atlas:locale-change', onLocaleChange);
-    return () => { stop(); window.removeEventListener('atlas:locale-change', onLocaleChange); };
-  }, []);
+  useEffect(() => { saveLocale(readLocale()); }, []);
+  useLocaleRefresh();
   useEffect(() => {
     const saved = (() => { try { return localStorage.getItem('atlas.code-theme') || 'auto'; } catch { return 'auto'; } })();
     document.documentElement.dataset.codeTheme = saved === 'auto' ? (theme === 'dark' ? 'dark-vivid' : 'light-soft') : saved;
@@ -786,7 +783,10 @@ function AppContent() {
   useEffect(() => { if (sheet !== 'pets') setPetHatchOnOpen(false); }, [sheet]);
   const [settingsQuery, setSettingsQuery] = useState('');
   const [settingControlMatches, setSettingControlMatches] = useState<Array<{ id: string; label: string; pane: SheetPane }>>([]);
-  const settingsContentRef = useRef<HTMLDivElement>(null);
+  const settingsContentRef = useRef<HTMLDivElement | null>(null);
+  const attachSettingsContent = useCallback((element: HTMLDivElement | null) => {
+    settingsContentRef.current = element;
+  }, []);
   useEffect(() => { settingsContentRef.current?.scrollTo({ top: 0, behavior: 'instant' }); }, [sheet]);
   useEffect(() => {
     const query = settingsQuery.trim().toLocaleLowerCase();
@@ -1021,6 +1021,7 @@ function AppContent() {
     return () => { active = false; stopPolling(); };
   }, [store.connected, store.apiBaseUrl]);
   const [listening, setListening] = useState(false);
+  const [voiceInputOpen, setVoiceInputOpen] = useState(false);
   const [dictationStarting, setDictationStarting] = useState(false);
   const [speechAutoSend, setSpeechAutoSend] = useState(() => pref('speech-auto-send') === 'true');
   const [speechInputMode, setSpeechInputMode] = useState<'toggle' | 'hold'>(() => pref('speech-input-mode') === 'hold' ? 'hold' : 'toggle');
@@ -2639,6 +2640,7 @@ function AppContent() {
     { id: 'new-window', group: '操作', label: '新建窗口', hint: 'Ctrl Shift N', icon: <Plus />, run: () => window.atlasDesktop?.openNewWindow?.() },
     { id: 'new-session-window', group: '操作', label: '新会话并在新窗口打开', hint: 'Ctrl Alt N', icon: <Plus />, run: () => window.atlasDesktop?.openNewSessionWindow?.() },
     { id: 'voice', group: '操作', label: '开始语音通话', icon: <AudioLines />, run: startVoice },
+    { id: 'dictate', group: '操作', label: '录音并转写为文字', icon: <AudioLines />, run: () => { if (listening || dictationRef.current) void stopSpeechInput(false); setVoiceInputOpen(true); } },
     ...THEMES.filter((item) => item.id !== theme).map((item) => ({ id: `theme-${item.id}`, group: '外观', label: `切换到${item.label}`, hint: item.hint, icon: item.id === 'dark' ? <Moon /> : <Sun />, run: () => chooseTheme(item.id) })),
     { id: 'settings', group: '操作', label: '设置', hint: 'Ctrl ,', icon: <Settings />, run: () => setSheet('models') },
     { id: 'reopen-tab', group: '操作', label: '重新打开最近关闭的会话', hint: 'Ctrl Shift T', run: reopenClosedTab },
@@ -3173,6 +3175,7 @@ function AppContent() {
     { id: 'open', label: '/open', hint: '在浏览器面板打开网址，如 /open localhost:5173', takesArgument: true, run: (target: string) => { if (target.trim()) setBrowserUrl(/^\w+:/.test(target.trim()) ? target.trim() : `http://${target.trim()}`); showInspectorTab('browser'); } },
     ...(activeConversation ? [{ id: 'compact', label: '/compact', hint: '压缩上下文，可附说明让摘要优先保留相关事项', takesArgument: true, run: (note: string) => void store.compactConversation(activeConversation.id, note).then((text) => { if (text) setToast(text); }) }] : []),
     { id: 'voice', label: '/voice', hint: '切换语音通话；再次执行可结束', run: startVoice },
+    { id: 'dictate', label: '/dictate', hint: '录音并用本地 SenseVoice 转写，结果填入输入框', run: () => { if (listening || dictationRef.current) void stopSpeechInput(false); setVoiceInputOpen(true); } },
       { id: 'record-screen', label: '/record-screen', hint: '录制屏幕视频，预览、保存、删除或作为消息附件发送给 Agent', run: () => setScreenRecorderOpen(true) },
     { id: 'auto', label: '/auto', hint: '打开自动化', run: () => go('auto') },
     { id: 'memory', label: '/memory', hint: '打开记忆', run: () => go('memory') },
@@ -3900,7 +3903,7 @@ function AppContent() {
         apiBaseUrl={store.apiBaseUrl} connected={store.connected} onToast={notify}
         workspace={workspacePath || null} onChooseWorkspace={() => void chooseWorkspace()}
         browserUrl={browserUrl} onBrowserUrl={setBrowserUrl} browserSuggestions={localUrls} onPick={pickElement}
-        onPreview={(url) => { setBrowserUrl(url); showInspectorTab('browser'); }} previewPath={previewFile} conversationId={store.activeConversationId}
+        onPreview={(url) => { setBrowserUrl(url); showInspectorTab('browser'); }} previewPath={previewFile} conversationId={store.activeConversationId} username={username}
         worktree={activeConversation?.worktree_path ? { path: String(activeConversation.worktree_path), branch: String(activeConversation.worktree_branch ?? ''), base: String(activeConversation.base_branch ?? '') } : null}
         onWorktreeChanged={() => void store.refreshConversations()}
         onAsk={(text) => store.sendMessage(text)}
@@ -4189,7 +4192,7 @@ function AppContent() {
       </nav>
       <div className="relative flex min-h-0 min-w-0 flex-col">
         <button type="button" aria-label="关闭设置" onClick={() => { setSheet(null); setSettingsQuery(''); setFallbackOpen(false); }} className="absolute top-3.5 right-4 z-20 grid size-8 place-items-center rounded-lg bg-overlay text-fg-2 hover:bg-hover hover:text-fg"><X size={17} aria-hidden="true" /></button>
-      <div ref={settingsContentRef} className="atlas-settings-content min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain px-[clamp(16px,3vw,34px)] pt-7 pb-8">
+      <div ref={attachSettingsContent} className="atlas-settings-content min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain px-[clamp(16px,3vw,34px)] pt-7 pb-8">
         {sheet === 'models' && <SettingsPage onOpenFallback={() => setFallbackOpen(true)} username={username} onSaveUsername={saveUsername} apiBaseUrl={store.apiBaseUrl} providerBaseUrl={store.providerBaseUrl} connected={store.connected} apiKeyConfigured={store.apiKeyConfigured} busy={store.settingsBusy} connectionTest={store.connectionTest} error={store.error} errorDetail={store.errorDetail} models={store.models} selectedModel={store.model} subagentsEnabled={store.subagentsEnabled} subagentDefaultModel={store.subagentDefaultModel} subagentMaxConcurrent={store.subagentMaxConcurrent} onSaveSubagentSettings={(enabled, model, maxConcurrent) => store.saveSubagentSettings(enabled, model, maxConcurrent)} providers={store.providers} reasoningStages={store.reasoningStages} onBack={() => setSheet(null)} onSelectModel={(model) => void store.selectModel(model)} onSaveProvider={(baseUrl, apiKey) => store.saveProviderSettings(baseUrl, apiKey)} onAddModel={(model) => store.addCustomModel(model)} onTestConnection={(model) => void store.testModelConnection(model)} statusBar={statusBar} onStatusBarChange={updateStatusBar} statusBarVisible={statusBarVisible} onStatusBarVisibleChange={(visible) => { setStatusBarVisible(visible); setPref('statusbar-visible', String(visible)); }} onLoadProviders={store.loadProviders} onSaveProviderConfig={store.saveProviderConfig} onAddProviderKey={(providerId, secret, label) => store.addProviderKey(providerId, secret, label)} onRemoveProviderKey={(providerId, keyId) => void store.removeProviderKey(providerId, keyId)} onUpdateModel={(modelId, patch) => store.updateCustomModel(modelId, patch)} onDeleteModel={(modelId) => store.deleteCustomModel(modelId)} onSaveReasoningStages={(config) => store.saveReasoningStages(config)} />}
         {sheet === 'advanced' && <section>
           <header className="settings-pane-heading"><h1>高级设置</h1><p>配置会话压缩使用的辅助模型。</p></header>
@@ -4301,6 +4304,13 @@ function AppContent() {
       <div className="flex flex-wrap gap-1.5">{whichKeyItems.map((item) => <span key={`${item.action}:${item.combo}`} className="inline-flex items-center gap-2 rounded-lg bg-sunken px-2 py-1 text-[11.5px] text-fg-2"><kbd className="font-mono text-fg">{item.combo}</kbd>{item.label}</span>)}</div>
     </div>}
     {fallbackOpen && !sheet && <ErrorBoundary label="备用模型" compact><Suspense fallback={<BlockLoading label="备用模型" variant="overlay" />}><FallbackModelsDialog apiBaseUrl={store.apiBaseUrl} currentModel={store.model} onClose={() => setFallbackOpen(false)} onToast={notify} /></Suspense></ErrorBoundary>}
+    {voiceInputOpen && <ErrorBoundary label="语音输入" compact><Suspense fallback={<BlockLoading label="语音输入" variant="overlay" />}>
+      <Dialog open onOpenChange={(open) => { if (!open) setVoiceInputOpen(false); }} label="语音输入" className="w-[min(560px,calc(100vw-32px))] bg-panel p-4">
+        <VoiceInputPanel apiBaseUrl={store.apiBaseUrl}
+          onTranscript={(text) => { setInput((current) => current.trim() ? `${current.trim()} ${text}` : text); setVoiceInputOpen(false); }}
+          onClose={() => setVoiceInputOpen(false)} />
+      </Dialog>
+    </Suspense></ErrorBoundary>}
 
     <ReadAloudStream voiceOutput={voiceOutput} voiceOpen={voiceOpen} speechRate={speechRate} speechVoice={speechVoice} speechVoices={speechVoices} onError={(message, level) => setToast(message, level)} />
     {voiceOpen && <ErrorBoundary label="语音" compact><Suspense fallback={<BlockLoading label="语音" variant="overlay" />}><ActiveRunBoundary>{(_run, events) => <VoiceOverlay

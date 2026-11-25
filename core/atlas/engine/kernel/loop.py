@@ -25,6 +25,9 @@ from typing import Any, AsyncIterator, Callable
 from atlas.approval_outcome import ALLOWED as APPROVAL_ALLOWED
 from atlas.approval_outcome import denial_reason as approval_denial_reason
 from atlas.approval_outcome import normalize as normalize_approval
+from atlas.engine.kernel.agent_loop.assistant_attempt import AssistantAttemptFrames
+from atlas.engine.kernel.agent_loop.inbox_batch import compose_inbox_batch
+from atlas.engine.kernel.agent_loop.turn_journal import TurnJournal
 from atlas.engine.kernel.context import (
     CompactionResult, ContextManager, compaction_surface, estimate_tokens,
 )
@@ -1044,6 +1047,22 @@ class AtlasKernel:
         selected_model = request.model_id or getattr(runtime, "model", None) or agent._model_mgr.current_model
         state = RunState(run_id=run_id, session_id=session_id)
         lifecycle = TurnLifecycle(run_id)
+        # Durable twin of ``lifecycle``: turn/start → step/start/end* → turn/end,
+        # with typed reasons and a single terminal record. Ephemeral runs keep
+        # the in-memory lifecycle only.
+        def _append_lifecycle(event_type: str, payload: dict[str, Any]) -> int | None:
+            if request.ephemeral or not session_id:
+                return None
+            from atlas.engine.session_sync import append_session_event
+
+            return append_session_event(
+                self.data_dir / "engine", session_id, event_type, payload,
+            )
+
+        journal = TurnJournal(
+            run_id,
+            append=None if request.ephemeral else _append_lifecycle,
+        )
         async with self._activity_lock:
             if self._maintenance_active:
                 raise RuntimeError("cannot start a turn while idle maintenance is active")
@@ -1099,10 +1118,68 @@ class AtlasKernel:
             except Exception:
                 log.exception("kernel.run_log_write_failed", extra={"run_id": run_id, "event": event})
 
+        # One transient attempt stream at a time. The frames are process-local:
+        # their durable counterpart (``assistant/attempt``) is written by the
+        # settle callback only after the append reports a committed sequence.
+        attempt_frames: AssistantAttemptFrames | None = None
+        attempt_frame_revision = 0
+
+        def next_frame_revision() -> int:
+            nonlocal attempt_frame_revision
+            attempt_frame_revision += 1
+            return attempt_frame_revision
+
+        def emit_attempt_frame(frame: dict[str, Any]) -> None:
+            # Run-log observability only: the renderer transport for assistant
+            # text is the existing ``chunk``/message.delta path, so no new
+            # desktop event name is introduced here. Per-token frames are not
+            # logged (one disk append per token would be a hot-path regression);
+            # the ordered stream is durable in the settlement payload.
+            frame_type = str(frame.get("type") or "")
+            if frame_type == "chunk":
+                return
+            record(
+                "assistant_frame",
+                frame_type=frame_type,
+                attempt_id=str(frame.get("attempt_id") or ""),
+                revision=int(frame.get("revision") or 0),
+                index=int(frame.get("index") or 0),
+            )
+
+        def append_attempt_settlement(frames: AssistantAttemptFrames) -> int:
+            from atlas.engine.session_sync import append_session_event
+
+            records = frames.stream
+            # The stats projection reads ``stream.firstTokenTime``; the array of
+            # timed chunks rides alongside it as the replayable record.
+            first_token_time = next(
+                (int(record["time"]) for record in records
+                 if isinstance(record, dict) and isinstance(record.get("time"), int)),
+                None,
+            )
+            sequence = append_session_event(
+                self.data_dir / "engine", session_id, "assistant/attempt", {
+                    "run_id": run_id, "attempt_id": frames.attempt_id,
+                    "turn": frames.turn, "step": frames.step,
+                    "stream": {
+                        "firstTokenTime": first_token_time,
+                        "records": records,
+                    },
+                },
+            )
+            return int(sequence)
+
         def finish_step(reason: StepEndReason) -> None:
             active_step = lifecycle.active_step
             if active_step is None or not lifecycle.end_step(active_step, reason):
                 return
+            try:
+                journal.end_step(active_step, reason)
+            except Exception:
+                log.exception(
+                    "kernel.session_step_end_persist_failed",
+                    extra={"run_id": run_id, "session_id": session_id, "step": active_step},
+                )
             record("step_end", step=active_step, reason=reason.value)
 
         def finish_turn(reason: TurnEndReason) -> None:
@@ -1112,15 +1189,13 @@ class AtlasKernel:
                     from atlas.engine.session_sync import mark_session_turn_active
 
                     mark_session_turn_active(session_id, run_id, False)
-                if not request.ephemeral:
-                    try:
-                        from atlas.engine.session_sync import append_session_event
-
-                        append_session_event(self.data_dir / "engine", session_id, "turn/end", {
-                            "turn_id": run_id, "reason": reason.value,
-                        })
-                    except Exception:
-                        log.exception("kernel.session_turn_end_persist_failed", extra={"session_id": session_id})
+                try:
+                    journal.end_turn(reason)
+                except Exception:
+                    log.exception(
+                        "kernel.session_turn_end_persist_failed",
+                        extra={"run_id": run_id, "session_id": session_id},
+                    )
 
         def emit(event_type: str, **data: Any) -> dict[str, Any]:
             return KernelEvent(event_type, data).as_run_event()
@@ -1192,8 +1267,7 @@ class AtlasKernel:
                 except (psutil.Error, OSError, ValueError) as exc:
                     log.debug("process start time unavailable: %s", exc)
                     process_started_at = None
-                append_session_event(self.data_dir / "engine", session_id, "turn/start", {
-                    "turn_id": run_id,
+                journal.start_turn({
                     "process_id": os.getpid(), "process_started_at": process_started_at,
                 })
             # ``transition`` only fires on change, so the opening phase is
@@ -2481,16 +2555,25 @@ class AtlasKernel:
                     prep_mark("setup")
                 inbox = getattr(runtime, "inbox", None)
                 if inbox is not None:
-                    lanes = (["next-turn"] if turn_index == 0 else []) + ["next-step"]
-                    for lane in lanes:
-                        item = await inbox.peek(lane)
-                        if item is not None:
-                            if item.event_id not in inbox_items_in_flight:
-                                messages.append({
-                                    "role": "user" if lane == "next-turn" else "developer",
-                                    "content": f"[Durable {lane} injection]\n{item.content}",
-                                })
-                                inbox_items_in_flight[item.event_id] = item
+                    # DSH order: every queued next-step item precedes one
+                    # next-turn prompt, and a step boundary never claims a
+                    # queued turn. The pure policy lives in agent_loop so the
+                    # ordering and duplicate-id checks have one owner.
+                    step_item = await inbox.peek("next-step")
+                    turn_item = await inbox.peek("next-turn") if turn_index == 0 else None
+                    batch = compose_inbox_batch(
+                        [step_item] if step_item is not None else [],
+                        [turn_item] if turn_item is not None else [],
+                        target="next-turn" if turn_index == 0 else "next-step",
+                    )
+                    for item in batch:
+                        if item.event_id in inbox_items_in_flight:
+                            continue
+                        messages.append({
+                            "role": "user" if item.lane == "next-turn" else "developer",
+                            "content": f"[Durable {item.lane} injection]\n{item.content}",
+                        })
+                        inbox_items_in_flight[item.event_id] = item
                 compaction_started = time.monotonic()
                 compaction = await prepare_compaction()
                 if turn_index == 0:
@@ -2756,6 +2839,15 @@ class AtlasKernel:
                 async def on_text(delta: str) -> None:
                     await flush_reasoning()
                     partial_response_text.append(delta)
+                    if (attempt_frames is not None
+                            and attempt_frames.attempt_id == active_attempt_id):
+                        try:
+                            attempt_frames.push({"type": "text_delta", "text": delta})
+                        except Exception:
+                            log.debug(
+                                "kernel.assistant_frame_dropped",
+                                extra={"run_id": run_id, "attempt_id": active_attempt_id},
+                            )
                     yield_event = emit(
                         "chunk", content=delta, attempt=active_attempt,
                         attempt_id=active_attempt_id,
@@ -2819,15 +2911,44 @@ class AtlasKernel:
                         ) from None
 
                 async def on_event(event: dict[str, Any]) -> None:
-                    nonlocal active_attempt, active_attempt_id
+                    nonlocal active_attempt, active_attempt_id, attempt_frames
                     kind = event.get("type")
                     if kind == "attempt_started":
                         active_attempt = int(event.get("attempt") or 1)
                         active_attempt_id = str(event.get("attempt_id") or "")
                         await persist_attempt_audit(event, "started")
+                        if attempt_frames is not None:
+                            attempt_frames.abandon()
+                            attempt_frames = None
+                        if not request.ephemeral and active_attempt_id:
+                            step = lifecycle.active_step or max(1, lifecycle.step_count)
+                            attempt_frames = AssistantAttemptFrames(
+                                active_attempt_id, turn=1, step=step,
+                                next_revision=next_frame_revision,
+                                emit=emit_attempt_frame,
+                            )
+                            attempt_frames.start()
                         return
                     if kind == "attempt_committed":
                         await persist_attempt_audit(event, "committed")
+                        settled = attempt_frames
+                        if (settled is not None
+                                and settled.attempt_id == str(event.get("attempt_id") or "")):
+                            attempt_frames = None
+                            try:
+                                settled.settle(
+                                    "assistant/attempt",
+                                    lambda: append_attempt_settlement(settled),
+                                )
+                            except Exception:
+                                # The stream journal is observability, not the
+                                # assistant reply itself: a failed attempt-event
+                                # append must not turn a committed reply into a
+                                # failed run. ``settle`` already abandoned it.
+                                log.exception(
+                                    "kernel.assistant_attempt_persist_failed",
+                                    extra={"run_id": run_id, "session_id": session_id},
+                                )
                         await event_queue.put({
                             "type": "model_attempt_committed",
                             "attempt": int(event.get("attempt") or 1),
@@ -2838,6 +2959,10 @@ class AtlasKernel:
                         attempt_id = str(event.get("attempt_id") or "")
                         attempt = int(event.get("attempt") or active_attempt or 1)
                         await persist_attempt_audit(event, "discarded")
+                        if attempt_frames is not None and (
+                                not attempt_id or attempt_frames.attempt_id == attempt_id):
+                            attempt_frames.abandon()
+                            attempt_frames = None
                         if not attempt_id or attempt_id == active_attempt_id:
                             partial_response_text.clear()
                             state.streamed_text = ""
@@ -2977,6 +3102,13 @@ class AtlasKernel:
                         await asyncio.shield(prewarm_task)
                     call_model, call_fallbacks = _sticky_fallback_route(runtime, turn_model)
                     step_id = lifecycle.begin_step()
+                    try:
+                        journal.begin_step(step_id)
+                    except Exception:
+                        log.exception(
+                            "kernel.session_step_start_persist_failed",
+                            extra={"run_id": run_id, "session_id": session_id, "step": step_id},
+                        )
                     record("step_start", step=step_id, turn_id=run_id,
                            model=turn_model, attempt=turn_index + 1)
                     model_task = asyncio.create_task(complete_stream(
@@ -3665,6 +3797,9 @@ class AtlasKernel:
                                                 "termination": state.termination.as_dict()})
         except asyncio.CancelledError:
             finish_step(StepEndReason.INTERRUPTED)
+            if attempt_frames is not None:
+                attempt_frames.abandon()
+                attempt_frames = None
             if state.phase not in {RunPhase.DONE, RunPhase.FAILED, RunPhase.INTERRUPTED}:
                 transition(RunPhase.INTERRUPTED)
             state.terminal_status = RunTerminalStatus.USER_INTERRUPTED
@@ -3722,24 +3857,31 @@ class AtlasKernel:
             raise
         except Exception as exc:
             finish_step(StepEndReason.FAILED)
+            if attempt_frames is not None:
+                attempt_frames.abandon()
+                attempt_frames = None
             failure = f"{type(exc).__name__}: {exc}"
             failure_category = exc.category if isinstance(exc, ModelCallError) else None
+            # A non-cancel exception is never a cancellation: claim the error
+            # terminal status before anything in this handler can fail, so the
+            # outer finalizer can never relabel it as ``user_interrupted``.
+            state.terminal_status = RunTerminalStatus.ERROR
+            termination_code = "failed"
             if isinstance(exc, ModelCallError) and exc.category in {"budget", "context_budget"}:
                 state.terminal_status = RunTerminalStatus.BUDGET_EXCEEDED
                 termination_code = "budget_exhausted"
             elif isinstance(exc, ModelCallError) and exc.category == "timeout":
                 state.terminal_status = RunTerminalStatus.TIMEOUT
                 termination_code = "model_timeout"
-            else:
-                state.terminal_status = RunTerminalStatus.ERROR
-                termination_code = "failed"
             state.termination = RunTermination(
                 status=state.terminal_status, code=termination_code,
                 reason=failure, category=failure_category,
             )
             finish_turn(TurnEndReason.from_terminal_status(state.terminal_status))
+            # The failure stays on the run state even if the phase graph was
+            # already terminal; run_phases and replay read ``state.error``.
+            state.error = failure
             if state.phase not in {RunPhase.DONE, RunPhase.FAILED, RunPhase.INTERRUPTED}:
-                state.error = failure
                 transition(RunPhase.FAILED)
             with contextlib.suppress(Exception):
                 await preserve_partial_output("error")
@@ -3826,6 +3968,9 @@ class AtlasKernel:
                 })
             yield emit("error", **error_data)
         finally:
+            if attempt_frames is not None:
+                attempt_frames.abandon()
+                attempt_frames = None
             finish_step(StepEndReason.INTERRUPTED)
             finish_turn(TurnEndReason.from_terminal_status(
                 state.terminal_status or RunTerminalStatus.USER_INTERRUPTED,

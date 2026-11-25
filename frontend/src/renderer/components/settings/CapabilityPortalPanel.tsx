@@ -1,20 +1,32 @@
 import { useEffect, useState } from 'react';
 import { api } from '../../services/api';
+import { usePanelAlive } from './panelLifecycle';
 
 type PortalEntry = { id: string; kind: 'agent' | 'capability'; name: string; description: string; call_entry: string };
 type PortalConfig = { enabled: boolean; private_network: boolean; visible_entries: string[]; catalog: PortalEntry[]; bind_host: string; port: number };
 
 export default function CapabilityPortalPanel({ apiBaseUrl, onToast }: { apiBaseUrl: string; onToast: (message: string) => void }) {
+  const alive = usePanelAlive();
   const [config, setConfig] = useState<PortalConfig | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  useEffect(() => { void api<PortalConfig>(apiBaseUrl, '/api/portal/config').then(setConfig).catch((reason) => setError(reason instanceof Error ? reason.message : String(reason))); }, [apiBaseUrl]);
+  useEffect(() => {
+    void api<PortalConfig>(apiBaseUrl, '/api/portal/config').then((value) => {
+      if (alive.current) setConfig(value);
+    }).catch((reason) => {
+      if (alive.current) setError(reason instanceof Error ? reason.message : String(reason));
+    });
+  }, [alive, apiBaseUrl]);
   const save = async () => {
     if (!config) return;
     setBusy(true); setError('');
-    try { setConfig(await api<PortalConfig>(apiBaseUrl, '/api/portal/config', { method: 'PUT', json: config })); onToast('能力门户设置已保存在本机'); }
-    catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
-    finally { setBusy(false); }
+    try {
+      const saved = await api<PortalConfig>(apiBaseUrl, '/api/portal/config', { method: 'PUT', json: config });
+      if (!alive.current) return;
+      setConfig(saved); onToast('能力门户设置已保存在本机');
+    }
+    catch (reason) { if (alive.current) setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { if (alive.current) setBusy(false); }
   };
   const toggleEntry = (id: string, checked: boolean) => setConfig((current) => current && ({ ...current, visible_entries: checked ? [...new Set([...current.visible_entries, id])] : current.visible_entries.filter((item) => item !== id) }));
   const portalUrl = `${apiBaseUrl.replace(/\/$/, '')}/portal`;

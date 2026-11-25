@@ -222,6 +222,11 @@ def _wired_manager(harness: _ServerHarness) -> SSHWorkspaceManager:
         connection.last_used = time.monotonic()
         return connection
 
+    async def resolve(host: str) -> SSHAuthority:
+        assert host == authority.alias
+        return authority
+
+    mgr.resolve_authority = resolve
     mgr._connect = _connect  # noqa: SLF001 - test wiring of the private pool seam
     return mgr
 
@@ -278,6 +283,38 @@ async def test_managed_ssh_process_streams_stdin_checks_owner_and_cancels(ssh_wo
     await manager._reap_idle_once()
     assert authority_id not in manager._pool
     await manager.close()
+
+
+async def test_handed_off_ssh_process_can_be_closed_by_its_next_conversation_run(ssh_world):
+    manager = _wired_manager(ssh_world)
+    workspace = ssh_world.workspace
+    conversation = "continuing-conversation"
+    try:
+        starting = await manager.call_process({
+            "action": "start",
+            "executable": "python",
+            "args": ["-c", "import time; print('handoff-ready', flush=True); time.sleep(30)"],
+            "cwd": workspace,
+        }, workspace, run_id="original-run", conversation_id=conversation)
+        execution_id = starting["data"]["execution_id"]
+        moved = await manager.call_process(
+            {"action": "handoff", "execution_id": execution_id},
+            workspace, run_id="original-run", conversation_id=conversation,
+        )
+        assert not moved["is_error"], moved
+        await manager.cancel_run("original-run")
+        continued = await manager.call_process(
+            {"action": "status", "execution_id": execution_id},
+            workspace, run_id="following-run", conversation_id=conversation,
+        )
+        assert continued["data"]["state"] == "running", continued
+        cancelled = await manager.call_process(
+            {"action": "cancel", "execution_id": execution_id},
+            workspace, run_id="following-run", conversation_id=conversation,
+        )
+        assert cancelled["data"]["state"] == "cancelled", cancelled
+    finally:
+        await manager.close()
 
 
 class _EmptyRemoteReader:

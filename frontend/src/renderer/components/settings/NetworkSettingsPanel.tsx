@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { api } from '../../services/api';
 import styles from '../../App.module.css';
+import { usePanelAlive } from './panelLifecycle';
 
 type NetworkSettings = {
   proxy_configured: boolean;
@@ -15,6 +16,7 @@ type NetworkSettings = {
 };
 
 export default function NetworkSettingsPanel({ apiBaseUrl }: { apiBaseUrl: string }) {
+  const alive = usePanelAlive();
   const [settings, setSettings] = useState<NetworkSettings | null>(null);
   const [proxyUrl, setProxyUrl] = useState('');
   const [clearProxy, setClearProxy] = useState(false);
@@ -28,14 +30,15 @@ export default function NetworkSettingsPanel({ apiBaseUrl }: { apiBaseUrl: strin
 
   const load = async () => {
     const result = await api<NetworkSettings>(apiBaseUrl, '/api/model-network-settings');
+    if (!alive.current) return;
     setSettings(result);
     setCaBundlePath(result.ca_bundle_path);
     setEgress(result.tool_egress);
   };
 
   useEffect(() => {
-    void load().catch((reason) => setError(reason instanceof Error ? reason.message : String(reason)));
-  }, [apiBaseUrl]);
+    void load().catch((reason) => { if (alive.current) setError(reason instanceof Error ? reason.message : String(reason)); });
+  }, [alive, apiBaseUrl]);
 
   const save = async (event: FormEvent) => {
     event.preventDefault();
@@ -52,15 +55,16 @@ export default function NetworkSettingsPanel({ apiBaseUrl }: { apiBaseUrl: strin
       const updated = await api<NetworkSettings>(apiBaseUrl, '/api/model-network-settings', {
         method: 'PUT', json: body,
       });
+      if (!alive.current) return;
       setSettings(updated);
       setProxyUrl('');
       setClearProxy(false);
       setCaBundlePath(updated.ca_bundle_path);
       setMessage('已保存。请重启 Atlas 后端；当前运行中的会话和 Atlas 辅助模型缓存不会即时更新。');
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      if (alive.current) setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
-      setBusy(false);
+      if (alive.current) setBusy(false);
     }
   };
 
@@ -84,7 +88,7 @@ export default function NetworkSettingsPanel({ apiBaseUrl }: { apiBaseUrl: strin
           <select aria-label={`${tool} 出网方式`} className="h-8 rounded border border-line bg-sunken px-2" value={egress[tool] ?? (tool === 'model_requests' && settings.proxy_configured ? 'model_proxy' : 'system_proxy')} onChange={(event) => setEgress((current) => ({ ...current, [tool]: event.target.value as 'system_proxy' | 'model_proxy' | 'direct' }))}>
             <option value="system_proxy">系统代理</option><option value="model_proxy">Atlas 模型代理</option><option value="direct">直接连接</option>
           </select>
-          <button type="button" className="rounded border border-line px-2 py-1" disabled={busy} onClick={() => { setProbe((current) => ({ ...current, [tool]: '探测中…' })); void api<{ ok: boolean; public_ip?: string; mode: string }>(apiBaseUrl, '/api/model-network-settings/probe', { method: 'POST', json: { tool } }).then((result) => setProbe((current) => ({ ...current, [tool]: result.ok ? `${result.mode} · ${result.public_ip}` : '探测失败' }))).catch((reason) => setProbe((current) => ({ ...current, [tool]: reason instanceof Error ? reason.message : String(reason) }))); }}>探测出口 IP</button>
+          <button type="button" className="rounded border border-line px-2 py-1" disabled={busy} onClick={() => { setProbe((current) => ({ ...current, [tool]: '探测中…' })); void api<{ ok: boolean; public_ip?: string; mode: string }>(apiBaseUrl, '/api/model-network-settings/probe', { method: 'POST', json: { tool } }).then((result) => { if (alive.current) setProbe((current) => ({ ...current, [tool]: result.ok ? `${result.mode} · ${result.public_ip}` : '探测失败' })); }).catch((reason) => { if (alive.current) setProbe((current) => ({ ...current, [tool]: reason instanceof Error ? reason.message : String(reason) })); }); }}>探测出口 IP</button>
           {probe[tool] && <small className="col-span-full text-fg-3" role="status">{probe[tool]}</small>}
         </label>)}
         <span className="text-[11px] text-fg-3">网页搜索和媒体生成请求使用所选出网方式；网页正文读取遵循现有网页抓取器路由。出口探测只在点击时访问 ipify。</span>

@@ -1,19 +1,22 @@
 import { useEffect, useState } from 'react';
 import { api } from '../../services/api';
+import { usePanelAlive } from './panelLifecycle';
 
 type Step = { id: string; action: string; x?: number; y?: number; key?: string; text?: string; window?: { title?: string; process?: string; pid?: string }; anchor?: string; description?: string; parameter?: string };
 type TeachState = { recording?: boolean; count?: number; steps?: Step[] };
 export function DesktopTeachOverlay({apiBaseUrl}:{apiBaseUrl:string}){
+ const alive = usePanelAlive();
  const [state,setState]=useState<TeachState>({});
- useEffect(()=>{let alive=true;const load=()=>api<TeachState>(apiBaseUrl,'/api/computer/teach').then(v=>{if(alive)setState(v)}).catch(()=>undefined);void load();const id=window.setInterval(()=>void load(),1200);return()=>{alive=false;window.clearInterval(id)}},[apiBaseUrl]);
+ useEffect(()=>{let active=true;const load=()=>api<TeachState>(apiBaseUrl,'/api/computer/teach').then(v=>{if(active)setState(v)}).catch(()=>undefined);void load();const id=window.setInterval(()=>void load(),1200);return()=>{active=false;window.clearInterval(id)}},[apiBaseUrl]);
  if(!state.recording)return null;
- return <div className="fixed bottom-5 right-5 z-[100] flex items-center gap-3 rounded-xl border border-brand/40 bg-surface px-4 py-3 shadow-xl"><span className="size-2 animate-pulse rounded-full bg-danger"/>录制中 · 已记 {state.count??0} 步<button onClick={()=>void api(apiBaseUrl,'/api/computer/teach/stop',{method:'POST'}).then(()=>setState(v=>({...v,recording:false})))} className="rounded bg-danger px-2 py-1 text-white">停止</button></div>;
+ return <div className="fixed bottom-5 right-5 z-[100] flex items-center gap-3 rounded-xl border border-brand/40 bg-surface px-4 py-3 shadow-xl"><span className="size-2 animate-pulse rounded-full bg-danger"/>录制中 · 已记 {state.count??0} 步<button onClick={()=>void api(apiBaseUrl,'/api/computer/teach/stop',{method:'POST'}).then(()=>{if(alive.current)setState(v=>({...v,recording:false}))})} className="rounded bg-danger px-2 py-1 text-white">停止</button></div>;
 }
 export default function DesktopTeachPanel({ apiBaseUrl, onToast }: { apiBaseUrl: string; onToast: (message: string) => void }) {
+  const alive = usePanelAlive();
   const [state,setState]=useState<TeachState>({}); const [name,setName]=useState(''); const [purpose,setPurpose]=useState('复用录制的桌面操作'); const [busy,setBusy]=useState(false); const [error,setError]=useState(''); const [verification,setVerification]=useState<Array<{id:string;ok:boolean;error?:string;label?:string;reason?:string}>>([]);
-  const load=()=>api<TeachState>(apiBaseUrl,'/api/computer/teach').then(setState).catch((e)=>setError(String(e)));
-  useEffect(()=>{void load(); const id=window.setInterval(()=>{void load();},1200); return ()=>window.clearInterval(id);},[apiBaseUrl]);
-  const call=async(path:string,method='POST',json?:unknown)=>{setBusy(true);setError('');try{const result=await api<TeachState&{results?:typeof verification;name?:string}>(apiBaseUrl,path,{method,json});if(result.steps)setState(result);if(result.results)setVerification(result.results);if(result.name)onToast(`已导出技能 ${result.name}`);else await load();}catch(e){setError(e instanceof Error?e.message:String(e));}finally{setBusy(false);}};
+  const load=()=>api<TeachState>(apiBaseUrl,'/api/computer/teach').then(v=>{if(alive.current)setState(v)}).catch((e)=>{if(alive.current)setError(String(e))});
+  useEffect(()=>{void load(); const id=window.setInterval(()=>{void load();},1200); return ()=>window.clearInterval(id);},[alive,apiBaseUrl]);
+  const call=async(path:string,method='POST',json?:unknown)=>{setBusy(true);setError('');try{const result=await api<TeachState&{results?:typeof verification;name?:string}>(apiBaseUrl,path,{method,json});if(!alive.current)return;if(result.steps)setState(result);if(result.results)setVerification(result.results);if(result.name)onToast(`已导出技能 ${result.name}`);else await load();}catch(e){if(alive.current)setError(e instanceof Error?e.message:String(e));}finally{if(alive.current)setBusy(false);}};
   const update=(id:string,patch:Partial<Step>)=>setState(s=>({...s,steps:(s.steps??[]).map(step=>step.id===id?{...step,...patch}:step)}));
   return <div className="grid gap-4">
     <div className="rounded-xl border border-edge bg-sunken p-4"><h4 className="m-0 text-[14px] font-semibold">教 Atlas 一个操作</h4><p className="mb-3 mt-1 text-[12px] text-fg-3">录制会监听全局鼠标、键盘与活动窗口。密码框输入只记“敏感内容”，不保存字符。</p><div className="flex flex-wrap gap-2"><button disabled={busy||state.recording} onClick={()=>void call('/api/computer/teach/start')} className="rounded-lg bg-brand px-3 py-2 text-[12px] text-white disabled:opacity-50">开始录制</button><button disabled={busy||!state.recording} onClick={()=>void call('/api/computer/teach/stop')} className="rounded-lg border border-edge px-3 py-2 text-[12px] disabled:opacity-50">停止</button><span className="self-center text-[12px] text-fg-2">{state.recording?`录制中 · 已记 ${state.count??0} 步`: `已记 ${state.count??0} 步`}</span></div></div>

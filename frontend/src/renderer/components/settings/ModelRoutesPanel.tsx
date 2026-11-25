@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../../services/api';
+import { usePanelAlive } from './panelLifecycle';
 
 type RouteRow = {
   purpose: string;
@@ -23,6 +24,7 @@ type Payload = {
 };
 
 export default function ModelRoutesPanel({ apiBaseUrl }: { apiBaseUrl: string }) {
+  const alive = usePanelAlive();
   const [data, setData] = useState<Payload | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -30,14 +32,16 @@ export default function ModelRoutesPanel({ apiBaseUrl }: { apiBaseUrl: string })
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      setData(await api<Payload>(apiBaseUrl, '/api/maintenance/model-routes'));
+      const next = await api<Payload>(apiBaseUrl, '/api/maintenance/model-routes');
+      if (!alive.current) return;
+      setData(next);
       setError('');
     } catch (exc) {
-      setError(exc instanceof Error ? exc.message : String(exc));
+      if (alive.current) setError(exc instanceof Error ? exc.message : String(exc));
     } finally {
-      setLoading(false);
+      if (alive.current) setLoading(false);
     }
-  }, [apiBaseUrl]);
+  }, [alive, apiBaseUrl]);
 
   useEffect(() => { void load(); }, [load]);
 

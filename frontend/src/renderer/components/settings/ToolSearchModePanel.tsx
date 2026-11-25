@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react';
 import { api } from '../../services/api';
 import { Button } from '../../ui/Button';
+import { usePanelAlive } from './panelLifecycle';
 
 type Mode = 'all' | 'on-demand';
 type ModeState = { mode: Mode; source: string };
 
 export default function ToolSearchModePanel({ apiBaseUrl }: { apiBaseUrl: string }) {
+  const alive = usePanelAlive();
   const [state, setState] = useState<ModeState>({ mode: 'on-demand', source: 'loading' });
   const [draft, setDraft] = useState<Mode>('on-demand');
   const [message, setMessage] = useState('');
@@ -19,15 +21,23 @@ export default function ToolSearchModePanel({ apiBaseUrl }: { apiBaseUrl: string
   }, [apiBaseUrl]);
   const save = async () => {
     setBusy(true); setMessage('');
-    try { const value = await api<ModeState>(apiBaseUrl, '/api/settings/tool-search-mode', { method: 'PUT', json: { mode: draft } }); setState(value); setMessage('已保存到本机用户设置；新运行会使用此模式。'); }
-    catch (error) { setMessage(error instanceof Error ? error.message : String(error)); }
-    finally { setBusy(false); }
+    try {
+      const value = await api<ModeState>(apiBaseUrl, '/api/settings/tool-search-mode', { method: 'PUT', json: { mode: draft } });
+      if (!alive.current) return;
+      setState(value); setMessage('已保存到本机用户设置；新运行会使用此模式。');
+    }
+    catch (error) { if (alive.current) setMessage(error instanceof Error ? error.message : String(error)); }
+    finally { if (alive.current) setBusy(false); }
   };
   const reset = async () => {
     setBusy(true); setMessage('');
-    try { const value = await api<ModeState>(apiBaseUrl, '/api/settings/tool-search-mode', { method: 'DELETE' }); setState(value); setDraft(value.mode); setMessage('已恢复配置文件默认模式。'); }
-    catch (error) { setMessage(error instanceof Error ? error.message : String(error)); }
-    finally { setBusy(false); }
+    try {
+      const value = await api<ModeState>(apiBaseUrl, '/api/settings/tool-search-mode', { method: 'DELETE' });
+      if (!alive.current) return;
+      setState(value); setDraft(value.mode); setMessage('已恢复配置文件默认模式。');
+    }
+    catch (error) { if (alive.current) setMessage(error instanceof Error ? error.message : String(error)); }
+    finally { if (alive.current) setBusy(false); }
   };
   return <section className="grid gap-2 rounded-xl border border-line bg-panel p-3" aria-label="工具检索装载策略">
     <div><h4 className="m-0 text-[12.5px] font-semibold text-fg">工具检索装载策略</h4><p className="m-0 mt-1 text-[11px] text-fg-3">当前默认：{state.mode === 'all' ? '全部定义' : '按需检索'} · 来源：{state.source}</p></div>
