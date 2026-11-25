@@ -9,15 +9,18 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import logging
 import mimetypes
 import os
 import shutil
+import time
 import uuid
 from pathlib import Path
 from typing import Any
 
+from atlas.channels.chunking import plan_long_reply
 from atlas.channels.contract import (
     Attachment,
     ChannelAdapter,
@@ -27,10 +30,29 @@ from atlas.channels.contract import (
     SendResult,
     causality_fields,
 )
+from atlas.engine.agent.redact import redact_for_egress
 
 logger = logging.getLogger(__name__)
 _MAX_MEDIA_BYTES = 20 * 1024 * 1024
 _MAX_BRIDGE_LINE = 32 * 1024 * 1024
+#: WhatsApp text is large (64 KiB) but a 30k-character piece keeps each send cheap.
+MAX_MESSAGE_LENGTH = 30_000
+MAX_REPLY_MESSAGES = 6
+#: Echo suppression window for self-sent ids/text returning through the bridge.
+ECHO_TTL_SECONDS = 120.0
+ECHO_TEXT_TTL_SECONDS = 60.0
+_ECHO_MAX = 512
+
+
+def _jid_matches(value: str, allowlist: set[str]) -> bool:
+    """Allowlist membership by full JID or bare number (``*`` permits all)."""
+    normalized = str(value or "").strip().lower()
+    if not normalized:
+        return False
+    if "*" in allowlist or normalized in allowlist:
+        return True
+    bare = normalized.split("@")[0].split(":")[0]
+    return bare in allowlist
 
 
 def default_state_directory() -> Path:
@@ -107,11 +129,27 @@ class WhatsAppAdapter(ChannelAdapter):
     """QR paired WhatsApp multi-device client with retryable local bridge IO."""
 
     name = "whatsapp"
+    max_message_length = MAX_MESSAGE_LENGTH
+    max_reply_messages = MAX_REPLY_MESSAGES
 
     def __init__(self, config: dict[str, Any], dispatcher) -> None:
         super().__init__(config, dispatcher)
         self.account = str(config.get("account") or "default")[:128]
         self.state_directory = Path(config.get("state_path") or default_state_directory()).expanduser().resolve()
+        self._allow_from = {
+            str(item).strip().lower()
+            for item in (config.get("allow_from") or config.get("allowed_senders") or [])
+            if str(item).strip()
+        }
+        self._allowed_chats = {
+            str(item).strip().lower()
+            for item in (config.get("allowed_chats") or [])
+            if str(item).strip()
+        }
+        # Echo suppression: ids this adapter produced, plus a short text window
+        # for transports that echo content without the original message id.
+        self._outbound_ids: dict[str, float] = {}
+        self._outbound_text: dict[str, float] = {}
         self._process: asyncio.subprocess.Process | None = None
         self._reader_task: asyncio.Task[None] | None = None
         self._stderr_task: asyncio.Task[None] | None = None
@@ -255,12 +293,70 @@ class WhatsAppAdapter(ChannelAdapter):
         elif kind == "message":
             value = record.get("value")
             if isinstance(value, dict):
+                if not self._inbound_allowed(value):
+                    logger.warning("whatsapp.inbound_not_allowlisted")
+                    return
+                if self._is_outbound_echo(value):
+                    logger.debug("whatsapp.echo_suppressed")
+                    return
                 try:
                     event = normalize_inbound(value, account=self.account, media_directory=self.state_directory / "media")
                     await self._dispatch(event)
                 except (OSError, ValueError) as exc:
                     self.last_error = f"WhatsApp 消息处理失败：{exc}"
                     logger.warning("whatsapp.inbound_normalize_failed: %s", type(exc).__name__)
+
+    # -- allowlist / echo dedup ----------------------------------------------------
+
+    def _inbound_allowed(self, value: dict[str, Any]) -> bool:
+        """Bridge-side allowlist is the first gate; this adapter-side copy keeps a
+        hand-run bridge (or a stale packaged bridge) from bypassing it."""
+        if not self._allow_from and not self._allowed_chats:
+            return True
+        chat_id = str(value.get("chat_id") or "")
+        sender_id = str(value.get("sender_id") or "")
+        if self._allowed_chats and not _jid_matches(chat_id, self._allowed_chats):
+            return False
+        if self._allow_from and not (
+            _jid_matches(sender_id, self._allow_from) or _jid_matches(chat_id, self._allow_from)
+        ):
+            return False
+        return True
+
+    def _text_key(self, chat_id: str, text: str) -> str:
+        digest = hashlib.sha256(str(text).encode("utf-8")).hexdigest()
+        return f"{chat_id}\x1f{digest}"
+
+    def _prune_echo(self, now: float) -> None:
+        self._outbound_ids = {
+            key: stamp for key, stamp in self._outbound_ids.items()
+            if now - stamp <= ECHO_TTL_SECONDS
+        }
+        self._outbound_text = {
+            key: stamp for key, stamp in self._outbound_text.items()
+            if now - stamp <= ECHO_TEXT_TTL_SECONDS
+        }
+        while len(self._outbound_ids) > _ECHO_MAX:
+            self._outbound_ids.pop(next(iter(self._outbound_ids)))
+        while len(self._outbound_text) > _ECHO_MAX:
+            self._outbound_text.pop(next(iter(self._outbound_text)))
+
+    def _remember_outbound(self, chat_id: str, message_id: str, text: str) -> None:
+        now = time.monotonic()
+        self._prune_echo(now)
+        if message_id:
+            self._outbound_ids[message_id] = now
+        if text:
+            self._outbound_text[self._text_key(chat_id, text)] = now
+
+    def _is_outbound_echo(self, value: dict[str, Any]) -> bool:
+        self._prune_echo(time.monotonic())
+        event_id = str(value.get("event_id") or "")
+        if event_id and event_id in self._outbound_ids:
+            return True
+        text = str(value.get("text") or "")
+        chat_id = str(value.get("chat_id") or "")
+        return bool(text) and self._text_key(chat_id, text) in self._outbound_text
 
     async def _request(self, payload: dict[str, Any]) -> dict[str, Any]:
         process = self._process
@@ -296,26 +392,85 @@ class WhatsAppAdapter(ChannelAdapter):
         files = attachments or []
         if len(files) > 1:
             return SendResult(ok=False, error="WhatsApp 每条消息目前最多发送一个附件")
-        attachment: dict[str, Any] | None = None
-        if files:
-            file = files[0]
-            if file.local_path:
-                media_path = Path(file.local_path).expanduser().resolve()
-                if not media_path.is_file() or media_path.stat().st_size > _MAX_MEDIA_BYTES:
-                    return SendResult(ok=False, error="WhatsApp 附件不存在或超过 20 MiB")
-                attachment = {"path": str(media_path), "mime_type": file.mime_type, "filename": file.filename or media_path.name}
-            elif file.url.startswith("file://"):
-                media_path = Path(file.url[7:]).expanduser().resolve()
-                if not media_path.is_file() or media_path.stat().st_size > _MAX_MEDIA_BYTES:
-                    return SendResult(ok=False, error="WhatsApp 附件不存在或超过 20 MiB")
-                attachment = {"path": str(media_path), "mime_type": file.mime_type, "filename": file.filename or media_path.name}
-            else:
-                return SendResult(ok=False, error="WhatsApp 出站附件必须是本地文件")
+        body = redact_for_egress(str(content or ""))
+        plan = plan_long_reply(body, self.max_message_length, self.max_reply_messages)
+        if plan.as_file:
+            uploaded = await self.send_text_as_file(target, body, reply_to=reply_to)
+            if uploaded is not None:
+                return uploaded
+        attachment = self._attachment_request(files[0]) if files else None
+        if isinstance(attachment, SendResult):
+            return attachment
+        first_id = ""
+        pieces = plan.messages or [""]
+        for index, piece in enumerate(pieces):
+            try:
+                result = await self._request({
+                    "op": "send",
+                    "chat_id": target,
+                    "text": piece,
+                    "reply_to": str(reply_to or "") if index == 0 else "",
+                    "attachment": attachment if index == 0 else None,
+                })
+            except ChannelAdapterError as exc:
+                return SendResult(ok=False, error=str(exc), retryable=self._connection != "logged_out")
+            message_id = str(result.get("message_id") or "")
+            self._remember_outbound(target, message_id, piece)
+            if index == 0:
+                first_id = message_id
+        return SendResult(ok=True, message_id=first_id)
+
+    def _attachment_request(self, file: Attachment) -> dict[str, Any] | SendResult:
+        if file.local_path:
+            media_path = Path(file.local_path).expanduser().resolve()
+        elif file.url.startswith("file://"):
+            media_path = Path(file.url[7:]).expanduser().resolve()
+        else:
+            return SendResult(ok=False, error="WhatsApp 出站附件必须是本地文件")
+        if not media_path.is_file() or media_path.stat().st_size > _MAX_MEDIA_BYTES:
+            return SendResult(ok=False, error="WhatsApp 附件不存在或超过 20 MiB")
+        return {
+            "path": str(media_path),
+            "mime_type": file.mime_type,
+            "filename": file.filename or media_path.name,
+        }
+
+    async def send_text_as_file(
+        self,
+        chat_id: str,
+        content: str,
+        *,
+        reply_to: str = "",
+        metadata: dict[str, Any] | None = None,
+    ) -> SendResult | None:
+        """Write the complete reply to the channel data directory and send it as a
+        Markdown document; ``None`` falls back to the full chunk list on failure."""
+        outbound = self.state_directory / "outbound"
         try:
-            result = await self._request({"op": "send", "chat_id": target, "text": str(content or ""), "reply_to": str(reply_to or ""), "attachment": attachment})
-            return SendResult(ok=True, message_id=str(result.get("message_id") or ""))
+            outbound.mkdir(parents=True, exist_ok=True)
+            path = outbound / f"atlas-reply-{uuid.uuid4().hex}.md"
+            path.write_bytes(str(content).encode("utf-8"))
+        except OSError:
+            logger.warning("WhatsApp 长回复落盘失败，回退分块发送", exc_info=True)
+            return None
+        try:
+            result = await self._request({
+                "op": "send",
+                "chat_id": str(chat_id),
+                "text": "完整回复见附件",
+                "reply_to": str(reply_to or ""),
+                "attachment": {
+                    "path": str(path),
+                    "mime_type": "text/markdown",
+                    "filename": "atlas-reply.md",
+                },
+            })
         except ChannelAdapterError as exc:
-            return SendResult(ok=False, error=str(exc), retryable=self._connection != "logged_out")
+            logger.warning("WhatsApp 长回复转文件失败，回退分块发送：%s", type(exc).__name__)
+            return None
+        message_id = str(result.get("message_id") or "")
+        self._remember_outbound(str(chat_id), message_id, "atlas-reply.md")
+        return SendResult(ok=True, message_id=message_id)
 
     async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
         return {"title": str(chat_id), "kind": "group" if str(chat_id).endswith("@g.us") else "dm"}

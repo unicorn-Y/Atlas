@@ -12,6 +12,29 @@ let stopped = false;
 let reconnectTimer;
 const logger = pino({ level: 'silent' });
 const maxMediaBytes = 20 * 1024 * 1024;
+// Outbound ids this bridge produced: Baileys can echo our own sends through
+// messages.upsert before the local `fromMe` flag settles, and a replayed id
+// must never reach Atlas as a user message.
+const sentIds = new Set();
+const maxSentIds = 1024;
+const rememberSentId = (id) => {
+  if (!id) return;
+  sentIds.add(String(id));
+  while (sentIds.size > maxSentIds) sentIds.delete(sentIds.values().next().value);
+};
+// Inbound allowlist (full JIDs, bare numbers, or `*`), configured with
+// ATLAS_WHATSAPP_ALLOWED_JIDS. Empty means "no bridge-side restriction"; the
+// adapter keeps its own allow_from/allowed_chats gate either way.
+const allowlist = new Set(
+  String(process.env.ATLAS_WHATSAPP_ALLOWED_JIDS || '')
+    .split(',').map((value) => value.trim().toLowerCase()).filter(Boolean),
+);
+const bareJid = (jid) => String(jid || '').toLowerCase().split('@')[0].split(':')[0];
+const allowedJid = (jid) => {
+  if (allowlist.size === 0) return true;
+  const normalized = String(jid || '').toLowerCase();
+  return allowlist.has('*') || allowlist.has(normalized) || allowlist.has(bareJid(normalized));
+};
 
 async function connect() {
   const { state, saveCreds } = await useMultiFileAuthState(authDir);
@@ -30,6 +53,9 @@ async function connect() {
     if (type !== 'notify') return;
     for (const message of messages) {
       if (!message?.key?.remoteJid || message.key.fromMe) continue;
+      if (message.key.id && sentIds.has(String(message.key.id))) continue;
+      const senderJid = message.key.participant || message.key.remoteJid;
+      if (!allowedJid(message.key.remoteJid) && !allowedJid(senderJid)) continue;
       const body = message.message ?? {};
       const wrapped = body.ephemeralMessage?.message ?? body;
       const messageType = Object.keys(wrapped).find((key) => /Message$/.test(key) && key !== 'protocolMessage') || '';
@@ -78,6 +104,7 @@ async function request(command) {
       content = { [kind]: data, mimetype: mime, ...(kind === 'document' ? { fileName: attachment.filename || path.basename(file) } : {}), ...(command.text ? { caption: command.text } : {}) };
     }
     const result = await socket.sendMessage(jid, content, command.reply_to ? { quoted: { key: { remoteJid: jid, id: command.reply_to, fromMe: false }, message: { conversation: '' } } } : {});
+    rememberSentId(result?.key?.id);
     emit({ type: 'response', id, value: { message_id: result?.key?.id || '' } });
     return;
   }

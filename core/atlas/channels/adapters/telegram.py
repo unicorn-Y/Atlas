@@ -13,15 +13,18 @@ API file download URLs, secret-safe error messages). Differences:
 from __future__ import annotations
 
 import asyncio
+import hmac
 import logging
 import os
 import sqlite3
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 import httpx
 
 from atlas.channels import AdapterAuthError
+from atlas.channels.chunking import plan_long_reply
 from atlas.channels.contract import (
     Attachment,
     ChannelAdapter,
@@ -32,14 +35,20 @@ from atlas.channels.contract import (
     causality_fields,
 )
 from atlas.channels.credentials import channel_credentials
+from atlas.engine.agent.redact import redact_for_egress
 
 logger = logging.getLogger(__name__)
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
 DEFAULT_API_BASE = "https://api.telegram.org"
+#: Platform text ceiling.  Kept as a public constant (external imports) but only
+#: used as the chunk-plan limit — a reply is never sliced down to it.
 MAX_TEXT_LENGTH = 4096
+#: A reply needing more messages than this goes out as one Markdown file.
+MAX_REPLY_MESSAGES = 6
 RETRYABLE_ERROR_CODES = {429, 500, 502, 503, 504}
 AUTH_ERROR_CODES = {401, 403, 404}
+WEBHOOK_SECRET_HEADER = "x-telegram-bot-api-secret-token"
 
 _MEDIA_KIND = {
     "photo": MessageType.IMAGE,
@@ -56,6 +65,26 @@ def file_download_url(api_base: str, token: str, file_path: str) -> str:
     """Normalized Bot API file download URL (same shape the Bot API returns)."""
     base = (api_base or DEFAULT_API_BASE).rstrip("/")
     return f"{base}/file/bot{token}/{str(file_path).lstrip('/')}"
+
+
+def verify_webhook_secret(secret: str, headers: Mapping[str, Any]) -> bool:
+    """Constant-time check of ``X-Telegram-Bot-Api-Secret-Token``.
+
+    ``setWebhook(secret_token=...)`` makes the Bot API echo that value on every
+    HTTP delivery.  This adapter polls ``getUpdates`` (no HTTP ingress, no
+    header), so the helper exists for the webhook-mode surface: polling is
+    authenticated by the bot token itself and never calls it.
+    """
+    if not secret:
+        return False
+    provided = ""
+    for key, value in headers.items():
+        if str(key).lower() == WEBHOOK_SECRET_HEADER:
+            provided = str(value)
+            break
+    if not provided:
+        return False
+    return hmac.compare_digest(str(secret).encode("utf-8"), provided.encode("utf-8"))
 
 
 def default_state_path() -> Path:
@@ -340,6 +369,10 @@ class TelegramAdapter(ChannelAdapter):
 
     # -- outbound -----------------------------------------------------------------
 
+    #: Chunk-plan limit and per-reply message ceiling (never a truncation slice).
+    max_message_length = MAX_TEXT_LENGTH
+    max_reply_messages = MAX_REPLY_MESSAGES
+
     async def send(
         self,
         chat_id: str,
@@ -353,22 +386,92 @@ class TelegramAdapter(ChannelAdapter):
         edit_id = str(metadata.get("edit_message_id") or "")
         if edit_id:
             return await self.edit_message(chat_id, edit_id, content)
-        payload: dict[str, Any] = {"chat_id": chat_id, "text": str(content)[:MAX_TEXT_LENGTH]}
+        body = redact_for_egress(str(content or ""))
+        plan = plan_long_reply(body, self.max_message_length, self.max_reply_messages)
+        if plan.as_file:
+            uploaded = await self.send_text_as_file(
+                chat_id, body, reply_to=reply_to, metadata=metadata)
+            if uploaded is not None:
+                return uploaded
+        first_id = ""
+        for index, piece in enumerate(plan.messages):
+            payload: dict[str, Any] = {"chat_id": chat_id, "text": piece}
+            if index == 0 and reply_to and str(reply_to).isdigit():
+                payload["reply_to_message_id"] = int(reply_to)
+            try:
+                result = await self._request("sendMessage", payload)
+            except AdapterAuthError as exc:
+                return SendResult(ok=False, error=str(exc), retryable=False)
+            except ChannelAdapterError as exc:
+                return SendResult(ok=False, error=str(exc), retryable=True)
+            if index == 0:
+                first_id = str((result or {}).get("message_id", ""))
+        return SendResult(ok=True, message_id=first_id)
+
+    async def send_text_as_file(
+        self,
+        chat_id: str,
+        content: str,
+        *,
+        reply_to: str = "",
+        metadata: dict[str, Any] | None = None,
+    ) -> SendResult | None:
+        """Upload the whole reply as one Markdown document; ``None`` means fall
+        back to the (complete) chunk list when the upload is unavailable."""
+        token = self._token()
+        client = self._client
+        if not token or client is None:
+            return None
+        data: dict[str, Any] = {"chat_id": chat_id, "caption": "完整回复见附件"}
         if reply_to and str(reply_to).isdigit():
-            payload["reply_to_message_id"] = int(reply_to)
+            data["reply_to_message_id"] = int(reply_to)
         try:
-            result = await self._request("sendMessage", payload)
-        except AdapterAuthError as exc:
-            return SendResult(ok=False, error=str(exc), retryable=False)
-        except ChannelAdapterError as exc:
-            return SendResult(ok=False, error=str(exc), retryable=True)
-        return SendResult(ok=True, message_id=str((result or {}).get("message_id", "")))
+            response = await client.post(
+                f"{self.api_base}/bot{token}/sendDocument",
+                data=data,
+                files={
+                    "document": (
+                        "atlas-reply.md",
+                        str(content).encode("utf-8"),
+                        "text/markdown; charset=utf-8",
+                    )
+                },
+                timeout=self.poll_timeout + 10.0,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning("Telegram 长回复转文件失败，回退分块发送", exc_info=True)
+            return None
+        if response.status_code in AUTH_ERROR_CODES:
+            return SendResult(
+                ok=False, error=f"Telegram 鉴权失败（HTTP {response.status_code}）。",
+                retryable=False)
+        if response.status_code >= 400:
+            # Any non-auth rejection means "this upload path is unusable": return
+            # to the caller's complete chunk list rather than losing the reply.
+            logger.warning(
+                "Telegram 文档上传失败（HTTP %s），回退分块发送", response.status_code)
+            return None
+        try:
+            payload = response.json()
+        except ValueError:
+            payload = {}
+        if not isinstance(payload, dict) or not payload.get("ok"):
+            return None
+        message_id = str((payload.get("result") or {}).get("message_id", ""))
+        return SendResult(ok=True, message_id=message_id)
 
     async def edit_message(self, chat_id: str, message_id: str, content: str) -> SendResult:
+        body = redact_for_egress(str(content or ""))
+        if len(body) > self.max_message_length:
+            # An edit cannot grow past the platform ceiling: post the reply as one
+            # or more fresh messages instead of slicing it.
+            return await self.send(chat_id, body, metadata={"edited_from": str(message_id)})
         payload = {
             "chat_id": chat_id,
             "message_id": int(message_id) if str(message_id).isdigit() else message_id,
-            "text": str(content)[:MAX_TEXT_LENGTH],
+            "text": body,
         }
         try:
             await self._request("editMessageText", payload)
@@ -413,4 +516,11 @@ class TelegramAdapter(ChannelAdapter):
             logger.warning("Telegram offset 持久化失败", exc_info=True)
 
 
-__all__ = ["TelegramAdapter", "file_download_url", "default_state_path"]
+__all__ = [
+    "MAX_REPLY_MESSAGES",
+    "TelegramAdapter",
+    "WEBHOOK_SECRET_HEADER",
+    "default_state_path",
+    "file_download_url",
+    "verify_webhook_secret",
+]

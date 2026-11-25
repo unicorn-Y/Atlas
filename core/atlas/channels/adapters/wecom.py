@@ -34,6 +34,7 @@ from atlas.channels.adapters._vendor import wecom_crypto
 from atlas.channels.adapters._vendor.credentials_bridge import get_channel_secret
 from atlas.channels.adapters._vendor.wecom_crypto import WeComCryptoError, WXBizMsgCrypt
 from atlas.channels.adapters._vendor.wecom_send_queue import ChatSendQueueMixin
+from atlas.channels.chunking import plan_long_reply
 from atlas.channels.contract import (
     ChannelAdapter,
     ChannelAdapterError,
@@ -41,6 +42,7 @@ from atlas.channels.contract import (
     MessageType,
     SendResult,
 )
+from atlas.engine.agent.redact import redact_for_egress
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +50,9 @@ DEFAULT_PATH = "/wecom/callback"
 _MAX_BODY = 65_536  # pre-auth body cap: callbacks are small encrypted XML envelopes
 ACCESS_TOKEN_TTL_SECONDS = 7200
 MESSAGE_DEDUP_TTL_SECONDS = 300
+#: Replies needing more byte-chunks than this would be a file if WeCom offered
+#: one; ``message/send`` has no file type, so they still go out in full.
+MAX_REPLY_MESSAGES = 6
 _SEND_URL = "https://qyapi.weixin.qq.com/cgi-bin/message/send?access_token="
 _TOKEN_URL = "https://qyapi.weixin.qq.com/cgi-bin/gettoken"
 _TOKEN_RETRY_CODES = {40001, 42001}
@@ -86,12 +91,35 @@ def _parse_xml(xml_text: str) -> ET.Element:
         return ET.fromstring(xml_text)
 
 
+def callback_timestamp_fresh(
+    timestamp: str, *, now: float | None = None, max_skew_seconds: float = 0.0
+) -> bool:
+    """WeCom callback anti-replay window (opt-in; ``0`` disables the check).
+
+    The AES ``msg_signature`` already covers the envelope, and the per-MsgId
+    dedup window (5 min) suppresses retried callbacks.  Operators that want a
+    strict wall-clock window set ``callback_max_skew_seconds`` (e.g. 300):
+    then a ``timestamp`` outside ``±max_skew_seconds`` is rejected.
+    """
+    if max_skew_seconds <= 0:
+        return True
+    try:
+        stamp = float(str(timestamp).strip())
+    except (TypeError, ValueError):
+        return False
+    if stamp > 10_000_000_000:  # milliseconds
+        stamp /= 1000.0
+    current = time.time() if now is None else float(now)
+    return abs(current - stamp) <= float(max_skew_seconds)
+
+
 class WeComAdapter(ChatSendQueueMixin, ChannelAdapter):
     """Callback-mode adapter. See :meth:`is_available`; crypto is vendored + lazy."""
 
     name = "wecom"
     # message/send keeps only the first 2048 BYTES of text.content and drops the rest silently.
     max_message_length = 2048
+    max_reply_messages = MAX_REPLY_MESSAGES
 
     def __init__(self, config: dict[str, Any], dispatcher) -> None:
         ChannelAdapter.__init__(self, config, dispatcher)
@@ -110,6 +138,11 @@ class WeComAdapter(ChatSendQueueMixin, ChannelAdapter):
         self._user_app_map: dict[str, str] = {}
         self._access_tokens: dict[str, dict[str, Any]] = {}
         self._dedup: dict[str, float] = {}
+        try:
+            self._callback_max_skew_seconds = max(
+                0.0, float(config.get("callback_max_skew_seconds") or 0.0))
+        except (TypeError, ValueError):
+            self._callback_max_skew_seconds = 0.0
 
     # -- configuration ------------------------------------------------------------
 
@@ -227,6 +260,11 @@ class WeComAdapter(ChatSendQueueMixin, ChannelAdapter):
         timestamp = str(query.get("timestamp") or "")
         nonce = str(query.get("nonce") or "")
         echostr = str(query.get("echostr") or "")
+        if not callback_timestamp_fresh(
+            timestamp, max_skew_seconds=self._callback_max_skew_seconds
+        ):
+            logger.warning("[wecom] url verification timestamp outside the replay window")
+            return 403, "signature verification failed"
         for app in self._apps:
             try:
                 crypt = self._crypt_for_app(app)
@@ -244,6 +282,11 @@ class WeComAdapter(ChatSendQueueMixin, ChannelAdapter):
         msg_signature = str(query.get("msg_signature") or "")
         timestamp = str(query.get("timestamp") or "")
         nonce = str(query.get("nonce") or "")
+        if not callback_timestamp_fresh(
+            timestamp, max_skew_seconds=self._callback_max_skew_seconds
+        ):
+            logger.warning("[wecom] callback timestamp outside the replay window")
+            return 401, "stale callback timestamp"
         if _utf8_len(body) > _MAX_BODY:
             logger.warning("[wecom] payload too large (%d bytes) — rejected", _utf8_len(body))
             return 413, "payload too large"
@@ -320,14 +363,25 @@ class WeComAdapter(ChatSendQueueMixin, ChannelAdapter):
         attachments: list[Any] | None = None,
         metadata: dict[str, Any] | None = None,
     ) -> SendResult:
-        """One text message per 2048-byte chunk through the per-chat FIFO + token bucket;
-        stops at the first failure."""
+        """One text message per 2048-BYTE chunk through the per-chat FIFO + token
+        bucket; stops at the first failure.  The reply is never truncated: a plan
+        over ``max_reply_messages`` would be a file upload, but WeCom's
+        ``message/send`` has no file type, so the complete chunk list is sent."""
         if self._http_client is None:
             return SendResult(ok=False, error="not connected")
+        body = redact_for_egress(str(content or ""))
+        # Character-plan ceiling that always fits the byte cap (UTF-8 is <= 4 bytes
+        # per code point); it only sizes the as_file decision.
+        plan = plan_long_reply(
+            body, max(1, self.max_message_length // 4), self.max_reply_messages)
+        if plan.as_file:
+            uploaded = await self.send_text_as_file(chat_id, body)
+            if uploaded is not None:
+                return uploaded
         app = self._resolve_app_for_chat(chat_id)
         try:
             last_message_id = ""
-            for chunk in _split_utf8_chunks(content, self.max_message_length):
+            for chunk in _split_utf8_chunks(body, self.max_message_length):
                 result = await self._enqueue_chat_send(
                     chat_id, lambda chunk=chunk: self._send_text(app, chat_id, chunk))
                 if isinstance(result, SendResult):
@@ -340,6 +394,17 @@ class WeComAdapter(ChatSendQueueMixin, ChannelAdapter):
             logger.exception("WeCom queued message failed")
             return SendResult(ok=False, error=str(exc), retryable=True)
         return SendResult(ok=True, message_id=last_message_id)
+
+    async def send_text_as_file(
+        self,
+        chat_id: str,
+        content: str,
+        *,
+        metadata: dict[str, Any] | None = None,
+    ) -> SendResult | None:
+        """``message/send`` carries only text/markdown/media; there is no text-file
+        upload, so an over-cap reply falls back to the full byte-chunk list."""
+        return None
 
     async def _send_text(self, app: dict[str, Any], chat_id: str, content: str) -> SendResult:
         try:

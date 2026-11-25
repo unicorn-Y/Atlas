@@ -16,13 +16,17 @@ Credentials (config key first, then ``atlas.channel.slack.*`` / env):
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import logging
 import re
+import time
 from typing import Any
 
 from atlas.channels.adapters._vendor import slack_block_kit
 from atlas.channels.adapters._vendor.credentials_bridge import get_channel_secret
+from atlas.channels.chunking import SLACK_MAX_REPLY_MESSAGES, plan_long_reply
 from atlas.channels.contract import (
     Attachment,
     ChannelAdapter,
@@ -32,12 +36,18 @@ from atlas.channels.contract import (
     SendResult,
     causality_fields,
 )
+from atlas.engine.agent.redact import redact_for_egress
 
 logger = logging.getLogger(__name__)
 
 _BLOCKS_PREFIX = "blocks:"
 # Slack hard cap on ``text`` for chat.postMessage (~40k chars).
 _MAX_MESSAGE_LENGTH = 39_000
+MAX_REPLY_MESSAGES = SLACK_MAX_REPLY_MESSAGES
+#: Events API request-signature headers (v0 scheme).
+SLACK_SIGNATURE_HEADER = "x-slack-signature"
+SLACK_TIMESTAMP_HEADER = "x-slack-request-timestamp"
+SLACK_SIGNATURE_TOLERANCE_SECONDS = 300.0
 # Bot-authored / non-user-facing subtypes that must never reach the dispatcher.
 _SKIP_SUBTYPES = {
     "message_changed", "message_deleted", "message_replied", "bot_message",
@@ -50,6 +60,44 @@ _RETRYABLE_SLACK_ERRORS = {
     "request_timeout", "temporarily_unavailable",
 }
 _INVALID_THREAD_ANCHOR_ERRORS = {"thread_not_found", "invalid_thread_ts"}
+
+
+def verify_slack_signature(
+    signing_secret: str,
+    timestamp: str,
+    body: bytes | str,
+    signature: str,
+    *,
+    now: float | None = None,
+    tolerance: float = SLACK_SIGNATURE_TOLERANCE_SECONDS,
+) -> bool:
+    """Validate Slack's Events API ``X-Slack-Signature`` (``v0`` scheme).
+
+    ``v0=hex(HMAC-SHA256(signing_secret, "v0:{timestamp}:{raw_body}"))``; the
+    request timestamp must be inside *tolerance* so a replay fails.  A rotated
+    secret may send several comma-separated ``v0=`` values — any match wins.
+
+    This adapter's inbound transport is Socket Mode: the SDK authenticates the
+    WebSocket and ack envelope, so no HTTP signature exists there.  The helper
+    covers an Events API HTTP receiver.
+    """
+    if not signing_secret or not timestamp or not signature:
+        return False
+    try:
+        stamp = float(str(timestamp).strip())
+    except (TypeError, ValueError):
+        return False
+    current = time.time() if now is None else float(now)
+    if abs(current - stamp) > float(tolerance):
+        return False
+    raw = body if isinstance(body, bytes) else str(body).encode("utf-8")
+    expected = "v0=" + hmac.new(
+        str(signing_secret).encode("utf-8"),
+        b"v0:" + str(timestamp).encode("utf-8") + b":" + raw,
+        hashlib.sha256,
+    ).hexdigest()
+    provided = [part.strip() for part in str(signature).split(",") if part.strip()]
+    return any(hmac.compare_digest(expected, part) for part in provided)
 
 
 def slack_send_error_retryable(error: str, status_code: int | None = None) -> bool:
@@ -82,6 +130,7 @@ class SlackAdapter(ChannelAdapter):
 
     name = "slack"
     max_message_length = _MAX_MESSAGE_LENGTH
+    max_reply_messages = MAX_REPLY_MESSAGES
 
     def __init__(self, config: dict[str, Any], dispatcher) -> None:
         super().__init__(config, dispatcher)
@@ -246,11 +295,72 @@ class SlackAdapter(ChannelAdapter):
     ) -> SendResult:
         if self._web is None:
             return SendResult(ok=False, error="not connected", retryable=True)
-        text, blocks = content, None
-        if content.startswith(_BLOCKS_PREFIX):
-            text, blocks = self._parse_blocks(content[len(_BLOCKS_PREFIX):])
-        else:
-            text = content[: self.max_message_length]
+        body = redact_for_egress(str(content or ""))
+        if body.startswith(_BLOCKS_PREFIX) and len(body) <= self.max_message_length:
+            text, blocks = self._parse_blocks(body[len(_BLOCKS_PREFIX):])
+            return await self._post_message(
+                chat_id, text, blocks, reply_to=reply_to, attachments=attachments)
+        plan = plan_long_reply(body, self.max_message_length, self.max_reply_messages)
+        if plan.as_file:
+            uploaded = await self.send_text_as_file(chat_id, body, reply_to=reply_to)
+            if uploaded is not None:
+                return uploaded
+        first_id = ""
+        pieces = plan.messages or [""]
+        for index, piece in enumerate(pieces):
+            result = await self._post_message(
+                chat_id, piece, None,
+                reply_to=reply_to if index == 0 else "",
+                attachments=attachments if index == 0 else None,
+            )
+            if not result.ok:
+                return result
+            if index == 0:
+                first_id = result.message_id
+        return SendResult(ok=True, message_id=first_id)
+
+    async def send_text_as_file(
+        self,
+        chat_id: str,
+        content: str,
+        *,
+        reply_to: str = "",
+        metadata: dict[str, Any] | None = None,
+    ) -> SendResult | None:
+        """Upload the whole reply as one Markdown file when the SDK client exposes
+        an uploader; ``None`` falls back to the complete chunk list."""
+        uploader = getattr(self._web, "files_upload_v2", None)
+        if not callable(uploader):
+            return None
+        try:
+            response = await uploader(
+                channel=chat_id,
+                content=str(content).encode("utf-8"),
+                filename="atlas-reply.md",
+                title="Atlas reply",
+                **({"thread_ts": reply_to} if reply_to else {}),
+            )
+        except Exception:
+            logger.warning("Slack 长回复转文件失败，回退分块发送", exc_info=True)
+            return None
+        data = getattr(response, "data", None)
+        if not isinstance(data, dict) or not data.get("ok", True):
+            return None
+        file_info = data.get("file") if isinstance(data.get("file"), dict) else {}
+        return SendResult(
+            ok=True,
+            message_id=str(file_info.get("id") or data.get("ts") or ""),
+        )
+
+    async def _post_message(
+        self,
+        chat_id: str,
+        text: str,
+        blocks: list[dict[str, Any]] | None,
+        *,
+        reply_to: str = "",
+        attachments: list[Attachment] | None = None,
+    ) -> SendResult:
         blocks = self._attachment_blocks(attachments, blocks)
         payload: dict[str, Any] = {
             "channel": chat_id,
