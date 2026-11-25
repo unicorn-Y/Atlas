@@ -40,7 +40,10 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('electron', () => mocks);
-vi.mock('./backendProcess.js', () => mocks.backend);
+vi.mock('./backendProcess.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./backendProcess.js')>(),
+  ...mocks.backend,
+}));
 vi.mock('./stdoutSafety.js', () => ({}));
 vi.mock('node:fs', async (original) => ({
   ...await original<typeof import('node:fs')>(),
