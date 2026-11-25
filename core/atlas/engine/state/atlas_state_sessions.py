@@ -909,6 +909,57 @@ class SessionSessionsMixin:
         )
         return matches[0]["id"] if len(matches) == 1 else None
 
+    def resolve_conversation_identity(
+        self, session_id_or_prefix: str, *, include_profile: bool = True,
+    ) -> Optional[dict[str, Any]]:
+        """Canonical identity of the conversation a session id (or unique prefix) addresses.
+
+        A conversation is its compression lineage, not one physical segment: an id that names a parent
+        (a compacted conversation's first segment), a mid-chain segment, or the tip all resolve to the
+        SAME logical identity — one root id, one ordered alias list, and the tip a resume follows. The
+        gateway routing key (``session_key``) and owning ``profile_name`` are part of that identity:
+        compression children inherit them, so the first non-empty value on the lineage is the
+        conversation's, and a profile-scoped key (``agent:<ns>:...``) is returned verbatim, never
+        re-derived. Branch/delegate/reset forks are NOT continuations: they keep their own identity
+        (``_is_explicit_fork_child_row``), so a fork never aliases its parent's conversation.
+
+        Read-only. ``None`` when the id matches no session or an ambiguous prefix.
+        """
+        requested = self.resolve_session_id(str(session_id_or_prefix or "").strip())
+        if not requested:
+            return None
+        session = self.get_session(requested)
+        if session is None:
+            return None
+        if self._is_explicit_fork_child_row(session):
+            lineage = [requested]
+        else:
+            lineage = self.get_compression_lineage(requested) or [requested]
+            if requested not in lineage:
+                lineage = [requested]
+        lineage_sessions = [self.get_session(segment_id) for segment_id in lineage]
+        lineage_sessions = [row for row in lineage_sessions if row]
+        session_keys = [row.get("session_key") for row in lineage_sessions if row.get("session_key")]
+        profiles = [row.get("profile_name") for row in lineage_sessions if row.get("profile_name")]
+        return {
+            "session_id": requested,
+            "root_session_id": lineage[0],
+            "tip_session_id": lineage[-1],
+            "alias_session_ids": list(lineage),
+            "lineage_session_ids": list(lineage),
+            "resume_session_id": lineage[-1],
+            "is_compression_child": bool(
+                session.get("parent_session_id") and requested in lineage
+                and lineage.index(requested) > 0),
+            "parent_session_id": session.get("parent_session_id"),
+            "end_reason": session.get("end_reason"),
+            "source": session.get("source"),
+            "session_key": session_keys[0] if session_keys else None,
+            "lineage_session_keys": list(dict.fromkeys(session_keys)),
+            "profile_name": (profiles[0] if include_profile and profiles else None),
+            "lineage_profile_names": list(dict.fromkeys(profiles)),
+        }
+
     def backfill_null_session_profiles(self, profile_name: str) -> int:
         """Stamp this store's own profile onto legacy ``profile_name IS NULL`` rows, which the fail-closed
         owner ladder cannot route. Never overwrites a non-NULL owner. Returns rows stamped.
