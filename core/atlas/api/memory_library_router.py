@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -34,6 +35,10 @@ from atlas.memory.library.store import Entry
 router = APIRouter(prefix="/api/memlib", tags=["memory-library"])
 log = structlog.get_logger(__name__)
 _dream_task: asyncio.Task[Any] | None = None
+#: True between start_memory_services() and stop_memory_services(). Kept as a
+#: module flag so a second lifespan (tests build several apps in one process)
+#: does not spawn a second dream loop or a second embedding worker.
+_services_started = False
 
 
 def _lib() -> MemoryLibrary:
@@ -117,7 +122,7 @@ async def search(
     if "raw" in requested:
         normalized += ("raw",)
     rows = await _run(_lib().search, q, 1000, history, normalized)
-    _lib().index._schedule_embeddings()
+    _lib().index.schedule_embeddings()
     sources = {x.strip() for x in src.split(",") if x.strip()}
     filtered = []
     for row in rows:
@@ -429,24 +434,101 @@ async def _dream_scheduler() -> None:
             log.warning("memory.library.dream_scheduler_failed", error=str(exc))
 
 
-# Called explicitly from ``application.app_lifespan``. As router ``on_event``
-# handlers these two never ran: FastAPI skips router startup/shutdown events
-# whenever the app is built with a lifespan, so the daily dream loop was dead.
-async def start_dream_scheduler() -> None:
+# The old comment here said ``@router.on_event`` handlers were skipped when the
+# app owns a lifespan, so the daily dream loop never ran. The fix is these
+# explicit lifecycle functions: the application lifespan awaits
+# ``start_memory_services`` / ``stop_memory_services`` instead of decorating
+# handlers on the router. They own the dream scheduler *and* the library's
+# embedding worker / index sqlite handle, so shutdown cannot leave a thread
+# writing vectors into a forgotten index.
+async def _start_dream_task() -> None:
     global _dream_task
     if _dream_task is None or _dream_task.done():
         _dream_task = asyncio.create_task(_dream_scheduler())
 
 
-async def stop_dream_scheduler() -> None:
+async def _stop_dream_task() -> None:
     global _dream_task
-    if _dream_task:
-        _dream_task.cancel()
-        try:
-            await _dream_task
-        except asyncio.CancelledError:
-            pass
-        _dream_task = None
+    task, _dream_task = _dream_task, None
+    if task is None:
+        return
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+    except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
+        pass  # a daemon that failed on its last tick must not block teardown
+
+
+async def start_memory_services() -> None:
+    """Start every memory background service; idempotent and best-effort.
+
+    Safe when no library is configured (``enabled = false``) or the memory root
+    cannot be opened yet: the failure is logged and the library retries on the
+    next recall/search. A failed start still leaves ``stop_memory_services``
+    with concrete state (a dream task and/or a half-open index) to clean up.
+    """
+    global _services_started
+    if _services_started:
+        return
+    _services_started = True
+    try:
+        await _start_dream_task()
+    except (OSError, RuntimeError, ValueError, TypeError, AttributeError) as exc:
+        # A loop that is closing under a test/subprocess teardown must not turn
+        # this into a boot failure; teardown still sees `_services_started`.
+        log.warning("memory.library.dream_scheduler_start_failed", error=str(exc),
+                    error_type=type(exc).__name__)
+    try:
+        library = get_library()
+        if library is None:
+            return
+        library.index.set_event_loop(asyncio.get_running_loop())
+        await asyncio.to_thread(library.start_services)
+        library.index.schedule_embeddings()
+    except (OSError, sqlite3.Error, RuntimeError, ValueError, TypeError,
+            KeyError, AttributeError, ImportError) as exc:
+        log.warning("memory.library.services_start_failed", error=str(exc),
+                    error_type=type(exc).__name__)
+
+
+async def stop_memory_services() -> None:
+    """Stop the dream scheduler, join the embedding worker, close the index.
+
+    Idempotent: every step tolerates a missing task, a library that never
+    started, and an already closed connection. The scheduler is cancelled and
+    awaited *before* the index closes so an in-flight dream cannot sync a closed
+    database.
+    """
+    global _services_started
+    _services_started = False
+    await _stop_dream_task()
+    try:
+        library = get_library()
+    except (OSError, sqlite3.Error, RuntimeError, ValueError, TypeError,
+            KeyError, AttributeError) as exc:
+        log.warning("memory.library.services_stop_lookup_failed", error=str(exc),
+                    error_type=type(exc).__name__)
+        return
+    if library is None:
+        return
+    try:
+        await library.stop_services()
+    except (OSError, sqlite3.Error, RuntimeError, ValueError, TypeError,
+            AttributeError) as exc:
+        log.warning("memory.library.services_stop_failed", error=str(exc),
+                    error_type=type(exc).__name__)
+
+
+async def start_dream_scheduler() -> None:
+    """Compatibility alias for the pre-lifecycle entry point (thin)."""
+    await start_memory_services()
+
+
+async def stop_dream_scheduler() -> None:
+    """Compatibility alias for the pre-lifecycle teardown (thin)."""
+    await stop_memory_services()
 
 
 @router.post("/entry")

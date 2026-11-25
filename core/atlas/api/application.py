@@ -117,20 +117,21 @@ def create_app(
     """Construct an app whose route dependencies resolve its own services."""
     @asynccontextmanager
     async def app_lifespan(app: FastAPI):
-        from atlas.api.memory_library_router import start_dream_scheduler, stop_dream_scheduler
+        from atlas.api.memory_library_router import start_memory_services, stop_memory_services
 
         start_remote_tasks()
-        await start_dream_scheduler()
+        await start_memory_services()
         try:
             async with lifespan(app):
                 yield
         finally:
             # ``@router.on_event`` handlers are never executed when the app owns a
-            # lifespan, so the dream loop and the PTY process trees are closed
+            # lifespan, so the memory services (daily dream loop, embedding
+            # worker and index handle) and the PTY process trees are closed
             # here explicitly. Both are best-effort: one failure must not stop
             # the other teardown step.
             try:
-                await stop_dream_scheduler()
+                await stop_memory_services()
             except (RuntimeError, OSError, ValueError, TypeError, AttributeError):
                 pass
             pty_manager = getattr(services, "terminal_pty_manager", None)

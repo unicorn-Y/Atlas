@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import math
@@ -23,6 +24,28 @@ from urllib.parse import urlsplit
 import httpx
 
 from atlas.engine.kernel.repair import normalize_tool_results
+
+# One retry authority: the ledger, reason classification, backoff cap and the
+# provider-neutral fault classes live in ``atlas.models.retry_ledger``. This
+# module re-exports the fault names every caller already imports from here.
+from atlas.models.retry_ledger import (
+    DEFAULT_MAX_DELAY_S,
+    FAULT_AUTH,
+    FAULT_CONTEXT_OVERFLOW,
+    FAULT_FATAL,
+    FAULT_RATE_LIMIT,
+    FAULT_TRANSIENT_NETWORK,
+    REASON_INVALID_REQUEST,
+    REASON_TRANSPORT,
+    RetryLedger,
+    classify_retry_reason,
+    endpoint_host as _retry_endpoint_host,
+    fault_for_reason,
+    is_retryable_reason,
+    plan_delay,
+    record_retry_state,
+)
+from atlas.models.usage_meter import TokenMeter, measure_usage
 
 
 def _stable_wire_value(value: Any) -> Any:
@@ -56,12 +79,7 @@ def _budget_input_estimate(
     """
     import logging
 
-    from atlas.models.image_tokens import (
-        deepseek_message_image_tokens,
-        is_deepseek_route,
-        iter_image_parts,
-        strip_image_payloads,
-    )
+    from atlas.models.image_tokens import strip_image_payloads
     from atlas.models.tokens import estimate_tokens
 
     def _estimate(items: Any) -> int:
@@ -69,22 +87,43 @@ def _budget_input_estimate(
             json.dumps(items, ensure_ascii=False, default=str), model=wire_model,
         ))
 
-    try:
-        has_images = any(iter_image_parts(messages))
-    except (AttributeError, TypeError, ValueError, KeyError):  # an unreadable shape is simply "no images"
-        has_images = False
-    if not has_images:
+    if not _has_images(messages):
         return _estimate(messages)
     try:
-        image_tokens = (
-            deepseek_message_image_tokens(messages) if is_deepseek_route(route) else 0
+        return _estimate(strip_image_payloads(messages)) + _image_token_estimate(
+            messages, route,
         )
-        return _estimate(strip_image_payloads(messages)) + image_tokens
     except Exception:  # noqa: BLE001 - estimation must never block the request
         logging.getLogger(__name__).warning(
             "model_call.image_token_estimate_failed", exc_info=True,
         )
         return _estimate(messages)
+
+
+def _image_token_estimate(messages: list[dict[str, Any]], route: Any) -> int:
+    """Route-priced visual tokens for one history (0 on non-DeepSeek routes)."""
+    from atlas.models.image_tokens import (
+        deepseek_message_image_tokens,
+        is_deepseek_route,
+    )
+
+    if not _has_images(messages):
+        return 0
+    try:
+        if not is_deepseek_route(route):
+            return 0
+        return max(0, int(deepseek_message_image_tokens(messages)))
+    except Exception:  # noqa: BLE001 - an unreadable image is simply "no price"
+        return 0
+
+
+def _has_images(messages: list[dict[str, Any]]) -> bool:
+    from atlas.models.image_tokens import iter_image_parts
+
+    try:
+        return any(iter_image_parts(messages))
+    except (AttributeError, TypeError, ValueError, KeyError):  # unreadable shape = no images
+        return False
 
 
 @dataclass(slots=True)
@@ -99,6 +138,9 @@ class ModelCallResult:
     reasoning_content: str = ""
     reasoning_details: list[dict[str, Any]] = field(default_factory=list)
     finish_reason: str | None = None
+    # Durable retry ledger snapshot for this call (attempts, reasons, delays,
+    # fallback decisions and metered tokens); empty only for manual construction.
+    retry_state: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -532,12 +574,10 @@ def _backoff(retry_index: int) -> float:
 
 
 # --- Fault classes (DSH llm-retry parity, four-way) -------------------------
-
-FAULT_RATE_LIMIT = "rate_limit"
-FAULT_CONTEXT_OVERFLOW = "context_overflow"
-FAULT_AUTH = "auth_error"
-FAULT_TRANSIENT_NETWORK = "transient_network"
-FAULT_FATAL = "fatal"
+#
+# FAULT_RATE_LIMIT / FAULT_CONTEXT_OVERFLOW / FAULT_AUTH /
+# FAULT_TRANSIENT_NETWORK / FAULT_FATAL are imported above from
+# ``atlas.models.retry_ledger``; that module is their single definition.
 
 DEFAULT_TRANSIENT_NETWORK_MAX_RETRIES = 10
 DEFAULT_RATE_LIMIT_FALLBACK_WAIT_S = 30.0
@@ -565,21 +605,15 @@ def classify_fault(
     candidate; ``context_overflow`` gets one compaction-and-retry; ``auth_error``
     fails immediately (no blind retries); transient transport failures retry
     with bounded backoff. Everything else is fatal for retry purposes.
+
+    The classification itself lives in :mod:`atlas.models.retry_ledger` so the
+    durable ledger, the auxiliary path and this kernel path can never disagree.
     """
     del retry_after_s  # callers read the delay from ModelCallError directly
-    normalized = str(category or "").strip().lower()
-    if normalized in {"rate_limit", "overloaded"} or status in {429, 529}:
-        return FaultProfile(FAULT_RATE_LIMIT, True)
-    if normalized in {"context_window_exceeded", "context_budget", "request_too_large"} or status == 413:
-        return FaultProfile(FAULT_CONTEXT_OVERFLOW, False)
-    if normalized in {"authentication", "billing"} or status in {401, 402}:
-        return FaultProfile(FAULT_AUTH, False, fail_fast=True)
-    if normalized in {
-        "connection", "timeout", "stream", "malformed_response", "empty_response",
-        "provider", "upstream_rejection",
-    } or (status is not None and status >= 500):
-        return FaultProfile(FAULT_TRANSIENT_NETWORK, bool(retryable))
-    return FaultProfile(FAULT_FATAL, bool(retryable))
+    reason = classify_retry_reason(category, status=status, retryable=retryable)
+    fault = fault_for_reason(reason)
+    return FaultProfile(fault, is_retryable_reason(reason) or bool(retryable),
+                        fault == FAULT_AUTH)
 
 
 def _transient_retry_limit() -> int:
@@ -710,22 +744,55 @@ def _discard_task(task: "asyncio.Task[Any]") -> None:
 # close task alive until it finishes.
 _BACKGROUND_CLOSE_TASKS: set["asyncio.Task[Any]"] = set()
 
+#: Close entry points in preference order: aborting a live response is the
+#: fastest way to unblock a read; ``aclose`` covers async transports and
+#: ``close`` the blocking iterators Atlas normally uses.
+_STREAM_CLOSE_METHODS = ("abort", "aclose", "close")
+
+
+def _stream_close_callable(stream: Any) -> Callable[[], Any] | None:
+    for name in _STREAM_CLOSE_METHODS:
+        close = getattr(stream, name, None)
+        if callable(close):
+            return close
+    return None
+
+
+async def _invoke_stream_close(close: Callable[[], Any]) -> None:
+    """Run one close entry point whether it is sync, threaded or awaitable."""
+    if inspect.iscoroutinefunction(close):
+        await close()
+        return
+    result = await asyncio.to_thread(close)
+    if inspect.isawaitable(result):
+        await result
+
+
+async def _close_stream_async(stream: Any) -> bool:
+    """Close/abort *stream* on the event loop; ``True`` when a closer existed.
+
+    A stalled or cancelled model stream must release its HTTP response and
+    socket. Dropping the reference is not enough: the read is blocked in a
+    worker thread and the connection slot stays held for the process lifetime.
+    """
+    close = _stream_close_callable(stream)
+    if close is None:
+        return False
+    try:
+        await _invoke_stream_close(close)
+        return True
+    except Exception:  # noqa: BLE001 - closing must never mask the stream failure
+        logging.getLogger(__name__).debug("model stream close failed", exc_info=True)
+        return False
+
 
 def _close_stream_in_background(stream: Any) -> None:
     """Ask the transport to abort/close *stream* without blocking the event loop."""
-    if stream is None:
-        return
-    close = getattr(stream, "abort", None)
-    if not callable(close):
-        close = getattr(stream, "close", None)
-    if not callable(close):
+    if _stream_close_callable(stream) is None:
         return
 
     async def _close() -> None:
-        try:
-            await asyncio.to_thread(close)
-        except Exception:
-            logging.getLogger(__name__).debug("model stream background close failed", exc_info=True)
+        await _close_stream_async(stream)
 
     try:
         task = asyncio.get_running_loop().create_task(_close())
@@ -964,6 +1031,19 @@ async def complete_stream(
     task_retry_count = 0
     task_retry_wait_s = 0.0
     fast_downgrade_notified = False
+    # One durable ledger and one token meter per model call. Every attempt,
+    # retry decision, fallback and stream→non-stream degradation is recorded
+    # here; nothing else in the process schedules or meters a conversation call.
+    call_id = f"{run_id or 'call'}:{uuid.uuid4().hex[:12]}"
+    ledger = RetryLedger(call_id=call_id, purpose="conversation", model=str(model_id))
+    meter = TokenMeter(purpose="conversation")
+    stream_fallback_seen = 0
+
+    def _publish_retry_state() -> None:
+        snapshot = ledger.snapshot()
+        snapshot["tokens"] = meter.totals()
+        record_retry_state(call_id, snapshot)
+
     # A 401/402 is a credential verdict for THIS provider endpoint, not for every
     # configured candidate. Remember which one failed so the outer loop can still
     # reach a fallback hosted elsewhere while never retrying the same endpoint.
@@ -974,6 +1054,45 @@ async def complete_stream(
             f"{getattr(value, 'provider', '') or ''}\0"
             f"{urlsplit(str(getattr(value, 'base_url', '') or '')).hostname or ''}"
         )
+
+    def _stream_retry_sink(record: dict[str, Any]) -> None:
+        """Record a stream-layer retry/degradation in the one durable ledger."""
+        nonlocal stream_fallback_seen
+        event = str(record.get("event") or "")
+        if event == "degradation":
+            stream_fallback_seen += 1
+            ledger.record(
+                kind="stream_fallback",
+                model=str(record.get("model") or candidate),
+                endpoint=str(record.get("endpoint") or ""),
+                base_url=str(record.get("base_url") or ""),
+                reason=str(record.get("reason") or "transport"),
+                fault=FAULT_TRANSIENT_NETWORK,
+                retryable=True,
+                will_retry=True,
+                retry=int(record.get("attempts") or 0),
+                error=str(record.get("error") or ""),
+                denied_reason="stream_degraded_to_non_stream",
+            )
+            return
+        if event == "retry_scheduled":
+            ledger.record(
+                kind="retry",
+                model=str(record.get("model") or candidate),
+                endpoint=str(record.get("endpoint") or ""),
+                base_url=str(record.get("base_url") or ""),
+                reason=str(record.get("reason") or REASON_TRANSPORT),
+                fault=FAULT_TRANSIENT_NETWORK,
+                retryable=True,
+                will_retry=True,
+                retry=int(record.get("attempt") or 0),
+                delay_s=float(record.get("delay_s") or 0.0),
+                error=str(record.get("error") or ""),
+                denied_reason="stream_transport_retry",
+            )
+            # The stream layer notifies before it sleeps; persist the parked
+            # decision here so the retry is durable during the wait.
+            _publish_retry_state()
 
     for candidate_index, candidate in enumerate(candidates):
         if last_error is not None and last_error.category == "consumer_callback":
@@ -1055,6 +1174,7 @@ async def complete_stream(
             estimated = _budget_input_estimate(
                 request_messages, route=route, wire_model=wire_model,
             )
+            attempt_image_tokens = _image_token_estimate(request_messages, route)
             if usage_budget is not None and not usage_budget.reserve(
                 request_id, estimated, purpose="conversation",
                 model=route.model_id or candidate, wire_model=wire_model,
@@ -1138,6 +1258,8 @@ async def complete_stream(
                 stream = await asyncio.to_thread(
                     router.stream, route, wire_messages,
                     _atlas_allow_transport_retries=usage_budget is None,
+                    _atlas_retry_sink=_stream_retry_sink,
+                    _atlas_retry_model=route.model_id or candidate,
                     **kwargs,
                 )
                 if hasattr(stream, "choices"):
@@ -1158,10 +1280,8 @@ async def complete_stream(
                         waiters, timeout=limit, return_when=asyncio.FIRST_COMPLETED,
                     )
                     if cancel_task is not None and cancel_task in done and cancel_event.is_set():
-                        abort = getattr(stream, "abort", None)
-                        close = abort if callable(abort) else getattr(stream, "close", None)
-                        if callable(close):
-                            await asyncio.to_thread(close)
+                        await _close_stream_async(stream)
+                        stream = None
                         next_task.cancel()
                         await asyncio.gather(next_task, return_exceptions=True)
                         raise asyncio.CancelledError
@@ -1337,13 +1457,33 @@ async def complete_stream(
                     last_usage.get("cache_read"), last_usage,
                 )
                 if usage_budget is not None:
-                    usage_row = _usage_row(result, request_id, wire_model, estimated)
+                    usage_row = _usage_row(result, request_id, wire_model, estimated,
+                                          image_tokens=attempt_image_tokens)
                     usage_row["usage_available"] = bool(
                         last_usage and any(key in last_usage for key in (
                             "prompt_tokens", "input_tokens", "completion_tokens", "output_tokens",
                         ))
                     )
                     usage_budget.record(usage_row)
+                # The committed attempt is metered once, keyed by the attempt id
+                # the kernel minted for this request; a repeated usage packet can
+                # only replace it, never add to it.
+                meter.model = route.model_id or candidate
+                meter.wire_model = wire_model
+                meter.record(
+                    request_id, last_usage, estimated_input_tokens=estimated,
+                    image_tokens=attempt_image_tokens,
+                    kind="stream_fallback" if stream_fallback_seen else "committed",
+                    endpoint=_retry_endpoint_host(route.base_url),
+                )
+                ledger.commit(
+                    model=route.model_id or candidate, base_url=str(route.base_url or ""),
+                    usage=meter.totals(),
+                )
+                result.retry_state = ledger.snapshot()
+                result.retry_state["tokens"] = meter.totals()
+                record_retry_state(call_id, result.retry_state)
+                await _publish(on_event, ledger.event())
                 if on_attempt is not None:
                     event = {"ok": True, "attempt": total_attempts,
                              "model": route.model_id or candidate,
@@ -1367,6 +1507,17 @@ async def complete_stream(
                     logging.getLogger(__name__).debug("model request trace update failed", exc_info=True)
                 if usage_budget is not None:
                     usage_budget.release(request_id)
+                ledger.record(
+                    kind="cancelled", model=route.model_id or candidate,
+                    base_url=str(route.base_url or ""), reason="cancelled",
+                    denied_reason="cancelled", will_retry=False,
+                    error="operation cancelled",
+                )
+                ledger.fail(
+                    model=route.model_id or candidate, base_url=str(route.base_url or ""),
+                    fault="cancelled", reason="cancelled", error="operation cancelled",
+                )
+                _publish_retry_state()
                 await _publish(on_event, {
                     "type": "attempt_discarded", "attempt": total_attempts,
                     "attempt_id": request_id, "category": "cancelled", "retry": False,
@@ -1420,6 +1571,16 @@ async def complete_stream(
                         and "service_tier" in unsupported_tier_text):
                     kwargs.pop("service_tier", None)
                     fast_tier_supported = False
+                    ledger.record(
+                        kind="service_tier_downgrade", model=route.model_id or candidate,
+                        base_url=str(route.base_url or ""), status=error.status,
+                        category=error.category, fault=FAULT_FATAL,
+                        reason=REASON_INVALID_REQUEST, retryable=False,
+                        will_retry=True, retry=1, delay_s=0.0,
+                        denied_reason="service_tier_unsupported",
+                        error=str(error),
+                        extra_secrets=(str(_get(route, "key") or ""),),
+                    )
                     await _publish(on_event, {
                         "type": "service_tier_downgraded", "model": route.model_id or candidate,
                         "requested": "priority", "used": "default",
@@ -1548,12 +1709,26 @@ async def complete_stream(
                     # A provider asking us to wait longer than the budget is a
                     # reason to switch candidates now, not to idle.
                     will_retry = False
+                # DSH llm-retry refuses a provider delay beyond the local cap
+                # instead of sleeping through it (normal mode -> no retry).
+                # Without the cap a single ``Retry-After: 3600`` on the last
+                # candidate parked the turn for an hour.
+                retry_after_cap = _rate_limit_fallback_wait_s()
+                retry_after_beyond_cap = bool(
+                    retry_after is not None and retry_after > retry_after_cap
+                    and (will_retry or rate_limit_fallback)
+                )
+                if retry_after_beyond_cap:
+                    will_retry = False
                 retry_policy_candidate = will_retry
                 retry_denied_reason = None
                 if auth_fail_fast:
                     retry_denied_reason = "auth_error_fail_fast"
-                elif rate_limit_fallback:
+                elif rate_limit_fallback or (retry_after_beyond_cap
+                                             and candidate_index + 1 < len(candidates)):
                     retry_denied_reason = "rate_limit_fallback"
+                elif retry_after_beyond_cap:
+                    retry_denied_reason = "retry_after_beyond_cap"
                 elif fault.fault == FAULT_CONTEXT_OVERFLOW and not overflow_retry:
                     retry_denied_reason = "context_overflow_no_recovery"
                 if task_retry_count >= retry_budget_attempts:
@@ -1611,10 +1786,64 @@ async def complete_stream(
                     overloaded_retry_count + 1 if status == 529 or error.category == "overloaded" else
                     retry_index + 1
                 )
+                retry_reason = classify_retry_reason(
+                    error.category, status=error.status, retryable=error.retryable,
+                )
+                ledger_kind = retry_kind or (
+                    "auth_fallback" if fault.fault == FAULT_AUTH
+                    and candidate_index + 1 < len(candidates) else
+                    "fallback" if candidate_index + 1 < len(candidates) else
+                    "initial"
+                )
+                if attempt_usage and any(key in attempt_usage for key in (
+                    "prompt_tokens", "input_tokens", "completion_tokens", "output_tokens",
+                )):
+                    # A failed attempt that reported usage was still billed by the
+                    # provider; DSH meters every attempt, so record it once under
+                    # this attempt id before the retry replaces the transport.
+                    meter.model = route.model_id or candidate
+                    meter.wire_model = wire_model
+                    meter.record(
+                        request_id, attempt_usage, estimated_input_tokens=estimated,
+                        image_tokens=attempt_image_tokens,
+                        kind=f"discarded:{error.category or 'error'}",
+                        endpoint=_retry_endpoint_host(route.base_url),
+                    )
+                ledger.record(
+                    kind=ledger_kind,
+                    model=route.model_id or candidate,
+                    base_url=str(route.base_url or ""),
+                    status=error.status if isinstance(error.status, int) else None,
+                    category=error.category,
+                    fault=fault.fault,
+                    reason=retry_reason,
+                    retryable=bool(error.retryable),
+                    retry=retry_number if will_retry else 0,
+                    delay_s=delay if will_retry else 0.0,
+                    will_retry=will_retry,
+                    denied_reason=retry_denied_reason,
+                    error=str(error),
+                    usage=_usage_dict(attempt_usage) or None,
+                    extra_secrets=(str(_get(route, "key") or ""),),
+                )
+                if not will_retry:
+                    ledger.fail(
+                        model=route.model_id or candidate, base_url=str(route.base_url or ""),
+                        fault=fault.fault, reason=retry_reason, status=error.status,
+                        error=str(error), denied_reason=retry_denied_reason,
+                        extra_secrets=(str(_get(route, "key") or ""),),
+                    )
+                    _publish_retry_state()
+                else:
+                    # Persist the scheduled retry before the wait: the parked
+                    # decision is durable while the delay is in progress, exactly
+                    # as dsh-llm-retry appends ``llm/retry`` before its wait.
+                    _publish_retry_state()
                 await _publish(on_event, {
                     "type": "attempt_discarded", "attempt": total_attempts,
                     "attempt_id": request_id,
                     "category": error.category, "fault": fault.fault,
+                    "retry_reason": retry_reason,
                     "retry": will_retry,
                     "retry_kind": retry_kind,
                     "retry_number": retry_number if will_retry else None,
@@ -1689,12 +1918,8 @@ async def complete_stream(
                         overloaded_retry_count += 1
             finally:
                 if stream is not None:
-                    close = getattr(stream, "close", None)
-                    if callable(close):
-                        try:
-                            await asyncio.to_thread(close)
-                        except (OSError, ValueError, TypeError, RuntimeError, AttributeError):
-                            pass
+                    await _close_stream_async(stream)
+                    stream = None
         if last_error and getattr(last_error, "fault", "") == FAULT_AUTH:
             # Authentication/billing failures skip only this provider endpoint;
             # another provider's fallback candidate may still work. The next
@@ -1707,49 +1932,214 @@ async def complete_stream(
             break
 
     if last_error is not None:
+        if not ledger.outcome:
+            ledger.fail(
+                model=str(getattr(last_error, "service", "") or model_id),
+                fault=str(getattr(last_error, "fault", "") or FAULT_FATAL),
+                reason=classify_retry_reason(
+                    last_error.category, status=last_error.status,
+                    retryable=last_error.retryable,
+                ),
+                status=last_error.status, error=str(last_error),
+            )
+            _publish_retry_state()
+            await _publish(on_event, ledger.event())
         raise last_error
     raise ModelCallError("No available model route", category="route")
 
 
 def _usage_row(result: ModelCallResult, request_id: str, wire_model: str,
-               estimated_input_tokens: int) -> dict[str, Any]:
-    usage = result.usage
-    input_tokens = usage.get("prompt_tokens", usage.get("input_tokens", usage.get("input", 0)))
-    output_tokens = usage.get("completion_tokens", usage.get("output_tokens", usage.get("output", 0)))
-    try:
-        input_tokens = max(0, int(input_tokens or 0))
-        output_tokens = max(0, int(output_tokens or 0))
-    except (TypeError, ValueError):
-        input_tokens = output_tokens = 0
-    details = usage.get("prompt_tokens_details") or usage.get("input_tokens_details") or {}
-    cached = next((usage.get(key) for key in (
-        "prompt_cache_hit_tokens", "cached_input_tokens", "cache_read_input_tokens", "cached_tokens", "cache_read",
-    ) if usage.get(key) is not None), None)
-    if cached is None and isinstance(details, dict):
-        cached = next((details.get(key) for key in ("cached_tokens", "cache_read")
-                       if details.get(key) is not None), 0)
-    try:
-        cached = max(0, min(input_tokens, int(cached or 0)))
-    except (TypeError, ValueError):
-        cached = 0
-    cache_write = next((usage.get(key) for key in (
-        "cache_creation_input_tokens", "cache_write_input_tokens", "cache_write_tokens",
-    ) if usage.get(key) is not None), 0)
-    try:
-        cache_write = max(0, min(input_tokens - cached, int(cache_write or 0)))
-    except (TypeError, ValueError):
-        cache_write = 0
-    return {
-        "request_id": request_id, "purpose": "conversation", "model": result.model,
-        "provider": result.provider, "wire_model": wire_model,
-        "input_tokens": input_tokens or estimated_input_tokens,
-        "output_tokens": output_tokens,
-        "context_tokens": input_tokens or estimated_input_tokens,
-        "cached_input_tokens": cached,
-        "uncached_input_tokens": max(0, input_tokens - cached - cache_write),
-        "cache_write_tokens": cache_write,
-        "duration_ms": result.duration_ms,
-        **{key: value for key, value in usage.items()
-           if key not in {"prompt_tokens", "completion_tokens", "input_tokens", "output_tokens"}
-           and isinstance(value, (str, int, float, bool))},
-    }
+               estimated_input_tokens: int, image_tokens: int = 0) -> dict[str, Any]:
+    """Atlas usage row for one conversation request, from the one token meter.
+
+    The bucket arithmetic (cache read/write disjoint from uncached input,
+    reasoning as an output subset, image tokens as an estimate-side price) lives
+    in :mod:`atlas.models.usage_meter`; this function no longer recomputes it.
+    """
+    measurement = measure_usage(
+        result.usage, estimated_input_tokens=estimated_input_tokens,
+        image_tokens=image_tokens,
+    )
+    usage = result.usage if isinstance(result.usage, dict) else {}
+    row = measurement.row(
+        request_id=request_id, purpose="conversation", model=result.model,
+        provider=result.provider, wire_model=wire_model, duration_ms=result.duration_ms,
+        extra={
+            key: value for key, value in usage.items()
+            if key not in {"prompt_tokens", "completion_tokens", "input_tokens", "output_tokens"}
+            and isinstance(value, (str, int, float, bool))
+        },
+    )
+    # ``usage_available`` keeps the kernel's historical contract: a provider
+    # reply that carried no prompt/output counters is an estimate, not usage.
+    row["usage_available"] = bool(
+        usage and any(key in usage for key in (
+            "prompt_tokens", "input_tokens", "completion_tokens", "output_tokens",
+        ))
+    )
+    return row
+
+
+async def complete_with_retry(
+    router: Any,
+    model: str,
+    purpose: str,
+    messages: list[dict[str, Any]],
+    *,
+    fallback_models: list[str] | None = None,
+    delays: tuple[float, ...] = (0, 3, 8),
+    max_delay_s: float = DEFAULT_MAX_DELAY_S,
+    ledger: RetryLedger | None = None,
+    secret: str = "",
+    **kwargs: Any,
+) -> Any:
+    """One retry authority for auxiliary multi-step model calls.
+
+    ``atlas.models.resilient.complete_resilient`` used to keep its own copy of
+    the retry policy: a private static delay schedule, its own fault
+    classification and — the real defect — an unconditional ``raise`` on
+    ``FAULT_AUTH``/``FAULT_CONTEXT_OVERFLOW`` *inside* the candidate loop, so a
+    401 on the primary silently aborted the configured fallback chain that
+    had been resolved two lines above. Collapsing it here makes the same
+    classification, Retry-After cap, backoff and durable ledger the kernel
+    uses apply to every caller, and makes a credential verdict advance the
+    chain instead of ending it.
+
+    The chain is ``[model, *fallback_models or user fallback_chain]`` with
+    duplicates removed. Non-retryable faults (auth/quota/context/content/
+    invalid request) skip the candidate immediately; retryable transport,
+    429, 5xx and overloaded faults retry on the same candidate while
+    ``delays`` has budget, honouring ``Retry-After`` inside the cap. A
+    provider delay beyond the cap advances the chain instead of idling.
+    """
+    from atlas.agent.fallback_cooldown import record_failure, record_success
+
+    chain = [str(item) for item in (fallback_models or []) if item]
+    if not chain:
+        try:
+            from atlas.config import load_user_settings
+
+            chain = [
+                str(item) for item in (load_user_settings().get("fallback_chain") or [])
+                if item
+            ]
+        except Exception:  # noqa: BLE001 - no configured chain is simply no fallbacks
+            chain = []
+    ordered = [str(model or ""), *chain]
+    candidates = [
+        item for index, item in enumerate(ordered)
+        if item and item not in ordered[:index]
+    ]
+    if not candidates:
+        raise ModelCallError("No available model route", category="route")
+
+    retries_per_candidate = max(0, len(delays) - 1)
+    active = ledger or RetryLedger(
+        call_id=f"aux:{uuid.uuid4().hex[:12]}", purpose=str(purpose), model=str(model),
+        max_retries=retries_per_candidate, max_delay_s=max_delay_s,
+    )
+    last_error: Exception | None = None
+
+    for candidate in candidates:
+        attempt = 0
+        while True:
+            try:
+                result = await router.complete_for(candidate, purpose, messages, **kwargs)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - provider/transport errors vary
+                last_error = exc
+                category, retryable, status = classify_error(exc)
+                fault = classify_fault(category, status=status, retryable=retryable)
+                reason = classify_retry_reason(category, status=status, retryable=retryable)
+                retry_after = getattr(exc, "retry_after_seconds", None)
+                if retry_after is None:
+                    retry_after = _retry_after(exc)
+                base_url = str(getattr(exc, "base_url", "") or "")
+                if is_retryable_reason(reason) and attempt < retries_per_candidate:
+                    plan = plan_delay(
+                        retry_index=attempt, retry_after_s=retry_after,
+                        max_delay_s=max_delay_s,
+                    )
+                    if not plan.within_cap:
+                        # DSH normal policy refuses a provider delay beyond the
+                        # local cap; advance instead of sleeping through it.
+                        active.record(
+                            kind="fallback", model=candidate, base_url=base_url,
+                            status=status, category=category, fault=fault.fault,
+                            reason=reason, retryable=True, retry=attempt,
+                            will_retry=False, denied_reason="retry_after_beyond_cap",
+                            error=str(exc), extra_secrets=(secret,),
+                        )
+                        break
+                    active.record(
+                        kind="retry" if attempt else "initial", model=candidate,
+                        base_url=base_url, status=status, category=category,
+                        fault=fault.fault, reason=reason, retryable=True,
+                        retry=attempt + 1, delay_s=plan.delay_s, will_retry=True,
+                        error=str(exc), extra_secrets=(secret,),
+                    )
+                    # DSH persists the retry event *before* the cancellable wait:
+                    # the parked decision must be observable while we sleep.
+                    record_retry_state(active.call_id, active.snapshot())
+                    record_failure(candidate)
+                    if plan.delay_s > 0:
+                        await asyncio.sleep(plan.delay_s)
+                    attempt += 1
+                    continue
+                # Non-retryable on this candidate: auth/quota/context/content/
+                # invalid request (or the retry budget ran out). Record the
+                # decision and walk to the next configured fallback rather than
+                # aborting the chain.
+                active.record(
+                    kind="fallback" if candidates.index(candidate) + 1 < len(candidates)
+                    else "initial",
+                    model=candidate, base_url=base_url, status=status,
+                    category=category, fault=fault.fault, reason=reason,
+                    retryable=bool(retryable), retry=0, will_retry=False,
+                    denied_reason=(
+                        "auth_error_fallback" if fault.fault == FAULT_AUTH else
+                        "context_overflow_fallback" if fault.fault == FAULT_CONTEXT_OVERFLOW
+                        else "retry_budget_exhausted" if is_retryable_reason(reason)
+                        else f"{reason}_fallback"
+                    ),
+                    error=str(exc), extra_secrets=(secret,),
+                )
+                if retryable:
+                    record_failure(candidate)
+                break
+            record_success(candidate)
+            active.commit(
+                model=candidate, base_url=str(getattr(result, "base_url", "") or ""),
+                usage=getattr(result, "usage", None) if isinstance(
+                    getattr(result, "usage", None), dict) else None,
+            )
+            snapshot = active.snapshot()
+            try:
+                from dataclasses import replace as _dataclass_replace
+
+                result = _dataclass_replace(result, retry_state=snapshot)
+            except (TypeError, ValueError, AttributeError):
+                try:
+                    result.retry_state = snapshot
+                except (AttributeError, TypeError):  # frozen legacy result
+                    pass
+            record_retry_state(active.call_id, snapshot)
+            return result
+
+    if last_error is not None:
+        if not active.outcome:
+            active.fail(
+                model=str(model),
+                fault=str(getattr(last_error, "fault", "") or FAULT_FATAL),
+                reason=classify_retry_reason(
+                    str(getattr(last_error, "category", "") or "model"),
+                    status=getattr(last_error, "status", None),
+                    retryable=bool(getattr(last_error, "retryable", False)),
+                ),
+                status=getattr(last_error, "status", None), error=str(last_error),
+                extra_secrets=(secret,),
+            )
+        record_retry_state(active.call_id, active.snapshot())
+        raise last_error
+    raise ModelCallError("No available model route", category="route")

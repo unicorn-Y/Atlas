@@ -284,7 +284,7 @@ class MemoryStore:
             if not ignore.exists():
                 ignore.write_text(".index.sqlite*\n", encoding="utf-8")
             ignore_text = ignore.read_text(encoding="utf-8")
-            for pattern in (".queue.sqlite", ".git-before-forget-*", ".git-rewrite-tmp"):
+            for pattern in (".queue.sqlite*", ".git-before-forget-*", ".git-rewrite-tmp"):
                 if pattern not in ignore_text.splitlines():
                     with ignore.open("a", encoding="utf-8") as handle:
                         if ignore_text and not ignore_text.endswith(("\n", "\r")):
@@ -410,9 +410,19 @@ class MemoryStore:
 
     def redact_diary(self, needles: list[str]) -> int:
         """Blank out forgotten text in the raw diary so search cannot bring it back."""
+        return len(self.redact_diary_paths(needles))
+
+    def redact_diary_paths(self, needles: list[str]) -> list[str]:
+        """Redact the needles and return the pages that actually changed.
+
+        ``forget`` needs the changed paths, not just a count: they are the pages
+        whose derived index rows must be purged even when a concurrent sync has
+        already recorded the new hash. The count-only API stays for callers that
+        only report a number.
+        """
         needles = sorted({n.strip() for n in needles if n and len(n.strip()) >= 2},
                          key=len, reverse=True)
-        changed = 0
+        changed: list[str] = []
         for rel in [*self.diary_pages(),
                     *(f"{EPISODES}/{p.name}" for p in sorted((self.root / EPISODES).glob("*.md")))]:
             path = self.root / rel
@@ -422,7 +432,7 @@ class MemoryStore:
                 new = new.replace(needle, "（已按你的要求忘掉）")
             if new != text:
                 path.write_text(new, encoding="utf-8")
-                changed += 1
+                changed.append(rel)
         return changed
 
     # ---------- tombstones ----------

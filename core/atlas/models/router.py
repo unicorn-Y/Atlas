@@ -15,6 +15,7 @@ import ipaddress
 import json
 import threading
 import time
+import uuid
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -36,6 +37,7 @@ from atlas.models.network_transport import (
     build_model_httpx_client,
     load_model_network_settings,
 )
+from atlas.models.retry_ledger import backoff_delay
 from atlas.models.stream_resilience import (
     StreamResiliencePolicy,
     get_stream_resilience_manager,
@@ -169,6 +171,9 @@ class CompletionResult:
     text: str
     usage: Any = field(default=None, repr=False, compare=False)
     raw: Any = field(default=None, repr=False, compare=False)
+    # Durable retry ledger snapshot for this auxiliary call (attempts, reasons,
+    # delays and metered tokens); the kernel's single retry authority fills it.
+    retry_state: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
 
 NativeProbe = Callable[[str, str, str], Any]
@@ -442,7 +447,6 @@ class ModelRouter:
         """Run one auxiliary request over the same Atlas-owned HTTP transport."""
         wire_model = route.wire_model or route.model
         usage_callback = kwargs.pop("usage_callback", None) or _USAGE_CALLBACK.get()
-        from atlas.engine.agent.turn_usage import new_usage_request_id
         from atlas.usage import env_run_usage_budget
 
         if route.purpose in _MEMORY_AUXILIARY_PURPOSES and kwargs.get("timeout") is None:
@@ -458,7 +462,7 @@ class ModelRouter:
             memory_extra_body.setdefault("reasoning_effort", "low")
             kwargs["extra_body"] = memory_extra_body
 
-        request_id = new_usage_request_id()
+        request_id = uuid.uuid4().hex
         network = ModelNetworkSettings(
             proxy_url=route.network_proxy_url,
             ca_bundle_path=route.network_ca_bundle_path,
@@ -487,18 +491,31 @@ class ModelRouter:
             raise
         text = _response_text(response)
         usage = response.get("usage") if isinstance(response, dict) else getattr(response, "usage", None)
-        from atlas.engine.agent.turn_usage import report_auxiliary_usage
+        if usage is None:
+            # The provider sent no counters: charge nothing and release the
+            # reservation, exactly like the old auxiliary path did.
+            if budget is not None:
+                budget.release(request_id)
+            return CompletionResult(text=text, usage=usage, raw=response)
+        # One authoritative meter for every Atlas request: the auxiliary row is
+        # built by ``atlas.models.usage_meter`` (same disjoint cache buckets,
+        # reasoning subset and image price the conversation path uses), instead
+        # of the kernel-owned duplicate in ``turn_usage.report_auxiliary_usage``
+        # which dropped cached/cache-write tokens from the billed input.
+        from atlas.models.usage_meter import measure_usage
 
-        observed = report_auxiliary_usage(
-            usage_callback, response, purpose=route.purpose,
-            model=route.model_id or route.model, provider=route.provider,
-            api_mode=route.api_mode, wire_model=wire_model, request_id=request_id,
+        measured = measure_usage(
+            usage, estimated_input_tokens=estimate,
+            image_tokens=_auxiliary_image_tokens(route, messages),
         )
-        if observed is not None and budget is not None:
-            budget.record(observed[0])
-        elif budget is not None:
-            budget.release(request_id)
-        observed = observed[1] if observed is not None else None
+        row = measured.row(
+            request_id=request_id, purpose=route.purpose,
+            model=route.model_id or route.model, provider=route.provider,
+            wire_model=wire_model, extra={"api_mode": route.api_mode},
+        )
+        if budget is not None:
+            budget.record(row)
+        observed = usage_callback(row) if usage_callback is not None else None
         if inspect.isawaitable(observed):
             try:
                 await observed
@@ -521,6 +538,13 @@ class ModelRouter:
             kwargs["timeout"] = _provider_timeout(route, streaming=True)
         semaphore = _provider_semaphore(route)
         allow_transport_retries = kwargs.pop("_atlas_allow_transport_retries", True)
+        # The kernel's durable retry ledger receives every stream-layer retry
+        # and the one stream→non-stream degradation through this sink. These are
+        # transport seams, never provider request fields, so they are popped
+        # before the request body is built.
+        retry_sink = kwargs.pop("_atlas_retry_sink", None)
+        kwargs.pop("_atlas_retry_model", None)  # model identity is on the route
+        endpoint = _stream_endpoint(route)
 
         managed: _ManagedBlockingStream
         policy = _stream_policy(allow_transport_retries)
@@ -557,8 +581,10 @@ class ModelRouter:
                     key=circuit_key,
                     provider=route.provider,
                     model=route.wire_model or route.model,
+                    endpoint=endpoint,
                     retry_allowed=managed.retry_allowed,
                     manager=get_stream_resilience_manager(),
+                    observer=retry_sink if callable(retry_sink) else None,
                 )
             finally:
                 semaphore.release()
@@ -649,6 +675,24 @@ def _stream_circuit_key(route: RouteSpec) -> str:
         str(route.provider or ""), str(route.api_mode or ""),
         str(route.base_url or ""), str(route.wire_model or route.model or ""),
     ))
+
+
+def _stream_endpoint(route: RouteSpec) -> str:
+    """``host:port`` of the stream endpoint for the durable retry ledger."""
+    from atlas.models.retry_ledger import endpoint_host
+
+    return endpoint_host(route.base_url)
+
+
+def _auxiliary_image_tokens(route: RouteSpec, messages: list[dict[str, Any]]) -> int:
+    """Route-priced visual tokens for one auxiliary request (0 when unpriced)."""
+    try:
+        if not messages or not any(iter_image_parts(messages)):
+            return 0
+        return max(0, int(deepseek_message_image_tokens(messages))) \
+            if is_deepseek_route(route) else 0
+    except Exception:  # noqa: BLE001 - an unreadable image is simply "no price"
+        return 0
 
 
 def _response_text(response: Any) -> str:
@@ -1071,7 +1115,15 @@ _TRANSIENT_MODEL_ERRORS = (
     httpx.ConnectError, httpx.ConnectTimeout, httpx.RemoteProtocolError,
     httpx.ReadError, httpx.WriteError, httpx.ReadTimeout, httpx.WriteTimeout,
 )
-_MODEL_RETRY_DELAYS = (0.25, 0.6)
+# This is the *transport* layer below the kernel's retry policy: it re-issues a
+# request whose socket died before any body arrived. Its delays are generated by
+# the one bounded-backoff formula in ``atlas.models.retry_ledger`` instead of a
+# private literal tuple, so the process has a single backoff definition.
+_MODEL_TRANSPORT_RETRIES = 2
+_MODEL_RETRY_DELAYS: tuple[float, ...] = tuple(
+    backoff_delay(attempt, base_delay_s=0.25, max_delay_s=1.0)
+    for attempt in range(_MODEL_TRANSPORT_RETRIES)
+)
 
 
 def _pool_key(route: RouteSpec, network: ModelNetworkSettings) -> tuple[Any, ...]:

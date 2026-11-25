@@ -46,6 +46,15 @@ class TurnQueue:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         db = sqlite3.connect(self.path, timeout=30)
         db.row_factory = sqlite3.Row
+        # Two Atlas processes share this queue (desktop + CLI, and a restarted
+        # service whose predecessor has not exited). WAL + a busy timeout let a
+        # claim() wait out the other writer instead of failing with "database is
+        # locked" and dropping the turn.
+        db.execute("PRAGMA journal_mode = WAL")
+        db.execute("PRAGMA busy_timeout = 5000")
+        # A forgotten turn is blanked in place; overwrite the old cells so the
+        # phrase is not recoverable from the queue database's free pages.
+        db.execute("PRAGMA secure_delete = ON")
         db.execute("""CREATE TABLE IF NOT EXISTS pending(
             id INTEGER PRIMARY KEY, created TEXT, session TEXT, mode TEXT,
             user_text TEXT, assistant_text TEXT,
@@ -235,6 +244,38 @@ class TurnQueue:
                 "OR in_flight_owner IS NOT NULL"
             )
             return int(cursor.rowcount or 0)
+
+    def redact_texts(self, needles: list[str]) -> int:
+        """Blank forgotten text in *pending* turns and report how many rows changed.
+
+        The queue is a durable staging copy of the same user text the Markdown
+        pages quote, so a forget that only cleans the pages leaves the phrase
+        here until the queue is drained (and would then re-extract it). Matching
+        is exact-substring, row by row: unrelated pending turns are untouched,
+        and rows that only share a hash are not deleted.
+        """
+        clean = sorted({n.strip() for n in needles if n and len(n.strip()) >= 2},
+                       key=len, reverse=True)
+        if not clean:
+            return 0
+        changed = 0
+        with self._connection() as db:
+            rows = db.execute("SELECT id, user_text, assistant_text FROM pending").fetchall()
+            for row in rows:
+                user = str(row["user_text"] or "")
+                assistant = str(row["assistant_text"] or "")
+                if not any(needle in user or needle in assistant for needle in clean):
+                    continue
+                new_user, new_assistant = user, assistant
+                for needle in clean:
+                    new_user = new_user.replace(needle, "（已按你的要求忘掉）")
+                    new_assistant = new_assistant.replace(needle, "（已按你的要求忘掉）")
+                if (new_user, new_assistant) == (user, assistant):
+                    continue
+                db.execute("UPDATE pending SET user_text=?, assistant_text=? WHERE id=?",
+                           (new_user, new_assistant, int(row["id"])))
+                changed += 1
+        return changed
 
     def count(self) -> int:
         with self._connection() as db:

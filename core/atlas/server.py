@@ -1085,6 +1085,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             except Exception:  # noqa: BLE001 — a broken job ledger must not block the API
                 log.exception("jobs.engine_start_failed")
         services.connector_service = connector_service
+        # PACK-42: the HTTP connector lifecycle resolves through the same
+        # ConnectorService this server owns — one document, one instance.
+        from atlas.credentials.connector_credentials import (
+            ConnectorCredentialStore,
+            set_connector_credentials,
+        )
+
+        set_connector_credentials(ConnectorCredentialStore(connector_service))
         services.mcp_manager = mcp_manager
         # W8-2/W8-5: claim the legacy default path before deferred startup can
         # construct its own client, so the same tools.servers table is never

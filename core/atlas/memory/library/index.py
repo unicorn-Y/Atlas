@@ -13,6 +13,7 @@ Ported from OpenClaw memory-core:
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import hashlib
 import math
 import os
@@ -20,6 +21,7 @@ import re
 import sqlite3
 import struct
 import threading
+from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -121,6 +123,12 @@ class MemoryIndex:
         self._vector_cache: dict[str, list[dict[str, Any]]] = {}
         self._vector_matrix_cache: dict[tuple[str, int], tuple[list[dict[str, Any]], Any, Any]] | None = None
         self._entities_cache: list[tuple[str, list[str]]] | None = None
+        # Lifecycle: the embedding worker must be stoppable and the sqlite
+        # handle closable (with a WAL checkpoint) on service shutdown. ``_closed``
+        # also keeps a late embedding thread from silently reopening the index
+        # after shutdown and resurrecting forgotten rows.
+        self._stop_event = threading.Event()
+        self._closed = False
 
     def _conn(self) -> sqlite3.Connection:
         # Creation/migration touches the shared connection, so serialise it.
@@ -130,6 +138,8 @@ class MemoryIndex:
 
     def _open_conn_locked(self) -> sqlite3.Connection:
         if self._db is None:
+            if self._closed:
+                raise RuntimeError("memory index is closed; call resume() first")
             self.path.parent.mkdir(parents=True, exist_ok=True)
             db = sqlite3.connect(self.path, check_same_thread=False)
             db.row_factory = sqlite3.Row
@@ -138,6 +148,9 @@ class MemoryIndex:
             # writers interleave instead of failing with "database is locked".
             db.execute("PRAGMA journal_mode = WAL")
             db.execute("PRAGMA busy_timeout = 5000")
+            # Derived rows are the search copy of user text; overwrite deleted
+            # cells so a forgotten phrase cannot be scraped out of free pages.
+            db.execute("PRAGMA secure_delete = ON")
             db.executescript(_SCHEMA)
             schema = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='items'").fetchone()[0]
             if "'episode'" not in schema:
@@ -174,6 +187,20 @@ class MemoryIndex:
         return self._db
 
     # ---------- sync ----------
+    def _invalidate_caches(self) -> None:
+        """Drop every in-memory derivation of the index in one place.
+
+        Sync, rebuild and forget all change what the index means; a caller that
+        forgets one of these caches hands a forgotten row back to the next
+        search (``_vector_cache`` is keyed by query and would survive a delete
+        untouched). Keeping the list here means a future cache has one place to
+        register instead of three branches to remember.
+        """
+        self._idf_cache = None
+        self._vector_cache.clear()
+        self._vector_matrix_cache = None
+        self._entities_cache = None
+
     def sync(self) -> int:
         """Re-index every file whose content hash changed; drop vanished files."""
         with self._lock:
@@ -198,10 +225,7 @@ class MemoryIndex:
                 changed += 1
             if changed:
                 db.commit()
-                self._idf_cache = None
-                self._vector_cache.clear()
-                self._vector_matrix_cache = None
-                self._entities_cache = None
+                self._invalidate_caches()
             self._schedule_embeddings()
             return changed
 
@@ -214,16 +238,51 @@ class MemoryIndex:
                 "DELETE FROM items; DELETE FROM items_fts; DELETE FROM files; DELETE FROM vectors;"
             )
             db.commit()
-            self._vector_cache.clear()
-            self._vector_matrix_cache = None
+            self._invalidate_caches()
         self.sync()
 
-    def _drop(self, db: sqlite3.Connection, rel: str) -> None:
+    def forget(self, item_ids: Iterable[str] = (), paths: Iterable[str] = ()) -> dict[str, int]:
+        """Purge derived state for forgotten entries, deterministically.
+
+        ``sync()`` only reindexes a page whose content hash changed, so a forget
+        that races a sync, or a page whose bytes happen to stay identical, can
+        leave the old text in ``items_fts`` and its embedding in ``vectors``.
+        This runs under the index lock, deletes by id *and* by path, forgets the
+        ``files`` hash (so the next sync re-reads the authoritative page) and
+        clears every query cache, including ``_vector_cache``.
+
+        Returns counts for the caller's report/tests.
+        """
+        ids = {str(item_id) for item_id in item_ids if item_id}
+        rels = {str(rel) for rel in paths if rel}
+        with self._lock:
+            db = self._conn()
+            item_rows = 0
+            fts_rows = 0
+            vector_rows = 0
+            for rel in rels:
+                dropped = self._drop(db, rel)
+                item_rows += dropped["items"]
+                fts_rows += dropped["fts"]
+                vector_rows += dropped["vectors"]
+                db.execute("DELETE FROM files WHERE path = ?", (rel,))
+            # An id that already vanished from ``items`` (rebuilt/synced between the
+            # page write and this call) still leaves its vector keyed by id.
+            for item_id in ids:
+                vector_rows += max(0, db.execute("DELETE FROM vectors WHERE id = ?", (item_id,)).rowcount)
+            db.commit()
+            self._invalidate_caches()
+        return {"ids": len(ids), "paths": len(rels), "items": item_rows,
+                "fts": fts_rows, "vectors": vector_rows}
+
+    def _drop(self, db: sqlite3.Connection, rel: str) -> dict[str, int]:
+        """Delete every derived row for one page; returns what was removed."""
         rows = [row["rowid"] for row in db.execute("SELECT rowid FROM items WHERE path = ?", (rel,))]
         ids = [row["id"] for row in db.execute("SELECT id FROM items WHERE path = ?", (rel,))]
         db.executemany("DELETE FROM items_fts WHERE rowid = ?", [(r,) for r in rows])
         db.executemany("DELETE FROM vectors WHERE id = ?", [(item_id,) for item_id in ids])
         db.execute("DELETE FROM items WHERE path = ?", (rel,))
+        return {"items": len(rows), "fts": len(rows), "vectors": len(ids)}
 
     def _insert(self, db: sqlite3.Connection, row: dict[str, Any]) -> None:
         searchable = " ".join(filter(None, [row.get("search_text") or row["text"],
@@ -346,7 +405,6 @@ class MemoryIndex:
             avg_len = float(row_avg[0]) if row_avg and row_avg[0] else 20.0
         now = now or datetime.now().astimezone()
         excluded = set(exclude_paths)
-        q_weight = sum(idf[t] for t in useful) or 1.0
         results = []
         for row in rows:
             if (row["kind"] not in kinds or row["path"] in excluded or
@@ -392,6 +450,9 @@ class MemoryIndex:
         if os.environ.get("ATLAS_TEST_DISABLE_MEMORY_EMBEDDINGS") == "1":
             self._embedding_state = "disabled_for_test"
             return
+        if self._closed or self._stop_event.is_set():
+            self._embedding_state = "stopped"
+            return
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
@@ -432,6 +493,78 @@ class MemoryIndex:
             )
             self._embedding_thread.start()
 
+    def schedule_embeddings(self) -> None:
+        """Public entry point; eval benches still patch the private worker hook."""
+        self._schedule_embeddings()
+
+    # ---------- lifecycle ----------
+    def resume(self) -> None:
+        """Allow work again after :meth:`close`; safe to call before any use."""
+        with self._lock:
+            self._stop_event.clear()
+            if self._closed:
+                self._closed = False
+                self._embedding_state = "building"
+
+    def request_stop(self) -> None:
+        """Ask the embedding worker to stop; it exits at the next batch boundary."""
+        self._stop_event.set()
+
+    async def aclose(self, timeout: float = 5.0) -> dict[str, Any]:
+        """Stop the vector worker (bounded) and close the sqlite handle."""
+        self.request_stop()
+        pending = self._embedding_task
+        if pending is not None and not pending.done():
+            cancel = getattr(pending, "cancel", None)
+            if callable(cancel):
+                try:
+                    cancel()
+                except (AttributeError, RuntimeError) as exc:
+                    log.debug("memory.index.cancel_failed", error=str(exc))
+            awaitable: Any = pending if asyncio.isfuture(pending) else None
+            if awaitable is None and isinstance(pending, concurrent.futures.Future):
+                awaitable = asyncio.wrap_future(pending)
+            if awaitable is not None:
+                try:
+                    await asyncio.wait_for(asyncio.shield(awaitable), max(0.1, timeout))
+                except (asyncio.CancelledError, TimeoutError, Exception) as exc:  # noqa: BLE001 - a worker that outlives the timeout is joined below.
+                    log.debug("memory.index.embed_worker_still_running", error=str(exc))
+        return await asyncio.to_thread(self.close, timeout)
+
+    def close(self, timeout: float = 5.0) -> dict[str, Any]:
+        """Join the embedding thread (bounded) and close the index database.
+
+        Idempotent. The WAL checkpoint runs before ``close()`` so a shutdown
+        leaves no ``-wal`` file holding forgotten rows behind; ``_closed`` stops
+        an embedding worker that outlived the join from reopening the database
+        and writing a stale vector.
+        """
+        self._stop_event.set()
+        thread = self._embedding_thread
+        joined = True
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(max(0.0, timeout))
+            joined = not thread.is_alive()
+        with self._lock:
+            db, self._db = self._db, None
+            checkpoint: dict[str, Any] = {"performed": False}
+            if db is not None:
+                try:
+                    row = db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+                    checkpoint = {"performed": True, "result": list(row) if row else []}
+                except sqlite3.Error as exc:
+                    checkpoint = {"performed": False, "error": str(exc)}
+                try:
+                    db.close()
+                except sqlite3.Error as exc:
+                    log.warning("memory.index.close_failed", error=str(exc))
+            self._closed = True
+            self._embedding_task = None
+            self._embedding_thread = None if joined else thread
+            self._invalidate_caches()
+            self._embedding_state = "stopped"
+        return {"closed": True, "thread_joined": joined, "checkpoint": checkpoint}
+
     def set_event_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         self._event_loop = loop
 
@@ -439,10 +572,17 @@ class MemoryIndex:
         from .embed import embed_texts
 
         added = 0
+        stopped = False
+        if self._closed or self._stop_event.is_set():
+            self._embedding_state = "stopped"
+            return added
         try:
             # Every DB read/write holds the same lock as sync(); only the
             # embedding computation runs outside it.
             with self._lock:
+                if self._stop_event.is_set() or self._closed:
+                    self._embedding_state = "stopped"
+                    return added
                 db = self._conn()
                 rows = []
                 for row in db.execute("SELECT i.id,i.text,v.text_hash FROM items i LEFT JOIN vectors v ON i.id=v.id"):
@@ -452,6 +592,9 @@ class MemoryIndex:
                         rows.append(row)
                 rows = rows[:100000]
             for start in range(0, len(rows), 64):
+                if self._stop_event.is_set() or self._closed:
+                    stopped = True
+                    break
                 batch = rows[start:start + 64]
                 vectors = embed_texts([row["text"] for row in batch])
                 if vectors is None:
@@ -459,6 +602,9 @@ class MemoryIndex:
                     return added
                 written = 0
                 with self._lock:
+                    if self._stop_event.is_set() or self._closed:
+                        stopped = True
+                        break
                     db = self._conn()
                     for row, vector in zip(batch, vectors):
                         # rebuild()/forget may have removed or rewritten the item
@@ -479,9 +625,12 @@ class MemoryIndex:
             if added:
                 self._vector_cache.clear()
                 self._vector_matrix_cache = None
-            self._embedding_state = "ready"
+            self._embedding_state = "stopped" if stopped else "ready"
             return added
         except Exception as exc:  # noqa: BLE001 - vector failures must not take down lexical search.
+            if self._stop_event.is_set() or self._closed:
+                self._embedding_state = "stopped"
+                return added
             self._embedding_state = "unavailable"
             log.warning("memory.index.embed_failed", error=str(exc), exc_info=True)
             return added

@@ -1,9 +1,14 @@
 """Notion connector backend: credentials, search, read, append, create.
 
-Mirrors the Linear connector's posture: the API key lives in
-:mod:`atlas.secrets_store` (never in config or a returned payload), every
-request is sent to the fixed Notion host with redirects disabled, and the HTTP
-transport is injectable so tests never need a real workspace.
+The API key lives in the *unified* connector credential lifecycle
+(:mod:`atlas.credentials.connector_credentials`) — one document, owner-only
+permissions, atomic writes, and a disconnect that erases the secret from disk
+and from memory.  The credentials module's contained legacy adoption is the
+only reader of the pre-PACK-42 ``ATLAS_NOTION_API_KEY`` slot; this module reads
+and writes nothing else.
+
+Every request is sent to the fixed Notion host with redirects disabled, and the
+HTTP transport is injectable so tests never need a real workspace.
 
 Notion's API has no "markdown body" primitive. This module converts the small
 practical subset the agent needs — headings, paragraphs, bulleted/numbered
@@ -18,20 +23,49 @@ from typing import Any, Protocol
 
 import httpx
 
-NOTION_SECRET_NAME = "ATLAS_NOTION_API_KEY"
+from atlas.connectors.registry import (
+    Connector,
+    ConnectorRequestError,
+)
+from atlas.credentials.connector_credentials import (
+    LEGACY_SECRET_NAMES,
+    ConnectorCredentialNotConfigured,
+    connector_credentials,
+)
+
+CONNECTOR_ID = "notion"
+#: Legacy slot name, kept only so status payloads can name what was adopted.
+NOTION_SECRET_NAME = LEGACY_SECRET_NAMES[CONNECTOR_ID]
 NOTION_API_BASE = "https://api.notion.com"
 NOTION_VERSION = "2022-06-28"
 REQUEST_TIMEOUT = httpx.Timeout(20.0, connect=6.0)
 MAX_MARKDOWN_CHARS = 100_000
 
 
-class NotionAPIError(Exception):
+class NotionAPIError(ConnectorRequestError):
     """One Notion request failed; ``status_code`` is the HTTP/connector status."""
 
-    def __init__(self, status_code: int, detail: str) -> None:
-        super().__init__(detail)
-        self.status_code = status_code
-        self.detail = detail
+    code = "notion_error"
+
+    def __init__(
+        self,
+        status_code: int,
+        detail: str,
+        *,
+        code: str | None = None,
+        retryable: bool = False,
+    ) -> None:
+        super().__init__(
+            str(detail or "Notion 请求失败"),
+            status_code=status_code,
+            code=code,
+            retryable=retryable,
+            connector_id=CONNECTOR_ID,
+        )
+
+    @property
+    def detail(self) -> str:
+        return str(self)
 
 
 class NotionResponse(Protocol):
@@ -45,40 +79,42 @@ HttpFn = Any
 
 
 def _credential_error(detail: str) -> NotionAPIError:
-    return NotionAPIError(503, detail)
+    return NotionAPIError(503, detail, code="not_configured")
 
 
 def load_token() -> str | None:
-    """Resolve the connector key from the encrypted secrets store."""
-    from atlas import secrets_store
-
-    value = secrets_store.resolve_secret(NOTION_SECRET_NAME)
-    return value or None
+    """Resolve the connector key through the unified credential lifecycle."""
+    return connector_credentials().load(CONNECTOR_ID)
 
 
 def save_token(value: str) -> None:
-    from atlas import secrets_store
-
+    """Bind (or rotate) the Notion integration token."""
     text = str(value or "").strip()
     if not text:
         raise ValueError("Notion API key must not be empty")
-    secrets_store.set_secret(
-        NOTION_SECRET_NAME, text, "Notion connector integration token",
+    connector_credentials().save(
+        CONNECTOR_ID,
+        text,
+        display_name="Notion",
+        auth_kind="token",
+        scopes=("search", "pages.read", "pages.write"),
+        metadata={"provider": "notion", "endpoint": NOTION_API_BASE},
     )
 
 
 def delete_token() -> bool:
-    from atlas import secrets_store
-
-    return bool(secrets_store.delete_secret(NOTION_SECRET_NAME))
+    """Erase the Notion credential from disk and memory."""
+    report = connector_credentials().disconnect(CONNECTOR_ID, adopt_legacy=True)
+    return bool(report.record_removed or report.credential_ref)
 
 
 def credential_status() -> dict[str, Any]:
     """Configured state without the key; ``key_hint`` is a masked tail."""
-    token = load_token()
-    if not token:
+    binding = connector_credentials().describe(CONNECTOR_ID)
+    if binding is None or not binding.configured:
         return {"configured": False, "key_hint": "", "secret_name": NOTION_SECRET_NAME}
-    tail = token[-4:] if len(token) >= 4 else "***"
+    masked = binding.masked or ""
+    tail = masked[-4:] if len(masked) >= 4 else "***"
     return {"configured": True, "key_hint": f"…{tail}", "secret_name": NOTION_SECRET_NAME}
 
 
@@ -443,14 +479,48 @@ class NotionClient:
         }
 
 
-def client_from_store() -> NotionClient:
-    """Build a client from the encrypted store or raise a typed connector error."""
-    token = load_token()
-    if not token:
+def client_from_store(
+    *, workspace: str = "", profile: str = "default",
+    http: HttpFn | None = None, base_url: str | None = None,
+) -> NotionClient:
+    """Build a client from the unified store or raise a typed connector error."""
+    try:
+        token = connector_credentials().require(
+            CONNECTOR_ID, workspace=workspace, profile=profile,
+        )
+    except ConnectorCredentialNotConfigured as exc:
         raise _credential_error(
             "Notion 尚未配置。请在设置 → 集成中填入 API key（保存到系统凭据库）。"
+        ) from exc
+    return NotionClient(
+        token, http=http, base_url=str(base_url or NOTION_API_BASE),
+    )
+
+
+class NotionConnector(Connector):
+    """Registry entry for Notion's REST API."""
+
+    id = CONNECTOR_ID
+    display_name = "Notion"
+    auth_kind = "token"
+    description = "本机保存 integration token；搜索、读取与写入 Notion 页面。"
+    capabilities = ("search", "pages.read", "pages.write")
+    default_endpoint = NOTION_API_BASE
+    READ_OPERATIONS = {"search": "search", "page": "read_page", "blocks": "read_blocks"}
+    timeout_seconds = 20.0
+
+    def build_client(self, credential: str, *, http: HttpFn | None = None,
+                     endpoint: str | None = None) -> NotionClient:
+        return NotionClient(
+            credential, http=http, base_url=str(endpoint or NOTION_API_BASE),
         )
-    return NotionClient(token)
+
+    async def verify_credential(self, credential: str, *, http: HttpFn | None = None,
+                                endpoint: str | None = None) -> dict[str, Any]:
+        return await self.build_client(credential, http=http, endpoint=endpoint).health()
+
+    async def health(self, client: NotionClient) -> dict[str, Any]:
+        return await client.health()
 
 
 def dump(payload: Any) -> str:
