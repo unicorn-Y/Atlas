@@ -67,6 +67,12 @@ def event_from_payload(data: dict[str, Any]) -> MessageEvent:
     )
 
 
+def event_payload(record: InboundRecord | MessageEvent) -> dict[str, Any]:
+    """Payload of one queued record (or event) — read-only queue introspection."""
+    event = record.event if isinstance(record, InboundRecord) else record
+    return event_to_payload(event)
+
+
 @dataclass(slots=True)
 class InboundRecord:
     id: int
@@ -184,6 +190,21 @@ class IngressQueue:
             (channel, account, event_id),
         ).fetchone()
         return row is not None
+
+    def is_duplicate(self, event: MessageEvent) -> bool:
+        """True when this delivery was already queued or completed.
+
+        The burst gate must not hold a redelivery: merging it would enqueue a
+        row that the idempotency index rejects anyway, and at shutdown that row
+        could surface as phantom pending input.
+        """
+        row = self._db.execute(
+            "SELECT 1 FROM inbound_events WHERE channel=? AND account=? AND event_id=?",
+            (event.channel, event.account, event.event_id),
+        ).fetchone()
+        if row is not None:
+            return True
+        return self.has_tombstone(event.channel, event.account, event.event_id)
 
     def tombstone_count(self) -> int:
         return int(self._db.execute("SELECT COUNT(*) FROM inbound_tombstones").fetchone()[0])
@@ -372,11 +393,24 @@ class IngressQueue:
 
     # -- introspection -------------------------------------------------------
 
-    def pending_count(self, channel: str | None = None) -> int:
-        if channel is None:
-            return int(self._db.execute("SELECT COUNT(*) FROM inbound_events").fetchone()[0])
+    def pending_count(self, channel: str = "", chat_id: str = "") -> int:
+        """Queued (not yet acked) events, optionally narrowed to one channel/chat.
+
+        Acked events leave only a tombstone and are deleted from
+        ``inbound_events``, so tombstones are never counted here. The filters
+        are read-only: queue semantics (claim/ack/fail) are unchanged.
+        """
+        clauses: list[str] = []
+        params: list[Any] = []
+        if channel:
+            clauses.append("channel=?")
+            params.append(str(channel))
+        if chat_id:
+            clauses.append("json_extract(payload, '$.chat_id') = ?")
+            params.append(str(chat_id))
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
         row = self._db.execute(
-            "SELECT COUNT(*) FROM inbound_events WHERE channel=?", (channel,)
+            f"SELECT COUNT(*) FROM inbound_events{where}", params
         ).fetchone()
         return int(row[0])
 
@@ -393,6 +427,7 @@ __all__ = [
     "INGRESS_MAX_ATTEMPTS",
     "InboundRecord",
     "IngressQueue",
+    "event_payload",
     "event_to_payload",
     "event_from_payload",
 ]
