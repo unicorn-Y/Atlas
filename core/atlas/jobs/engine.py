@@ -642,14 +642,15 @@ class JobEngine:
         return await self.start()
 
     async def __aexit__(self, _exc_type: Any, _exc: Any, _tb: Any) -> None:
-        await self.shutdown()
+        await self.stop()
 
-    async def shutdown(self) -> None:
-        """Stop accepting work, kill every live child and settle active jobs.
+    async def stop(self) -> None:
+        """Canonical stop: kill every live child, settle active jobs, persist.
 
         Records still running are settled ``cancelled`` (the caller asked the
         engine to stop).  A process that dies with the engine is recovered as
-        ``interrupted`` by the next engine instance.
+        ``interrupted`` by the next engine instance.  Idempotent; the engine
+        stays closed afterwards and a later ``submit`` is rejected.
         """
         if not self._started:
             return
@@ -682,6 +683,13 @@ class JobEngine:
         except (OSError, ValueError, RuntimeError) as exc:
             log.warning("jobs.persist_failed", path=str(self.ledger.path), error=str(exc))
         # Stays closed: a shutdown engine must not accept or resurrect work.
+        # ``started`` is the lifecycle predicate callers (and health surfaces)
+        # read; leaving it True after stop made a stopped engine look live.
+        self._started = False
+
+    async def shutdown(self) -> None:
+        """Backward-compatible alias for :meth:`stop` (PACK-47 canonical name)."""
+        await self.stop()
 
     # --- submission --------------------------------------------------------
 

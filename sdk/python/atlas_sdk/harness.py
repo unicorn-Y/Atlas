@@ -26,7 +26,7 @@ import time
 from typing import Any, Callable, Sequence
 
 from .app_server import (
-    AppServer, AppServerSession, IncomingRequest, Notification,
+    AppServer, AppServerEventPage, AppServerSession, IncomingRequest, Notification,
     NotificationSubscription,
 )
 from .errors import AppServerError, HarnessError, SdkProtocolError
@@ -190,6 +190,20 @@ class Session:
         self.harness.start()
         return self.harness.client.set_working_directory(self.id, path)
 
+    def events(self, *, after_seq: int = 0, limit: int = 100) -> AppServerEventPage:
+        """Read a durable, replayable page of this session's recorded events.
+
+        This is the cursor carried across process restarts: persist
+        ``page.next_cursor`` (or the last ``event.seq``), reattach with
+        :meth:`AtlasHarness.resume_session`, and request the next page on the
+        resumed handle. The response is a lifecycle/audit stream, not the
+        assistant transcript; use :meth:`run` for model output.
+        """
+        self.harness.start()
+        return self.harness.client.session_events(
+            self.id, after_seq=after_seq, limit=limit,
+        )
+
     def run(
         self,
         input: str | list[JsonObject],
@@ -340,15 +354,24 @@ def final_response(events: list[JsonObject]) -> str:
 def finish_reason(events: list[JsonObject]) -> str | None:
     """Return the last terminal reason kind.
 
-    Understands Atlas ``run.completed`` / ``run.failed`` / ``run.cancelled``
-    and the DSH ``turn/end`` shape. A ``turn/end`` without a string
-    ``data.reason.kind`` raises ``SdkProtocolError``.
+    Understands Atlas ``run.completed`` / ``run.failed`` / ``run.cancelled``,
+    Atlas durable ``turn/end`` payloads (a plain string reason such as
+    ``completed`` or ``user_interrupted``), and the DSH ``turn/end`` shape. A
+    ``turn/end`` without a usable reason raises ``SdkProtocolError``.
     """
     for event in reversed(events):
         kind, payload = _kind_and_payload(event)
         if kind == "turn/end":
             payload = _unwrap_data(payload)
             reason = payload.get("reason")
+            if isinstance(reason, str) and reason:
+                # Durable Atlas session rows store the kernel TurnEndReason as
+                # a string; normalize its terminal vocabulary to the same
+                # completed/failed/cancelled words RunResult uses.
+                return {
+                    "user_interrupted": "cancelled",
+                    "failed": "error",
+                }.get(reason, reason)
             value = reason.get("kind") if isinstance(reason, dict) else None
             if not isinstance(value, str):
                 raise SdkProtocolError("turn/end event requires a string data.reason.kind")

@@ -141,10 +141,83 @@ class EventTriggerManager:
     async def trigger_webhook(
         self, automation_id: str, payload: dict[str, Any] | None = None
     ) -> dict[str, Any]:
-        """Webhook 入口：与文件事件同路（去重在 engine 的 dedup id 内完成）。"""
+        """Per-automation webhook entry: same path as a file event.
+
+        Kept for the existing ``/api/automations/{id}/webhook`` Atlas-HMAC
+        contract; the provider webhook ingress uses
+        :meth:`trigger_webhook_events` instead.
+        """
         return await self._engine.trigger_event(
             automation_id, source="webhook", payload=payload or {}
         )
+
+    async def trigger_webhook_events(
+        self,
+        payload: dict[str, Any] | None = None,
+        *,
+        provider: str = "",
+        event: str = "",
+    ) -> dict[str, Any]:
+        """Fan one verified provider delivery out to matching webhook automations.
+
+        Unlike :meth:`trigger_webhook` this is a *broadcast*: every enabled
+        ``trigger.kind == "webhook"`` automation is considered, and the optional
+        ``trigger.webhook_provider`` / ``trigger.webhook_event`` fields narrow it
+        (``""`` means any; ``webhook_event="*"`` also means any).  Delivery is
+        delegated to :meth:`AutomationEngine.trigger_event`, so DBOS dedup, the
+        emergency-pause gate and the normal run receipt still apply.  A
+        per-automation failure is reported in ``errors`` and never blocks the
+        others; the caller (the HTTP ingress) can still answer 202.
+        """
+        provider = str(provider or "").strip()
+        event = str(event or "").strip()
+        body = dict(payload or {})
+        matched: list[str] = []
+        fired: list[dict[str, Any]] = []
+        skipped: list[dict[str, Any]] = []
+        errors: list[dict[str, Any]] = []
+        for record in self._engine.store.list():
+            automation_id = str(record.get("id") or "")
+            trigger = record.get("trigger") or {}
+            if not automation_id or str(trigger.get("kind") or "") != "webhook":
+                continue
+            if not record.get("enabled") or (record.get("state") or {}).get("paused_reason"):
+                continue
+            wanted_provider = str(trigger.get("webhook_provider") or "").strip()
+            if wanted_provider and provider and wanted_provider != provider:
+                continue
+            wanted_event = str(trigger.get("webhook_event") or "").strip()
+            if wanted_event and wanted_event != "*" and event and wanted_event != event:
+                continue
+            matched.append(automation_id)
+            try:
+                result = await self._engine.trigger_event(
+                    automation_id, source="webhook", payload=body,
+                )
+            except Exception as exc:  # noqa: BLE001 - one row must not stop the delivery
+                log.exception(
+                    "automation.webhook_trigger_failed",
+                    automation_id=automation_id,
+                    provider=provider,
+                    webhook_event=event,
+                    error=str(exc),
+                )
+                errors.append({"automation_id": automation_id, "error": str(exc)})
+                continue
+            if isinstance(result, dict) and result.get("fired") is False:
+                skipped.append({"automation_id": automation_id,
+                                "reason": str(result.get("reason") or "not-fired")})
+            else:
+                fired.append({"automation_id": automation_id, "result": result})
+        return {
+            "provider": provider,
+            "event": event,
+            "delivery_id": str(body.get("delivery_id") or ""),
+            "matched": len(matched),
+            "fired": fired,
+            "skipped": skipped,
+            "errors": errors,
+        }
 
 
 class _DispatchingHandler:

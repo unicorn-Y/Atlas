@@ -93,6 +93,39 @@ async def _terminate_process_tree(proc: Any) -> None:
         pass
 
 
+def _script_argv(payload: dict[str, Any]) -> list[str]:
+    """Resolve a script payload to an explicit argv (never a shell string).
+
+    Supported shapes, in order:
+
+    * ``script_argv: ["program", "arg", ...]`` — executed directly;
+    * ``script: ["program", "arg", ...]`` — same, kept for callers that only use
+      the historic ``script`` field;
+    * ``script: "echo hi"`` — the platform shell is used as a *separate*
+      executable with the script as one argument, preserving the historic
+      contract without ``asyncio.create_subprocess_shell`` string splicing.
+    """
+    explicit = payload.get("script_argv")
+    if isinstance(explicit, (list, tuple)) and explicit:
+        argv = [str(item) for item in explicit]
+        if argv and all(item.strip() for item in argv):
+            return argv
+        raise ValueError("script_argv must be a non-empty array of non-empty strings")
+    script = payload.get("script")
+    if isinstance(script, (list, tuple)) and script:
+        argv = [str(item) for item in script]
+        if argv and all(item.strip() for item in argv):
+            return argv
+        raise ValueError("script must be a non-empty array of non-empty strings")
+    text = str(script or "")
+    if not text.strip():
+        raise ValueError("script payload requires a non-empty script or script_argv")
+    if os.name == "nt":
+        shell = os.environ.get("COMSPEC") or "cmd.exe"
+        return [shell, "/d", "/s", "/c", text]
+    return ["/bin/sh", "-c", text]
+
+
 def _message_with_webhook_payload(
     message: str, trigger: str, payload: dict[str, Any] | None,
 ) -> str:
@@ -872,7 +905,7 @@ class AutomationEngine:
     async def _run_script(
         self, payload: dict[str, Any], *, trigger_payload: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        script = str(payload.get("script", ""))
+        argv = _script_argv(payload)
         timeout = float(payload.get("timeout_seconds") or 60.0)
         # The webhook payload travels as a JSON-encoded environment value, not
         # interpolated into the command line, so untrusted event fields cannot
@@ -884,8 +917,11 @@ class AutomationEngine:
             {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
             if os.name == "nt" else {"start_new_session": True}
         )
-        proc = await asyncio.create_subprocess_shell(
-            script,
+        # PACK-47: no ``create_subprocess_shell``.  A string script runs through
+        # the platform shell as a *separate argv element* (``cmd /d /s /c
+        # <script>`` / ``/bin/sh -c <script>``); an argv list runs directly.
+        proc = await asyncio.create_subprocess_exec(
+            *argv,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             env=env,

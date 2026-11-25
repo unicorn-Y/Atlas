@@ -128,9 +128,16 @@ def _bool(value: Any, default: bool = False) -> bool:
     return bool(value)
 
 
+def _script_value(value: Any) -> Any:
+    """Keep a shell string as-is; preserve an argv list for the exec path."""
+    if isinstance(value, (list, tuple)):
+        return [str(item) for item in value]
+    return _text(value)
+
+
 def normalize_trigger(raw: dict[str, Any] | None) -> dict[str, Any]:
     raw = raw if isinstance(raw, dict) else {}
-    return {
+    trigger = {
         "kind": _text(raw.get("kind"), "interval"),
         "cron_expr": _text(raw.get("cron_expr")),
         "tz": _text(raw.get("tz")),
@@ -142,6 +149,16 @@ def normalize_trigger(raw: dict[str, Any] | None) -> dict[str, Any]:
         "event_glob": _text(raw.get("event_glob")),
         "event_debounce": _number(raw.get("event_debounce"), DEFAULT_EVENT_DEBOUNCE),
     }
+    # PACK-47: optional provider/event filters for inbound webhook triggers.
+    # Only persisted when set, so the frozen migrated-record shape (asserted by
+    # the W4 migration tests) stays byte-for-byte identical for unfiltered rows.
+    provider = _text(raw.get("webhook_provider"))
+    if provider:
+        trigger["webhook_provider"] = provider
+    event = _text(raw.get("webhook_event"))
+    if event:
+        trigger["webhook_event"] = event
+    return trigger
 
 
 def normalize_payload(raw: dict[str, Any] | None) -> dict[str, Any]:
@@ -158,7 +175,9 @@ def normalize_payload(raw: dict[str, Any] | None) -> dict[str, Any]:
         "model": _text(raw.get("model")),
         "reasoning_effort": _text(raw.get("reasoning_effort")),
         "skills": [str(item) for item in skills],
-        "script": _text(raw.get("script")),
+        "script": _script_value(raw.get("script")),
+        "script_argv": _script_value(raw.get("script_argv"))
+        if isinstance(raw.get("script_argv"), (list, tuple)) else [],
         "timeout_seconds": _number(raw.get("timeout_seconds"), DEFAULT_SCRIPT_TIMEOUT),
         "wake_mode": _text(raw.get("wake_mode")),
         "conversation_id": _text(raw.get("conversation_id")),
@@ -303,8 +322,16 @@ def validate_record(record: dict[str, Any]) -> None:
     ) and not _text(record.get("owner_agent_id")):
         raise AutomationValidationError("heartbeat payload 需要指定 payload.agent_id")
     if payload_kind == "script":
-        if not _text(payload.get("script")):
-            raise AutomationValidationError("script payload 需要提供 payload.script")
+        script = payload.get("script")
+        script_argv = payload.get("script_argv")
+        has_script = bool(script.strip()) if isinstance(script, str) else bool(script)
+        has_argv = isinstance(script_argv, list) and bool(
+            [item for item in script_argv if str(item).strip()]
+        )
+        if not (has_script or has_argv):
+            raise AutomationValidationError(
+                "script payload 需要提供 payload.script 或 payload.script_argv"
+            )
         if _number(payload.get("timeout_seconds"), DEFAULT_SCRIPT_TIMEOUT) <= 0:
             raise AutomationValidationError("payload.timeout_seconds 必须 > 0")
     if _text(payload.get("wake_mode")) not in WAKE_MODES:

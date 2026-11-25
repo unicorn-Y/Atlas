@@ -86,6 +86,10 @@ class AppServices:
     mcp_manager: Any = None
     schedule_engine: Any = None
     job_engine: Any = None
+    # PACK-47: the single lifecycle handle that owns the ScheduleEngine driver
+    # and the JobEngine (idempotency token for the server lifespan and the
+    # deferred scheduler component, plus shutdown/shape observability).
+    scheduling_services_handle: Any = None
     # Wave 7 W7-4: the app-owned PTY manager. Kept here rather than in
     # ``app.state`` so the shared-app pollution guard stays meaningful and the
     # terminal routes resolve one manager per app composition.

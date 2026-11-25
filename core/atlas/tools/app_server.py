@@ -1744,7 +1744,7 @@ async def serve_stdio(*, workspace: str | None = None,
                         app_server_metadata["workingDirectory"] = working_directory
                         metadata["app_server"] = app_server_metadata
                         resumed_id = str(uuid.uuid4())
-                        sessions[resumed_id] = {
+                        resumed_state = {
                             "workspace": cwd, "conversation_id": conversation_key,
                             "working_directory": working_directory,
                             "agent_preset_id": "default",
@@ -1752,7 +1752,6 @@ async def serve_stdio(*, workspace: str | None = None,
                             "permission_preset": "ask",
                             "permission_mode": "ask_writes",
                         }
-                        session_fs[resumed_id] = {}
                         if not await memory.update_conversation(
                             conversation_key, workspace=cwd, metadata=metadata,
                         ):
@@ -1761,6 +1760,11 @@ async def serve_stdio(*, workspace: str | None = None,
                                 "message": "session working directory could not be persisted",
                             })
                             continue
+                        # Register only after the durable write succeeds: a
+                        # failed resume must not leave an unreachable runtime
+                        # handle consuming this conversation id.
+                        sessions[resumed_id] = resumed_state
+                        session_fs[resumed_id] = {}
                         await invalidate_stale_input_requests(conversation_key)
                         await response(request_id, result={
                             "session_id": resumed_id,

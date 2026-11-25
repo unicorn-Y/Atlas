@@ -38,6 +38,29 @@ from atlas.config import PROJECT_ROOT, get_config
 
 log = structlog.get_logger()
 
+#: PACK-47 production gate.  ``automation.scheduling_lifecycle`` sets this while
+#: the single ScheduleEngine driver is authoritative, so a leftover deferred
+#: ``_start_scheduler`` component (or any late embed) cannot start a second
+#: APScheduler/write path in the same process.  Tests and migrations that never
+#: run the lifecycle are unaffected; ``stop_scheduling_services`` releases it.
+_LEGACY_START_RETIRED = False
+
+
+def retire_legacy_scheduler_start() -> None:
+    """Refuse future ``AtlasScheduler.start()`` calls in this process."""
+    global _LEGACY_START_RETIRED
+    _LEGACY_START_RETIRED = True
+
+
+def allow_legacy_scheduler_start() -> None:
+    """Release the production gate (lifespan teardown / isolated embeds)."""
+    global _LEGACY_START_RETIRED
+    _LEGACY_START_RETIRED = False
+
+
+def legacy_scheduler_start_retired() -> bool:
+    return _LEGACY_START_RETIRED
+
 
 # ---------------------------------------------------------------------------
 # Data types
@@ -353,6 +376,11 @@ class AtlasScheduler:
 
     async def start(self) -> None:
         """Load persisted tasks and start the APScheduler."""
+        if legacy_scheduler_start_retired():
+            # The production lifecycle owns scheduling through ScheduleEngine;
+            # starting the legacy authority here would double-write schedules.
+            log.warning("scheduler.legacy_start_retired", path=str(self._path))
+            return
         if self._started:
             return
 
