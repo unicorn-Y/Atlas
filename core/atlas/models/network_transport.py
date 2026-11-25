@@ -1,8 +1,16 @@
 """Atlas-scoped proxy and CA settings for model HTTP transports.
 
 The settings are stored locally; proxy credentials live in the OS credential
-store. Atlas applies them only to model HTTPX requests. Explicit ``proxy`` and
-``verify`` options carry the configured proxy and PEM trust bundle.
+store. Atlas applies them to its own model HTTPX requests only. Explicit
+``proxy`` and ``verify`` options carry the configured proxy and PEM trust bundle.
+
+Some model protocols are Atlas-owned native transports that do not run through
+those HTTPX hooks — AWS Bedrock ``Converse`` (Atlas signs and sends the HTTPS
+request itself) and Google Gemini native ``generateContent``. Those transports
+cannot honour a model proxy or a custom CA bundle, so
+:func:`assert_transport_supported` rejects them with an accurate explanation
+while the settings are enabled. There is no separate boto3/Google SDK transport
+that could inherit the settings.
 """
 
 from __future__ import annotations
@@ -177,22 +185,45 @@ def network_settings_fingerprint(settings: ModelNetworkSettings) -> str:
     return hashlib.sha256(payload).hexdigest()[:20]
 
 
+# Atlas-owned native transports speak their vendor protocol directly and never
+# pass through the HTTPX client hooks below, so the model proxy/CA settings
+# cannot apply to them.
+BEDROCK_CONVERSE_API_MODE = "bedrock_converse"
+GEMINI_NATIVE_API_MODES = frozenset({"gemini_native", "generate_content", "generatecontent"})
+
+
+def is_native_cloud_transport(provider: str, api_mode: str) -> bool:
+    """True for protocols Atlas implements itself outside the HTTPX proxy/CA hooks."""
+    mode = str(api_mode or "").strip().lower()
+    return mode == BEDROCK_CONVERSE_API_MODE or mode in GEMINI_NATIVE_API_MODES
+
+
 def assert_transport_supported(
     settings: ModelNetworkSettings, *, provider: str, api_mode: str,
 ) -> None:
-    """Reject transports outside the HTTPX client hooks rather than silently bypassing settings."""
+    """Reject native cloud transports that cannot honour proxy/CA settings.
+
+    Bedrock Converse and Gemini native are Atlas-owned transports: Atlas builds
+    and sends the HTTPS request itself, so the HTTPX proxy/CA hooks used for the
+    OpenAI-compatible and Anthropic transports never run. There is no boto3 or
+    Google-SDK transport to fall back to. When such a route is selected while a
+    proxy or custom CA bundle is configured, fail with the real reason instead
+    of silently bypassing the user's settings.
+    """
     if not settings.enabled:
         return
-    provider_id = str(provider or "").strip().lower()
-    if provider_id in {"bedrock"} or api_mode == "bedrock_converse":
+    mode = str(api_mode or "").strip().lower()
+    if mode == BEDROCK_CONVERSE_API_MODE:
         raise ModelNetworkSettingsError(
-            "当前启用了模型代理/CA 设置，但 AWS Bedrock 使用独立的 boto3 transport，尚不支持这些设置；"
+            "当前启用了模型代理/CA 设置，但 AWS Bedrock Converse 是 Atlas 原生传输：Atlas 直接发起 HTTPS "
+            "请求并用 SigV4 签名，不使用 HTTPX 模型客户端的代理/CA 钩子，因此这些设置无法应用于该传输。"
             "请关闭模型代理/CA 设置，或改用 HTTPX 模型端点。"
         )
-    if provider_id in {"google", "gemini", "google-gemini", "google-ai-studio"} and api_mode != "openai":
+    if mode in GEMINI_NATIVE_API_MODES:
         raise ModelNetworkSettingsError(
-            "当前启用了模型代理/CA 设置，但 Google Gemini 使用独立的原生 transport，尚不支持这些设置；"
-            "请关闭模型代理/CA 设置，或改用 HTTPX 模型端点。"
+            "当前启用了模型代理/CA 设置，但 Google Gemini 原生 generateContent 是 Atlas 原生传输：Atlas 直接"
+            "发起 HTTPS 请求，不使用 HTTPX 模型客户端的代理/CA 钩子，因此这些设置无法应用于该传输。"
+            "请关闭模型代理/CA 设置，或改用 HTTPX 模型端点（OpenAI 兼容层）。"
         )
 
 
