@@ -1,3 +1,4 @@
+import { isImeComposing, isSubmitEnter } from '../ui/inputModality';
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { Check, ChevronDown, ChevronRight, GripHorizontal, ListTodo, Minus, Pencil, Plus, Trash2 } from 'lucide-react';
 import { api } from '../services/api';
@@ -150,8 +151,9 @@ export default function PersonalTodos({ apiBaseUrl, connected }: { apiBaseUrl: s
           onBlur={commitEdit}
           onFocus={(event) => event.currentTarget.select()}
           onKeyDown={(event) => {
-            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); commitEdit(); }
-            if (event.key === 'Escape') setEditing(null);
+            if (event.defaultPrevented || isImeComposing(event)) return;
+            if (isSubmitEnter(event) && !event.shiftKey) { event.preventDefault(); commitEdit(); }
+            if (event.key === 'Escape') { event.preventDefault(); setEditing(null); }
           }}
           className="min-w-0 flex-1 resize-none rounded-lg border border-brand bg-bg px-1 text-[13px] leading-[1.5] text-fg [field-sizing:content]" />
       ) : (
@@ -203,7 +205,7 @@ export default function PersonalTodos({ apiBaseUrl, connected }: { apiBaseUrl: s
       <form className="flex items-center gap-1.5 border-t border-line px-2 py-2" onSubmit={(event) => { event.preventDefault(); add(); }}>
         <input value={draft} onChange={(event) => setDraft(event.target.value)} placeholder={loaded ? '添加待办，回车保存' : '正在读取待办…'}
           aria-label="添加待办" disabled={!loaded}
-          onKeyDown={(event) => { if (event.key === 'Enter' && event.nativeEvent.isComposing) event.preventDefault(); }}
+          onKeyDown={(event) => { if (event.key === 'Enter' && isImeComposing(event)) event.preventDefault(); }}
           className="h-8 min-w-0 flex-1 rounded-lg border border-line bg-bg px-2.5 text-[13px] text-fg outline-none placeholder:text-fg-3 focus-visible:border-brand" />
         <button type="submit" disabled={!draft.trim()} title="添加" aria-label="添加待办"
           className="pressable grid size-8 shrink-0 place-items-center rounded-lg bg-brand text-on-primary disabled:opacity-40"><Plus size={14} strokeWidth={1.75} aria-hidden="true" /></button>

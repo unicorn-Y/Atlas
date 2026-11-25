@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it } from 'vitest';
-import { INPUT_MODALITY, INPUT_MODALITY_ATTRIBUTE, pointerModality } from './inputModality';
+import { INPUT_MODALITY, INPUT_MODALITY_ATTRIBUTE, isImeComposing, isSubmitEnter, pointerModality } from './inputModality';
 
 const press = (key: string, init: KeyboardEventInit = {}): void => {
   document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, composed: true, ...init }));
@@ -21,6 +21,13 @@ afterEach(() => {
 });
 
 describe('document input modality', () => {
+  it('treats legacy 229 and native composition as IME input, never submit Enter', () => {
+    expect(isImeComposing({ key: 'Enter', keyCode: 229 })).toBe(true);
+    expect(isImeComposing({ key: 'Enter', nativeEvent: { keyCode: 229 } })).toBe(true);
+    expect(isSubmitEnter({ key: 'Enter', nativeEvent: { keyCode: 229 } })).toBe(false);
+    expect(isSubmitEnter({ key: 'Enter' })).toBe(true);
+    expect(isSubmitEnter({ key: 'Escape' })).toBe(false);
+  });
   it('returns tooltip last-input mode to keyboard on every key', () => {
     for (const key of ['Shift', 'Escape', 'a', 'Enter', 'Tab']) {
       click();

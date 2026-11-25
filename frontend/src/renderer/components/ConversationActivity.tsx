@@ -1,3 +1,4 @@
+import { isImeComposing, isSubmitEnter } from '../ui/inputModality';
 import { memo, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { BookMarked, Check, ClipboardCopy, FileCheck2, FileWarning, SearchCheck, ChevronRight, CircleDashed, LoaderCircle, FileText, FlaskConical, ListChecks, MessageCircleQuestion, Repeat2, RotateCcw, Send, ShieldAlert, Square, Target, Users, X } from 'lucide-react';
 import type { AgentEvent } from '../../types/runtime';
@@ -537,7 +538,7 @@ function Approval({ event, store }: { event: AgentEvent; store: ReturnType<typeo
             {rejecting && <form className="mt-3 grid gap-2" onSubmit={(submitEvent) => { submitEvent.preventDefault(); if (!reason.trim()) return; store.respondToApproval(event.id, 'deny', reason); }}>
               <label className="text-[12px] text-fg-2">拒绝理由</label>
               <textarea autoFocus rows={2} maxLength={1000} value={reason} onChange={(changeEvent) => setReason(changeEvent.target.value)} placeholder="说明为什么拒绝这次操作" className="rounded-lg bg-overlay px-2.5 py-1.5 text-[12.5px] text-fg outline-none shadow-[inset_0_0_0_1px_var(--line)] focus:shadow-[inset_0_0_0_1px_var(--brand)]"
-                onKeyDown={(keyEvent) => { const composing = keyEvent.nativeEvent.isComposing || (keyEvent.nativeEvent as KeyboardEvent).keyCode === 229; if (keyEvent.key === 'Enter' && (keyEvent.ctrlKey || keyEvent.metaKey) && !composing) { keyEvent.preventDefault(); if (reason.trim()) store.respondToApproval(event.id, 'deny', reason); } if (keyEvent.key === 'Escape' && !composing) setRejecting(false); }} />
+                onKeyDown={(keyEvent) => { if (keyEvent.defaultPrevented || isImeComposing(keyEvent)) return; if (isSubmitEnter(keyEvent) && (keyEvent.ctrlKey || keyEvent.metaKey)) { keyEvent.preventDefault(); if (reason.trim()) store.respondToApproval(event.id, 'deny', reason); } if (keyEvent.key === 'Escape') { keyEvent.preventDefault(); setRejecting(false); } }} />
               <div className="flex items-center justify-between gap-2"><span className="text-[11px] tabular-nums text-fg-3">{reason.length}/1000</span><span className="flex gap-2"><Button type="button" variant="ghost" onClick={() => setRejecting(false)}>取消</Button><Button type="submit" disabled={!reason.trim()}>提交拒绝</Button></span></div>
             </form>}
           </>}

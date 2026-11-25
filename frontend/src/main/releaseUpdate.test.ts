@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
   allowUnsignedInstallerOverride,
+  createUpdateLifecycleStore,
   assertTrustedReleaseUrl,
   checkReleaseUpdate,
   downloadVerifiedInstaller,
@@ -311,5 +312,40 @@ describe('verified installer launch (P0-3)', () => {
     writeFileSync(installer, unsignedPe());
     expect(() => launchVerifiedInstaller(installer, process.execPath, () => undefined, () => undefined))
       .toThrow(/未经本次启动的完整性校验/);
+  });
+});
+
+describe('durable update lifecycle store', () => {
+  it('claims a single owner and atomically persists/reloads a stage', () => {
+    const directory = userDataDir();
+    const store = createUpdateLifecycleStore(directory, () => true);
+    expect(store.acquireOwner()).toBe(true);
+    const lock = JSON.parse(readFileSync(path.join(directory, 'update-lifecycle', 'owner.lock'), 'utf8'));
+    expect(lock).toMatchObject({ pid: process.pid, token: expect.any(String) });
+    expect(createUpdateLifecycleStore(directory, () => true).acquireOwner()).toBe(false);
+    store.persistStage({ phase: 'ready', version: '2.0.0', installerPath: path.join(directory, 'Atlas-Setup.exe') });
+    expect(store.recoverInterrupted()).toMatchObject({ phase: 'ready', version: '2.0.0', ownerPid: process.pid });
+    store.releaseOwner();
+    const nextOwner = createUpdateLifecycleStore(directory, () => true);
+    expect(nextOwner.acquireOwner()).toBe(true);
+    nextOwner.releaseOwner();
+  });
+
+  it('fails closed without the profile lock and atomically reclaims a stale lease under it', () => {
+    const directory = userDataDir();
+    const lifecycleDir = path.join(directory, 'update-lifecycle');
+    const lockPath = path.join(lifecycleDir, 'owner.lock');
+    mkdirSync(lifecycleDir, { recursive: true });
+    const staleContents = JSON.stringify({ pid: process.pid + 100_000, token: 'dead-owner' });
+    writeFileSync(lockPath, staleContents);
+    expect(createUpdateLifecycleStore(directory).acquireOwner()).toBe(false);
+    expect(readFileSync(lockPath, 'utf8')).toBe(staleContents);
+
+    const contenders = [createUpdateLifecycleStore(directory, () => true), createUpdateLifecycleStore(directory, () => true)];
+    const results = contenders.map((store) => store.acquireOwner());
+    expect(results.filter(Boolean)).toHaveLength(1);
+    const winner = contenders[results.indexOf(true)];
+    expect(JSON.parse(readFileSync(lockPath, 'utf8'))).toMatchObject({ pid: process.pid, token: expect.any(String) });
+    winner.releaseOwner();
   });
 });

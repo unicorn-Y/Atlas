@@ -1,3 +1,4 @@
+import { isSubmitEnter } from '../../ui/inputModality';
 import { useEffect, useState } from 'react';
 import { FolderOpen, Plus, RefreshCw, Zap } from 'lucide-react';
 import { Button } from '../../ui/Button';
@@ -182,7 +183,7 @@ export default function ExpertModePanel({ apiBaseUrl, onToast }: { apiBaseUrl: s
       </div> : <>
         <div className="flex flex-wrap items-center gap-2">
           <input className={cn(field, 'w-48')} value={newName} placeholder={tab === 'tools' ? '新工具编号，如 my-tool' : tab === 'skills' ? '技能名，如 my-skill' : '新建一项的名字'}
-            aria-label="新建内容名称" onChange={(event) => setNewName(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') void create(tab); }} />
+            aria-label="新建内容名称" onChange={(event) => setNewName(event.target.value)} onKeyDown={(event) => { if (isSubmitEnter(event)) void create(tab); }} />
           <Button variant="secondary" disabled={!newName.trim() || busy} onClick={() => void create(tab)}><Plus aria-hidden />新建</Button>
           <div className="ml-auto flex gap-1">
             {(['all', 'on', 'off'] as const).map((value) => <Button key={value} variant={filter === value ? 'secondary' : 'ghost'} onClick={() => setFilter(value)}>

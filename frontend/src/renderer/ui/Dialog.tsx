@@ -5,8 +5,9 @@ import { cn } from './cn';
 const ParentDialog = createContext<HTMLDivElement | null>(null);
 
 /** Modal surface with a dimmed backdrop. Escape and backdrop clicks close it. */
-export function Dialog({ open, onOpenChange, label, children, className, align = 'center', initialFocus, withinParent = false }: {
+export function Dialog({ open, onOpenChange, label, children, className, align = 'center', initialFocus, withinParent = false, onEscapeKeyDown }: {
   open: boolean; onOpenChange: (open: boolean) => void; label: string; children: ReactNode; className?: string; align?: 'center' | 'top'; initialFocus?: string; withinParent?: boolean;
+  onEscapeKeyDown?: (event: KeyboardEvent) => void;
 }) {
   const opener = useRef<HTMLElement | null>(null);
   const [surface, setSurface] = useState<HTMLDivElement | null>(null);
@@ -15,7 +16,7 @@ export function Dialog({ open, onOpenChange, label, children, className, align =
   return <D.Root open={open} onOpenChange={onOpenChange}>
     <D.Portal container={container ?? undefined}>
       <D.Overlay className={cn('anim-fade inset-0 z-50 bg-black/35 backdrop-blur-[2px] dark:bg-black/55', container ? 'absolute' : 'fixed')} />
-      <D.Content ref={setSurface} aria-describedby={undefined}
+      <D.Content ref={setSurface} aria-describedby={undefined} onEscapeKeyDown={onEscapeKeyDown}
         onOpenAutoFocus={initialFocus ? (event) => {
           opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
           const target = event.target instanceof HTMLElement ? event.target.querySelector<HTMLElement>(initialFocus) : null;

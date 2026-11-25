@@ -1,3 +1,4 @@
+import { ESCAPE_PRIORITY, registerEscapeHandler } from '../ui/escapeLayers';
 import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Check, RotateCcw, SkipForward, Sparkles, X } from 'lucide-react';
 import { Button } from '../ui/Button';
@@ -16,7 +17,10 @@ export default function FeatureLessons({ open, onClose }: { open: boolean; onClo
   const [completed, setCompleted] = useState<string[]>(readCompleted);
   const dialogRef = useRef<HTMLElement>(null);
   useEffect(() => { if (open) setIndex(0); }, [open]);
-  useEffect(() => { if (!open) return; dialogRef.current?.querySelector<HTMLElement>('button')?.focus(); const key = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose(); if (event.key === 'ArrowRight') setIndex((value) => Math.min(LESSONS.length - 1, value + 1)); if (event.key === 'ArrowLeft') setIndex((value) => Math.max(0, value - 1)); if (event.key === 'Tab' && dialogRef.current) { const items = [...dialogRef.current.querySelectorAll<HTMLElement>('button:not([disabled])')]; const first = items[0], last = items.at(-1); if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); } else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); } } }; window.addEventListener('keydown', key); return () => window.removeEventListener('keydown', key); }, [open, onClose]);
+  useEffect(() => { if (!open) return; dialogRef.current?.querySelector<HTMLElement>('button')?.focus(); const key = (event: KeyboardEvent) => { if (event.key === 'ArrowRight') setIndex((value) => Math.min(LESSONS.length - 1, value + 1)); if (event.key === 'ArrowLeft') setIndex((value) => Math.max(0, value - 1)); if (event.key === 'Tab' && dialogRef.current) { const items = [...dialogRef.current.querySelectorAll<HTMLElement>('button:not([disabled])')]; const first = items[0], last = items.at(-1); if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); } else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); } } }; window.addEventListener('keydown', key); return () => window.removeEventListener('keydown', key); }, [open, onClose]);
+  useEffect(() => {
+    if (open) return registerEscapeHandler('feature-lessons', ESCAPE_PRIORITY.overlay, onClose);
+  }, [open, onClose]);
   if (!open) return null;
   const lesson = LESSONS[index];
   const save = (next: string[]) => { setCompleted(next); try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch { /* local preference storage may be unavailable */ } };

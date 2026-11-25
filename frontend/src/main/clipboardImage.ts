@@ -1,4 +1,45 @@
 import type { ClipboardImageResult } from '../shared/ipc.js';
+import { execFile } from 'node:child_process';
+
+const WSL_CLIPBOARD_IMAGE_PS = '$ErrorActionPreference="Stop"; Add-Type -AssemblyName System.Windows.Forms; $img=[System.Windows.Forms.Clipboard]::GetImage(); if ($null -eq $img) { exit 0 }; $ms=New-Object System.IO.MemoryStream; $img.Save($ms,[System.Drawing.Imaging.ImageFormat]::Png); [Convert]::ToBase64String($ms.ToArray())';
+
+/** Convert supported Linux/WSL drive paths to the equivalent Windows path. */
+export function wslPathToWindowsPath(value: string): string | null {
+  if (value.includes('\\') || /[\0\r\n]/.test(value)) return null;
+  const match = value.match(/^\/mnt\/([a-z])(?:\/(.*))?$/i);
+  if (!match) return null;
+  const segments = (match[2] ?? '').split('/').filter(Boolean);
+  const reserved = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
+  if (segments.some(segment => segment === '.' || segment === '..' || segment.includes(':') || reserved.test(segment))) return null;
+  return `${match[1].toUpperCase()}:\\${segments.join('\\')}`;
+}
+
+/** Read the Windows host image clipboard from WSLg, returning only verified PNG bytes. */
+export async function readWslWindowsClipboardImage(options: {
+  platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv;
+  exec?: (file: string, args: string[], options: { encoding: 'utf8'; windowsHide: boolean; timeout: number; maxBuffer: number }) => Promise<string | Buffer>;
+} = {}): Promise<Buffer | null> {
+  const platform = options.platform ?? process.platform;
+  const env = options.env ?? process.env;
+  if (platform !== 'linux' || (!env.WSL_DISTRO_NAME && !env.WSL_INTEROP)) return null;
+  const exec = options.exec ?? ((file, args, execOptions) => new Promise<string>((resolve, reject) => {
+    execFile(file, args, execOptions, (error, stdout) => error ? reject(error) : resolve(stdout));
+  }));
+  const encoded = Buffer.from(WSL_CLIPBOARD_IMAGE_PS, 'utf16le').toString('base64');
+  const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  for (const executable of ['powershell.exe', '/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe']) {
+    try {
+      const output = await exec(executable, ['-NoProfile', '-NonInteractive', '-STA', '-EncodedCommand', encoded], {
+        encoding: 'utf8', windowsHide: true, timeout: 8000, maxBuffer: 64 * 1024 * 1024,
+      });
+      const text = String(output).trim();
+      if (!text) return null;
+      const bytes = Buffer.from(text, 'base64');
+      return bytes.subarray(0, signature.length).equals(signature) ? bytes : null;
+    } catch { /* Try the absolute Windows PowerShell path if WSL interop PATH is stripped. */ }
+  }
+  return null;
+}
 
 /** The subset of Electron.NativeImage the clipboard readback needs; injectable for tests. */
 export interface NativeImageLike {

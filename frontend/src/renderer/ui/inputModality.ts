@@ -4,6 +4,18 @@ export const INPUT_MODALITY_ATTRIBUTE = 'data-input-modality';
 
 const FOCUS_NAVIGATION = new Set(['Tab', 'Home', 'End', 'PageUp', 'PageDown']);
 
+type KeyboardLike = { key: string; isComposing?: boolean; keyCode?: number; nativeEvent?: { isComposing?: boolean; keyCode?: number } };
+
+/** IME composition can report VK_PROCESSKEY (229) after compositionend. */
+export function isImeComposing(event: KeyboardLike): boolean {
+  return Boolean(event.isComposing || event.nativeEvent?.isComposing || event.keyCode === 229 || event.nativeEvent?.keyCode === 229);
+}
+
+/** True for an Enter that may submit; callers still apply their modifier policy. */
+export function isSubmitEnter(event: KeyboardLike): boolean {
+  return event.key === 'Enter' && !isImeComposing(event);
+}
+
 let pointer = false;
 let pointerOwnsFocus = false;
 let keyFocusOrigin: EventTarget | undefined;

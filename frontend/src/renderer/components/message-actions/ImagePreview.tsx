@@ -1,3 +1,4 @@
+import { ESCAPE_PRIORITY, registerEscapeHandler } from '../../ui/escapeLayers';
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent, type SyntheticEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { Download, Minus, Plus, RotateCcw, X } from 'lucide-react';
@@ -62,19 +63,13 @@ export default function ImagePreview({ src, alt = '', title }: {
     if (!open) return;
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     closeRef.current?.focus();
-    const closeOnEscape = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      event.stopPropagation();
-      setOpen(false);
-    };
-    document.addEventListener('keydown', closeOnEscape);
+    const unregister = registerEscapeHandler(titleId, ESCAPE_PRIORITY.overlay, () => setOpen(false));
     return () => {
-      document.removeEventListener('keydown', closeOnEscape);
+      unregister();
       if (triggerRef.current?.isConnected) triggerRef.current.focus();
       else previous?.focus();
     };
-  }, [open]);
+  }, [open, titleId]);
 
   const close = () => setOpen(false);
   const onDialogKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {

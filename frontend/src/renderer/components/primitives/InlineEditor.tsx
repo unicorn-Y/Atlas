@@ -1,3 +1,4 @@
+import { isImeComposing, isSubmitEnter } from '../../ui/inputModality';
 import { useLayoutEffect, useRef, type KeyboardEvent } from 'react';
 import { cn } from '../../ui/cn';
 import { FOCUS_RING } from './focusRing';
@@ -43,14 +44,13 @@ export function InlineEditor({
   }, [value]);
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.defaultPrevented || isImeComposing(event)) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       onCancel();
       return;
     }
-    const composing = event.nativeEvent.isComposing
-      || (event.nativeEvent as unknown as { keyCode?: number }).keyCode === 229;
-    if (event.key !== 'Enter' || event.shiftKey || composing) return;
+    if (!isSubmitEnter(event) || event.shiftKey) return;
     event.preventDefault();
     onSave();
   };

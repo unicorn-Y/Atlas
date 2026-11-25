@@ -1,3 +1,4 @@
+import { isImeComposing, isSubmitEnter } from '../../ui/inputModality';
 /**
  * 记忆库三页（docs/memory/PLAN-V1.md）：今天 / 人和事 / 变动记录。
  * 数据来自 /api/memlib/*；底层是 data/memory 下的 Markdown + git，每条都能改、能忘掉、能撤销。
@@ -102,7 +103,7 @@ function EntryRow({ entry, apiBaseUrl, onChanged, onToast, past = false }: {
       {editing
         ? <div className="flex items-center gap-1.5">
           <input autoFocus value={text} aria-label="修改记忆内容" onChange={(e) => setText(e.target.value)} className={`${INPUT} flex-1`}
-            onKeyDown={(e) => { if (e.key === 'Enter') void save(); if (e.key === 'Escape') setEditing(false); }} />
+            onKeyDown={(e) => { if (e.defaultPrevented || isImeComposing(e)) return; if (isSubmitEnter(e)) void save(); if (e.key === 'Escape') { e.preventDefault(); setEditing(false); } }} />
           <button type="button" className="grid size-8 shrink-0 place-items-center rounded-lg text-fg-2 pressable hover:bg-hover hover:text-fg" aria-label="保存" disabled={busy} onClick={() => void save()}><Check size={15} /></button>
           <button type="button" className="grid size-8 shrink-0 place-items-center rounded-lg text-fg-2 pressable hover:bg-hover hover:text-fg" aria-label="取消" onClick={() => { setText(entry.text); setEditing(false); }}><X size={15} /></button>
         </div>
@@ -136,7 +137,7 @@ function AddRow({ path, apiBaseUrl, conversationId, onChanged, onToast }: { path
   if (!open) return <Button variant="ghost" onClick={() => setOpen(true)}><Plus size={13} />加一条</Button>;
   return <div className="mt-1.5 flex items-center gap-1.5">
     <input autoFocus value={text} onChange={(e) => setText(e.target.value)} placeholder="写下要它记住的事" aria-label="要它记住的事" className={`${INPUT} flex-1`}
-      onKeyDown={(e) => { if (e.key === 'Enter') void submit(); if (e.key === 'Escape') setOpen(false); }} />
+      onKeyDown={(e) => { if (e.defaultPrevented || isImeComposing(e)) return; if (isSubmitEnter(e)) void submit(); if (e.key === 'Escape') { e.preventDefault(); setOpen(false); } }} />
     <Button variant="primary" onClick={() => void submit()}>加上</Button>
     <Button variant="ghost" onClick={() => setOpen(false)}>取消</Button>
   </div>;

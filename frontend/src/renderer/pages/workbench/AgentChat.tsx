@@ -1,3 +1,4 @@
+import { isSubmitEnter } from '../../ui/inputModality';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUp, Brain, Check, ChevronRight, CircleStop, KeyRound, LoaderCircle, ShieldQuestion, Wrench, X } from 'lucide-react';
 import MarkdownContent from '../../components/MarkdownContent';
@@ -210,7 +211,7 @@ export default function AgentChat({ api, agent, sessionId, onToast, onSessionsCh
       <button key={command.name} type="button" title={command.description} onClick={() => setInput(`/${command.name} `)} className="pressable rounded-lg bg-sunken px-1.5 py-0.5 text-[12px] text-fg-2 shadow-[inset_0_0_0_1px_var(--line)] hover:bg-hover hover:text-fg">/{command.name}</button>)}</div>}
     <div className="mt-2 flex items-end gap-2 rounded-xl bg-raised p-2 shadow-[inset_0_1px_0_var(--surface-edge)] ring-1 ring-line">
       <textarea value={input} onChange={(event) => setInput(event.target.value)} rows={2} disabled={!live}
-        onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }}
+        onKeyDown={(event) => { if (isSubmitEnter(event) && !event.shiftKey) { event.preventDefault(); void send(); } }}
         placeholder={live ? `让 ${agent.name} 做点什么…（Enter 发送，Shift+Enter 换行）` : '会话没在运行，先点上面的「重新连上」'}
         className="min-h-[44px] flex-1 resize-none bg-transparent px-1.5 py-1 text-[13.5px] leading-[1.6] text-fg outline-none placeholder:text-fg-2" />
       {busy

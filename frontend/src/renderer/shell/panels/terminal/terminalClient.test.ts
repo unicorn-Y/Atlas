@@ -41,6 +41,16 @@ describe('TerminalPtyClient', () => {
     expect(url).toBe('http://x/api/terminal-pty/sessions/term-1%2F2/output?after=7&wait_ms=250');
   });
 
+  it('gives long polls a request timeout beyond the server wait interval', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout');
+    const fetchImpl = vi.fn(async () => jsonResponse({ next: 10 }));
+    try {
+      await new TerminalPtyClient('http://x', fetchImpl).output('term', 0, 250);
+      expect(timeout).toHaveBeenCalledWith(8250);
+      expect((fetchImpl.mock.calls[0] as unknown as [string, RequestInit])[1].signal).toBeDefined();
+    } finally { timeout.mockRestore(); }
+  });
+
   it('sends input, resize and terminate to the session routes', async () => {
     const fetchImpl = vi.fn(async () => jsonResponse({ ok: true }));
     const client = new TerminalPtyClient('http://x', fetchImpl);

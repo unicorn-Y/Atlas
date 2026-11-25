@@ -45,7 +45,9 @@ export interface UpdateCoordinatorDeps {
     signal: AbortSignal,
   ): Promise<string>;
   /** Existing verified installer launch. Only called after `beforeRestart` approves. */
-  install(installerPath: string, silent: boolean, forceRunAfter: boolean): void;
+  install(installerPath: string, silent: boolean, forceRunAfter: boolean): void | Promise<void>;
+  /** Restart services stopped by beforeRestart when handoff fails synchronously. */
+  restoreAfterInstallFailure?(error: unknown): Promise<void> | void;
   /** Task authorization/admission/shutdown work that must finish before handoff. */
   beforeRestart?(): boolean | Promise<boolean>;
   /** A quit already started; an automatic handoff must not begin. */
@@ -54,6 +56,15 @@ export interface UpdateCoordinatorDeps {
   isSwitching?(): boolean;
   journal?(action: string): void;
   track?(event: string): void;
+  /** Cross-process single-flight lease. Must be atomic; false means another owner is live. */
+  acquireOwner?(): boolean;
+  releaseOwner?(): void;
+  /** Recover an interrupted stage before starting new transport. */
+  recoverInterrupted?(): Promise<void> | void;
+  /** Durable phase marker; implementation should replace atomically. */
+  persistStage?(stage: { phase: UpdatePhase; version?: string; installerPath?: string }): void;
+  /** Stop a spawned updater and its descendants during teardown/cancel. */
+  stopProcessTree?(): Promise<void> | void;
 }
 
 export interface SelectedUpdateVersion {
@@ -140,6 +151,9 @@ export class DesktopUpdateCoordinator {
   private installOperation: Promise<DesktopUpdateState> | undefined;
   private installer = '';
   private status: ReleaseStatus | undefined;
+  private ownerHeld = false;
+  private recovery: Promise<void> | undefined;
+  private persistedStageKey: string | undefined;
 
   constructor(
     private readonly publish: (state: DesktopUpdateState) => void,
@@ -184,15 +198,29 @@ export class DesktopUpdateCoordinator {
     }
     const generation = this.generation;
     if (!this.checkOperation) {
+      if (!this.ownerHeld && this.deps.acquireOwner) {
+        this.ownerHeld = this.deps.acquireOwner();
+        if (!this.ownerHeld) return this.state;
+      }
+      if (this.deps.recoverInterrupted && !this.recovery) {
+        this.recovery = Promise.resolve(this.deps.recoverInterrupted()).then(() => undefined);
+      }
       const controller = new AbortController();
       this.checkController = controller;
       const source = this.source();
       this.checkOperation = Promise.resolve()
-        .then(() => this.doCheck(generation, source, controller.signal))
+        .then(() => this.recovery
+          ? this.recovery.then(() => this.doCheck(generation, source, controller.signal))
+          : this.doCheck(generation, source, controller.signal))
+        .then((result) => {
+          if (!this.disposed && generation === this.generation && result.phase === 'error') this.persistStage(result);
+          return result;
+        })
         .finally(() => {
           if (this.checkController !== controller) return;
           this.checkController = undefined;
           this.checkOperation = undefined;
+          if (!this.downloaded && this.current.phase !== 'ready') this.releaseOwner();
         });
     }
     const result = await this.checkOperation;
@@ -213,6 +241,10 @@ export class DesktopUpdateCoordinator {
       || this.installOperation !== undefined
     ) return this.state;
     if (this.downloadOperation) return this.downloadOperation;
+    if (!this.ownerHeld && this.deps.acquireOwner) {
+      this.ownerHeld = this.deps.acquireOwner();
+      if (!this.ownerHeld) return this.state;
+    }
     const generation = this.generation;
     this.downloadGeneration = generation;
     const cancellation = new AbortController();
@@ -255,6 +287,7 @@ export class DesktopUpdateCoordinator {
     }).finally(() => {
       this.downloadOperation = undefined;
       if (this.cancellation === cancellation) this.cancellation = undefined;
+      if (!this.downloaded) this.releaseOwner();
     });
     return this.downloadOperation;
   }
@@ -271,29 +304,41 @@ export class DesktopUpdateCoordinator {
         || version !== this.candidate || !this.installer) {
       throw new Error('确认的更新目标尚未就绪。');
     }
+    if (!this.ownerHeld && this.deps.acquireOwner) {
+      this.ownerHeld = this.deps.acquireOwner();
+      if (!this.ownerHeld) throw new Error('另一个进程正在处理桌面更新。');
+    }
     const generation = this.generation;
     const installer = this.installer;
     this.installOperation ??= Promise.resolve().then(async () => {
       this.setState({ phase: 'installing', version });
       try {
         if (this.deps.isQuitting?.() || this.deps.isSwitching?.()) {
-          return generation === this.generation && !this.disposed
-            ? this.setState({ phase: 'ready', version })
-            : this.state;
+          if (generation === this.generation && !this.disposed) this.setState({ phase: 'ready', version });
+          this.releaseOwner();
+          return this.state;
         }
-        if (!(await this.deps.beforeRestart?.() ?? true)) {
-          return generation === this.generation && !this.disposed
-            ? this.setState({ phase: 'ready', version })
-            : this.state;
+        const approved = await (this.deps.beforeRestart?.() ?? true);
+        if (!approved) {
+          await this.deps.restoreAfterInstallFailure?.(new Error('更新安装交接未获准。'));
+          if (generation === this.generation && !this.disposed) this.setState({ phase: 'ready', version });
+          this.releaseOwner();
+          return this.state;
         }
         if (generation !== this.generation || this.disposed
             || this.deps.isSwitching?.() || this.deps.isQuitting?.()
-            || !this.downloaded || this.installer !== installer || this.candidate !== version) return this.state;
+            || !this.downloaded || this.installer !== installer || this.candidate !== version) {
+          await this.deps.restoreAfterInstallFailure?.(new Error('更新目标在交接期间已失效。'));
+          this.releaseOwner();
+          return this.state;
+        }
         this.assertLive();
+        await this.deps.install(installer, true, true);
         this.release = { kind: 'handed-off', version };
-        this.deps.install(installer, true, true);
-        return this.state;
+        this.releaseOwner();
+        return this.setState({ phase: 'installing', version });
       } catch (error) {
+        try { await this.deps.restoreAfterInstallFailure?.(error); } catch { /* preserve installer handoff error */ }
         if (this.current.phase === 'error' && this.current.failedOperation === 'install') return this.state;
         return this.setState(this.failure(error, 'install'));
       }
@@ -305,6 +350,7 @@ export class DesktopUpdateCoordinator {
   cancelDownload(): boolean {
     if (!this.cancellation || this.cancellation.signal.aborted || this.downloaded) return false;
     this.cancellation.abort(new Error('下载已取消。'));
+    void this.deps.stopProcessTree?.();
     return true;
   }
 
@@ -322,14 +368,18 @@ export class DesktopUpdateCoordinator {
     this.cancellation = undefined;
     this.release = { kind: 'none' };
     this.installer = '';
+    this.recovery = undefined;
     this.status = undefined;
     this.setState({ phase: 'idle' });
+    if (!this.installOperation) this.releaseOwner();
   }
 
   dispose(): void {
     this.disposed = true;
     this.checkController?.abort();
     this.cancellation?.abort(new Error('更新协调器已关闭。'));
+    void this.deps.stopProcessTree?.();
+    this.releaseOwner();
     void Promise.allSettled([
       this.checkOperation, this.downloadOperation, this.installOperation,
     ]);
@@ -351,8 +401,24 @@ export class DesktopUpdateCoordinator {
     if (!this.disposed) {
       this.current = { ...state };
       this.publish({ ...state });
+      this.persistStage(state);
     }
     return this.state;
+  }
+
+  private persistStage(state: DesktopUpdateState): void {
+    if (!this.deps.persistStage) return;
+    const stage = { phase: state.phase, ...(state.version ? { version: state.version } : {}), ...(this.installer ? { installerPath: this.installer } : {}) };
+    const key = JSON.stringify(stage);
+    if (key === this.persistedStageKey) return;
+    try { this.deps.persistStage(stage); this.persistedStageKey = key; }
+    catch { /* reporting must not turn a verified update into an unsafe handoff */ }
+  }
+
+  private releaseOwner(): void {
+    if (!this.ownerHeld) return;
+    this.ownerHeld = false;
+    try { this.deps.releaseOwner?.(); } catch { /* stale owner markers are reclaimed by the next startup */ }
   }
 
   private failure(error: unknown, failedOperation: UpdateFailedOperation): DesktopUpdateState {

@@ -15,7 +15,7 @@ vi.mock('node:child_process', async (importOriginal) => {
   return { ...actual, spawn: h.spawn };
 });
 
-import { ensureBackendRunning, readRunningBackendPidAsync } from './backendProcess.js';
+import { BackendStartupError, ensureBackendRunning, readRunningBackendPidAsync, shouldRetryBackendStartup } from './backendProcess.js';
 
 /** Repository root (this file lives at <root>/frontend/src/main/). */
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -65,6 +65,25 @@ function stubManagedHealth(body: () => unknown, status = 200): void {
 }
 
 describe('backendProcess startup (H8 §10.3)', () => {
+  it('marks missing launchers, permission failures, fixed configuration, and occupied ports as non-retryable', () => {
+    expect(shouldRetryBackendStartup(Object.assign(new Error('missing'), { code: 'ENOENT' }))).toBe(false);
+    expect(shouldRetryBackendStartup(Object.assign(new Error('denied'), { code: 'EACCES' }))).toBe(false);
+    expect(shouldRetryBackendStartup(new BackendStartupError('configuration', 'invalid configuration'))).toBe(false);
+    expect(shouldRetryBackendStartup(new Error('端口 8765 已被其他进程占用'))).toBe(false);
+  });
+
+  it('allows retries for transient process exits and startup timeouts', () => {
+    expect(shouldRetryBackendStartup(new BackendStartupError('transient', 'process exited'))).toBe(true);
+    expect(shouldRetryBackendStartup(new Error('backend did not become healthy within 300 seconds'))).toBe(true);
+  });
+
+  it('types exhausted missing-launcher candidates as permanent without leaving a child', async () => {
+    stubHealth(() => null);
+    h.spawn.mockImplementation(() => { throw Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' }); });
+    await expect(ensureBackendRunning()).rejects.toMatchObject({ name: 'BackendStartupError', kind: 'launcher-missing' });
+    expect(h.spawn).toHaveBeenCalled();
+  });
+
   beforeEach(() => {
     vi.useFakeTimers();
     // Point the backend resolver at this repository; spawn itself is mocked.

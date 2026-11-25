@@ -1,3 +1,4 @@
+import { isImeComposing, isSubmitEnter } from '../ui/inputModality';
 // Ported from zai-org/ZCode@aac4755666d09fdcd70272fcf063c077a639015c: packages/ui/src/TaskListItemContextMenu.tsx, packages/ui/src/TaskActionMenuContent.tsx, packages/ui/src/workspace-grouped-tasks/task-context-menu-content.tsx, packages/ui/src/workspace-grouped-tasks/WorkspaceGroupedTasksSection.tsx (Apache-2.0)
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import {
@@ -755,7 +756,7 @@ export default function Sidebar(props: SidebarProps) {
       return <input key={key} autoFocus aria-label="会话名称" value={editing.title}
         onChange={(event) => setEditing({ id: conversation.id, title: event.target.value })}
         onBlur={commitRename}
-        onKeyDown={(event) => { if (event.key === 'Enter') commitRename(); else if (event.key === 'Escape') setEditing(null); }}
+        onKeyDown={(event) => { if (event.defaultPrevented || isImeComposing(event)) return; if (isSubmitEnter(event)) { event.preventDefault(); commitRename(); } else if (event.key === 'Escape') { event.preventDefault(); setEditing(null); } }}
         className="block w-full rounded-lg bg-sunken px-2.5 py-1.5 text-[13px] text-fg shadow-[inset_0_0_0_1px_var(--brand)]" />;
     }
     return <div key={key} draggable onDragStart={(event) => {

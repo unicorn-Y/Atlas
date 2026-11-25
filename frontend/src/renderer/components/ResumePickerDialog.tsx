@@ -1,3 +1,4 @@
+import { isSubmitEnter } from '../ui/inputModality';
 import { useEffect, useMemo, useState } from 'react';
 import type { ConversationSummary, ConversationMessage } from '@atlas/backend-adapter';
 import { backend } from '../store/useAtlasStore';
@@ -59,6 +60,6 @@ export default function ResumePickerDialog({ apiBaseUrl, conversations, onClose,
 }
 
 function PickerEnter({ onOpen }: { onOpen: () => void }) {
-  useEffect(() => { const handler = (event: KeyboardEvent) => { if (event.key === 'Enter' && !(event.target instanceof HTMLButtonElement)) { event.preventDefault(); onOpen(); } }; window.addEventListener('keydown', handler); return () => window.removeEventListener('keydown', handler); }, [onOpen]);
+  useEffect(() => { const handler = (event: KeyboardEvent) => { if (isSubmitEnter(event) && !event.defaultPrevented && !(event.target instanceof HTMLButtonElement)) { event.preventDefault(); onOpen(); } }; window.addEventListener('keydown', handler); return () => window.removeEventListener('keydown', handler); }, [onOpen]);
   return null;
 }

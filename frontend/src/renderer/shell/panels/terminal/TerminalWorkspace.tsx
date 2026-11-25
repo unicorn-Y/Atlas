@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Plus, Radio, X } from 'lucide-react';
 import { backend } from '../../../store/useAtlasStore';
 import { cn } from '../../../ui/cn';
+import { isSubmitEnter } from '../../../ui/inputModality';
 import { createShortcutRegistry, installShortcutListener, useShortcuts } from '../../../hooks/useShortcuts';
 import JobAttachmentView from './JobAttachmentView';
 import JobPicker from './JobPicker';
@@ -124,7 +125,7 @@ export default function TerminalWorkspace({
             ? <input autoFocus value={renaming.draft} aria-label={`重命名 ${tab.title}`}
               onChange={(event) => setRenaming({ id: tab.id, draft: event.target.value })}
               onKeyDown={(event) => {
-                if (event.key === 'Enter') { event.preventDefault(); commitRename(); }
+                if (isSubmitEnter(event)) { event.preventDefault(); commitRename(); }
                 if (event.key === 'Escape') { event.preventDefault(); setRenaming(null); }
               }}
               onBlur={commitRename}

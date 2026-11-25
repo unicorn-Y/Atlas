@@ -1,3 +1,5 @@
+import { ESCAPE_PRIORITY, registerEscapeHandler } from '../../ui/escapeLayers';
+import { isImeComposing, isSubmitEnter } from '../../ui/inputModality';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Virtuoso } from 'react-virtuoso';
 import { BookOpen, CalendarDays, Check, Database, FolderKanban, GitBranch, GitCompare, LoaderCircle, Search, Sparkles, UserRound, X } from 'lucide-react';
@@ -64,7 +66,7 @@ function MemoryActions({ entry, apiBaseUrl, onToast, onChanged }: { entry: Entry
   };
   return <div className="flex shrink-0 items-center gap-1">
     {editing ? <>
-      <input autoFocus value={text} onChange={(event) => setText(event.target.value)} aria-label="修改记忆内容" className="h-8 min-w-0 rounded-lg bg-sunken px-2 text-[12.5px] text-fg ring-1 ring-line outline-none focus:ring-brand" onKeyDown={(event) => { if (event.key === 'Enter') void save(); if (event.key === 'Escape') setEditing(false); }} />
+      <input autoFocus value={text} onChange={(event) => setText(event.target.value)} aria-label="修改记忆内容" className="h-8 min-w-0 rounded-lg bg-sunken px-2 text-[12.5px] text-fg ring-1 ring-line outline-none focus:ring-brand" onKeyDown={(event) => { if (event.defaultPrevented || isImeComposing(event)) return; if (isSubmitEnter(event)) void save(); if (event.key === 'Escape') { event.preventDefault(); setEditing(false); } }} />
       <button type="button" className="grid size-8 shrink-0 place-items-center rounded-lg text-fg-2 pressable hover:bg-hover hover:text-fg" disabled={busy} aria-label="保存" onClick={() => void save()}><Check size={14} /></button>
     </>
       : <>
@@ -88,7 +90,7 @@ function RefDrawer({ refId, apiBaseUrl, onClose, onToast }: { refId: string; api
     };
     void load(); return () => { active = false; };
   }, [apiBaseUrl, refId, windowSize]);
-  useEffect(() => { const key = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose(); }; window.addEventListener('keydown', key); return () => window.removeEventListener('keydown', key); }, [onClose]);
+  useEffect(() => registerEscapeHandler('memory-detail', ESCAPE_PRIORITY.overlay, onClose), [onClose]);
   return <div className="fixed inset-0 z-[70]">
     <button type="button" aria-label="关闭出处" className="absolute inset-0 h-full w-full bg-black/35" onClick={onClose} />
     <aside role="dialog" aria-modal="true" aria-label="出处" className="absolute inset-y-0 right-0 flex w-full max-w-[560px] flex-col border-l border-line bg-overlay shadow-2xl">

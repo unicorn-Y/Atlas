@@ -1,3 +1,4 @@
+import { ESCAPE_PRIORITY, registerEscapeHandler } from '../ui/escapeLayers';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Captions, MessageSquareText, MicOff, PhoneOff, Hand, RotateCcw } from 'lucide-react';
 import { cancelRoutedSpeech, speakRouted } from '../services/speechPlayback';
@@ -217,12 +218,11 @@ export default function VoiceOverlay({ apiBaseUrl, onClose, onSend, runId, reply
       frame = requestAnimationFrame(tick);
     };
     frame = requestAnimationFrame(tick);
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose(false); };
-    window.addEventListener('keydown', onKey);
+    const unregisterEscape = registerEscapeHandler('voice-overlay', ESCAPE_PRIORITY.overlay, () => onClose(false));
     return () => {
       window.clearInterval(timer);
       cancelAnimationFrame(frame);
-      window.removeEventListener('keydown', onKey);
+      unregisterEscape();
       const recognition = recognitionRef.current;
       recognitionRef.current = null;
       if (recognition) { try { recognition.socket.send(JSON.stringify({ type: 'end' })); } catch { /* socket closed */ } recognition.processor.disconnect(); recognition.silent.disconnect(); recognition.stream.getTracks().forEach((track) => track.stop()); void recognition.context.close(); }

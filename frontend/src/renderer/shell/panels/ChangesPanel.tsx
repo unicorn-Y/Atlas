@@ -1,3 +1,4 @@
+import { isImeComposing, isSubmitEnter } from '../../ui/inputModality';
 import { useEffect, useId, useMemo, useReducer, useRef, useState, type ReactNode } from 'react';
 import { Check, ChevronDown, ChevronRight, ChevronUp, ExternalLink, FileDiff, History, LoaderCircle, MessageSquarePlus, Pencil, RotateCcw, Search, ThumbsDown, ThumbsUp, X } from 'lucide-react';
 import type { RunChangeFile, RunDiagnosticsFile } from '@atlas/backend-adapter';
@@ -490,8 +491,8 @@ export function DiffView({ diff, truncated, path, openPath, hunks, busyHunkId, o
           onChange={(event) => { setSearchText(event.target.value); setActiveSearchHit(0); }}
           onKeyDown={(event) => {
             // Navigation is scoped to this input; comment fields keep their own Ctrl/Meta+Enter and Escape behavior.
-            if (event.key === 'Enter' && !event.nativeEvent.isComposing && (event.nativeEvent as KeyboardEvent).keyCode !== 229) { event.preventDefault(); moveSearchHit(event.shiftKey ? -1 : 1); }
-            else if (event.key === 'Escape' && searchText) { event.preventDefault(); setSearchText(''); setActiveSearchHit(0); }
+            if (isSubmitEnter(event)) { event.preventDefault(); moveSearchHit(event.shiftKey ? -1 : 1); }
+            else if (!event.defaultPrevented && !isImeComposing(event) && event.key === 'Escape' && searchText) { event.preventDefault(); setSearchText(''); setActiveSearchHit(0); }
           }}
           placeholder="搜索 diff 文本"
           className="min-w-0 flex-1 bg-transparent text-[11.5px] text-fg outline-none placeholder:text-fg-3" />
@@ -575,7 +576,7 @@ export function DiffView({ diff, truncated, path, openPath, hunks, busyHunkId, o
         </div>)}
         {draft?.index === index && <div className="mx-3 my-1 grid gap-1.5 font-sans">
           <textarea autoFocus value={draft.text} onChange={(event) => setDraft({ index, text: event.target.value })} rows={2} placeholder="这一行要怎么改？" aria-label="评论内容"
-              onKeyDown={(event) => { const composing = event.nativeEvent.isComposing || (event.nativeEvent as KeyboardEvent).keyCode === 229; if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !composing) { event.preventDefault(); save(); } if (event.key === 'Escape' && !composing) setDraft(null); }}
+              onKeyDown={(event) => { if (event.defaultPrevented || isImeComposing(event)) return; if (isSubmitEnter(event) && (event.ctrlKey || event.metaKey)) { event.preventDefault(); save(); } if (event.key === 'Escape') { event.preventDefault(); setDraft(null); } }}
             className="rounded-lg bg-overlay px-2.5 py-1.5 text-[12.5px] text-fg outline-none shadow-[inset_0_0_0_1px_var(--brand)]" />
           <div className="flex justify-end gap-2 text-[12px]">
             <button onClick={() => setDraft(null)} className="text-fg-3 hover:text-fg">取消</button>

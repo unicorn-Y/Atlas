@@ -56,6 +56,9 @@ import type { CustomCommandInfo, PermissionMode } from '@atlas/backend-adapter';
 import { Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger } from './ui/Menu';
 import Mark, { MarkDefs } from './components/Mark';
 import type { PaletteItem } from './components/Palette';
+import { publishDesktopPreference, subscribeDesktopPreferences } from './desktop-surface';
+import { ESCAPE_PRIORITY, hasActiveEscapeLayer, registerEscapeHandler } from './ui/escapeLayers';
+import { isImeComposing } from './ui/inputModality';
 import PersonalTodos from './components/PersonalTodos';
 import MobileEntryPanel from './components/settings/MobileEntryPanel';
 import type { StatusBarPreferences } from './pages/SettingsPage';
@@ -270,7 +273,7 @@ const writeDraft = (conversationId: string, text: string) => {
   } catch { /* storage unavailable */ }
 };
 const pref = (key: string) => { try { return localStorage.getItem(`atlas.preference.${key}`); } catch { return null; } };
-const setPref = (key: string, value: string) => { try { localStorage.setItem(`atlas.preference.${key}`, value); } catch { /* storage unavailable */ } };
+const setPref = (key: string, value: string) => { publishDesktopPreference(`atlas.preference.${key}`, pref(key), value); };
 const WINDOW_TITLE_FIELDS = ['conversation', 'model', 'workspace', 'status'] as const;
 type WindowTitleField = typeof WINDOW_TITLE_FIELDS[number];
 const DEFAULT_WINDOW_TITLE_FIELDS: WindowTitleField[] = ['conversation', 'status'];
@@ -779,6 +782,10 @@ function AppContent() {
     return () => query.removeEventListener('change', update);
   }, []);
   const [sheet, setSheet] = useState<SheetPane | null>(null);
+  const settingsOpen = sheet !== null;
+  useEffect(() => {
+    if (settingsOpen) return registerEscapeHandler('app:settings', ESCAPE_PRIORITY.overlay, () => setSheet(null));
+  }, [settingsOpen]);
   const [petHatchOnOpen, setPetHatchOnOpen] = useState(false);
   useEffect(() => { if (sheet !== 'pets') setPetHatchOnOpen(false); }, [sheet]);
   const [settingsQuery, setSettingsQuery] = useState('');
@@ -1041,6 +1048,25 @@ function AppContent() {
   const [username, setUsername] = useState(() => pref('username')?.trim() || 'User');
   const [statusBar, setStatusBar] = useState(readStatusBarPreferences);
   const [statusBarVisible, setStatusBarVisible] = useState(() => pref('statusbar-visible') !== 'false');
+  useEffect(() => subscribeDesktopPreferences((key) => {
+    switch (key) {
+      case 'atlas.preference.appearance':
+      case 'atlas.preference.theme-mode': setTheme(initialTheme()); break;
+      case 'atlas.preference.sidebar-mini': setSideMini(pref('sidebar-mini') === 'true'); break;
+      case 'atlas.preference.sidebar-zoom': {
+        const zoom = pref('sidebar-zoom');
+        setSidebarZoom(zoom === 'compact' || zoom === 'wide' ? zoom : 'default');
+        break;
+      }
+      case 'atlas.preference.speech-auto-send': setSpeechAutoSend(pref('speech-auto-send') === 'true'); break;
+      case 'atlas.preference.speech-input-mode': setSpeechInputMode(pref('speech-input-mode') === 'hold' ? 'hold' : 'toggle'); break;
+      case 'atlas.preference.voice-output': setVoiceOutput(pref('voice-output') === 'true'); break;
+      case 'atlas.preference.speech-rate': setSpeechRate(Number(pref('speech-rate') || 1)); break;
+      case 'atlas.preference.speech-voice': setSpeechVoice(pref('speech-voice') || ''); break;
+      case 'atlas.preference.statusbar': setStatusBar(readStatusBarPreferences()); break;
+      case 'atlas.preference.statusbar-visible': setStatusBarVisible(pref('statusbar-visible') !== 'false'); break;
+    }
+  }), []);
   const [maximized, setMaximized] = useState(false);
   const [conversationGoal, setConversationGoal] = useState<{ text: string; status: string; turns_used: number; max_turns: number; subgoals: string[]; completed_subgoals?: number[] } | null>(null);
   const updateStatusBar = (key: keyof StatusBarPreferences, visible: boolean) => setStatusBar((current) => {
@@ -1108,13 +1134,13 @@ function AppContent() {
   /** 离散运行状态：只在 idle/running/waiting 或活跃计数变化时上报托盘。 */
   const runtimeStateKey = useAtlasStore((state) => {
     let activeCount = 0;
-    let waiting = false;
+    let running = false;
     for (const run of state.runs) {
       if (TERMINAL.includes(run.status) || run.status === 'paused') continue;
       activeCount += 1;
-      if (run.status === 'waiting') waiting = true;
+      if (run.status === 'running' || run.status === 'planning') running = true;
     }
-    return `${waiting ? 'waiting' : activeCount ? 'running' : 'idle'}|${activeCount}`;
+    return `${running ? 'running' : activeCount ? 'waiting' : 'idle'}|${activeCount}`;
   });
   const activeRunCount = useAtlasStore((state) => {
     let count = 0;
@@ -2072,8 +2098,6 @@ function AppContent() {
   };
   const toggleSpeechInputRef = useRef(toggleSpeechInput);
   toggleSpeechInputRef.current = toggleSpeechInput;
-  useEffect(() => { setPref('speech-auto-send', String(speechAutoSend)); }, [speechAutoSend]);
-  useEffect(() => { setPref('speech-input-mode', speechInputMode); }, [speechInputMode]);
   useEffect(() => {
     setPref('wake-enabled', String(wakeEnabled));
   }, [wakeEnabled]);
@@ -2481,6 +2505,7 @@ function AppContent() {
   };
 
   const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || isImeComposing(event)) return;
       if (voiceOpen || (event.target as HTMLElement | null)?.closest?.('[data-shortcut-recorder]')) return;
       if (whichKeyOpen && event.isTrusted) {
         event.preventDefault();
@@ -2517,7 +2542,7 @@ function AppContent() {
         event.preventDefault(); setTranscriptOpen(true); return;
       }
       if (event.key === 'Escape') {
-        if (event.defaultPrevented) return;
+        if (hasActiveEscapeLayer()) return;
         const target = event.target;
         const draft = target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement ? target.value : '';
         const overlay = document.querySelector('[role="dialog"], [role="menu"]');
@@ -2587,6 +2612,10 @@ function AppContent() {
     return () => window.removeEventListener('keydown', listener);
   }, []);
   useEffect(() => {
+    if (!narrow || !expandNarrowSidebar) return;
+    return registerEscapeHandler('app:narrow-sidebar', ESCAPE_PRIORITY.narrowOverlay, () => setExpandNarrowSidebar(false));
+  }, [narrow, expandNarrowSidebar]);
+  useEffect(() => {
     let lastSent = 0;
     const updateContext = () => {
       const now = Date.now();
@@ -2634,6 +2663,9 @@ function AppContent() {
     cancelRoutedSpeech();
   }, []);
 
+  const currentModel = store.models.find((model) => model.id === store.model);
+  const reasoningOptions = (['off', 'minimal', 'low', 'medium', 'high'] as const).filter((effort) =>
+    !currentModel?.reasoning_efforts?.length || currentModel.reasoning_efforts.includes(effort));
   const paletteItems: PaletteItem[] = [
     { id: 'new', group: '操作', label: '新任务', hint: 'Ctrl N', icon: <Plus />, run: newTask },
     { id: 'temporary-chat', group: '操作', label: '空白临时聊天', hint: 'Ctrl Shift Y', icon: <MessagesSquare />, run: () => setSide({ open: true, blank: true }) },
@@ -2641,7 +2673,22 @@ function AppContent() {
     { id: 'new-session-window', group: '操作', label: '新会话并在新窗口打开', hint: 'Ctrl Alt N', icon: <Plus />, run: () => window.atlasDesktop?.openNewSessionWindow?.() },
     { id: 'voice', group: '操作', label: '开始语音通话', icon: <AudioLines />, run: startVoice },
     { id: 'dictate', group: '操作', label: '录音并转写为文字', icon: <AudioLines />, run: () => { if (listening || dictationRef.current) void stopSpeechInput(false); setVoiceInputOpen(true); } },
-    ...THEMES.filter((item) => item.id !== theme).map((item) => ({ id: `theme-${item.id}`, group: '外观', label: `切换到${item.label}`, hint: item.hint, icon: item.id === 'dark' ? <Moon /> : <Sun />, run: () => chooseTheme(item.id) })),
+    { id: 'theme', group: '外观', label: '切换主题', icon: <Sun />, detail: () => themeInfo(theme).label, page: {
+      title: '切换主题', items: () => THEMES.map((item) => ({ id: `theme-${item.id}`, group: '外观', label: item.label, hint: item.hint, icon: item.id === 'dark' ? <Moon /> : <Sun />, run: () => chooseTheme(item.id) })),
+    } },
+    { id: 'model', group: '模型', label: '切换模型', icon: <Cpu />, detail: () => currentModel?.name || store.model, page: {
+      title: '切换模型', items: () => store.models.map((model) => ({ id: `model-${model.id}`, group: '模型', label: model.name || model.id, hint: model.id, run: () => void store.selectModel(model.id) })),
+    } },
+    ...(currentModel?.supports_reasoning_effort ? [{
+      id: 'reasoning', group: '模型', label: '推理强度', icon: <Brain />,
+      detail: () => EFFORT_LABEL[store.reasoningEffort] || '模型默认', page: {
+        title: '推理强度', items: () => (['', ...reasoningOptions] as const).map((effort) => ({
+          id: `reasoning-${effort || 'default'}`, group: '模型', label: EFFORT_LABEL[effort] || '模型默认', keepOpen: true,
+          detail: () => useAtlasStore.getState().reasoningEffort === effort ? '当前' : '',
+          run: () => store.setReasoningEffort(effort),
+        })),
+      },
+    }] : []),
     { id: 'settings', group: '操作', label: '设置', hint: 'Ctrl ,', icon: <Settings />, run: () => setSheet('models') },
     { id: 'reopen-tab', group: '操作', label: '重新打开最近关闭的会话', hint: 'Ctrl Shift T', run: reopenClosedTab },
     ...(activeConversation ? [{ id: 'export', group: '操作', label: '导出当前对话', icon: <Download />, run: () => void store.exportConversation(activeConversation.id) }] : []),
@@ -3498,7 +3545,6 @@ function AppContent() {
     const files = hits.filter((hit) => hit.type === 'file' && !taken.has(`file:${hit.path}`)).map((hit) => ({ kind: 'file' as const, id: hit.path, label: hit.name, hint: hit.path }));
     return [...files, ...sessions, ...resources].slice(0, 12);
   }, [mentions, store.conversations, store.activeConversationId, store.apiBaseUrl, activeConversation?.workspace]);
-  const currentModel = store.models.find((model) => model.id === store.model);
   const worktreeActive = Boolean(activeConversation?.worktree_path);
   const worktreeRequested = Boolean(store.worktreeRequests[store.activeConversationId]);
   const profileName = store.profiles.find((profile) => profile.id === store.profileId)?.name ?? '默认';
@@ -4224,8 +4270,8 @@ function AppContent() {
             <div className="set-row"><div>显示消息时间戳<small>在对话中的每条消息旁显示本地时间</small></div><button className="switch" role="switch" aria-label="显示消息时间戳" aria-checked={messageTimestampsEnabled} onClick={() => { const next = !messageTimestampsEnabled; setMessageTimestampsEnabled(next); setPref('message-timestamps', String(next)); window.dispatchEvent(new Event('atlas:message-timestamps-changed')); }} /></div>
             <div className="set-row"><div>收起侧边栏<small>只显示图标，给内容更多空间</small></div><button className="switch" role="switch" aria-label="收起侧边栏" aria-checked={sideMini} onClick={toggleMini} /></div>
             <div className="set-row"><div>自动朗读新回复<small>用本机语音逐句读出 Atlas 的回答</small></div><button className="switch" role="switch" aria-label="自动朗读新回复" aria-checked={voiceOutput} onClick={toggleVoiceOutput} /></div>
-            <div className="set-row"><div>按住说话<small>按住输入框麦克风录音，松开后结束识别；关闭时点击切换录音</small></div><button className="switch" role="switch" aria-label="按住说话模式" aria-checked={speechInputMode === 'hold'} onClick={() => setSpeechInputMode((mode) => mode === 'hold' ? 'toggle' : 'hold')} /></div>
-            <div className="set-row"><div>转写后自动发送<small>关闭时只填入草稿，默认关闭</small></div><button className="switch" role="switch" aria-label="转写后自动发送" aria-checked={speechAutoSend} onClick={() => setSpeechAutoSend((value) => !value)} /></div>
+            <div className="set-row"><div>按住说话<small>按住输入框麦克风录音，松开后结束识别；关闭时点击切换录音</small></div><button className="switch" role="switch" aria-label="按住说话模式" aria-checked={speechInputMode === 'hold'} onClick={() => { const mode = speechInputMode === 'hold' ? 'toggle' : 'hold'; setSpeechInputMode(mode); setPref('speech-input-mode', mode); }} /></div>
+            <div className="set-row"><div>转写后自动发送<small>关闭时只填入草稿，默认关闭</small></div><button className="switch" role="switch" aria-label="转写后自动发送" aria-checked={speechAutoSend} onClick={() => { setSpeechAutoSend(!speechAutoSend); setPref('speech-auto-send', String(!speechAutoSend)); }} /></div>
             <div className="set-row"><div>本地唤醒词<small>后台监听只发送音频到 Atlas 本机识别服务</small></div><button className="switch" role="switch" aria-label="本地唤醒词" aria-checked={wakeEnabled} onClick={() => setWakeEnabled((value) => !value)} /></div>
           </div>
           <label className="mt-3 grid max-w-[760px] gap-1 text-[12px] text-fg-2">唤醒词<input value={wakeWord} onChange={(event) => setWakeWord(event.target.value)} placeholder="你好 Atlas" className="h-9 rounded-lg border border-line bg-surface px-2.5 text-[12px]" /></label>
@@ -4520,7 +4566,7 @@ function TranscriptDialog({ conversationId, messages, events, onClose }: {
   const [query, setQuery] = useState('');
   const [allMessages, setAllMessages] = useState(messages);
   const [loading, setLoading] = useState(false);
-  useEffect(() => { const closeOnEscape = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); onClose(); } }; window.addEventListener('keydown', closeOnEscape); return () => window.removeEventListener('keydown', closeOnEscape); }, [onClose]);
+  useEffect(() => registerEscapeHandler('app:transcript', ESCAPE_PRIORITY.overlay, onClose), [onClose]);
   useEffect(() => {
     if (!conversationId) return;
     let stale = false;

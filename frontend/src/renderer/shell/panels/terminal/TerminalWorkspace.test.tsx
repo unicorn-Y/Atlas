@@ -149,6 +149,8 @@ describe('TerminalWorkspace multi-tab behaviour', () => {
     act(() => tabs(view!)[0].props.onDoubleClick());
     const rename = view!.root.find((node) => node.type === 'input' && String(node.props['aria-label']).startsWith('重命名'));
     act(() => rename.props.onChange({ target: { value: '  部署   前端  ' } }));
+    act(() => rename.props.onKeyDown({ key: 'Enter', keyCode: 229, preventDefault: vi.fn() }));
+    expect(tabs(view!)[0].props.title).toBe('PowerShell 2（双击重命名）');
     act(() => rename.props.onKeyDown({ key: 'Enter', preventDefault: vi.fn() }));
     expect(tabs(view!)[0].props.title).toBe('部署 前端（双击重命名）');
 

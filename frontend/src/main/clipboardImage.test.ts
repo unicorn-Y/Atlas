@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { ClipboardImageSource, NativeImageLike } from './clipboardImage.js';
-import { clipboardImageLimits, DEFAULT_CLIPBOARD_IMAGE_MAX_BYTES, DEFAULT_CLIPBOARD_IMAGE_MAX_DIMENSION, readClipboardImage } from './clipboardImage.js';
+import { clipboardImageLimits, DEFAULT_CLIPBOARD_IMAGE_MAX_BYTES, DEFAULT_CLIPBOARD_IMAGE_MAX_DIMENSION, readClipboardImage, readWslWindowsClipboardImage, wslPathToWindowsPath } from './clipboardImage.js';
 
 function image(width: number, height: number, options: { pngBytes?: number; jpegBytes?: number; empty?: boolean } = {}): NativeImageLike {
   const pngBytes = options.pngBytes ?? 32;
@@ -17,6 +17,23 @@ function image(width: number, height: number, options: { pngBytes?: number; jpeg
 const limits = { maxBytes: 1024, maxDimension: 100 };
 
 describe('clipboard image readback', () => {
+  it('bridges supported WSL drive paths to Windows and leaves other POSIX paths unsupported', () => {
+    expect(wslPathToWindowsPath('/mnt/c/Users/A B/image.png')).toBe('C:\\Users\\A B\\image.png');
+    expect(wslPathToWindowsPath('/home/user/image.png')).toBeNull();
+    expect(wslPathToWindowsPath('/mnt/c/../../Windows/System32')).toBeNull();
+    expect(wslPathToWindowsPath('/mnt/c/Users/A:stream')).toBeNull();
+    expect(wslPathToWindowsPath('/mnt/c/Users\\A/image.png')).toBeNull();
+  });
+
+  it('reads a host clipboard PNG only from WSL and validates its signature asynchronously', async () => {
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('data')]);
+    const exec = vi.fn(async () => png.toString('base64'));
+    await expect(readWslWindowsClipboardImage({ platform: 'linux', env: { WSL_DISTRO_NAME: 'Ubuntu' }, exec })).resolves.toEqual(png);
+    expect(exec).toHaveBeenCalledWith('powershell.exe', expect.any(Array), expect.objectContaining({ windowsHide: true, timeout: 8000 }));
+    await expect(readWslWindowsClipboardImage({ platform: 'linux', env: {}, exec })).resolves.toBeNull();
+    await expect(readWslWindowsClipboardImage({ platform: 'win32', env: { WSL_DISTRO_NAME: 'Ubuntu' }, exec })).resolves.toBeNull();
+  });
+
   it('returns bounded PNG bytes and dimensions for a normal synthetic image', async () => {
     const result = await readClipboardImage({ readImage: () => image(40, 30) }, limits);
     expect(result).toMatchObject({ status: 'ok', format: 'png', width: 40, height: 30, resized: false });

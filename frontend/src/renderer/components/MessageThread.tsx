@@ -21,6 +21,7 @@ import ComputerUseTrail from './ComputerUseTrail';
 import ConversationTrajectory from './ConversationTrajectory';
 import FeedbackHost from './message-actions/FeedbackHost';
 import { ConversationSlotOutlet } from '../shell/slots';
+import { transcriptWindowStart, TRANSCRIPT_WINDOW_BUDGET } from './renderWeight';
 
 /** 每个会话最近一次的虚拟列表滚动状态，切回来时原位恢复。 */
 const savedScrollStates = new Map<string, StateSnapshot>();
@@ -345,7 +346,10 @@ export default function MessageThread({ history, componentSelections = {}, usern
     historyBudgetByConversation.current.set(conversationId, next);
     setHistoryBudgetVersion((version) => version + 1);
   }, [conversationId]);
-  const hiddenHistoryCount = focusMode ? 0 : Math.max(0, history.length - historyBudget);
+  const countHidden = focusMode ? 0 : Math.max(0, history.length - historyBudget);
+  const renderWeightBudget = TRANSCRIPT_WINDOW_BUDGET * Math.max(1, Math.ceil(historyBudget / HISTORY_RENDER_CHUNK));
+  const weightHidden = focusMode ? 0 : transcriptWindowStart(history, renderWeightBudget);
+  const hiddenHistoryCount = Math.max(countHidden, weightHidden);
   const visibleHistory = useMemo(
     () => hiddenHistoryCount > 0 ? history.slice(hiddenHistoryCount) : history,
     [hiddenHistoryCount, history],

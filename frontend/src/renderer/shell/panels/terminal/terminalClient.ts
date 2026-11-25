@@ -105,8 +105,10 @@ export class TerminalPtyClient {
     this.base = baseUrl.replace(/\/+$/, '');
   }
 
-  private async request<T>(path: string, init?: RequestInit): Promise<T> {
-    const response = await this.fetchImpl(`${this.base}${path}`, init);
+  private async request<T>(path: string, init?: RequestInit, timeoutMs = 8_000): Promise<T> {
+    const timeoutSignal = AbortSignal.timeout(timeoutMs);
+    const signal = init?.signal ? AbortSignal.any([init.signal, timeoutSignal]) : timeoutSignal;
+    const response = await this.fetchImpl(`${this.base}${path}`, { ...init, signal });
     if (!response.ok) {
       let detail = response.statusText || `HTTP ${response.status}`;
       try {
@@ -155,7 +157,7 @@ export class TerminalPtyClient {
 
   async output(sessionId: string, after: number, waitMs = 0): Promise<TerminalPtyOutput> {
     const query = new URLSearchParams({ after: String(Math.max(0, after)), wait_ms: String(Math.max(0, waitMs)) });
-    return this.request(`/api/terminal-pty/sessions/${encodeURIComponent(sessionId)}/output?${query}`);
+    return this.request(`/api/terminal-pty/sessions/${encodeURIComponent(sessionId)}/output?${query}`, undefined, Math.max(0, waitMs) + 8_000);
   }
 
   async terminate(sessionId: string): Promise<{

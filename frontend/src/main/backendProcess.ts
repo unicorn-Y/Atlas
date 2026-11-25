@@ -4,6 +4,42 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BACKEND_STARTUP_CHANNEL, type BackendStartupProgress } from '../shared/ipc.js';
+import { hiddenWindowsChildOptions } from './lifecycle/windowsRuntimeGuard.js';
+
+export type BackendStartupFailureKind = 'launcher-missing' | 'permission-denied' | 'configuration' | 'port-conflict' | 'transient';
+export class BackendStartupError extends Error {
+  readonly kind: BackendStartupFailureKind;
+  constructor(kind: BackendStartupFailureKind, message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'BackendStartupError';
+    this.kind = kind;
+  }
+}
+
+function failureKind(error: unknown): BackendStartupFailureKind {
+  if (error instanceof BackendStartupError) return error.kind;
+  const candidate = error as NodeJS.ErrnoException | null;
+  if (candidate?.code === 'ENOENT') return 'launcher-missing';
+  if (candidate?.code === 'EADDRINUSE') return 'port-conflict';
+  if (candidate?.code === 'EACCES' || candidate?.code === 'EPERM') return 'permission-denied';
+  const message = error instanceof Error ? error.message.toLowerCase() : '';
+  if (/端口.{0,30}(占用|占据)|already in use|eaddrinuse|winerror 10048|does not accept this window's access token/.test(message)) return 'port-conflict';
+  if (/backend was not found|set atlas_root|invalid (?:backend )?configuration|configuration file.*(?:invalid|missing)|(?:invalid|failed|error).{0,30}config(?:uration)?|config(?:uration)? (?:validation|parse|load).{0,30}(?:failed|error|invalid)|no such file or directory.*(?:atlas|config)/.test(message)) return 'configuration';
+  if (/permission denied|access is denied|operation not permitted/.test(message)) return 'permission-denied';
+  return 'transient';
+}
+
+/** Retry only transient failures. Permanent launcher/config/permission/port errors need user action. */
+export function shouldRetryBackendStartup(error: unknown): boolean {
+  return failureKind(error) === 'transient';
+}
+
+function asBackendStartupError(error: unknown): BackendStartupError {
+  if (error instanceof BackendStartupError) return error;
+  const message = error instanceof Error ? error.message : 'Unknown backend startup failure';
+  const kind = failureKind(error);
+  return new BackendStartupError(kind, message, error instanceof Error ? { cause: error } : undefined);
+}
 
 export interface BackendLaunchResult {
   ready: true;
@@ -36,12 +72,14 @@ const STARTUP_MAX_WAIT_MS = 300_000; // first boot after an update loads ~57 plu
 const LOG_TAIL_LINES = 50;
 const PROGRESS_HEARTBEAT_MS = 1_000;
 const STDERR_TAIL_LIMIT = 8_192;
+export const TASKKILL_TIMEOUT_MS = 5_000;
 const shutdownToken = randomBytes(32).toString('hex');
 const port = () => Number(process.env.ATLAS_PORT ?? '8765');
 
 let managedChild: ChildProcess | null = null;
 let stopPromise: Promise<void> | null = null;
 const stopReasons = new WeakMap<ChildProcess, string>();
+const stopByChild = new WeakMap<ChildProcess, Promise<void>>();
 const moduleDir = path.dirname(fileURLToPath(import.meta.url));
 
 function dataRootDir(): string {
@@ -83,6 +121,17 @@ function loadSharedApiToken(): void {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Resolve even if taskkill never emits close/error (Windows shutdown must remain bounded). */
+export function waitForTaskkill(killer: Pick<ChildProcess, 'once'>, timeoutMs = TASKKILL_TIMEOUT_MS): Promise<void> {
+  return new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = () => { if (settled) return; settled = true; clearTimeout(timer); resolve(); };
+    const timer = setTimeout(finish, timeoutMs);
+    killer.once('error', finish);
+    killer.once('close', finish);
+  });
 }
 
 /**
@@ -297,13 +346,20 @@ async function waitUntilReady(
   const fail = (settled: Extract<PollResult, { kind: 'exit' | 'error' }>): never => {
     if (settled.kind === 'error') {
       emit('failed', `${settled.error.message}${stderr() ? `\n${logTail(stderr())}` : ''}\n日志文件：${getBackendLogPath()}`);
-      if (settled.error.code === 'ENOENT') throw settled.error;
-      throw new Error(`Atlas backend process failed: ${settled.error.message}${stderr() ? `\n${logTail(stderr())}` : ''}\n日志文件：${getBackendLogPath()}`);
+      if (settled.error.code === 'ENOENT') throw new BackendStartupError('launcher-missing', settled.error.message, { cause: settled.error });
+      if (settled.error.code === 'EACCES' || settled.error.code === 'EPERM') {
+        throw new BackendStartupError('permission-denied', settled.error.message, { cause: settled.error });
+      }
+      throw new BackendStartupError('transient', `Atlas backend process failed: ${settled.error.message}${stderr() ? `\n${logTail(stderr())}` : ''}\n日志文件：${getBackendLogPath()}`, { cause: settled.error });
     }
     emit('failed', `exit ${settled.code ?? 'unknown'}${stderr() ? `\n${logTail(stderr())}` : ''}\n日志文件：${getBackendLogPath()}`);
-    throw new Error(
+    const detail = stderr();
+    const portConflict = /address already in use|eaddrinuse|winerror 10048|only one usage of each socket address/i.test(detail);
+    const invalidConfig = /invalid (?:backend )?configuration|configuration file.*(?:invalid|missing)|cannot parse .*config/i.test(detail);
+    throw new BackendStartupError(
+      portConflict ? 'port-conflict' : invalidConfig ? 'configuration' : 'transient',
       `Atlas backend exited before becoming healthy (code ${settled.code ?? 'unknown'}, signal ${settled.signal ?? 'none'}).` +
-      `${stderr() ? `\n${logTail(stderr())}` : ''}\n日志文件：${getBackendLogPath()}`,
+      `${detail ? `\n${logTail(detail)}` : ''}\n日志文件：${getBackendLogPath()}`,
     );
   };
 
@@ -341,7 +397,7 @@ async function waitUntilReady(
     if (interrupted) fail(interrupted);
   }
   emit('failed', `no healthy backend within ${STARTUP_MAX_WAIT_MS / 1000}s${stderr() ? `\n${logTail(stderr())}` : ''}\n日志文件：${getBackendLogPath()}`);
-  throw new Error(
+  throw new BackendStartupError('transient',
     `Atlas backend did not become healthy within ${STARTUP_MAX_WAIT_MS / 1000} seconds.` +
     `${stderr() ? `\n${logTail(stderr())}` : ''}\n日志文件：${getBackendLogPath()}`,
   );
@@ -366,14 +422,8 @@ async function terminate(child: ChildProcess): Promise<void> {
   if (process.platform === 'win32' && child.pid) {
     recordBackendLifecycle('backend.force_stop', { pid: child.pid, method: 'taskkill',
       reason: stopReasons.get(child) ?? null });
-    await new Promise<void>((resolve) => {
-      const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
-        windowsHide: true,
-        stdio: 'ignore',
-      });
-      killer.once('error', () => resolve());
-      killer.once('close', () => resolve());
-    });
+    const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], hiddenWindowsChildOptions({ stdio: 'ignore' as const }));
+    await waitForTaskkill(killer);
     return;
   }
   recordBackendLifecycle('backend.force_stop', { pid: child.pid ?? null, method: 'SIGTERM',
@@ -571,11 +621,8 @@ export async function terminateBackendPid(pid: number, reason: string): Promise<
   if (!await isAtlasBackendProcessAsync(pid)) return false;
   recordBackendLifecycle('backend.force_stop', { pid, method: 'taskkill', reason });
   if (process.platform === 'win32') {
-    await new Promise<void>((resolve) => {
-      const killer = spawn('taskkill.exe', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
-      killer.once('error', () => resolve());
-      killer.once('close', () => resolve());
-    });
+    const killer = spawn('taskkill.exe', ['/PID', String(pid), '/T', '/F'], hiddenWindowsChildOptions({ stdio: 'ignore' as const }));
+    await waitForTaskkill(killer);
     const deadline = Date.now() + 5_000;
     while (Date.now() < deadline && pidIsRunning(pid)) await sleep(100);
   } else {
@@ -685,9 +732,10 @@ async function ensureBackendRunningImpl(options?: EnsureBackendOptions): Promise
       }
     }
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const original = asBackendStartupError(error);
+    const message = original.message;
     emit('failed', false, `${message}\n日志文件：${getBackendLogPath()}`);
-    throw new Error(`${message}\n日志文件：${getBackendLogPath()}`);
+    throw new BackendStartupError(original.kind, `${message}\n日志文件：${getBackendLogPath()}`, { cause: original });
   }
 
   // A busy backend (mid model-switch engine rebuild, heartbeat/automation tick
@@ -732,7 +780,7 @@ async function ensureBackendRunningImpl(options?: EnsureBackendOptions): Promise
       args: [...candidate.args, '-m', 'atlas.desktop_entry', ...(options?.safeMode ? ['--safe-mode'] : [])],
       cwd: coreDir,
     }));
-  let lastNotFound: NodeJS.ErrnoException | null = null;
+  let lastNotFound: Error | null = null;
   for (const candidate of candidates) {
     let started: Awaited<ReturnType<typeof startCandidate>> | null = null;
     try {
@@ -742,10 +790,9 @@ async function ensureBackendRunningImpl(options?: EnsureBackendOptions): Promise
       await waitUntilReady(started.child, started.stderr, started.outcome, onProgress);
       return { ready: true, managed: true, pid: started.child.pid };
     } catch (error) {
-      if (started) await stopManagedBackend('startup_failed');
-      const spawnError = error as NodeJS.ErrnoException;
-      if (spawnError.code === 'ENOENT') {
-        lastNotFound = spawnError;
+      if (started && started.child.exitCode === null && started.child.signalCode === null) await stopOwnedChild(started.child, 'startup_failed');
+      if (failureKind(error) === 'launcher-missing') {
+        lastNotFound = error instanceof Error ? error : new Error('Backend launcher was not found');
         continue;
       }
       throw error;
@@ -753,7 +800,7 @@ async function ensureBackendRunningImpl(options?: EnsureBackendOptions): Promise
   }
   const message = `Could not start the Atlas backend.${lastNotFound ? ` ${lastNotFound.message}` : ''}`;
   emit('failed', false, `${message}\n日志文件：${getBackendLogPath()}`);
-  throw new Error(`${message}\n日志文件：${getBackendLogPath()}`);
+  throw new BackendStartupError('launcher-missing', `${message}\n日志文件：${getBackendLogPath()}`, lastNotFound ? { cause: lastNotFound } : undefined);
 }
 
 // Single-flight: two windows (or boot + retry) calling ensureBackendRunning at the
@@ -781,16 +828,16 @@ export function ensureBackendRunning(options?: EnsureBackendOptions): Promise<Ba
       options?.onProgress?.(progress);
     },
   })).catch((error: unknown) => {
+    const failure = asBackendStartupError(error);
     if (lastPhase !== 'failed') {
-      const message = error instanceof Error ? error.message : String(error);
       options?.onProgress?.({
         phase: 'failed',
         managed: false,
         elapsedMs: Date.now() - startedAt,
-        detail: `${message}\n日志文件：${getBackendLogPath()}`,
+        detail: `${failure.message}\n日志文件：${getBackendLogPath()}`,
       });
     }
-    throw error;
+    throw failure;
   }).finally(() => {
     // Clear the slot only when this attempt settles, so a later call can retry.
     if (ensureBackendInFlight === tracked) ensureBackendInFlight = null;
@@ -805,8 +852,16 @@ export function stopManagedBackend(reason = 'app_quit'): Promise<void> {
   const child = managedChild;
   managedChild = null;
   if (!child) return Promise.resolve();
+  stopPromise = stopOwnedChild(child, reason).finally(() => { stopPromise = null; });
+  return stopPromise;
+}
+
+function stopOwnedChild(child: ChildProcess, reason: string): Promise<void> {
+  const existing = stopByChild.get(child);
+  if (existing) return existing;
   stopReasons.set(child, reason);
   recordBackendLifecycle('backend.stop_requested', { pid: child.pid ?? null, reason });
-  stopPromise = terminate(child).finally(() => { stopPromise = null; });
-  return stopPromise;
+  const promise = terminate(child).finally(() => { stopByChild.delete(child); });
+  stopByChild.set(child, promise);
+  return promise;
 }

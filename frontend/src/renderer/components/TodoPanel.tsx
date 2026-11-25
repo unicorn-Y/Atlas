@@ -1,3 +1,4 @@
+import { isImeComposing, isSubmitEnter } from '../ui/inputModality';
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { Check, ChevronDown, GripVertical, ListChecks, LoaderCircle, Plus, RotateCcw, Send, Trash2, X } from 'lucide-react';
 import { cn } from '../ui/cn';
@@ -90,7 +91,8 @@ export default function TodoPanel({ todos, revisionKey, running, onSubmit }: Tod
   };
   const reset = () => { setDraft(todos); setDirty(false); setEditing(null); };
   const editKeys = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === 'Enter') { event.preventDefault(); commitEdit(); }
+    if (event.defaultPrevented || isImeComposing(event)) return;
+    if (isSubmitEnter(event)) { event.preventDefault(); commitEdit(); }
     if (event.key === 'Escape') { event.preventDefault(); setEditing(null); }
   };
 

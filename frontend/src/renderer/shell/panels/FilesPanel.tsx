@@ -1,3 +1,4 @@
+import { ESCAPE_PRIORITY, registerEscapeHandler } from '../../ui/escapeLayers';
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { ChevronLeft, ChevronRight, Code2, Copy, Download, Eye, ExternalLink, File, Folder, FolderOpen, History, LoaderCircle, Quote, RefreshCw, RotateCcw, Search, X, ZoomIn, ZoomOut } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
@@ -379,11 +380,10 @@ export default function FilesPanel({ workspace, onChooseWorkspace, refreshKey, o
   useEffect(() => {
     if (!contextMenu) return;
     const dismiss = (event: PointerEvent) => { if (!contextMenuRef.current?.contains(event.target as Node)) setContextMenu(null); };
-    const keydown = (event: KeyboardEvent) => { if (event.key === 'Escape') setContextMenu(null); };
+    const unregisterEscape = registerEscapeHandler('files-context-menu', ESCAPE_PRIORITY.overlay, () => setContextMenu(null));
     document.addEventListener('pointerdown', dismiss);
-    document.addEventListener('keydown', keydown);
     contextMenuRef.current?.querySelector<HTMLButtonElement>('button')?.focus();
-    return () => { document.removeEventListener('pointerdown', dismiss); document.removeEventListener('keydown', keydown); };
+    return () => { document.removeEventListener('pointerdown', dismiss); unregisterEscape(); };
   }, [contextMenu]);
 
   useEffect(() => {
@@ -474,9 +474,7 @@ export default function FilesPanel({ workspace, onChooseWorkspace, refreshKey, o
 
   useEffect(() => {
     if (!lightbox) return;
-    const keydown = (event: KeyboardEvent) => { if (event.key === 'Escape') setLightbox(false); };
-    document.addEventListener('keydown', keydown);
-    return () => document.removeEventListener('keydown', keydown);
+    return registerEscapeHandler('files-lightbox', ESCAPE_PRIORITY.overlay, () => setLightbox(false));
   }, [lightbox]);
 
   if (!workspace) return <Empty title="还没有选工作目录" body="选一个文件夹，Atlas 的命令和文件操作都会在里面进行，这里也能直接浏览。"
