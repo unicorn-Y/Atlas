@@ -41,13 +41,25 @@ async def set_hook_trust(
     request: HookTrustRequest,
 ) -> dict[str, Any]:
     del services
+    store = _server()._hook_store()
     try:
-        return _server()._hook_store().set_hook_trust(
+        result = store.set_hook_trust(
             hook_id,
             request.trusted,
             fingerprint=request.fingerprint,
             cwd=request.workspace,
         )
+        if request.workspace and str(result.get("source") or "").startswith(
+            ("claude:project:", "claude:local:", "codex:project:"),
+        ):
+            from atlas.hooks import WorkspaceHookTrust, discover_workspace_hooks
+            from atlas.hooks.trust import HookTrustError
+
+            try:
+                WorkspaceHookTrust(store).record_reviewed_hooks(discover_workspace_hooks(request.workspace))
+            except HookTrustError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return result
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Hook 不存在") from exc
     except ValueError as exc:

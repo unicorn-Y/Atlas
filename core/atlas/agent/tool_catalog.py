@@ -620,6 +620,9 @@ def model_facing_tools(agent) -> list[dict[str, Any]]:
                 }, "required": ["objective"], "additionalProperties": False},
             },
         })
+        from atlas.ralph.tool import RALPH_TOOL_SPEC
+
+        tools.append({"type": "function", "function": dict(RALPH_TOOL_SPEC["function"])})
         tools.extend([
             {"type": "function", "function": {
                 "name": "subtask_list",

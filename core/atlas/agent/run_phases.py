@@ -172,7 +172,7 @@ _VOLATILE_PREFIXES = (
     _VOLATILE_PREFIX,
     "Atlas Skill index ", "Current project state (refreshed each turn):",
     "【本轮相关记忆】",
-    "Current user-local date and time", "Follow this structured task plan",
+    "# Current time", "Current user-local date and time", "Follow this structured task plan",
 )
 
 
@@ -1154,13 +1154,13 @@ async def _build_messages(agent, state: _RunState) -> list[BaseMessage]:
                               % (type(_msg).__name__, _i, len(_content), _content))
         except Exception:  # noqa: BLE001 — diagnostics must never break a turn
             log.debug("agent.system_dump_failed", exc_info=True)
-    from atlas.time_context import now_local, timezone_name
+    from atlas.engine.kernel.context import assemble_workspace_rules, turn_time_context
 
     config = _agent.get_config()
-    initial_messages.append(SystemMessage(content=(
-        "Current user-local date and time: "
-        f"{now_local(config).isoformat(timespec='minutes')} ({timezone_name(config)}). "
-        "Use this timezone when interpreting relative dates and times."
+    initial_messages.append(SystemMessage(content=turn_time_context(
+        config, local_workspace=bool(
+            request.workspace and not request.workspace.startswith("ssh://"),
+        ),
     )))
     # Memory library recall. Resident pages are near-constant and stay in the
     # cacheable system prompt; this turn's cues change on every message, so they
@@ -1237,12 +1237,13 @@ async def _build_messages(agent, state: _RunState) -> list[BaseMessage]:
         except (OSError, RuntimeError, ValueError):
             log.debug("agent.project_instruction_snapshot_unavailable", exc_info=True)
 
-    for rule in workspace_rules:
-        initial_messages.append(SystemMessage(content=(
-            f"Workspace instructions from {rule['path']} ({rule['bytes']} bytes):\n"
-            f"{rule['content']}"
-            + ("\n[truncated at 64 KB]" if rule.get("truncated") else "")
-        )))
+    rules_text = assemble_workspace_rules([
+        f"Workspace instructions from {rule['path']} ({rule['bytes']} bytes):\n"
+        f"{rule['content']}" + ("\n[truncated at 64 KB]" if rule.get("truncated") else "")
+        for rule in workspace_rules
+    ])
+    if rules_text:
+        initial_messages.append(SystemMessage(content=rules_text))
     for skill in request.active_skill_instructions or []:
         initial_messages.append(SystemMessage(content=(
             # Non-skill entries (profile instructions, 项目指令, 附加工作目录)

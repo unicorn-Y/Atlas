@@ -66,8 +66,10 @@ def test_dashboard_access_rejects_null_and_cross_site_origins(dashboard_client):
         headers={"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"},
     )
     assert cross_site.status_code == 403
-    # A plain local process (CLI) has neither header and still works.
-    assert dashboard_client.post("/api/dashboard/access").status_code == 200
+    assert dashboard_client.post("/api/dashboard/access").status_code == 401
+    assert dashboard_client.post(
+        "/api/dashboard/access", headers={"X-Atlas-Api-Token": API_TOKEN},
+    ).status_code == 200
 
 
 @pytest.mark.unit
@@ -562,8 +564,8 @@ def test_lifespan_starts_and_stops_owned_background_services(monkeypatch):
             calls.append("pty.close_all")
             return []
 
-    monkeypatch.setattr(memory_library_router, "start_dream_scheduler", fake_start)
-    monkeypatch.setattr(memory_library_router, "stop_dream_scheduler", fake_stop)
+    monkeypatch.setattr(memory_library_router, "start_memory_services", fake_start)
+    monkeypatch.setattr(memory_library_router, "stop_memory_services", fake_stop)
 
     services = AppServices()
     services.terminal_pty_manager = Pty()

@@ -964,6 +964,7 @@ class HookStore:
         emit: Any = None,
         claude_hooks: Iterable[Mapping[str, Any]] = (),
         bridge_event_alias: bool = True,
+        workspace_hook_trust: Any = None,
     ) -> dict[str, Any]:
         blocked = {"blocked": False, "reason": "", "updated_input": None,
                    "additional_context": "", "continue": None, "logs": [],
@@ -1007,10 +1008,18 @@ class HookStore:
                 for spec in group.get("hooks", [])
             )
             reviewed_group = {**group, "source": group.get("source") or "claude"}
-            if matching_command and not self.trust_status(reviewed_group)["trusted"]:
-                return self._deny_untrusted(
-                    reviewed_group, str(claude_event), str(reviewed_group["source"]),
-                )
+            if not matching_command:
+                continue
+            source = str(reviewed_group["source"])
+            if not self.trust_status(reviewed_group)["trusted"]:
+                return self._deny_untrusted(reviewed_group, str(claude_event), source)
+            if cwd and source.startswith(("claude:project:", "claude:local:", "codex:project:")):
+                from atlas.hooks import WorkspaceHookTrust
+
+                trust = workspace_hook_trust or WorkspaceHookTrust(self)
+                decision = trust.check(cwd, reviewed_group)
+                if not decision.allowed:
+                    return self._deny_untrusted(reviewed_group, str(claude_event), source)
 
         for hook in atlas_hooks:
             started = time.monotonic()

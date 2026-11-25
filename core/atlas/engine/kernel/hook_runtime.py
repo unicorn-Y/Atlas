@@ -49,7 +49,10 @@ def prepare_hook_command(
     plugin = to_hook_path(str(Path(plugin_root).expanduser().resolve())) if plugin_root else ""
     command = command.replace("${CLAUDE_PROJECT_DIR}", project)
     command = command.replace("${CLAUDE_PLUGIN_ROOT}", plugin)
-    env = dict(os.environ if environment is None else environment)
+    inherited = os.environ if environment is None else environment
+    secret_suffixes = ("_API_KEY", "_TOKEN", "_SECRET", "_PASSWORD", "_CREDENTIALS")
+    env = {key: value for key, value in inherited.items()
+           if not key.upper().endswith(secret_suffixes)}
     if project:
         env["CLAUDE_PROJECT_DIR"] = project
     if plugin:

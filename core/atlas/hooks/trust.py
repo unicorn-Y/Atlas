@@ -257,6 +257,27 @@ class WorkspaceHookTrust:
             "config_digest": digest, "hook_ids": granted,
         }
 
+    def record_reviewed_hooks(self, discovery: HookDiscovery) -> None:
+        """Pin the config digest to hooks already explicitly reviewed in HookStore."""
+        root = discovery.workspace
+        key = workspace_key(root)
+        with self._lock:
+            if discovery.config_digest != self.current_digest(root):
+                raise HookTrustError("hook configuration changed during workspace review")
+            approved = sorted(
+                hook.hook_id for hook in discovery.hooks
+                if self._store.trust_status(hook.trust_record())["trusted"]
+            )
+            data = self._read()
+            data["workspaces"][key] = {
+                "workspace": str(root),
+                "workspace_key": key,
+                "config_digest": discovery.config_digest,
+                "hook_ids": approved,
+                "granted_at": _now(),
+            }
+            self._write(data)
+
     def revoke(self, workspace: str | Path) -> dict[str, Any]:
         """Remove the workspace grant and mark its hooks untrusted immediately."""
         root = canonical_workspace(workspace)

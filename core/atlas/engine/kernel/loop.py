@@ -1213,6 +1213,21 @@ class AtlasKernel:
                 **fields,
             )
 
+        async def checkpoint_session(label: str) -> None:
+            if request.ephemeral:
+                return
+            from atlas.engine.session_sync import create_session_checkpoint
+
+            await asyncio.to_thread(
+                create_session_checkpoint, self.data_dir / "engine", session_id, label=label,
+            )
+
+        async def traced_model_call(agent: Any, model: str, *args: Any, **kwargs: Any) -> ModelCallResult:
+            from atlas.telemetry import model_call_span
+
+            with model_call_span(model, {"turn.id": run_id}):
+                return await complete_stream(agent, model, *args, **kwargs)
+
         def replay_safe_tool(name: Any) -> bool:
             """True only when repeating this tool cannot change user state."""
             try:
@@ -1943,8 +1958,14 @@ class AtlasKernel:
                         proxy_runtime.working_directory = directory
                 return result
 
+            async def traced_tool(call_id: str, name: str, args: dict[str, Any]) -> Any:
+                from atlas.telemetry import tool_span
+
+                with tool_span(name, {"turn.id": run_id}, tool_call_id=call_id):
+                    return await dispatch_tool(call_id, name, args)
+
             scheduler = ToolScheduler(
-                dispatch_tool,
+                traced_tool,
                 max_concurrency=int(engine_config.get("tool_concurrency", 10)),
                 allow=tool_allow, deny=tool_deny,
                 pre_execute=pre_execute,
@@ -2357,7 +2378,7 @@ class AtlasKernel:
 
                     stage_config = load_stage_config()
                     summary_effort = effort_for_phase(stage_config, "planning")
-                    result = await complete_stream(
+                    result = await traced_model_call(
                         agent, turn_model,
                         [*old, {"role": "user", "content": summary_prompt}], [],
                         reasoning_effort=summary_effort or turn_effort,
@@ -2478,7 +2499,7 @@ class AtlasKernel:
 
                             await asyncio.to_thread(
                                 compact_session_messages, self.data_dir / "engine", session_id,
-                                holder, int(compaction_lease["watermark"]), held_messages,
+                                holder, int(result.boundary_watermark or compaction_lease["watermark"]), held_messages,
                                 compacted_messages, tail_count=tail_count, carried_messages=carried,
                                 snapshot_state=_compaction_snapshot_state(
                                     messages, kernel_message_id,
@@ -3111,7 +3132,8 @@ class AtlasKernel:
                         )
                     record("step_start", step=step_id, turn_id=run_id,
                            model=turn_model, attempt=turn_index + 1)
-                    model_task = asyncio.create_task(complete_stream(
+                    await checkpoint_session("pre-model-request")
+                    model_task = asyncio.create_task(traced_model_call(
                         agent, call_model, messages, tools,
                         reasoning_effort=turn_effort,
                         max_output_tokens=output_token_limit,
@@ -3477,6 +3499,9 @@ class AtlasKernel:
                     offered_schemas, sort_keys=True, ensure_ascii=False, separators=(",", ":"),
                     default=str,
                 )
+                # A dispatched batch is deliberately open in the ledger until its results arrive.
+                # Verify the closed history before the pending assistant tool calls are committed.
+                await checkpoint_session("pre-tool-dispatch")
                 await persist_async("assistant", assistant_content, {
                     "tool_calls": assistant_message["tool_calls"], "kernel_run_id": run_id, "reasoning": turn_reasoning or None,
                     "reasoning_content": response.reasoning_content or None,

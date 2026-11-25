@@ -5,7 +5,7 @@ conflict/detail per item); ``import_external`` applies only the items the
 user selected. Source directories are strictly read-only — every write lands
 on the Atlas side through the existing persistence layers:
 
-- MCP        -> ``atlas.toml`` ``[tools.servers.*]`` (read by tools/mcp_client.py)
+- MCP        -> ``atlas.toml`` ``[tools.servers.*]`` (read by mcp/legacy_client.py)
 - hooks      -> ``HookStore`` TOML (atlas/runtime/hooks.py), Claude events that
                 have no Atlas-native equivalent stay in the live-read layer
 - rules      -> ``<workspace>/AGENTS.md`` paragraphs, merge + dedupe, never overwrite

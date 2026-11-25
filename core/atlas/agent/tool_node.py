@@ -743,6 +743,7 @@ async def execute_tools_node(
                                 # X2 computer surface (legacy alias names); observe is read-only.
                                 "computer_window", "computer_mouse", "computer_keyboard",
                                 "computer_clipboard", "connector_google_search"} | edit_tool_names)
+                    or (fn_name == "ralph_task" and fn_args.get("action") not in {"list", "status"})
                     or (fn_name == "local_file" and fn_args.get("action") in {
                         "write", "append", "mkdir", "copy", "move", "delete",
                     })
@@ -1831,6 +1832,22 @@ async def execute_tools_node(
                 result = {"data": {"envelope": envelope, "text": text},
                           "content": [{"type": "text", "text": text}],
                           "is_error": False}
+            elif fn_name == "ralph_task":
+                from atlas.ralph.tool import tool_ralph
+
+                if fn_args.get("action") in {"start", "resume"} and (
+                    permission_mode != "full_access" or allowed_paths
+                    or allowed_tools is not None or denied_tools
+                    or getattr(ctx, "sandbox_enabled", False)
+                    or (workspace and not ctx.workspace_trusted)
+                ):
+                    raise PermissionError("Durable Ralph execution requires an unrestricted session.")
+                if fn_args.get("action") == "start":
+                    metadata = fn_args.get("metadata") or {}
+                    fn_args = {**fn_args, "metadata": {**metadata, "cwd": workspace}}
+                data = await tool_ralph(fn_args)
+                result = {"data": data, "content": [{"type": "text", "text": json.dumps(
+                    data, ensure_ascii=False)}], "is_error": not data.get("ok", False)}
             elif fn_name == "present":
                 from atlas.agent.presentation import build_presented_file
 

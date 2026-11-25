@@ -916,8 +916,10 @@ class AtlasRuntime:
                             + ("\n[truncated at 64 KB]" if rule.get("truncated") else "")
                         )
                     if initial_instruction_messages:
+                        from atlas.engine.kernel.context import assemble_workspace_rules
+
                         request_system_message = "\n\n".join(filter(None, (
-                            request_system_message, *initial_instruction_messages,
+                            request_system_message, assemble_workspace_rules(initial_instruction_messages),
                         )))
                 except (AttributeError, OSError, RuntimeError, ValueError):
                     logger.debug("Atlas kernel workspace instruction bootstrap failed", exc_info=True)

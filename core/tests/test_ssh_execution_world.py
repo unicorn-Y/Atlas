@@ -9,6 +9,7 @@ claim the DSH "move fs/subprocess/sandbox wholesale" target, which is absent.
 """
 
 import asyncio
+import base64
 import os
 import posixpath
 import threading
@@ -50,13 +51,36 @@ async def _serve_remote_command(process: asyncssh.SSHServerProcess) -> None:
         signal_event.set()
 
     process.signal_received = _signal_received
-    proc = await asyncio.create_subprocess_shell(
-        process.command,
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        env={**os.environ, "OS": "Windows_NT"},
-    )
+    streams = {
+        "stdin": asyncio.subprocess.PIPE,
+        "stdout": asyncio.subprocess.PIPE,
+        "stderr": asyncio.subprocess.PIPE,
+        "env": {**os.environ, "OS": "Windows_NT"},
+    }
+    parts = process.command.split()
+    job = None
+    if (os.name == "nt" and parts[0] in {"powershell", "powershell.exe"}
+            and "-EncodedCommand" in parts):
+        # These commands contain only fixed switches and base64. Running the
+        # interpreter directly gives the fixture control of its actual process.
+        from atlas.windows_job_sandbox import WindowsJob
+
+        if command_record["kind"] == "terminal":
+            # A redirected powershell.exe interactive console echoes input but
+            # does not reliably execute it until EOF. Give the fixture the
+            # line discipline of the Windows loopback server's missing PTY.
+            script = base64.b64decode(parts[-1]).decode("utf-16-le")
+            script += (
+                "; while ($null -ne ($line = [Console]::ReadLine())) { "
+                "if ($line.Trim() -eq 'exit') { exit 0 }; Invoke-Expression $line }"
+            )
+            parts[parts.index("-NoExit")] = "-NonInteractive"
+            parts[-1] = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+        proc = await asyncio.create_subprocess_exec(*parts, **streams)
+        job = WindowsJob()
+        job.assign(proc.pid)
+    else:
+        proc = await asyncio.create_subprocess_shell(process.command, **streams)
     _LAST_LOOPBACK_CHILD.clear()
     _LAST_LOOPBACK_CHILD.update({
         "pid": proc.pid,
@@ -80,17 +104,29 @@ async def _serve_remote_command(process: asyncssh.SSHServerProcess) -> None:
             async for chunk in process.stdin:
                 if proc.stdin is None or proc.stdin.is_closing():
                     return
-                proc.stdin.write(chunk.encode("utf-8") if isinstance(chunk, str) else chunk)
+                data = chunk.encode("utf-8") if isinstance(chunk, str) else chunk
+                if os.name == "nt" and command_record["kind"] == "terminal":
+                    # The loopback uses pipes in place of the server's Windows PTY.
+                    data = data.replace(b"\r\n", b"\n").replace(b"\r", b"\n").replace(b"\n", b"\r\n")
+                proc.stdin.write(data)
                 await proc.stdin.drain()
         except (asyncio.CancelledError, OSError, asyncssh.Error):
             return
         finally:
             if proc.stdin is not None and not proc.stdin.is_closing():
                 proc.stdin.close()
-                await asyncio.wait_for(proc.stdin.wait_closed(), timeout=2.0)
+
+    async def _wait_for_exit() -> int:
+        # asyncio Process.wait() also waits for all pipe transports. The
+        # SSH bridge still owns stdin and needs the independent exit signal.
+        while proc.returncode is None:
+            await asyncio.sleep(0.02)
+        return proc.returncode
 
     async def _terminate_fixture_tree() -> None:
-        if os.name == "nt":
+        if job is not None:
+            job.terminate()
+        elif os.name == "nt":
             killer = await asyncio.create_subprocess_exec(
                 "taskkill.exe", "/PID", str(proc.pid), "/T", "/F",
                 stdout=asyncio.subprocess.DEVNULL,
@@ -100,18 +136,18 @@ async def _serve_remote_command(process: asyncssh.SSHServerProcess) -> None:
         else:
             proc.terminate()
         try:
-            await asyncio.wait_for(proc.wait(), timeout=3.0)
+            await asyncio.wait_for(_wait_for_exit(), timeout=3.0)
         except TimeoutError:
             if os.name != "nt":
                 proc.kill()
-            await asyncio.wait_for(proc.wait(), timeout=3.0)
+            await asyncio.wait_for(_wait_for_exit(), timeout=3.0)
 
     output_tasks = [
         asyncio.create_task(_forward_output(proc.stdout, process.stdout)),
         asyncio.create_task(_forward_output(proc.stderr, process.stderr)),
         asyncio.create_task(_forward_input()),
     ]
-    wait_task = asyncio.create_task(proc.wait())
+    wait_task = asyncio.create_task(_wait_for_exit())
     signal_task = asyncio.create_task(signal_event.wait())
     try:
         done, _ = await asyncio.wait({wait_task, signal_task}, return_when=asyncio.FIRST_COMPLETED)
@@ -140,13 +176,17 @@ async def _serve_remote_command(process: asyncssh.SSHServerProcess) -> None:
         process.exit(return_code or 0)
     finally:
         signal_task.cancel()
-        if not wait_task.done():
-            await _terminate_fixture_tree()
-            await asyncio.gather(wait_task, return_exceptions=True)
-        for task in output_tasks:
-            if not task.done():
-                task.cancel()
-        await asyncio.gather(*output_tasks, return_exceptions=True)
+        try:
+            if not wait_task.done():
+                await _terminate_fixture_tree()
+                await asyncio.gather(wait_task, return_exceptions=True)
+        finally:
+            if job is not None:
+                job.close()
+            for task in output_tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(signal_task, *output_tasks, return_exceptions=True)
 
 
 class _LoopbackServer(asyncssh.SSHServer):
@@ -785,7 +825,7 @@ async def test_real_atlas_child_finish_runs_child_process_cleanup_in_run_finally
                              if record.owner_run_id == "child-finish-run"]
             assert len(child_records) == 1
             child_process = child_records[0]
-            assert child_process.state == "cancelled"
+            assert child_process.state == "cancelled", child_process.summary()
             assert child_process.wait_task and child_process.wait_task.done()
             assert child_process.lease_released is True
             assert parent_process.state == "running"
@@ -849,7 +889,7 @@ async def test_real_atlas_child_task_cancellation_runs_child_process_cleanup_in_
             with pytest.raises(asyncio.CancelledError):
                 await asyncio.wait_for(task, timeout=5.0)
 
-            assert child_process.state == "cancelled"
+            assert child_process.state == "cancelled", child_process.summary()
             assert child_process.wait_task and child_process.wait_task.done()
             assert child_process.lease_released is True
             assert parent_process.state == "running"
@@ -938,7 +978,7 @@ async def test_real_atlas_child_cancel_event_waits_for_run_finally_process_clean
             release_cleanup.set()
             result = await asyncio.wait_for(task, timeout=5.0)
             assert result["status"] == "cancelled"
-            assert child_process.state == "cancelled"
+            assert child_process.state == "cancelled", child_process.summary()
             assert child_process.wait_task and child_process.wait_task.done()
             assert child_process.lease_released is True
             assert parent_process.state == "running"

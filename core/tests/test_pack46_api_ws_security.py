@@ -144,15 +144,11 @@ def _frame(ws, message: dict) -> dict:
 # ---------------------------------------------------------------------------
 
 
-def test_plain_local_process_still_gets_a_token(dashboard_client):
-    """The CLI (no Origin, no Sec-Fetch-Site) is the explicit local channel."""
+def test_plain_local_process_cannot_mint_without_an_owner_token(dashboard_client):
     from atlas import dashboard_access
 
-    token = _issued_token(dashboard_client.post("/api/dashboard/access"))
-    assert dashboard_access.token_valid(token)
-    # The response never echoes the stored hash, only the live bearer URL.
-    stored = dashboard_access.read_control()
-    assert stored["token_hash"] and stored["token_hash"] != token
+    assert dashboard_client.post("/api/dashboard/access").status_code == 401
+    assert not dashboard_access.read_control()
 
 
 @pytest.mark.parametrize(

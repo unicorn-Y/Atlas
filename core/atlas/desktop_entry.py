@@ -13,9 +13,8 @@ import time
 from pathlib import Path
 
 
-def _prepare_runtime_files() -> None:
-    data_dir = Path(os.environ.get("ATLAS_DATA_DIR")) / "data" if os.environ.get("ATLAS_DATA_DIR") else Path(__file__).resolve().parents[2] / "data"
-    runtime_dir = data_dir / "runtime"
+def prepare_api_token(runtime_dir: Path) -> str:
+    """Load or create the API authority shared by local launcher processes."""
     runtime_dir.mkdir(parents=True, exist_ok=True)
     token_path = runtime_dir / "api-token"
     try:
@@ -44,7 +43,13 @@ def _prepare_runtime_files() -> None:
         )
     else:
         token_path.chmod(stat.S_IRUSR | stat.S_IWUSR)
-    os.environ["ATLAS_API_TOKEN"] = token
+    return token
+
+
+def _prepare_runtime_files() -> None:
+    data_dir = Path(os.environ.get("ATLAS_DATA_DIR")) / "data" if os.environ.get("ATLAS_DATA_DIR") else Path(__file__).resolve().parents[2] / "data"
+    runtime_dir = data_dir / "runtime"
+    os.environ["ATLAS_API_TOKEN"] = prepare_api_token(runtime_dir)
     pid_path = runtime_dir / "backend.pid"
     temporary = runtime_dir / f"backend.pid.{os.getpid()}.tmp"
     temporary.write_text(str(os.getpid()), encoding="ascii")

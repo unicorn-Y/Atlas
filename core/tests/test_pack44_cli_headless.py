@@ -216,7 +216,8 @@ def test_all_three_launchers_share_one_safe_default_posture():
 @pytest.mark.unit
 def test_help_exposes_the_full_command_tree_once():
     paths = [path for path, _ in _walk_command_paths(cli.main)]
-    assert len(paths) == 82, f"command surface changed unexpectedly: {paths}"
+    assert len(paths) == 84, f"command surface changed unexpectedly: {paths}"
+    assert {("office", "recalculate"), ("office", "render-images")} <= set(paths)
     assert len(set(paths)) == len(paths)
     top = {path[0] for path in paths if len(path) == 1}
     assert {

@@ -44,6 +44,24 @@ OUTPUT_RESERVE_TOKENS = 21_000
 BUFFER_TOKENS = 13_000
 
 
+def turn_time_context(config: Any, *, local_workspace: bool) -> str:
+    """Build the volatile time block using the shared prompt assembly policy."""
+    from atlas.context_assembly import build_time_context, detect_terminal_context
+    from atlas.time_context import now_local, timezone_name
+
+    terminal = detect_terminal_context() if local_workspace else None
+    return build_time_context(
+        now_local(config), timezone=timezone_name(config), terminal=terminal,
+    ).render() + "\nUse this timezone when interpreting relative dates and times."
+
+
+def assemble_workspace_rules(blocks: Sequence[str]) -> str:
+    """Budget workspace rules already admitted by the history and trust layers."""
+    from atlas.context_assembly import assemble_context
+
+    return assemble_context(instructions="\n\n".join(blocks)).text
+
+
 def compaction_surface(messages: Sequence[Mapping[str, Any]]) -> str:
     """Return a stable digest of the exact provider history after compaction."""
     encoded = json.dumps(list(messages), ensure_ascii=False, sort_keys=True,

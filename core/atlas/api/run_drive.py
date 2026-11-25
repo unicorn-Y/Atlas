@@ -2243,7 +2243,28 @@ async def _handle_run_start_inner(
     else:
         run.executor = str(data.get("executor", "atlas"))
         run.sandbox = data.get("sandbox")
+    from atlas.api.presets_router import get_preset_registry
     from atlas.api.wsl_policy_router import apply_wsl_session_policy
+    from atlas.presets import resolve_effective_permissions
+
+    registry = get_preset_registry()
+    preset_id = data.get("agent_preset_id") or registry.preset_for_session(conv_id)
+    preset = registry.find(str(preset_id)) if preset_id else None
+    if preset is not None or run.read_only:
+        effective = resolve_effective_permissions(
+            preset,
+            session_read_only=run.read_only,
+            session_permission_mode=run.permission_mode,
+            session_tool_allow=run.tool_allow,
+            session_tool_deny=run.tool_deny,
+        )
+        run.permission_mode, run.read_only = effective.permission_mode, effective.read_only
+        run.tool_allow, run.tool_deny = effective.tool_allow, effective.tool_deny
+        if run.read_only:
+            run.sandbox_mode = "read-only"
+            run.approval_policy = "never"
+        elif run.permission_mode != permission_mode and run.approval_policy != "never":
+            run.approval_policy = "ask"
     try:
         run.sandbox = apply_wsl_session_policy(run.sandbox)
     except PermissionError:
@@ -2316,10 +2337,6 @@ async def _handle_run_start_inner(
                 "detail": (available or {}).get("detail", "所选外部 Agent 当前不可用，请先安装对应命令行程序。"),
             }))
             return
-    if permission_mode == "full_access" and conversation and "permission_mode" not in data:
-        run.permission_mode = conversation.get("permission_mode", "full_access")
-        run.read_only = (run.read_only or run.permission_mode == "read_only"
-                         or profile_id in {"architect", "reviewer"})
     if memory is not None and conversation and not run.ephemeral:
         updates: dict[str, Any] = {}
         for field in ("workspace", "permission_mode", "allowed_paths", "executor", "sandbox", "extra_roots"):

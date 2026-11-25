@@ -88,7 +88,7 @@ def test_dashboard_cli_attaches_to_existing_server_and_does_not_stop_it(monkeypa
     def request(method, path, *_args, **_kwargs):
         if method == "POST":
             client = TestClient(dashboard_app(), client=("127.0.0.1", 50000), base_url="http://127.0.0.1:18765")
-            response = client.post(path)
+            response = client.post(path, headers={"X-Atlas-Api-Token": _kwargs["api_token"]})
             return SimpleNamespace(is_success=response.is_success, status_code=response.status_code, json=response.json)
         return SimpleNamespace(is_success=True)
     monkeypatch.setattr("atlas.cli._daemon_request", request)
@@ -113,7 +113,10 @@ def test_running_backend_creates_dashboard_token_in_its_data_root(monkeypatch, t
 
     monkeypatch.setattr(dashboard_access, "control_path", lambda: tmp_path / "backend" / "dashboard.json")
     client = TestClient(dashboard_app(), client=("127.0.0.1", 50000), base_url="http://127.0.0.1:18765")
-    created = client.post("/api/dashboard/access")
+    from tests.conftest import API_TOKEN
+
+    assert client.post("/api/dashboard/access").status_code == 401
+    created = client.post("/api/dashboard/access", headers={"X-Atlas-Api-Token": API_TOKEN})
     assert created.status_code == 200
     access = created.json()
     assert access["url"].startswith("http://127.0.0.1:18765/dashboard#")

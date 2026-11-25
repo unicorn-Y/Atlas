@@ -1529,7 +1529,9 @@ class SSHWorkspaceManager:
     async def test(self, host: str) -> dict[str, Any]:
         try:
             os_name = await self.remote_os(host)
-            detail = (await self.run(host, "pwd")).strip()
+            command = (self._powershell_command("(Get-Location).Path")
+                       if os_name == "windows" else "pwd")
+            detail = (await self.run(host, command)).strip()
             return {"ok": True, "os": os_name, "detail": detail}
         except Exception as exc:
             return {"ok": False, "os": None, "detail": str(exc)}

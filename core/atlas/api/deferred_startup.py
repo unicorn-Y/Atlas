@@ -64,6 +64,7 @@ async def shutdown_lifespan_components(app: Any, state: dict[str, Any], route_co
     """Release lifespan-owned services after startup settles or is cancelled."""
     import atlas.server as server_module
     from atlas.api import group_router
+    from atlas.browser_use import runtime as browser_runtime
     from atlas.server import _DeferredMCPClient, get_automation_engine
     from atlas.tools.x2 import browser as x2browser
     from atlas.tools.x2 import computer as x2computer
@@ -165,6 +166,7 @@ async def shutdown_lifespan_components(app: Any, state: dict[str, Any], route_co
         "computer_use": lambda: invoke("computer_use", "shutdown"),
         "x2computer": x2computer.shutdown,
         "x2browser": x2browser.shutdown,
+        "browser_runtime": browser_runtime.shutdown,
         "cua_backend": lambda: invoke("cua_backend", "close"),
         "browser_use": close_browser_sessions,
         "ssh_workspaces": lambda: invoke("ssh_workspaces", "close"),

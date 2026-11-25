@@ -48,6 +48,7 @@ async def run_workspace_hooks(
     trust.require(discovery)
     result = await trust.store.execute(
         event, dict(payload), cwd=str(discovery.workspace), emit=emit,
+        workspace_hook_trust=trust,
     )
     return outcome_from_result(result)
 

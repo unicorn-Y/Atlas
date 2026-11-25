@@ -31,13 +31,8 @@ async def create_dashboard_access(request: Request) -> dict[str, Any]:
     """
     if not _is_loopback(request):
         raise HTTPException(status_code=403, detail="Dashboard is available only from loopback")
-    # A caller that presents a credential must present a valid owner credential.
-    # Before this gate a wrong header was simply ignored: ``is_trusted`` saw a
-    # tokenless loopback request and minted a live token anyway, so a typo (or a
-    # revoked mobile token) bought full dashboard access. The header must be
-    # absent or valid — never present and wrong.
     supplied = request.headers.get(TOKEN_HEADER)
-    if supplied is not None and not _owner_credential(supplied):
+    if not supplied or not _owner_credential(supplied):
         raise HTTPException(
             status_code=401,
             detail="X-Atlas-Api-Token is invalid, expired, or not an owner credential",

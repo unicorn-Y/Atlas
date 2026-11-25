@@ -956,6 +956,54 @@ def office_convert_command(input_path: Path, output_path: Path, sheet: str | Non
     }, ensure_ascii=False))
 
 
+def _office_result(result: dict) -> None:
+    if result.get("status") == "ok":
+        return
+    click.echo(json.dumps({
+        "code": result.get("code") or "failed",
+        "error": result.get("message") or "",
+        "probed": result.get("probed"),
+    }, ensure_ascii=False), err=True)
+    raise click.exceptions.Exit(1)
+
+
+@office_group.command("recalculate")
+@click.option("--input", "input_path", required=True, type=click.Path(path_type=Path))
+@click.option("--output-dir", "out_dir", type=click.Path(path_type=Path))
+@click.option("--format", "format_name", type=click.Choice(["xlsx", "ods"]))
+def office_recalculate_command(input_path: Path, out_dir: Path | None, format_name: str | None) -> None:
+    """Recalculate a spreadsheet in an isolated Office engine."""
+    from atlas.office import office_kit
+
+    result = office_kit.recalculate(
+        str(input_path), out_dir=str(out_dir) if out_dir is not None else None, format=format_name,
+    )
+    _office_result(result)
+    click.echo(json.dumps({
+        "engine": result["engine"], "outputPath": result["output_path"],
+        "updatedCells": result["updated_cells"], "errors": result["errors"],
+    }, ensure_ascii=False))
+
+
+@office_group.command("render-images")
+@click.option("--input", "input_path", required=True, type=click.Path(path_type=Path))
+@click.option("--output-dir", "out_dir", required=True, type=click.Path(path_type=Path))
+@click.option("--pages", help="页码，如 1-3,5；默认全部。")
+@click.option("--dpi", type=click.IntRange(24, 300), default=150, show_default=True)
+def office_render_images_command(input_path: Path, out_dir: Path, pages: str | None, dpi: int) -> None:
+    """Render Office pages to images and return their manifest."""
+    from atlas.office import office_kit
+
+    result = office_kit.render_images(str(input_path), out_dir=str(out_dir), pages=pages, dpi=dpi)
+    _office_result(result)
+    click.echo(json.dumps({
+        "engine": result["engine"], "pageCount": result["page_count"], "dpi": result["dpi"],
+        "images": [{key: image[key] for key in ("page", "path", "width", "height")}
+                   for image in result["images"]],
+        "manifest": result["manifest_path"], "missingFonts": result["missing_fonts"],
+    }, ensure_ascii=False))
+
+
 @lsp_group.command("status")
 @click.option("--workspace", type=click.Path(exists=True, file_okay=False, path_type=Path), default=Path.cwd())
 def lsp_status_command(workspace: Path) -> None:
@@ -1143,10 +1191,13 @@ def dashboard_start(port: int | None) -> None:
     import secrets
     import subprocess
     import time
-    from atlas.config import get_config
+    from atlas.config import DATA_ROOT, get_config
     from atlas.dashboard_access import read_control
+    from atlas.desktop_entry import prepare_api_token
+    from atlas.origin_guard import _expected_api_token
 
     selected_port = port or get_config().server_port
+    api_token = _expected_api_token() or prepare_api_token(DATA_ROOT / "data" / "runtime")
     control = _dashboard_control_file()
     prior = read_control(include_expired=True)
     shutdown_token = str(prior.get("shutdown_token") or "")
@@ -1159,7 +1210,7 @@ def dashboard_start(port: int | None) -> None:
         log_path = control.parent.parent / "logs" / "dashboard.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
         shutdown_token = secrets.token_urlsafe(32)
-        env = {**os.environ, "ATLAS_SHUTDOWN_TOKEN": shutdown_token}
+        env = {**os.environ, "ATLAS_SHUTDOWN_TOKEN": shutdown_token, "ATLAS_API_TOKEN": api_token}
         flags = 0x00000008 | 0x00000200 if os.name == "nt" else 0
         with log_path.open("ab") as log_file:
             process = subprocess.Popen(
@@ -1182,7 +1233,9 @@ def dashboard_start(port: int | None) -> None:
     # Provision on the live backend: it may use a different DATA_ROOT from this
     # CLI process, and that backend is the process which validates the token.
     try:
-        access = _daemon_request("POST", "/api/dashboard/access", selected_port, timeout=5.0)
+        access = _daemon_request(
+            "POST", "/api/dashboard/access", selected_port, api_token=api_token, timeout=5.0,
+        )
         if not access.is_success:
             detail = access.json().get("detail", f"HTTP {access.status_code}")
             raise click.ClickException(f"无法启用本地控制台：{detail}")
@@ -1258,9 +1311,12 @@ def _daemon_control_file() -> Path:
     return DATA_ROOT / "data" / "runtime" / "automation-daemon.json"
 
 
-def _daemon_request(method: str, path: str, port: int, *, token: str = "", timeout: float = 3.0):
+def _daemon_request(method: str, path: str, port: int, *, token: str = "",
+                    api_token: str = "", timeout: float = 3.0):
     import httpx
     headers = {"X-Atlas-Backend-Shutdown-Token": token} if token else {}
+    if api_token:
+        headers["X-Atlas-Api-Token"] = api_token
     return httpx.request(method, f"http://127.0.0.1:{port}{path}", headers=headers, timeout=timeout)
 
 
