@@ -401,7 +401,15 @@ def publish_remote_event(
 
     action = f"event:{event}"
     resource_list = _event_resources(resources)
-    frame = {"type": "event", "event": str(event), "data": dict(data or {})}
+    # HPACK-38: a remote subscriber is an external reader; scrub every payload
+    # recursively before the frame is queued for any of them.
+    from atlas.security.redaction import redact_structured
+
+    frame = {
+        "type": "event",
+        "event": str(event),
+        "data": redact_structured(dict(data or {})),
+    }
     with _EVENT_LOCK:
         subscribers = tuple(_EVENT_SUBSCRIBERS)
     delivered = dropped = revoked = 0

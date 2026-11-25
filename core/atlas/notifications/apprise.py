@@ -90,6 +90,11 @@ class NotificationBus:
     def _send_sync(self, title: str, body: str) -> dict[str, Any]:
         import apprise
 
+        from atlas.engine.agent.redact import redact_for_egress
+
+        # HPACK-38: the notification endpoint is an external reader.
+        title = redact_for_egress(str(title or ""))
+        body = redact_for_egress(str(body or ""))
         client = apprise.Apprise()
         sent: list[str] = []
         failed: list[str] = []
