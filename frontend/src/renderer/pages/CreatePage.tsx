@@ -1,3 +1,4 @@
+import { isSubmitEnter } from '../ui/inputModality';
 import { useEffect, useState } from 'react';
 import {
   AudioLines, Download, FileSpreadsheet, FileText, Film, ImageIcon, LoaderCircle, Phone, Presentation, Sparkles, Wand2,
@@ -203,7 +204,7 @@ export default function CreatePage({ onDraft, onVoice, apiBaseUrl, connected, on
                   rows={2}
                   aria-label="画面描述"
                   className="block min-h-[52px] w-full resize-none border-0 bg-transparent p-0 text-[15px] leading-[1.6] text-fg outline-none placeholder:text-fg-3"
-                  onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) generate(); }}
+                  onKeyDown={(e) => { if (isSubmitEnter(e) && (e.metaKey || e.ctrlKey)) generate(); }}
                 />
               </div>
 

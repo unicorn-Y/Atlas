@@ -1,3 +1,4 @@
+import { isImeComposing, isSubmitEnter } from '../../ui/inputModality';
 /**
  * Adapted from anomalyco/opencode at 7b3d4ce3a7dbd2a6d3637722a0d5f22a7d086937 (MIT):
  * packages/app/src/session/timeline/search-controller.ts and search-bar.tsx.
@@ -103,7 +104,7 @@ export function ConversationSearch({
   const hasQuery = Boolean(query.trim());
   return <div id="thread-search" className="grid min-w-0 gap-1.5" role="search" aria-label="在当前对话中查找"
     onKeyDown={(event) => {
-      if (event.nativeEvent.isComposing) return;
+      if (event.defaultPrevented || isImeComposing(event)) return;
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
@@ -117,7 +118,7 @@ export function ConversationSearch({
         <input ref={inputRef} type="search" value={query} aria-label="查找对话内容" placeholder="查找对话内容…"
           onChange={(event) => onQueryChange(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+            if (!isSubmitEnter(event)) return;
             event.preventDefault();
             if (event.shiftKey) onPrevious(); else onNext();
           }}

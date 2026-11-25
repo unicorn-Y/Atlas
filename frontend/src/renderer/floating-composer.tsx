@@ -1,3 +1,4 @@
+import { isImeComposing, isSubmitEnter } from './ui/inputModality';
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ArrowUp, ArrowUpRight, Copy, LoaderCircle, PenLine, Sparkles, X } from 'lucide-react';
@@ -107,7 +108,7 @@ function FloatingComposer() {
   };
 
   return <main className="floating-composer desktop-float" onKeyDown={(event) => {
-    if (event.key !== 'Escape' || event.nativeEvent.isComposing) return;
+    if (event.defaultPrevented || event.key !== 'Escape' || isImeComposing(event)) return;
     event.preventDefault();
     hide();
   }}>
@@ -124,7 +125,7 @@ function FloatingComposer() {
       {mode === 'ask' ? <form className="floating-ask" onSubmit={(event) => { event.preventDefault(); submit(); }}>
         <textarea ref={inputRef} name="question" aria-label="快速输入" placeholder="写下想问的问题或要交给 Atlas 的任务…" value={text} maxLength={TEXT_LIMIT}
           onChange={(event) => setText(event.target.value)} onKeyDown={(event) => {
-            if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey) || event.nativeEvent.isComposing) return;
+            if (!isSubmitEnter(event) || !(event.ctrlKey || event.metaKey)) return;
             event.preventDefault();
             submit();
           }} />

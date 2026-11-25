@@ -1,3 +1,4 @@
+import { isSubmitEnter } from '../../ui/inputModality';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../../services/api';
 import { usePanelAlive } from './panelLifecycle';
@@ -118,11 +119,11 @@ export default function LocalMaintenancePanel({ apiBaseUrl }: { apiBaseUrl: stri
     </section>
     <section className="grid gap-2 rounded-xl border border-line p-3" aria-label="模型请求轨迹">
       <h4 className="m-0 text-[13px] font-medium">模型请求轨迹</h4><p className="m-0 text-[11px] text-fg-3">记录请求 ID、模型/服务、请求参数摘要、耗时与错误；不保存提示词、工具定义或凭据。</p>
-      <div className="flex gap-2"><input aria-label="筛选模型轨迹" value={traceQuery} onChange={(event) => setTraceQuery(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') void loadTraces(); }} placeholder="request ID / 模型 / 状态" className="min-w-0 flex-1 rounded border border-line bg-surface px-2 py-1 text-[11px]" /><button type="button" onClick={() => void loadTraces()} className="rounded border border-line px-2 py-1 text-[11px]">筛选</button></div>
+      <div className="flex gap-2"><input aria-label="筛选模型轨迹" value={traceQuery} onChange={(event) => setTraceQuery(event.target.value)} onKeyDown={(event) => { if (isSubmitEnter(event)) void loadTraces(); }} placeholder="request ID / 模型 / 状态" className="min-w-0 flex-1 rounded border border-line bg-surface px-2 py-1 text-[11px]" /><button type="button" onClick={() => void loadTraces()} className="rounded border border-line px-2 py-1 text-[11px]">筛选</button></div>
       <ul className="m-0 grid max-h-52 gap-1 overflow-auto p-0">{traces.map((item) => <li key={item.request_id} className="list-none rounded bg-sunken p-2 text-[10.5px]"><b>{item.model}</b> · {item.provider} · {item.status} · {item.duration_ms ?? '运行中'} ms<div className="break-all text-fg-3">ID {item.request_id} · {new Date(item.started_at).toLocaleString()} · {item.endpoint}</div><div className="break-all text-fg-3">参数 {JSON.stringify(item.request_params)}{item.error_category ? ` · ${item.error_category}: ${item.error_detail}` : ''}</div></li>)}</ul>
     </section>
     <section className="grid gap-2 rounded-xl border border-line p-3" aria-label="用户操作审计">
-      <h4 className="m-0 text-[13px] font-medium">本机操作审计</h4><div className="flex gap-2"><input aria-label="筛选审计日志" value={auditQuery} onChange={(event) => setAuditQuery(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') void loadAudit(); }} placeholder="类别 / 操作 / 结果" className="min-w-0 flex-1 rounded border border-line bg-surface px-2 py-1 text-[11px]" /><button type="button" onClick={() => void loadAudit()} className="rounded border border-line px-2 py-1 text-[11px]">筛选</button></div>
+      <h4 className="m-0 text-[13px] font-medium">本机操作审计</h4><div className="flex gap-2"><input aria-label="筛选审计日志" value={auditQuery} onChange={(event) => setAuditQuery(event.target.value)} onKeyDown={(event) => { if (isSubmitEnter(event)) void loadAudit(); }} placeholder="类别 / 操作 / 结果" className="min-w-0 flex-1 rounded border border-line bg-surface px-2 py-1 text-[11px]" /><button type="button" onClick={() => void loadAudit()} className="rounded border border-line px-2 py-1 text-[11px]">筛选</button></div>
       <ul className="m-0 grid max-h-44 gap-1 overflow-auto p-0">{audits.map((item) => <li key={item.id} className="list-none text-[10.5px]">{new Date(item.created_at).toLocaleString()} · {item.category}/{item.action} · {item.outcome} · {JSON.stringify(item.details)}</li>)}</ul>
     </section>
     <section className="grid gap-2 rounded-xl border border-line p-3" aria-label="资源重置预览">

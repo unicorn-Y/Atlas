@@ -1,7 +1,9 @@
+import { ESCAPE_PRIORITY, registerEscapeHandler } from '../../ui/escapeLayers';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { SearchX, X } from 'lucide-react';
 import type { ConversationSummary } from '@atlas/backend-adapter';
 import type { AgentRun, AgentEvent } from '../../../types/runtime';
+import { isImeComposing, isSubmitEnter } from '../../ui/inputModality';
 import { api } from '../../services/api';
 import { usageSummary } from '../../components/runInsights';
 import { Button } from '../../ui/Button';
@@ -107,16 +109,20 @@ export default function AgentsOverview({ runs, conversations, apiBaseUrl, onOpen
   useEffect(() => {
     if (!pickerOpen) return;
     const keydown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || isImeComposing(event)) return;
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault();
         setPickerIndex((index) => Math.max(0, Math.min(pickerItems.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1))));
-      } else if (event.key === 'Enter') {
+      } else if (isSubmitEnter(event)) {
         event.preventDefault(); selectPickerItem(pickerIndex);
-      } else if (event.key === 'Escape') setPickerOpen(false);
+      }
     };
     window.addEventListener('keydown', keydown);
     return () => window.removeEventListener('keydown', keydown);
   }, [pickerOpen, pickerIndex, pickerItems]);
+  useEffect(() => {
+    if (pickerOpen) return registerEscapeHandler('agents-picker', ESCAPE_PRIORITY.overlay, () => setPickerOpen(false));
+  }, [pickerOpen]);
   useEffect(() => { setPage(0); }, [query, statusFilter]);
   if (tab === 'roster') return <div className="flex h-full min-h-0 flex-col"><ViewTabs tab={tab} setTab={setTab} /><div className="min-h-0 flex-1">{roster}</div></div>;
   const openPicker = () => { setPickerOpen(true); setPickerQuery(''); setPickerIndex(0); };

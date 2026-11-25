@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { ESCAPE_PRIORITY, registerEscapeHandler } from '../../ui/escapeLayers';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 
 /**
  * Dismiss on a pointerdown outside every allowed root. Escaping layers pass
@@ -55,17 +56,11 @@ export function useAnchoredMaxHeight(
 
 /** Escape key handler that only fires for the topmost active layer. */
 export function useEscapeToDismiss(active: boolean, dismiss: () => void): void {
+  const id = useId();
   const latest = useRef(dismiss);
   useLayoutEffect(() => { latest.current = dismiss; }, [dismiss]);
   useEffect(() => {
     if (!active) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      event.stopPropagation();
-      latest.current();
-    };
-    document.addEventListener('keydown', onKeyDown, true);
-    return () => document.removeEventListener('keydown', onKeyDown, true);
-  }, [active]);
+    return registerEscapeHandler(id, ESCAPE_PRIORITY.overlay, () => latest.current());
+  }, [active, id]);
 }

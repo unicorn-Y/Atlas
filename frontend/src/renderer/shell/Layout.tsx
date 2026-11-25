@@ -10,6 +10,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { PanelLeft, PanelRight } from 'lucide-react';
 import { cn } from '../ui/cn';
+import { ESCAPE_PRIORITY, registerEscapeHandler } from '../ui/escapeLayers';
 
 export const LAYOUT_STORAGE_KEY = 'atlas.layout.v1';
 export const LEFT_WIDTH_MIN = 180;
@@ -170,9 +171,10 @@ export default function Layout({
   const rightPanelRef = useRef<HTMLDivElement | null>(null);
   /** Purely visual: the separator line only appears while that side is being dragged. */
   const [resizing, setResizing] = useState<PanelSide | null>(null);
+  const resizeCleanup = useRef<(() => void) | null>(null);
 
   // Never leave the document unselectable if the shell unmounts mid-drag.
-  useEffect(() => () => { document.body.style.userSelect = ''; }, []);
+  useEffect(() => () => { resizeCleanup.current?.(); }, []);
 
   // Persist every layout change; writeLayoutState already swallows unavailable storage.
   useEffect(() => {
@@ -214,11 +216,13 @@ export default function Layout({
   const startResize = (side: PanelSide) => (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
     event.preventDefault();
+    resizeCleanup.current?.();
     setResizing(side);
     // Freeze selection for the duration of the drag so text does not highlight mid-resize.
     document.body.style.userSelect = 'none';
     const handle = event.currentTarget;
     const startX = event.clientX;
+    const previousWidth = side === 'left' ? widthRef.current.leftWidth : widthRef.current.rightWidth;
     // The right rail starts from its natural width until the first drag stores an explicit one.
     const startWidth = side === 'left'
       ? widthRef.current.leftWidth
@@ -231,6 +235,8 @@ export default function Layout({
       apply(resizePanelFromDrag(side, startWidth, startX, moveEvent.clientX, window.innerWidth));
     };
     const end = () => {
+      unregisterEscape();
+      resizeCleanup.current = null;
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', end);
       window.removeEventListener('pointercancel', end);
@@ -238,6 +244,8 @@ export default function Layout({
       document.body.style.userSelect = '';
       try { handle.releasePointerCapture?.(event.pointerId); } catch { /* capture already released */ }
     };
+    const unregisterEscape = registerEscapeHandler('layout:resize', ESCAPE_PRIORITY.drag, () => { if (moved) apply(previousWidth); end(); });
+    resizeCleanup.current = end;
     try { handle.setPointerCapture?.(event.pointerId); } catch { /* pointer capture unsupported */ }
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', end);

@@ -5,9 +5,111 @@ import '@xterm/xterm/css/xterm.css';
 import { ChevronDown, ChevronUp, Eraser, MessageSquarePlus, RotateCcw, Search, X } from 'lucide-react';
 import { backend } from '../../../store/useAtlasStore';
 import { cn } from '../../../ui/cn';
+import { isSubmitEnter } from '../../../ui/inputModality';
 import { stripAnsi } from './ansi';
 import { findMatches } from './search';
 import { TerminalPtyClient, TerminalPtyUnavailable } from './terminalClient';
+
+const REVIVE_LINES = 200;
+const REVIVE_THROTTLE_MS = 750;
+const reconnectDelays = [250, 500, 1000, 2000, 3000] as const;
+const reviveKey = (cwd: string) => `atlas.terminal.revive.${cwd}`;
+
+function cellSgr(cell: {
+  getWidth(): number;
+  isBold(): number; isItalic(): number; isDim(): number; isUnderline(): number; isStrikethrough(): number;
+  isFgRGB(): boolean; isFgPalette(): boolean; isBgRGB(): boolean; isBgPalette(): boolean;
+  getFgColor(): number; getBgColor(): number;
+}): string {
+  const codes: number[] = [];
+  if (cell.isBold()) codes.push(1);
+  if (cell.isDim()) codes.push(2);
+  if (cell.isItalic()) codes.push(3);
+  if (cell.isUnderline()) codes.push(4);
+  if (cell.isStrikethrough()) codes.push(9);
+  const colorCodes = (color: number, foreground: boolean, rgb: boolean): number[] => {
+    const base = foreground ? 38 : 48;
+    if (rgb) return [base, 2, (color >> 16) & 255, (color >> 8) & 255, color & 255];
+    if (color < 8) return [(foreground ? 30 : 40) + color];
+    if (color < 16) return [(foreground ? 90 : 100) + color - 8];
+    return [base, 5, color];
+  };
+  if (cell.isFgRGB() || cell.isFgPalette()) codes.push(...colorCodes(cell.getFgColor(), true, cell.isFgRGB()));
+  if (cell.isBgRGB() || cell.isBgPalette()) codes.push(...colorCodes(cell.getBgColor(), false, cell.isBgRGB()));
+  return codes.length ? `\x1b[0;${codes.join(';')}m` : '\x1b[0m';
+}
+
+export function serializeBufferLine(line: NonNullable<ReturnType<NonNullable<Terminal['buffer']['active']['getLine']>>>, cols: number): string {
+  let lastColumn = -1;
+  for (let column = 0; column < Math.min(cols, line.length); column += 1) {
+    if (line.getCell(column)?.getChars()) lastColumn = column;
+  }
+  let output = '';
+  let currentSgr = '';
+  for (let column = 0; column <= lastColumn; column += 1) {
+    const cell = line.getCell(column);
+    if (!cell) continue;
+    const sgr = cellSgr(cell);
+    if (sgr !== currentSgr) { output += sgr; currentSgr = sgr; }
+    if (cell.getWidth() !== 0) output += cell.getChars() || ' ';
+  }
+  if (currentSgr && currentSgr !== '\x1b[0m') output += '\x1b[0m';
+  return output;
+}
+
+export function restoreSnapshot(snapshot: { lines?: unknown; wrapped?: unknown }): string {
+  if (!Array.isArray(snapshot.lines)) return '';
+  const lines = snapshot.lines.filter((line): line is string => typeof line === 'string').slice(-REVIVE_LINES).map(sanitizeReviveLine);
+  const wrapped = Array.isArray(snapshot.wrapped) ? snapshot.wrapped.slice(-lines.length) : [];
+  return lines.map((line, index) => `${index > 0 && wrapped[index] !== true ? '\r\n' : ''}${line}`).join('') + (lines.length ? '\r\n' : '');
+}
+
+function safeSgr(parameters: string): boolean {
+  const codes = parameters ? parameters.split(';').map(Number) : [0];
+  for (let index = 0; index < codes.length; index += 1) {
+    const code = codes[index];
+    if ([0, 1, 2, 3, 4, 9].includes(code) || (code >= 30 && code <= 37) || (code >= 40 && code <= 47)
+      || (code >= 90 && code <= 97) || (code >= 100 && code <= 107)) continue;
+    if (code !== 38 && code !== 48) return false;
+    const mode = codes[index + 1];
+    if (mode === 5 && Number.isInteger(codes[index + 2]) && codes[index + 2] >= 0 && codes[index + 2] <= 255) { index += 2; continue; }
+    const rgb = codes.slice(index + 2, index + 5);
+    if (mode === 2 && rgb.length === 3 && rgb.every((part) => Number.isInteger(part) && part >= 0 && part <= 255)) { index += 4; continue; }
+    return false;
+  }
+  return true;
+}
+
+/** Accept cell SGR only; strip terminal control commands from persisted input. */
+function sanitizeReviveLine(value: string): string {
+  let output = '';
+  for (let index = 0; index < value.length;) {
+    const code = value.charCodeAt(index);
+    if (code === 0x1b) {
+      const sgr = /^\x1b\[([\d;]*)m/.exec(value.slice(index));
+      if (sgr) {
+        if (safeSgr(sgr[1])) output += sgr[0];
+        index += sgr[0].length;
+        continue;
+      }
+      if (value[index + 1] === '[') {
+        index += 2;
+        while (index < value.length && !(value.charCodeAt(index) >= 0x40 && value.charCodeAt(index) <= 0x7e)) index += 1;
+        if (index < value.length) index += 1;
+      } else if (value[index + 1] === ']') {
+        index += 2;
+        while (index < value.length && value.charCodeAt(index) !== 0x07 && !(value[index] === '\x1b' && value[index + 1] === '\\')) index += 1;
+        if (value.charCodeAt(index) === 0x07) index += 1;
+        else if (value[index] === '\x1b' && value[index + 1] === '\\') index += 2;
+      } else index += Math.min(2, value.length - index);
+      continue;
+    }
+    if (code < 0x20 || code === 0x7f) { index += 1; continue; }
+    output += value[index];
+    index += 1;
+  }
+  return output;
+}
 
 type Status = 'connecting' | 'open' | 'closed';
 
@@ -55,6 +157,7 @@ export default function PtyTerminalView({ cwd, active, command, onSendToAtlas }:
   const mirrorRef = useRef('');
   const seenCommand = useRef('');
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const reconnectPollRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -73,11 +176,19 @@ export default function PtyTerminalView({ cwd, active, command, onSendToAtlas }:
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(host);
+    const reviveStorageKey = reviveKey(cwd);
+    let revivedText = '';
+    try {
+      const snapshot = JSON.parse(localStorage.getItem(reviveStorageKey) ?? 'null') as { lines?: unknown; wrapped?: unknown } | null;
+      if (snapshot) { revivedText = restoreSnapshot(snapshot); if (revivedText) term.write(revivedText); }
+    } catch { /* ignore unavailable or malformed local snapshots */ }
     termRef.current = term;
     let disposed = false;
     let polling = true;
     let offset = 0;
-    mirrorRef.current = '';
+    let lastPersistAt = 0;
+    let persistTimer = 0;
+    mirrorRef.current = stripAnsi(revivedText).slice(-200_000);
     setStatus('connecting');
     setNotice('');
     setSelection('');
@@ -91,9 +202,33 @@ export default function PtyTerminalView({ cwd, active, command, onSendToAtlas }:
 
     const writeChunk = (data: string) => {
       if (!data) return;
-      term.write(data);
+      term.write(data, schedulePersist);
       mirrorRef.current = (mirrorRef.current + stripAnsi(data)).slice(-200_000);
     };
+
+    const persistSnapshot = () => {
+      persistTimer = 0;
+      lastPersistAt = Date.now();
+      try {
+        const buffer = term.buffer.active;
+        const total = buffer.length;
+        const start = Math.max(0, total - REVIVE_LINES);
+        const lines: string[] = [];
+        const wrapped: boolean[] = [];
+        for (let index = start; index < total; index += 1) {
+          const line = buffer.getLine(index);
+          lines.push(line ? serializeBufferLine(line, term.cols) : '');
+          wrapped.push(line?.isWrapped ?? false);
+        }
+        localStorage.setItem(reviveStorageKey, JSON.stringify({ lines, wrapped }));
+      } catch { /* storage can be disabled or full */ }
+    };
+    function schedulePersist() {
+      if (persistTimer) return;
+      const wait = Math.max(0, REVIVE_THROTTLE_MS - (Date.now() - lastPersistAt));
+      if (wait === 0) persistSnapshot();
+      else persistTimer = window.setTimeout(persistSnapshot, wait);
+    }
 
     const selected = term.onSelectionChange(() => setSelection(term.getSelection()));
     const input = term.onData((data) => transportRef.current?.send(data));
@@ -117,6 +252,7 @@ export default function PtyTerminalView({ cwd, active, command, onSendToAtlas }:
       transportRef.current = transport;
       socket.onopen = () => {
         if (disposed) return;
+        term.write('\r\n\x1b[2m────── ↓ 新会话 ──────\x1b[0m\r\n');
         setStatus('open');
         safeFit();
         transport.resize(term.cols, term.rows);
@@ -160,39 +296,58 @@ export default function PtyTerminalView({ cwd, active, command, onSendToAtlas }:
         };
         void client.resize(session.id, term.cols, term.rows).catch(() => undefined);
         term.focus();
+        let pollRunning = false;
+        let reconnecting = false;
+        let terminalExited = false;
         const poll = async () => {
+          if (pollRunning || terminalExited) return;
+          pollRunning = true;
           let failures = 0;
-          while (!disposed && polling) {
-            try {
-              const chunk = await client.output(session.id, offset, 250);
-              if (disposed || !polling) break;
-              failures = 0;
-              if (chunk.reset) {
-                term.write('\r\n\x1b[2m[Atlas] 断线期间的输出已滚出缓冲，从最早可恢复的位置继续。\x1b[0m\r\n');
-              }
-              offset = chunk.next;
-              writeChunk(chunk.data);
-              if (chunk.state !== 'running') {
+          try {
+            while (!disposed && polling) {
+              try {
+                const chunk = await client.output(session.id, offset, 250);
+                if (disposed || !polling) break;
+                failures = 0;
+                if (reconnecting) { reconnecting = false; setStatus('open'); setNotice(''); }
+                if (chunk.reset) {
+                  term.write('\r\n\x1b[2m[Atlas] 断线期间的输出已滚出缓冲，从最早可恢复的位置继续。\x1b[0m\r\n');
+                }
+                offset = chunk.next;
+                writeChunk(chunk.data);
+                if (chunk.state !== 'running') {
+                  terminalExited = true;
+                  reconnectPollRef.current = null;
+                  setStatus('closed');
+                  setNotice(`终端已退出（代码 ${chunk.exit_code ?? '?'}）`);
+                  break;
+                }
+              } catch (error) {
+                if (disposed || !polling) break;
+                failures += 1;
+                reconnecting = true;
+                if (failures <= reconnectDelays.length) {
+                  // A transient poll failure is not a dead session: retry before
+                  // declaring the terminal closed (the server ring replays the gap).
+                  setNotice('连接暂时中断，正在重连…');
+                  await new Promise((resolve) => window.setTimeout(resolve, reconnectDelays[failures - 1]));
+                  continue;
+                }
                 setStatus('closed');
-                setNotice(`终端已退出（代码 ${chunk.exit_code ?? '?'}）`);
+                setNotice(error instanceof Error ? `与终端后端断开：${error.message}` : '与终端后端断开');
                 break;
               }
-            } catch (error) {
-              if (disposed || !polling) break;
-              failures += 1;
-              if (failures <= 2) {
-                // A transient poll failure is not a dead session: retry before
-                // declaring the terminal closed (the server ring replays the gap).
-                setNotice('连接暂时中断，正在重连…');
-                await new Promise((resolve) => window.setTimeout(resolve, 400));
-                continue;
-              }
-              setStatus('closed');
-              setNotice(error instanceof Error ? `与终端后端断开：${error.message}` : '与终端后端断开');
-              break;
             }
-          }
+          } finally { pollRunning = false; }
         };
+        reconnectPollRef.current = () => {
+          if (disposed || terminalExited || pollRunning || !reconnecting) return;
+          polling = true;
+          setStatus('connecting');
+          setNotice('正在重新连接…');
+          void poll();
+        };
+        term.write('\r\n\x1b[2m────── ↓ 新会话 ──────\x1b[0m\r\n');
         void poll();
       } catch (error) {
         if (disposed) return;
@@ -213,6 +368,8 @@ export default function PtyTerminalView({ cwd, active, command, onSendToAtlas }:
 
     const terminateOnUnload = () => {
       polling = false;
+      if (persistTimer) window.clearTimeout(persistTimer);
+      persistSnapshot();
       transportRef.current?.dispose();
     };
     window.addEventListener('beforeunload', terminateOnUnload);
@@ -220,6 +377,9 @@ export default function PtyTerminalView({ cwd, active, command, onSendToAtlas }:
     return () => {
       disposed = true;
       polling = false;
+      if (persistTimer) window.clearTimeout(persistTimer);
+      persistSnapshot();
+      reconnectPollRef.current = null;
       window.removeEventListener('beforeunload', terminateOnUnload);
       observer?.disconnect();
       selected.dispose();
@@ -296,6 +456,8 @@ export default function PtyTerminalView({ cwd, active, command, onSendToAtlas }:
         className="grid size-6 place-items-center rounded-md hover:bg-hover hover:text-fg"><Eraser size={13} /></button>
       <button type="button" aria-label="重开终端" title="结束当前会话并重开" onClick={() => setGeneration((value) => value + 1)}
         className="grid size-6 place-items-center rounded-md hover:bg-hover hover:text-fg"><RotateCcw size={13} /></button>
+      {status === 'closed' && reconnectPollRef.current && <button type="button" onClick={() => reconnectPollRef.current?.()}
+        className="rounded-md border border-line px-2 py-1 text-[11px] hover:bg-hover">重新连接</button>}
     </div>
     {notice && <p role="status" className="m-0 rounded-lg bg-sunken px-3 py-2 text-[12px] text-fg-2">{notice}</p>}
     {searchOpen && <div className="flex items-center gap-1 rounded-lg bg-sunken px-2 py-1" data-terminal-search>
@@ -303,7 +465,7 @@ export default function PtyTerminalView({ cwd, active, command, onSendToAtlas }:
       <input ref={searchInputRef} value={query} aria-label="搜索终端输出" placeholder="搜索终端输出"
         onChange={(event) => { setQuery(event.target.value); setMatchCursor(0); }}
         onKeyDown={(event) => {
-          if (event.key === 'Enter') { event.preventDefault(); navigate(event.shiftKey ? -1 : 1); }
+          if (isSubmitEnter(event)) { event.preventDefault(); navigate(event.shiftKey ? -1 : 1); }
           if (event.key === 'Escape') { event.preventDefault(); setSearchOpen(false); termRef.current?.focus(); }
         }}
         className="min-w-0 flex-1 bg-transparent text-[12px] text-fg outline-none" />

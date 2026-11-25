@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { ESCAPE_PRIORITY, registerEscapeHandler } from '../../ui/escapeLayers';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { CircleCheck, TriangleAlert, X } from 'lucide-react';
 import { cn } from '../../ui/cn';
@@ -40,21 +41,14 @@ export function Toast({
   text, tone = 'neutral', holdMs = HOLD_MS, fadeMs = FADE_MS, actions, anchor,
   onDone, dismissLabel = '关闭通知', className,
 }: ToastProps) {
+  const id = useId();
   const done = useRef(onDone);
   useLayoutEffect(() => { done.current = onDone; }, [onDone]);
   useEffect(() => {
     const timer = window.setTimeout(() => done.current(), holdMs + fadeMs);
     return () => window.clearTimeout(timer);
   }, [holdMs, fadeMs]);
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      event.stopPropagation();
-      done.current();
-    };
-    document.addEventListener('keydown', onKeyDown, true);
-    return () => document.removeEventListener('keydown', onKeyDown, true);
-  }, []);
+  useEffect(() => registerEscapeHandler(id, ESCAPE_PRIORITY.narrowOverlay, () => done.current()), [id]);
 
   const [left, setLeft] = useState<number | null>(null);
   useLayoutEffect(() => {

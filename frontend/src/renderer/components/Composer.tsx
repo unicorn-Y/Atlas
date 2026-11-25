@@ -7,6 +7,9 @@ import { matchSlashCommands, registerSlashCommands, resolveSlashAvailability, ty
 import { detectComposerTrigger, LatestComposerLookup } from './composerInput';
 import { resolveMessageSkillReferences } from './skillMentions';
 import { cn } from '../ui/cn';
+import { isImeComposing, isSubmitEnter } from '../ui/inputModality';
+import { ESCAPE_PRIORITY, isTopEscapeLayer, registerEscapeHandler } from '../ui/escapeLayers';
+import { publishDesktopPreference, subscribeDesktopPreferences } from '../desktop-surface';
 import { ContextUsageControl } from './TokenUsage';
 import type { UsageSummary } from './runInsights';
 import { Dialog } from '../ui/Dialog';
@@ -334,6 +337,9 @@ export default function Composer(props: ComposerProps) {
     } catch { setIdeConnected(false); }
   };
   const [enterToSend, setEnterToSend] = useState(readEnterToSend);
+  useEffect(() => subscribeDesktopPreferences((key) => {
+    if (key === ENTER_TO_SEND_KEY) setEnterToSend(readEnterToSend());
+  }), []);
   const heldMicPointer = useRef(false);
   const [vimEnabled, setVimEnabled] = useState(() => { try { return localStorage.getItem('atlas.preference.vim-mode') === 'true'; } catch { return false; } });
   const [vimMode, setVimMode] = useState<'normal' | 'insert' | 'visual'>(() => { try { return localStorage.getItem('atlas.preference.vim-mode') === 'true' ? 'normal' : 'insert'; } catch { return 'insert'; } });
@@ -549,19 +555,23 @@ export default function Composer(props: ComposerProps) {
   useEffect(() => {
     if (!previewOpen) return;
     previewCloseRef.current?.focus();
-    const onPreviewKey = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        setPreviewIndex(null);
-        window.requestAnimationFrame(() => previewTriggerRef.current?.focus());
-      }
+    const layerId = `composer-preview-${textareaId}`;
+    const removeEscape = registerEscapeHandler(layerId, ESCAPE_PRIORITY.overlay, () => {
+      setPreviewIndex(null);
+      window.requestAnimationFrame(() => previewTriggerRef.current?.focus());
+    });
+    const onPreviewArrow = (event: globalThis.KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      if (!isTopEscapeLayer(ESCAPE_PRIORITY.overlay, layerId)) return;
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
       if (!props.attachments.length) return;
-      if (event.key === 'ArrowLeft') { event.preventDefault(); setPreviewIndex((index) => index === null ? null : (index - 1 + props.attachments.length) % props.attachments.length); }
-      if (event.key === 'ArrowRight') { event.preventDefault(); setPreviewIndex((index) => index === null ? null : (index + 1) % props.attachments.length); }
+      event.preventDefault();
+      if (event.key === 'ArrowLeft') setPreviewIndex((index) => index === null ? null : (index - 1 + props.attachments.length) % props.attachments.length);
+      else setPreviewIndex((index) => index === null ? null : (index + 1) % props.attachments.length);
     };
-    window.addEventListener('keydown', onPreviewKey);
-    return () => window.removeEventListener('keydown', onPreviewKey);
-  }, [previewOpen, props.attachments.length]);
+    window.addEventListener('keydown', onPreviewArrow);
+    return () => { removeEscape(); window.removeEventListener('keydown', onPreviewArrow); };
+  }, [previewOpen, props.attachments.length, textareaId]);
   useEffect(() => {
     if (!shortcutHelpOpen) return;
     const frame = window.requestAnimationFrame(() => shortcutHelpCloseRef.current?.focus());
@@ -572,6 +582,12 @@ export default function Composer(props: ComposerProps) {
       setPreviewIndex(props.attachments.length ? props.attachments.length - 1 : null);
     }
   }, [previewIndex, props.attachments.length]);
+  useEffect(() => {
+    if (!matchCount) return;
+    return registerEscapeHandler(`composer-suggestions-${textareaId}`, ESCAPE_PRIORITY.narrowOverlay, () => {
+      setDismissedSuggestions(valueRef.current);
+    });
+  }, [matchCount, textareaId]);
 
   const runCommand = (command: SlashCommand) => {
     if (command.disabledReason) return;
@@ -698,7 +714,7 @@ export default function Composer(props: ComposerProps) {
     ...(props.attachments.length > 1 ? [{ keys: '← / →', description: '在多张图片的预览中切换图片。' }] : []),
   ];
   const onKey = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (vimEnabled && !event.nativeEvent.isComposing) {
+    if (vimEnabled && !isImeComposing(event)) {
       const textarea = event.currentTarget;
       const value = props.value;
       const position = textarea.selectionStart;
@@ -777,7 +793,7 @@ export default function Composer(props: ComposerProps) {
       return;
     }
     const slashPrefix = /^\/(\S*)(?:\s[\s\S]*)?$/.exec(props.value);
-    if (!event.nativeEvent.isComposing && slashPrefix
+    if (!isImeComposing(event) && slashPrefix
       && (event.key === 'ArrowUp' || (event.key === 'ArrowDown' && slashHistoryIndex !== null))) {
       const prefix = `/${slashPrefix[1].toLocaleLowerCase()}`;
       const candidates = slashHistoryRef.current.filter((item) => item.toLocaleLowerCase().startsWith(prefix));
@@ -797,7 +813,7 @@ export default function Composer(props: ComposerProps) {
     if (event.key === 'Escape' && slashHistoryIndex !== null) {
       event.preventDefault(); setSlashHistoryIndex(null); props.onChange(slashHistoryDraftRef.current); return;
     }
-    if (matches.length && !event.nativeEvent.isComposing) {
+    if (matches.length && !isImeComposing(event)) {
       if (event.key === 'ArrowDown') { event.preventDefault(); setCursor((value) => (value + 1) % matches.length); return; }
       if (event.key === 'ArrowUp') { event.preventDefault(); setCursor((value) => (value - 1 + matches.length) % matches.length); return; }
       if (event.key === 'Tab') {
@@ -812,11 +828,11 @@ export default function Composer(props: ComposerProps) {
       if (event.key === 'Escape') { event.preventDefault(); setDismissedSuggestions(props.value); return; }
     }
     // `/` 菜单打开时不抢方向键；空输入框按 ↑ 召回上一条已发送的消息，↓ 往回翻。
-    if (!event.nativeEvent.isComposing && !matches.length) {
+    if (!isImeComposing(event) && !matches.length) {
       if (event.key === 'ArrowUp') { recallHistory(-1); if (historyIndex !== null || !props.value) event.preventDefault(); return; }
       if (event.key === 'ArrowDown') { const browsing = historyIndex !== null; if (browsing) event.preventDefault(); recallHistory(1); return; }
     }
-    if (event.key === 'Enter' && !event.nativeEvent.isComposing
+    if (isSubmitEnter(event)
       && ((enterToSend && !event.shiftKey) || (!enterToSend && event.ctrlKey))) { event.preventDefault(); submit(); }
   };
   const droppedItems = async (dataTransfer: DataTransfer) => {
@@ -939,7 +955,13 @@ export default function Composer(props: ComposerProps) {
           {props.onEnhancePrompt && <MenuItem disabled={!props.value.trim() || enhancing} onSelect={() => void enhancePrompt()}><Sparkles size={15} />{enhancing ? '正在增强提示词…' : '增强提示词'}</MenuItem>}
           {props.onRefineLastAnswer && <MenuItem disabled={enhancing} onSelect={() => void refineLastAnswer()}><Sparkles size={15} />{enhancing ? '正在精修…' : '精修上一条回答'}</MenuItem>}
           <MenuSeparator />
-          <MenuItem checked={enterToSend} onSelect={() => setEnterToSend((current) => { const next = !current; try { localStorage.setItem(ENTER_TO_SEND_KEY, String(next)); } catch { /* storage unavailable */ } return next; })}>Enter 发送</MenuItem>
+          <MenuItem checked={enterToSend} onSelect={() => {
+            let base: string | null = null;
+            try { base = localStorage.getItem(ENTER_TO_SEND_KEY); } catch { /* preference storage unavailable */ }
+            const next = !enterToSend;
+            setEnterToSend(next);
+            if (!publishDesktopPreference(ENTER_TO_SEND_KEY, base, String(next))) setEnterToSend(readEnterToSend());
+          }}>Enter 发送</MenuItem>
           <MenuItem checked={screenReaderMode} onSelect={toggleScreenReaderMode}><Accessibility size={15} />屏幕阅读增强</MenuItem>
           <MenuItem onSelect={() => onShortcutHelpOpenChange(true)}><Keyboard size={15} />快捷键帮助</MenuItem>
         </MenuContent>

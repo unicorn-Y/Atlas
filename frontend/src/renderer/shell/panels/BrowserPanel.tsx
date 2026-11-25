@@ -5,6 +5,8 @@ import { backend } from '../../store/useAtlasStore';
 import BrowserRecorderPanel, { type BrowserStepView } from '../../components/x2/BrowserRecorderPanel';
 import { api } from '../../services/api';
 import { cn } from '../../ui/cn';
+import { ESCAPE_PRIORITY, registerEscapeHandler } from '../../ui/escapeLayers';
+import { isImeComposing, isSubmitEnter } from '../../ui/inputModality';
 import { Empty } from './Empty';
 import { BROWSER_FAILURE_GUIDE, classifyBrowserFailure, type BrowserFailureKind } from './browserErrors';
 
@@ -402,13 +404,13 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
     const open = () => { setFindOpen(true); window.requestAnimationFrame(() => { findInputRef.current?.focus(); findInputRef.current?.select(); }); };
     const onKey = (event: globalThis.KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') { event.preventDefault(); open(); }
-      else if (event.key === 'Escape' && findOpen) { event.preventDefault(); closeFind(); }
     };
+    const unregisterEscape = findOpen ? registerEscapeHandler('browser:find', ESCAPE_PRIORITY.narrowOverlay, closeFind) : undefined;
     const onFind = () => open();
     const unsubscribe = window.atlasDesktop?.onBrowserFind?.(onFind);
     document.addEventListener('keydown', onKey, true);
     window.addEventListener('atlas:browser-find', onFind);
-    return () => { unsubscribe?.(); document.removeEventListener('keydown', onKey, true); window.removeEventListener('atlas:browser-find', onFind); };
+    return () => { unregisterEscape?.(); unsubscribe?.(); document.removeEventListener('keydown', onKey, true); window.removeEventListener('atlas:browser-find', onFind); };
   }, [findOpen]);
 
   useEffect(() => {
@@ -805,8 +807,7 @@ ${current}`);
     </form>
     {findOpen && <div className="flex items-center gap-1 rounded-lg border border-line bg-surface px-2 py-1" role="search" aria-label="页内查找">
       <input ref={findInputRef} value={findText} onChange={(event) => searchPage(event.target.value)} onKeyDown={(event) => {
-        if (event.key === 'Enter') { event.preventDefault(); searchPage(findText, !event.shiftKey, true); }
-        if (event.key === 'Escape') { event.preventDefault(); closeFind(); }
+        if (isSubmitEnter(event)) { event.preventDefault(); searchPage(findText, !event.shiftKey, true); }
       }} placeholder="查找当前页面" aria-label="查找文本" className="h-7 min-w-0 flex-1 bg-transparent text-[12px] outline-none" />
       <span className="min-w-12 text-center text-[11px] text-fg-3" aria-live="polite">{findText ? `${findCount.matches ? findCount.activeMatchOrdinal : 0}/${findCount.matches}` : '0/0'}</span>
       <button type="button" aria-label="上一个匹配" title="上一个匹配" disabled={!findCount.matches} onClick={() => searchPage(findText, false, true)} className={button}><ArrowLeft size={14} /></button>
@@ -883,8 +884,9 @@ ${current}`);
       </div>
       <label className="sr-only" htmlFor="browser-page-annotation">给 Atlas 的页面批注</label>
       <textarea id="browser-page-annotation" autoFocus value={annotation} onChange={(event) => setAnnotation(event.target.value)} rows={2} placeholder="补充想怎么修改或关注什么（可选）" className="mt-2 min-h-12 w-full resize-y rounded-lg bg-sunken px-2.5 py-2 text-[12px] text-fg outline-none shadow-[inset_0_0_0_1px_var(--line)] focus:shadow-[inset_0_0_0_1px_var(--brand)]" onKeyDown={(event) => {
+        if (event.defaultPrevented || isImeComposing(event)) return;
         if (event.key === 'Escape') { event.preventDefault(); setPendingPick(null); }
-        if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') { event.preventDefault(); finishPick(); }
+        if ((event.ctrlKey || event.metaKey) && isSubmitEnter(event)) { event.preventDefault(); finishPick(); }
       }} />
       <div className="mt-2 flex justify-end gap-2">
         <button type="button" onClick={() => setPendingPick(null)} className="h-7 rounded-lg px-2.5 text-[12px] text-fg-3 hover:bg-hover hover:text-fg">取消</button>

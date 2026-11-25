@@ -1,3 +1,4 @@
+import { isSubmitEnter } from '../../ui/inputModality';
 import { useEffect, useRef, useState } from 'react';
 import { Box, FileCheck2, FolderPlus, Globe, LoaderCircle, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import type { ConversationSummary, ConversationUpdate, PermissionMode, SandboxStatus } from '@atlas/backend-adapter';
@@ -353,7 +354,7 @@ export default function WorkspaceSecurityPanel({ apiBaseUrl, conversation, onCha
           className={pathInputClass}
           value={allowedPathDraft}
           onChange={(event) => { setAllowedPathDraft(event.target.value); setPathError(''); }}
-          onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); addAllowedPath(); } }}
+          onKeyDown={(event) => { if (isSubmitEnter(event)) { event.preventDefault(); addAllowedPath(); } }}
           placeholder={remoteWorkspace ? '远程工作区不支持添加本机允许目录' : '本机绝对路径，例如 D:\\Projects\\Atlas'}
           disabled={remoteWorkspace}
         />
@@ -378,7 +379,7 @@ export default function WorkspaceSecurityPanel({ apiBaseUrl, conversation, onCha
             className={pathInputClass}
             value={extraRootDraft}
             onChange={(event) => { setExtraRootDraft(event.target.value); setPathError(''); }}
-            onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); addExtraRoot(); } }}
+            onKeyDown={(event) => { if (isSubmitEnter(event)) { event.preventDefault(); addExtraRoot(); } }}
             placeholder="本机绝对路径或 ssh://user@host/path"
             disabled={extraRoots.length >= 5}
           />

@@ -1,3 +1,4 @@
+import { isSubmitEnter } from '../../ui/inputModality';
 import { useState } from 'react';
 import { AlertTriangle, MessageSquarePlus, Send, X } from 'lucide-react';
 import { cn } from '../../ui/cn';
@@ -59,8 +60,7 @@ export default function ReviewComposer({ state, disabledReason, onAdd, onRemove,
     <textarea value={draft} rows={2} aria-label="评审意见" disabled={busy}
       onChange={(event) => setDraft(event.target.value)}
       onKeyDown={(event) => {
-        const composing = event.nativeEvent.isComposing || (event.nativeEvent as KeyboardEvent).keyCode === 229;
-        if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !composing) { event.preventDefault(); submit(); }
+        if (isSubmitEnter(event) && (event.ctrlKey || event.metaKey)) { event.preventDefault(); submit(); }
       }}
       placeholder={state.mode === 'queue' ? '写一条评审意见，加入待发布队列…（Ctrl+Enter 加入）' : '写一条评审意见并立即发布…（Ctrl+Enter 发布）'}
       className="w-full resize-y rounded-lg bg-overlay px-2.5 py-1.5 text-[12.5px] leading-[1.55] text-fg outline-none shadow-[inset_0_0_0_1px_var(--line)] focus:shadow-[inset_0_0_0_1px_var(--brand)] disabled:opacity-60" />

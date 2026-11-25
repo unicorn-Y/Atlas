@@ -1,3 +1,4 @@
+import { isSubmitEnter } from '../../ui/inputModality';
 import { useState } from 'react';
 import { api } from '../../services/api';
 
@@ -64,7 +65,7 @@ export default function PlanSimulatePanel({ apiBaseUrl }: { apiBaseUrl: string }
           value={prompt}
           onChange={(event) => setPrompt(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); void run(); }
+            if (isSubmitEnter(event) && (event.metaKey || event.ctrlKey)) { event.preventDefault(); void run(); }
           }}
           rows={2}
           placeholder="比如：修一下 kernel/loop.py 的工具裁剪，跑测试验证"

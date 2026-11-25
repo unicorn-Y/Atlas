@@ -1,3 +1,4 @@
+import { isSubmitEnter } from '../ui/inputModality';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { CircleAlert, LoaderCircle, Plus, RefreshCw, Send, Square, Trash2, Users, X } from 'lucide-react';
 import { useAtlasStore } from '../store/useAtlasStore';
@@ -244,7 +245,7 @@ export default function GroupsView({ onToast }: { onToast: (text: string) => voi
             <div className="mx-auto flex w-[min(720px,100%)] items-end gap-2 rounded-xl bg-raised p-2 shadow-[inset_0_1px_0_var(--surface-edge)] ring-1 ring-line">
               <textarea aria-label="群聊消息" rows={1} value={input} disabled={busy}
                 onChange={(event) => setInput(event.target.value)}
-                onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void submit(); } }}
+                onKeyDown={(event) => { if (isSubmitEnter(event) && !event.shiftKey) { event.preventDefault(); void submit(); } }}
                 placeholder={busy ? '成员们正在接话…' : '说一句，或 @某个成员点名它（Shift+Enter 换行）'}
                 className="h-auto max-h-32 min-h-[38px] min-w-0 flex-1 resize-none bg-transparent px-1.5 py-1 text-[13.5px] leading-[1.55] text-fg outline-none placeholder:text-fg-2 disabled:opacity-60" />
               <Button size="icon" variant="secondary" className="text-brand" aria-label="发送" disabled={!input.trim() || busy} onClick={() => void submit()}>
