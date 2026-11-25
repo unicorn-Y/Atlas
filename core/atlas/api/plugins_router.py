@@ -25,6 +25,7 @@ from atlas.api.app_services import AppServices
 from atlas.api.dependencies import get_app_services
 from atlas.plugins.registry_install import build_install_plan
 from atlas.plugins.registry_plan import attribute_failure
+from atlas.plugins.storage import PluginStorageError, plugin_storage_usage, validate_plugin_name
 from atlas.plugins.version_facts import (
     is_valid_version,
     newer_versions,
@@ -124,6 +125,85 @@ async def reload_all_plugins(
         raise HTTPException(status_code=503, detail="插件服务尚未就绪")
     report = await _server()._reload_extensions()
     return {"ok": True, "report": report, "inventory": plugin_runtime.inventory()}
+
+
+class ProviderKindSwitchBody(BaseModel):
+    """Body of the explicit provider selection route."""
+
+    provider: str = Field(min_length=1)
+
+
+@router.get("/api/plugins/provider-kinds")
+async def list_provider_kinds(
+    services: Annotated[AppServices, Depends(get_app_services)],
+) -> dict[str, Any]:
+    """Every provider kind, its contributions and the single active selection.
+
+    Registered before the ``/api/plugins/{name}/...`` routes so the static
+    ``provider-kinds`` segment is never captured as a plugin name.
+    """
+    plugin_runtime = _service("plugin_runtime", services)
+    if plugin_runtime is None:
+        raise HTTPException(status_code=503, detail="Plugin runtime unavailable")
+    try:
+        return await asyncio.to_thread(plugin_runtime.provider_kinds_snapshot)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.put("/api/plugins/provider-kinds/{kind}")
+async def switch_provider_kind(
+    kind: str,
+    services: Annotated[AppServices, Depends(get_app_services)],
+    req: ProviderKindSwitchBody,
+) -> dict[str, Any]:
+    """Select one provider for *kind*.
+
+    Selection is explicit and does not depend on ``plugins.enabled``; an
+    unknown kind/provider or an unavailable provider is a 422, never a 500.
+    The report field matches ``install-local`` so the desktop performs the same
+    post-switch extension refresh.
+    """
+    plugin_runtime = _service("plugin_runtime", services)
+    if plugin_runtime is None:
+        raise HTTPException(status_code=503, detail="Plugin runtime unavailable")
+    try:
+        result = await asyncio.to_thread(
+            plugin_runtime.set_provider_active, kind, req.provider,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    result["report"] = await _server()._reload_extensions()
+    return result
+
+
+@router.get("/api/plugins/{name}/storage")
+async def plugin_storage(
+    name: str,
+    services: Annotated[AppServices, Depends(get_app_services)],
+) -> dict[str, Any]:
+    """Footprint of a plugin's isolated data directory.
+
+    The data directory is separate from the install directory on purpose; the
+    install tree is replaced wholesale on update, so anything durable lives in
+    ``<data root>/plugin-data/<name>``. Invalid names are 400, a plugin the
+    runtime does not know is 404.
+    """
+    plugin_runtime = _service("plugin_runtime", services)
+    if plugin_runtime is None:
+        raise HTTPException(status_code=503, detail="Plugin runtime unavailable")
+    try:
+        validate_plugin_name(name)
+    except PluginStorageError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    known = any(item.get("name") == name for item in plugin_runtime.discover())
+    if not known:
+        raise HTTPException(status_code=404, detail=f"plugin not found: {name}")
+    try:
+        usage = await asyncio.to_thread(plugin_storage_usage, name)
+    except PluginStorageError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {**usage, "name": name}
 
 
 @router.get("/api/plugins/config-layers")
