@@ -25,6 +25,9 @@ from atlas.cua import (
     COMPUTER_TOOLS,
     CUA_CANCELLED,
     CUA_DISABLED,
+    CUA_DRIVER_FAILED,
+    CUA_DRIVER_UNAVAILABLE,
+    CUA_DRIVER_UNSUPPORTED,
     CUA_PERMISSION_DENIED,
     CUA_PERMISSION_EXPIRED,
     CUA_PERMISSION_PENDING,
@@ -32,6 +35,7 @@ from atlas.cua import (
     CUA_PERMISSION_REVOKED,
     CUA_REQUIRES_WINDOWS,
     CUA_WINDOW_SCOPE,
+    CuaDriverError,
     CuaError,
     CuaPermissionError,
     CuaService,
@@ -46,13 +50,56 @@ _BUSY_MESSAGE = (
     "wait for its result before sending another action."
 )
 
+#: Drivers selectable through the tool facade.  Anything else is refused --
+#: adding a driver requires a factory and an explicit dispatch branch here.
+_SELECTABLE_DRIVERS = frozenset({"windows", "cua_sdk"})
+
+#: Window actions understood by the SDK/MCP adapter's window-action tool.
+_SDK_WINDOW_ACTIONS = frozenset({"restore", "minimize", "maximize", "move", "resize", "close"})
+
+#: Legacy tool arguments that the SDK adapter can forward as tool properties.
+_SDK_TARGET_KEYS = ("window_id", "pid", "monitor_id")
+_SDK_ELEMENT_KEYS = ("snapshot_id", "element_token", "element_index", "delivery_mode")
+
+
+def _configured_driver(config: Any) -> str | None:
+    """Soft-read an optional ``computer_use.driver`` selection from config."""
+    value = getattr(config, "computer_use_driver", None)
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    getter = getattr(config, "get", None)
+    if callable(getter):
+        try:
+            value = getter("computer_use.driver", None)
+        except (KeyError, TypeError, ValueError):
+            value = None
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
+def _default_driver(config: Any, explicit: str | None) -> str:
+    requested = explicit if explicit not in (None, "") else _configured_driver(config)
+    if requested in (None, ""):
+        return "windows"
+    return str(requested).strip().lower()
+
 
 class ComputerUseRuntime:
     """Native Windows computer-use facade; every action is gated by ``atlas.cua``."""
 
-    def __init__(self, artifact_dir: Path | None = None, cua_backend: Any = None) -> None:
-        self.permission_mode = get_config().computer_use_permission_mode
+    def __init__(
+        self,
+        artifact_dir: Path | None = None,
+        cua_backend: Any = None,
+        cua_driver: str | None = None,
+    ) -> None:
+        config = get_config()
+        self.permission_mode = config.computer_use_permission_mode
         self.cua_backend = cua_backend
+        # Explicit selection: constructor/config default, overridable per call
+        # through ``args["driver"]``.  Unknown names fail closed at dispatch.
+        self.driver_name = _default_driver(config, cua_driver)
         # Path.cwd() is core/ when the desktop app launches the backend, which put screenshots
         # into the source tree (core/data/computer-use); use Atlas' data root instead.
         from atlas.config import DATA_ROOT
@@ -68,7 +115,9 @@ class ComputerUseRuntime:
         self._driver: WindowsCuaDriver | None = None
         self._user32: Any = None
         self._kernel32: Any = None
-        if os.name == "nt":
+        # The Windows driver stays the default path; only an explicit SDK
+        # selection skips its eager construction.
+        if os.name == "nt" and self.driver_name != "cua_sdk":
             self._driver = self._create_windows_driver()
             self._user32 = self._driver.user32
             self._kernel32 = self._driver.kernel32
@@ -77,7 +126,10 @@ class ComputerUseRuntime:
             manual_approval=None,
             reads_require_grant=True,
             artifact_dir=self.artifact_dir,
-            driver_factories={"windows": self._ensure_windows_driver},
+            driver_factories={
+                "windows": self._ensure_windows_driver,
+                "cua_sdk": self._create_cua_sdk_driver,
+            },
             stop_grace_seconds=0.5,
         )
 
@@ -95,6 +147,12 @@ class ComputerUseRuntime:
             self._user32 = driver.user32
             self._kernel32 = driver.kernel32
         return driver
+
+    def _create_cua_sdk_driver(self) -> Any:
+        """Lazy SDK driver factory: no native import until an SDK action runs."""
+        from atlas.cua.drivers.cua_driver_sdk import CuaDriverSdk
+
+        return CuaDriverSdk(artifact_dir=self.artifact_dir)
 
     # ------------------------------------------------------------------
     # Legacy tool surface
@@ -149,6 +207,18 @@ class ComputerUseRuntime:
                 return self._error("Computer Use action was stopped.", code=exc.code)
             if exc.code == CUA_REQUIRES_WINDOWS:
                 return self._error("Computer Use requires the active Windows desktop session.")
+            if exc.code == CUA_DRIVER_UNAVAILABLE:
+                # Fail closed: a requested SDK driver is never replaced by
+                # Windows host input control.
+                return self._error(
+                    f"Computer Use driver is unavailable: {exc.message}",
+                    code=exc.code,
+                )
+            if exc.code == CUA_DRIVER_UNSUPPORTED:
+                return self._error(
+                    f"{name} is unsupported by the selected Computer Use driver: {exc.message}",
+                    code=exc.code,
+                )
             return self._error(f"{name} failed: {exc.message}", code=exc.code)
         except (
             OSError,
@@ -186,6 +256,14 @@ class ComputerUseRuntime:
     ) -> dict[str, Any]:
         if self.cua.permissions.is_latched(run_id):
             return self._error("Computer Use was stopped for this run.")
+        try:
+            driver_name = self._requested_driver(args)
+        except CuaError as exc:
+            return self._error(exc.message, code=exc.code)
+        if driver_name == "cua_sdk":
+            # Explicit SDK selection: fail closed inside the driver when the
+            # package/platform/host is unavailable; never fall back to Windows.
+            return await self._execute_sdk(run_id, name, args, grant_id)
         if self.cua_backend is not None and self._is_target_addressed(name, args):
 
             async def targeted(guard, _driver):
@@ -223,6 +301,189 @@ class ComputerUseRuntime:
             write=True,
             driver_name="windows",
         )
+
+    def _requested_driver(self, args: dict[str, Any]) -> str:
+        value = args.get("driver")
+        if value in (None, ""):
+            value = getattr(self, "driver_name", "windows")
+        name = str(value).strip().lower()
+        if name not in _SELECTABLE_DRIVERS:
+            raise CuaError(
+                CUA_DRIVER_UNSUPPORTED,
+                f"Unknown Computer Use driver {name!r}; selectable drivers: "
+                + ", ".join(sorted(_SELECTABLE_DRIVERS))
+                + ".",
+            )
+        return name
+
+    async def _execute_sdk(
+        self, run_id: str, name: str, args: dict[str, Any], grant_id: str,
+    ) -> dict[str, Any]:
+        """Run a legacy tool name on the SDK driver under the unified fence."""
+
+        async def call(guard, driver):
+            # The SDK adapter is synchronous internally; the thread hop keeps
+            # the event loop responsive while MCP I/O is pending.
+            return await asyncio.to_thread(self._call_sdk_action, driver, guard, name, args)
+
+        return await self.cua.run_guarded_async(
+            run_id,
+            grant_id,
+            call,
+            action=name,
+            write=True,
+            driver_name="cua_sdk",
+        )
+
+    def _call_sdk_action(
+        self, driver: Any, guard: Any, name: str, args: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Translate one legacy tool call onto the unified SDK driver surface."""
+        checkpoint = guard if callable(guard) else (lambda: None)
+        checkpoint()
+        extra = {
+            key: args[key]
+            for key in (*_SDK_ELEMENT_KEYS, "window_id", "pid")
+            if args.get(key) is not None
+        }
+
+        if name == "computer_observe":
+            options = {"target": str(args.get("target") or "desktop")}
+            for key in _SDK_TARGET_KEYS:
+                if args.get(key) is not None:
+                    options[key] = int(args[key])
+            normalized = self._normalize_cua_result(driver.screenshot(**options))
+            checkpoint()
+            if normalized["is_error"]:
+                message = next(
+                    (
+                        str(block.get("text"))
+                        for block in normalized.get("content", [])
+                        if isinstance(block, dict) and block.get("text")
+                    ),
+                    "cua_sdk screenshot failed",
+                )
+                raise CuaDriverError(CUA_DRIVER_FAILED, message)
+            return normalized
+
+        if name == "computer_window":
+            action = str(args.get("action") or "list")
+            if action == "list":
+                data: Any = {"action": action, "windows": driver.window_list()}
+            elif action == "focus":
+                data = driver.focus_window(window_id=self._sdk_window_id(args))
+            elif action in _SDK_WINDOW_ACTIONS:
+                geometry = {
+                    key: int(args[key])
+                    for key in ("x", "y", "width", "height")
+                    if args.get(key) is not None
+                }
+                data = driver.window_action(
+                    action=action,
+                    window_id=self._sdk_window_id(args),
+                    **geometry,
+                )
+            else:
+                raise CuaError(
+                    CUA_DRIVER_UNSUPPORTED,
+                    f"cua_sdk does not support window action {action!r}.",
+                )
+            checkpoint()
+            return self._success(data if isinstance(data, dict) else {"windows": data})
+
+        if name == "computer_mouse":
+            action = str(args.get("action") or "")
+            button = str(args.get("button") or "left")
+            if action in {"click", "double_click"}:
+                x, y = self._sdk_xy(args)
+                method = driver.click if action == "click" else driver.double_click
+                data = method(x=x, y=y, button=button, **extra)
+            elif action == "move":
+                x, y = self._sdk_xy(args)
+                data = driver.move(x=x, y=y, **extra)
+            elif action == "drag":
+                x, y = self._sdk_xy(args)
+                data = driver.drag(
+                    from_x=int(args.get("from_x", x)),
+                    from_y=int(args.get("from_y", y)),
+                    to_x=x,
+                    to_y=y,
+                    button=button,
+                    **extra,
+                )
+            elif action == "scroll":
+                scroll_args: dict[str, Any] = {}
+                for key in ("x", "y"):
+                    if args.get(key) is not None:
+                        scroll_args[key] = int(args[key])
+                data = driver.scroll(
+                    amount=int(args.get("amount", 0)),
+                    horizontal=bool(args.get("horizontal", False)),
+                    **scroll_args,
+                    **extra,
+                )
+            else:
+                raise CuaError(
+                    CUA_DRIVER_UNSUPPORTED,
+                    f"cua_sdk does not support mouse action {action!r} "
+                    "(mouse_down/mouse_up/move_relative need a driver-specific tool).",
+                )
+            checkpoint()
+            return self._success(data if isinstance(data, dict) else {"result": data})
+
+        if name == "computer_keyboard":
+            action = str(args.get("action") or "")
+            element = {
+                key: args[key]
+                for key in (*_SDK_ELEMENT_KEYS, "window_id", "pid")
+                if args.get(key) is not None
+            }
+            if action == "type":
+                data = driver.type_text(text=str(args.get("text", "")), **element)
+            elif action == "press":
+                if not args.get("key"):
+                    raise ValueError("computer_keyboard action='press' requires key")
+                data = driver.key(action="press", key=str(args["key"]), **element)
+            elif action == "hotkey":
+                keys = [str(key) for key in (args.get("keys") or [])]
+                if not keys:
+                    raise ValueError("computer_keyboard action='hotkey' requires keys")
+                data = driver.hotkey(keys=keys, **element)
+            else:
+                raise CuaError(
+                    CUA_DRIVER_UNSUPPORTED,
+                    f"cua_sdk does not support keyboard action {action!r}.",
+                )
+            checkpoint()
+            return self._success(data if isinstance(data, dict) else {"result": data})
+
+        if name == "computer_clipboard":
+            action = str(args.get("action") or "")
+            if action == "read":
+                data = driver.read_clipboard()
+            elif action == "write":
+                data = driver.write_clipboard(text=str(args.get("text", "")))
+            else:
+                raise CuaError(
+                    CUA_DRIVER_UNSUPPORTED,
+                    f"cua_sdk does not support clipboard action {action!r}.",
+                )
+            checkpoint()
+            return self._success(data if isinstance(data, dict) else {"result": data})
+
+        raise CuaError(CUA_DRIVER_UNSUPPORTED, f"Unknown Computer Use tool: {name}")
+
+    @staticmethod
+    def _sdk_xy(args: dict[str, Any]) -> tuple[int, int]:
+        if args.get("x") is None or args.get("y") is None:
+            raise ValueError("Computer Use mouse actions require integer x and y")
+        return int(args["x"]), int(args["y"])
+
+    @staticmethod
+    def _sdk_window_id(args: dict[str, Any]) -> int:
+        if args.get("window_id") is None:
+            raise ValueError("Computer Use window actions require window_id")
+        return int(args["window_id"])
 
     async def _request_access(self, run_id: str, args: dict[str, Any]) -> dict[str, Any]:
         reason = str(args.get("reason", "")).strip()

@@ -95,6 +95,11 @@ class LeaseManager:
         with self._lock:
             return sorted(self._factories)
 
+    def factory(self, name: str) -> DriverFactory | None:
+        """The registered factory for ``name`` (used by capability probes)."""
+        with self._lock:
+            return self._factories.get(name)
+
     def acquire(self, session_id: str, driver_name: str = "windows") -> DriverLease:
         """Return the live lease for a session, creating the driver once."""
         key = (session_id, driver_name)
