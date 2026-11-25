@@ -1,7 +1,7 @@
 """Read MCP resources exposed by Atlas' existing connected MCP sessions.
 
-Runtime sources: ``atlas.tools.mcp_client.MCPClient._servers`` stores connected
-``MCPServerHandle.session`` instances; MCP Python SDK 2.1.1 provides
+Runtime sources: the manager-backed legacy view exposes connected sessions
+through ``McpManagerLegacyView._servers``; MCP Python SDK 2.1.1 provides
 ``ClientSession.list_resources`` and ``ClientSession.read_resource``. This
 router uses those protocol methods only and never returns tool input schemas.
 """

@@ -106,7 +106,7 @@ _ALLOWED_COLLISION = frozenset({"refuse", "suffix"})
 _OK_STATES = frozenset({"running"})
 
 #: Managers that have claimed the process-wide default MCP startup path. The
-#: legacy ``atlas.tools.mcp_client`` auto-connect consults this so the same
+#: legacy multi-server facade auto-connect consults this so the same
 #: configured server is not spawned twice. A claim is dropped by
 #: :meth:`McpManager.shutdown`, so a stopped manager never suppresses an
 #: explicit legacy start in a later process phase.
@@ -548,7 +548,7 @@ class McpClientProtocol(Protocol):
     ``async read_resource(uri)``
         Resource operations for the per-server resource tools.  A client created
         for one server need not accept a server argument; clients shaped like
-        ``atlas.tools.mcp_client.MCPClient`` (``server_name`` first) are adapted.
+        the legacy fleet-shaped ``MCPClient`` (``server_name`` first) are adapted.
     ``set_resource_change_handler(callback)`` (optional)
         Install a callback invoked as ``callback(uri_or_None)`` when the server
         reports ``notifications/resources/updated`` (or list-changed with
@@ -907,7 +907,7 @@ class McpManager:
         """Declare that this manager owns the configured ``tools.servers``.
 
         Called by the production auto-mount before it connects anything. From
-        this point the legacy ``atlas.tools.mcp_client`` skips its own
+        this point the legacy multi-server facade skips its own
         auto-connect (explicit ``connect_server``/``start(connect_configured=
         True)`` still works), which is what removes the double child-process
         startup.
@@ -2378,7 +2378,7 @@ class _ResourceProviderAdapter:
     """Binds one live client to its server name for the resource hub.
 
     A client created for one server may omit the server argument entirely; a
-    fleet-shaped client (``atlas.tools.mcp_client.MCPClient``) expects it first.
+    fleet-shaped legacy client expects it first.
     :meth:`McpManager._client_*` detects and supplies it.
     """
 

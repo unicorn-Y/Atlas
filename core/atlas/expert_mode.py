@@ -447,7 +447,7 @@ async def _apply_mcp(server: Any) -> None:
     mcp_client = getattr(server, "mcp_client", None)
     removed = _applied_mcp - set(wanted)
     if mcp_client is not None:
-        from atlas.tools.mcp_client import MCPServerConfig
+        from atlas.mcp.legacy_client import MCPServerConfig
 
         for name in removed:
             tool_names = {t.qualified_name for t in mcp_client.get_server_tools(name)}

@@ -5,9 +5,10 @@ routes are the operator/UI seam: list configured servers, report per-server
 state and counters, start/stop/restart one connection, read the discovered
 tool catalog, and read resources/providers that the manager owns.
 
-The legacy ``atlas.tools.mcp_client`` remains the agent's default connect path;
-this router only ever addresses ``services.mcp_manager`` so the two surfaces do
-not interfere. Every response is JSON-safe and secret-scrubbed by the manager.
+The legacy multi-server facade (``atlas.mcp.legacy_client``) is bound as a
+read-only view over this manager after startup; this router only ever addresses
+``services.mcp_manager`` so the two surfaces do not interfere. Every response
+is JSON-safe and secret-scrubbed by the manager.
 """
 
 from __future__ import annotations

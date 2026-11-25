@@ -107,11 +107,11 @@ if TYPE_CHECKING:  # H8 O1/S2: annotations are strings (PEP 563); the heavy
     # mcp/tools modules are resolved lazily (_LAZY_TOOL_EXPORTS / module
     # __getattr__) so importing atlas.server — and therefore every cold start
     # — no longer pays the ~1.1 s mcp import chain on the critical path.
+    from atlas.mcp.legacy_client import MCPClient
     from atlas.scheduler import AtlasScheduler
     from atlas.tools.computer_use import ComputerUseRuntime
     from atlas.tools.custom_tools import CustomToolStore
     from atlas.tools.local_execution import LocalExecutionRuntime
-    from atlas.tools.mcp_client import MCPClient
     from atlas.tools.node_runtime import get_node_runtime_status  # noqa: F401
     from atlas.tools.web import WebRuntime
 
@@ -123,7 +123,7 @@ _LAZY_TOOL_EXPORTS = {
     "ComputerUseRuntime": "atlas.tools.computer_use",
     "CustomToolStore": "atlas.tools.custom_tools",
     "LocalExecutionRuntime": "atlas.tools.local_execution",
-    "MCPClient": "atlas.tools.mcp_client",
+    "MCPClient": "atlas.mcp.legacy_client",
     "WebRuntime": "atlas.tools.web",
     "extract_web": "atlas.tools.web_extract",
     "get_node_runtime_status": "atlas.tools.node_runtime",
@@ -153,7 +153,7 @@ class _DeferredMCPClient:
     def __getattr__(self, name: str) -> Any:
         client = globals().get("mcp_client")
         if client is None or client is self:
-            from atlas.tools.mcp_client import MCPClient
+            from atlas.mcp.legacy_client import MCPClient
 
             client = MCPClient()
             globals()["mcp_client"] = client
@@ -708,6 +708,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             # _default_web_extractor(), so the web_extract import only happens on
             # first use instead of on the critical path.
         )
+
+        # PACK-19: one durable Ralph round is one fresh delegated child. The
+        # orchestrator owns the only delegation service whose ``atlas_runner``
+        # is wired to the subagent manager; constructing a second
+        # DelegationService here would leave it without a runner and every
+        # round would fail with "Atlas 子任务执行器尚未就绪".
+        delegation = getattr(orchestrator, "_delegation", None)
+        if delegation is not None:
+            from atlas.ralph import delegation_runner, get_controller
+
+            get_controller().set_runner(delegation_runner(delegation))
 
         plugin_runtime = PluginRuntime(
             [PROJECT_ROOT / "plugins", get_config().db_path.parent / "plugins"],

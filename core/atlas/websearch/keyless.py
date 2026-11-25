@@ -82,7 +82,7 @@ async def mcp_call(url: str, tool: str, arguments: dict[str, Any], timeout: floa
     payload = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": arguments}}
     headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
     try:
-        async with client(timeout) as http:
+        async with client(timeout, url=url) as http:
             response = await http.post(url, json=payload, headers=headers)
     except Exception as exc:
         raise KeylessError(f"request failed: {type(exc).__name__}: {exc}") from exc
@@ -166,9 +166,10 @@ async def parallel_extract(url: str) -> dict[str, Any]:
 
 async def _keenable(method: str, path: str, **kwargs: Any) -> dict[str, Any]:
     headers = {"X-Keenable-Title": _APP_TITLE}
+    endpoint = f"{KEENABLE_API_URL}{path}"
     try:
-        async with client(_TIMEOUT) as http:
-            response = await http.request(method, f"{KEENABLE_API_URL}{path}", headers=headers, **kwargs)
+        async with client(_TIMEOUT, url=endpoint) as http:
+            response = await http.request(method, endpoint, headers=headers, **kwargs)
     except Exception as exc:
         raise KeylessError(f"request failed: {type(exc).__name__}: {exc}") from exc
     if response.status_code >= 400:
@@ -191,9 +192,10 @@ async def keenable_extract(url: str) -> dict[str, Any]:
 
 async def _tavily(endpoint: str, payload: dict[str, Any]) -> dict[str, Any]:
     headers = {"X-Tavily-Access-Mode": "keyless", "X-Client-Name": _APP_TITLE}
+    url = f"{TAVILY_API_URL}/{endpoint}"
     try:
-        async with client(60.0) as http:
-            response = await http.post(f"{TAVILY_API_URL}/{endpoint}", json=payload, headers=headers)
+        async with client(60.0, url=url) as http:
+            response = await http.post(url, json=payload, headers=headers)
     except Exception as exc:
         raise KeylessError(f"request failed: {type(exc).__name__}: {exc}") from exc
     if response.status_code >= 400:

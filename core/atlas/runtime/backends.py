@@ -97,7 +97,7 @@ class ACPBackend:
 
         command, args = self.command, self.args
         if command == "npx":
-            from atlas.tools.mcp_client import _resolve_stdio_command
+            from atlas.mcp.legacy_client import _resolve_stdio_command
 
             command, args = _resolve_stdio_command(command, args)
         manager = spawn_agent_process(EventClient(), command, *args, cwd=cwd)

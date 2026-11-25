@@ -3051,7 +3051,7 @@ def _check_models() -> dict[str, Any]:
 def _check_mcp() -> dict[str, Any]:
     """Configured MCP servers and node runtime state (no server is started)."""
     try:
-        from atlas.tools.mcp_client import MCPClient
+        from atlas.mcp.legacy_client import MCPClient
 
         status = MCPClient().get_runtime_status()
     except (ImportError, OSError, RuntimeError, ValueError) as exc:

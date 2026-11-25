@@ -173,11 +173,17 @@ def decoded_text(response: httpx.Response) -> str:
         return response.content.decode("utf-8", errors="replace")
 
 
-def client(timeout: float = 30.0) -> httpx.AsyncClient:
-    """Vendor API client using the user's per-tool egress route."""
+def client(timeout: float = 30.0, *, url: str = "") -> httpx.AsyncClient:
+    """Vendor API client for one request, using the user's per-tool egress route.
+
+    ``url`` is the endpoint about to be called, and it decides loopback bypass: a
+    local test server or relay must never inherit the host proxy (a proxy cannot
+    reach ``127.0.0.1``, so the request would hang or 502). Callers inside this
+    package always pass it; omitting it keeps the previous public placeholder.
+    """
     from atlas.models.network_transport import build_tool_httpx_client
 
-    result = build_tool_httpx_client("web_search", base_url="https://api.ipify.org",
+    result = build_tool_httpx_client("web_search", base_url=url or "https://api.ipify.org",
                                      async_mode=True, timeout=httpx.Timeout(timeout))
     result.headers.update({"User-Agent": USER_AGENT})
     return result
@@ -189,12 +195,13 @@ def describe(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {text}" if text else type(exc).__name__
 
 
-async def _with_retry(send, timeout: float, cancel_event: Any | None = None) -> httpx.Response:
+async def _with_retry(send, timeout: float, cancel_event: Any | None = None,
+                      *, url: str = "") -> httpx.Response:
     """One retry on a connect-level failure (fresh proxy tunnel, TLS reset). Read timeouts and
     HTTP errors are not retried: the vendor saw the request and may have billed it."""
     for attempt in (1, 2):
         try:
-            async with client(timeout) as http:
+            async with client(timeout, url=url) as http:
                 return await run_with_cancel(send(http), cancel_event)
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.RemoteProtocolError):
             if attempt == 2:
@@ -209,7 +216,7 @@ async def post_json(url: str, payload: dict[str, Any], *, headers: dict[str, str
     async def _send(http: httpx.AsyncClient) -> httpx.Response:
         return await http.post(url, json=payload, headers={"Content-Type": "application/json", **(headers or {})})
 
-    response = await _with_retry(_send, timeout, cancel_event)
+    response = await _with_retry(_send, timeout, cancel_event, url=url)
     if reject_redirects and 300 <= response.status_code < 400:
         raise ValueError(f"HTTP {response.status_code}: redirects are not followed")
     if response.status_code >= 400:
@@ -226,7 +233,7 @@ async def get_json(url: str, *, params: dict[str, Any] | None = None, headers: d
     async def _send(http: httpx.AsyncClient) -> httpx.Response:
         return await http.get(url, params=params, headers={"Accept": "application/json", **(headers or {})})
 
-    response = await _with_retry(_send, timeout, cancel_event)
+    response = await _with_retry(_send, timeout, cancel_event, url=url)
     if reject_redirects and 300 <= response.status_code < 400:
         raise ValueError(f"HTTP {response.status_code}: redirects are not followed")
     if response.status_code >= 400:

@@ -354,7 +354,7 @@ def _fetch_dbos_instance() -> None:
 
 
 def _construct_mcp_client() -> Any:
-    from atlas.tools.mcp_client import MCPClient
+    from atlas.mcp.legacy_client import MCPClient
 
     return MCPClient()
 

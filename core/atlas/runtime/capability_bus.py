@@ -386,7 +386,7 @@ class CapabilityBus:
             "microsoft/playwright-mcp",
             "@playwright/mcp",
             ["browser", "dom", "accessibility"],
-            "atlas.tools.mcp_client.MCPClient",
+            "atlas.mcp.legacy_client.MCPClient",
             "Apache-2.0",
             "browser.playwright_mcp",
         )
@@ -395,7 +395,7 @@ class CapabilityBus:
             "ChromeDevTools/chrome-devtools-mcp",
             "chrome-devtools-mcp",
             ["console", "network", "performance", "browser"],
-            "atlas.tools.mcp_client.MCPClient",
+            "atlas.mcp.legacy_client.MCPClient",
             "Apache-2.0",
             "browser.devtools_mcp",
         )
@@ -405,7 +405,7 @@ class CapabilityBus:
             ("serena",),
             "oraios/serena",
             ["symbols", "references", "semantic_edit"],
-            "atlas.tools.mcp_client.MCPClient",
+            "atlas.mcp.legacy_client.MCPClient",
             "MIT",
             "coding.serena",
         )

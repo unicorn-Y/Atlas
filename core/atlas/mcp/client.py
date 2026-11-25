@@ -354,7 +354,7 @@ class MCPToolCallResult:
 @dataclass(frozen=True, slots=True)
 class MCPServerSpec:
     """Minimal server specification; structurally compatible with the legacy
-    :class:`atlas.tools.mcp_client.MCPServerConfig` (read duck-typed by the
+    :class:`atlas.mcp.legacy_client.MCPServerConfig` (read duck-typed by the
     transport factory), but defined independently so neither module imports
     the other.
     """
