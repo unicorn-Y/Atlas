@@ -1,8 +1,11 @@
 """MCP OAuth credentials: header injection and single-flight refresh.
 
-The manager owns one grant (access token plus optional refresh token) for one
-MCP server endpoint. Tokens live behind an injected credential source; the
-default adapter writes to :class:`atlas.models.credential_store.LocalCredentialStore`,
+This module is ``atlas.mcp.oauth.manager``; the package ``__init__`` re-exports
+every public name here, so historical ``from atlas.mcp.oauth import ...``
+imports are unchanged. The manager owns one grant (access token plus optional
+refresh token) for one MCP server endpoint. Tokens live behind an injected
+credential source; the default adapter writes to
+:class:`atlas.models.credential_store.LocalCredentialStore`,
 so no module here ever persists a token in a plaintext side file. Tokens are
 never included in logs, ``repr``, status dictionaries, or exception messages.
 

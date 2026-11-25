@@ -1247,7 +1247,7 @@ async def test_browser_bridge_ping_renews_only_authenticated_socket() -> None:
 @pytest.mark.unit
 @pytest.mark.parametrize("name", ["../evil", "..\\evil", "a/b", "..", "."])
 async def test_mcp_oauth_rejects_path_traversal_server_name(name: str) -> None:
-    from atlas.tools.mcp_oauth import oauth_provider
+    from atlas.mcp.oauth.sdk_bridge import oauth_provider
 
     with pytest.raises(ValueError, match="server_name"):
         async with oauth_provider(name, "https://example.invalid/mcp"):

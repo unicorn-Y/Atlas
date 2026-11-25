@@ -1,4 +1,10 @@
-"""Persistent MCP OAuth support using the MCP SDK's RFC-compliant client."""
+"""SDK bridge for persistent MCP OAuth using the MCP SDK's client provider.
+
+This module is the only part of :mod:`atlas.mcp.oauth` that imports the MCP
+SDK, which is why the package ``__init__`` never imports it. Tokens are stored
+through ``atlas.secrets_store`` (never plaintext), and server names are
+validated before they reach a path.
+"""
 
 from __future__ import annotations
 
@@ -12,13 +18,29 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
+import structlog
 from mcp.client.auth import OAuthClientProvider
-from mcp.shared.auth import AuthorizationCodeResult, OAuthClientMetadata, OAuthClientInformationFull, OAuthToken
+from mcp.shared.auth import (
+    AuthorizationCodeResult,
+    OAuthClientInformationFull,
+    OAuthClientMetadata,
+    OAuthToken,
+)
+
+log = structlog.get_logger()
+
+__all__ = [
+    "BrowserOAuthCallback",
+    "FileTokenStorage",
+    "oauth_provider",
+    "oauth_streamable_transport",
+    "safe_server_name",
+]
 
 _SAFE_SERVER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 
 
-def _safe_server_name(server_name: str) -> str:
+def safe_server_name(server_name: str) -> str:
     """Reject names that could traverse out of the OAuth token directory."""
     name = str(server_name or "")
     if not _SAFE_SERVER_NAME.fullmatch(name) or name in {".", ".."}:
@@ -29,9 +51,13 @@ def _safe_server_name(server_name: str) -> str:
     return name
 
 
+#: Historical private spelling kept for internal callers and old patches.
+_safe_server_name = safe_server_name
+
+
 def _secret_name(server_name: str, kind: str) -> str:
     """A ``secrets_store`` name for one SDK credential slot."""
-    slug = re.sub(r"[^A-Za-z0-9]+", "_", _safe_server_name(server_name)).strip("_").upper()
+    slug = re.sub(r"[^A-Za-z0-9]+", "_", safe_server_name(server_name)).strip("_").upper()
     return f"MCP_OAUTH_{slug}_{kind.upper()}"
 
 
@@ -132,11 +158,21 @@ class BrowserOAuthCallback:
                         iss=(params.get("iss") or [None])[0],
                     ))
             body = b"Authorization complete. You can return to Atlas."
-            writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\nContent-Length: "
-                         + str(len(body)).encode() + b"\r\n\r\n" + body)
+            head = (
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n"
+                b"Connection: close\r\nContent-Length: "
+            )
+            writer.write(head + str(len(body)).encode() + b"\r\n\r\n" + body)
             await writer.drain()
-        except (OSError, TimeoutError, asyncio.IncompleteReadError, ValueError, RuntimeError):
-            pass
+        except (
+            OSError,
+            TimeoutError,
+            asyncio.IncompleteReadError,
+            ValueError,
+            RuntimeError,
+        ) as exc:
+            # Never log the request target: it may carry an authorization code.
+            log.debug("mcp.oauth_callback_ignored", error=type(exc).__name__)
         finally:
             writer.close()
             await writer.wait_closed()
@@ -155,7 +191,7 @@ async def oauth_provider(server_name: str, server_url: str, *, scope: str | None
     """Yield SDK OAuth auth and its storage context for an HTTP MCP server."""
     from atlas.config import DATA_ROOT
 
-    safe_name = _safe_server_name(server_name)
+    safe_name = safe_server_name(server_name)
     storage_dir = (DATA_ROOT / "data" / "mcp-oauth").resolve()
     storage_path = (storage_dir / f"{safe_name}.json").resolve()
     if not storage_path.is_relative_to(storage_dir):
