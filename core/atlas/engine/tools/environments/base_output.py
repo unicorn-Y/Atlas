@@ -6,8 +6,8 @@ stdout drain thread used by ``BaseEnvironment._wait_for_process``.
 """
 
 import codecs
+import logging
 import os
-import select
 import subprocess
 import threading
 import time
@@ -16,8 +16,12 @@ from pathlib import Path
 from typing import IO, Callable, Protocol
 
 from atlas.engine.atlas_constants import get_atlas_home
+from atlas.engine.tools.ansi_strip import sanitize_model_text
+from atlas.engine.tools.fd_wait import WAIT_INVALID, WAIT_READY, open_fd_waiter
 from atlas.engine.tools.tool_output_truncate import head_tail_split, truncation_notice
 from atlas.engine.tools.computer_use._platform import windows_hide_flags
+
+log = logging.getLogger(__name__)
 
 # Sentinel capacity for full-fidelity capture: large enough that the collector
 # never evicts, so bounded and unbounded modes share one code path.
@@ -197,8 +201,13 @@ def _new_output_collector(proc, bounded_capture: bool) -> _BoundedOutputCollecto
 
 
 def _finalize_wait_result(collector: _BoundedOutputCollector, rendered: str, returncode: int | None) -> dict:
-    """Assemble a wait result, attaching spill metadata when overflow occurred."""
-    result = {"output": rendered, "returncode": returncode}
+    """Assemble a wait result, attaching spill metadata when overflow occurred.
+
+    ``rendered`` is the model-visible view: ANSI/C0/Unicode-TAG/bidi control text is
+    stripped once here (raw bytes stay in the spill file when one was written), while
+    the structured result fields are left untouched.
+    """
+    result = {"output": sanitize_model_text(rendered), "returncode": returncode}
     spill = collector.close_spill()
     if spill:
         result["output_total_chars"] = collector.total_chars
@@ -397,31 +406,47 @@ def _drain_stdout(proc: ProcessHandle, output: _BoundedOutputCollector, stop: th
 
 
 def _drain_fd_select(proc, fd: int, output: _BoundedOutputCollector, decoder, stop=None) -> None:
-    """POSIX drain: select() poll, stopping ~300ms after bash exits with the pipe idle, or
-    when *stop* is set (the pipe is being handed to another reader — yield-to-background)."""
+    """POSIX drain: wait for readability through :class:`FdWaiter` (epoll/kqueue),
+    stopping ~300ms after bash exits with the pipe idle, or when *stop* is set (the
+    pipe is being handed to another reader — yield-to-background).
+
+    ``select.select`` is deliberately not used: it raises ``ValueError`` for any fd
+    at or above ``FD_SETSIZE`` (1024), and the previous code treated that as "fd
+    already closed", silently dropping the rest of the output in any long-lived
+    process holding that many descriptors. The waiter distinguishes EOF (nothing
+    left to read) from an unusable wait (``WAIT_INVALID``), which is logged instead
+    of being reported as a closed pipe.
+    """
+    waiter = open_fd_waiter(fd)
+    if waiter is None:
+        return  # fd already closed before the drain started
     idle_after_exit = 0
-    while True:
-        if stop is not None and stop.is_set():
-            return
-        try:
-            ready, _, _ = select.select([fd], [], [], 0.1)
-        except (ValueError, OSError):
-            return  # fd already closed
-        if ready:
-            try:
-                chunk = os.read(fd, 4096)
-            except (ValueError, OSError):
+    try:
+        while True:
+            if stop is not None and stop.is_set():
                 return
-            if not chunk:
-                return  # true EOF — all writers closed
-            output.append(decoder.decode(chunk))
-            idle_after_exit = 0
-        elif proc.poll() is not None:
-            # bash is gone and the pipe was idle ~100ms; allow two more cycles
-            # for a buffered tail, then stop (a grandchild may hold the pipe).
-            idle_after_exit += 1
-            if idle_after_exit >= 3:
+            status = waiter.wait(0.1)
+            if status == WAIT_INVALID:
+                log.warning(
+                    "stdout drain cannot wait on fd %s (not EOF); output may be incomplete", fd)
                 return
+            if status == WAIT_READY:
+                try:
+                    chunk = os.read(fd, 4096)
+                except (ValueError, OSError):
+                    return
+                if not chunk:
+                    return  # true EOF — all writers closed
+                output.append(decoder.decode(chunk))
+                idle_after_exit = 0
+            elif proc.poll() is not None:
+                # bash is gone and the pipe was idle ~100ms; allow two more cycles
+                # for a buffered tail, then stop (a grandchild may hold the pipe).
+                idle_after_exit += 1
+                if idle_after_exit >= 3:
+                    return
+    finally:
+        waiter.close()
 
 
 def _drain_fd_windows(proc, fd: int, output: _BoundedOutputCollector, decoder, stop=None) -> None:
