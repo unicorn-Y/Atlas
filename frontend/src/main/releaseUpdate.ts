@@ -1,14 +1,100 @@
 import { createHash } from 'node:crypto';
 import {
   closeSync, createWriteStream, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync,
-  realpathSync, rmSync, statSync, writeFileSync,
+  realpathSync, rmSync, statSync, writeFileSync, renameSync, linkSync, fsyncSync,
 } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+
+const execFileAsync = promisify(execFile);
 
 export interface ReleaseStatus { supported: boolean; available: boolean; current: string; latest?: string; minimumVersion?: string; mandatory?: boolean; notes?: string; assetName?: string; error?: string; skipped?: boolean }
+
+export interface DurableUpdateStage { phase: string; version?: string; installerPath?: string; ownerPid: number; updatedAt: string }
+
+const lifecycleOwners = new Map<string, string>();
+
+/**
+ * Atomic update journal and PID lease. The caller must hold Electron's stable
+ * per-profile single-instance lock for the full owner lease. That lock excludes
+ * other app processes while stale PID markers are reclaimed; the in-process map
+ * excludes reentrant coordinators. Calls without that guarantee fail closed.
+ */
+export function createUpdateLifecycleStore(userData: string, profileLockHeld: () => boolean = () => false) {
+  const dir = path.join(userData, 'update-lifecycle');
+  const key = path.resolve(dir);
+  const marker = path.join(dir, 'stage.json');
+  const lock = path.join(dir, 'owner.lock');
+  let ownerToken: string | undefined;
+  const assertProfileLock = () => {
+    if (!profileLockHeld()) throw new Error('更新状态存储必须在 Electron profile single-instance lock 持有期间使用。');
+  };
+  return {
+    acquireOwner(): boolean {
+      if (!profileLockHeld() || lifecycleOwners.has(key)) return false;
+      mkdirSync(dir, { recursive: true });
+      const token = randomUUID();
+      const temp = `${lock}.${process.pid}.${token}.tmp`;
+      const contents = `${JSON.stringify({ pid: process.pid, token })}\n`;
+      const writeFd = openSync(temp, 'wx', 0o600);
+      try { writeFileSync(writeFd, contents, 'utf8'); fsyncSync(writeFd); } finally { closeSync(writeFd); }
+      try {
+        try { linkSync(temp, lock); }
+        catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') return false;
+          let current: { pid?: unknown; token?: unknown };
+          try { current = JSON.parse(readFileSync(lock, 'utf8')); } catch { return false; }
+          if (!Number.isSafeInteger(current.pid) || Number(current.pid) < 1 || typeof current.token !== 'string') return false;
+          try { process.kill(Number(current.pid), 0); return false; } catch (probeError) {
+            if ((probeError as NodeJS.ErrnoException).code !== 'ESRCH') return false;
+          }
+          // A stable Electron profile lock is required above. Re-read before unlink so
+          // malformed/changed files fail closed; only a dead owner's token is removed.
+          let recheck: { pid?: unknown; token?: unknown };
+          try { recheck = JSON.parse(readFileSync(lock, 'utf8')); } catch { return false; }
+          if (recheck.pid !== current.pid || recheck.token !== current.token) return false;
+          rmSync(lock);
+          try { linkSync(temp, lock); } catch { return false; }
+        }
+        ownerToken = token;
+        lifecycleOwners.set(key, token);
+        return true;
+      } finally {
+        try { rmSync(temp); } catch { /* temporary hard link source already removed */ }
+      }
+    },
+    releaseOwner(): void {
+      if (!ownerToken || lifecycleOwners.get(key) !== ownerToken) return;
+      try {
+        const current = JSON.parse(readFileSync(lock, 'utf8')) as { pid?: unknown; token?: unknown };
+        if (current.pid === process.pid && current.token === ownerToken) rmSync(lock);
+      } catch { /* already released */ }
+      lifecycleOwners.delete(key);
+      ownerToken = undefined;
+    },
+    persistStage(stage: Omit<DurableUpdateStage, 'ownerPid' | 'updatedAt'>): void {
+      assertProfileLock();
+      if (!ownerToken || lifecycleOwners.get(key) !== ownerToken) throw new Error('更新阶段 marker 只能由当前 owner 写入。');
+      mkdirSync(dir, { recursive: true });
+      const stageTemp = `${marker}.${process.pid}.${randomUUID()}.tmp`;
+      writeFileSync(stageTemp, `${JSON.stringify({ ...stage, ownerPid: process.pid, updatedAt: new Date().toISOString() })}\n`, { mode: 0o600 });
+      renameSync(stageTemp, marker);
+    },
+    recoverInterrupted(): DurableUpdateStage | undefined {
+      assertProfileLock();
+      if (!ownerToken || lifecycleOwners.get(key) !== ownerToken) throw new Error('恢复阶段前必须取得更新 owner。');
+      try {
+        const value = JSON.parse(readFileSync(marker, 'utf8')) as DurableUpdateStage;
+        if (!value || typeof value.phase !== 'string' || typeof value.ownerPid !== 'number') return undefined;
+        return value;
+      } catch { return undefined; }
+    },
+  };
+}
 type Semver = { core: [number, number, number]; prerelease: Array<string | number> };
 function semver(raw: string): Semver {
   const match = raw.trim().match(/^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/);
@@ -468,12 +554,15 @@ export async function downloadVerifiedInstaller(
       }
     } else {
       const quote = target.replace(/'/g, "''");
-      const verifier = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(Get-AuthenticodeSignature -LiteralPath '${quote}').Status`], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-      const output: Buffer[] = []; verifier.stdout.on('data', (chunk) => output.push(Buffer.from(chunk)));
-      const error: Buffer[] = []; verifier.stderr.on('data', (chunk) => error.push(Buffer.from(chunk)));
       let status: string;
       try {
-        status = await new Promise<string>((resolve, reject) => { verifier.once('error', reject); verifier.once('close', (code) => code === 0 ? resolve(Buffer.concat(output).toString('utf8').trim()) : reject(new Error(Buffer.concat(error).toString('utf8') || 'Authenticode 校验失败'))); });
+        const { stdout } = await execFileAsync('powershell.exe', [
+          '-NoProfile', '-NonInteractive', '-Command', `(Get-AuthenticodeSignature -LiteralPath '${quote}').Status`,
+        ], {
+          windowsHide: true, timeout: 10_000, maxBuffer: 16 * 1024, encoding: 'utf8',
+          signal: options.signal,
+        });
+        status = stdout.trim();
       } catch (verificationError) {
         // A verifier that cannot run is a failed verification, never a pass.
         try { rmSync(target, { force: true }); } catch { /* best effort */ }
@@ -490,7 +579,7 @@ export async function downloadVerifiedInstaller(
   verifiedInstallers.set(path.resolve(target), actual.toLowerCase());
   progress(100); return target;
 }
-export function launchVerifiedInstaller(installerPath: string, appExecutable: string, onExit: () => void, onError: (error: Error) => void): void {
+export function launchVerifiedInstaller(installerPath: string, appExecutable: string, onExit: () => void, onError: (error: Error) => void): Promise<void> {
   if (typeof installerPath !== 'string' || !path.isAbsolute(installerPath)) {
     throw new Error('安装包路径无效，已拒绝执行。');
   }
@@ -512,5 +601,11 @@ export function launchVerifiedInstaller(installerPath: string, appExecutable: st
   }
   const quoted = resolved.replace(/'/g, "''"); const executable = appExecutable.replace(/'/g, "''");
   const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `Start-Sleep -Seconds 2; $p=Start-Process -FilePath '${quoted}' -ArgumentList '/S' -PassThru -Wait; if($p.ExitCode -eq 0 -and (Test-Path '${executable}')){Start-Process -FilePath '${executable}'}; exit $p.ExitCode`], { windowsHide: true, stdio: 'ignore', detached: true });
-  child.once('error', onError); child.once('spawn', () => { child.unref(); onExit(); });
+  return new Promise<void>((resolve, reject) => {
+    child.once('error', (error) => { onError(error); reject(error); });
+    child.once('spawn', () => {
+      try { child.unref(); onExit(); resolve(); }
+      catch (error) { reject(error); }
+    });
+  });
 }

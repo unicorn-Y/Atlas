@@ -254,7 +254,8 @@ describe('DesktopUpdateCoordinator install handoff', () => {
 
   it('keeps the prepared target usable and reports an install failure', async () => {
     const install = vi.fn(() => { throw new Error('installer spawn failed'); });
-    const { coordinator, deps } = harness({ install });
+    const restoreAfterInstallFailure = vi.fn(async () => undefined);
+    const { coordinator, deps } = harness({ install, restoreAfterInstallFailure });
     await coordinator.check(true);
     await coordinator.download('v2.0.0');
     await expect(coordinator.install('v2.0.0')).resolves.toMatchObject({
@@ -264,6 +265,7 @@ describe('DesktopUpdateCoordinator install handoff', () => {
     // The verified target is still owned by the main process for a later retry.
     expect(coordinator.installerPath).toBe('C:/updates/Atlas-2.0.0-Setup.exe');
     expect(deps.install).toHaveBeenCalledTimes(1);
+    expect(restoreAfterInstallFailure).toHaveBeenCalledWith(expect.objectContaining({ message: 'installer spawn failed' }));
   });
 
   it('refuses installation while a channel switch is pending', async () => {
@@ -304,6 +306,51 @@ describe('DesktopUpdateCoordinator install handoff', () => {
 });
 
 describe('DesktopUpdateCoordinator lifecycle', () => {
+  it('persists a failed check before releasing the journal owner', async () => {
+    const releaseOwner = vi.fn();
+    const persistStage = vi.fn();
+    const { coordinator } = harness({
+      acquireOwner: () => true, releaseOwner, persistStage,
+      check: async () => { throw new Error('invalid release feed'); },
+    });
+    await expect(coordinator.check(true)).resolves.toMatchObject({ phase: 'error', failedOperation: 'check' });
+    expect(persistStage).toHaveBeenCalledExactlyOnceWith({ phase: 'error' });
+    expect(persistStage.mock.invocationCallOrder[0]).toBeLessThan(releaseOwner.mock.invocationCallOrder[0]);
+  });
+
+  it('uses a single cross-process owner and persists phase transitions', async () => {
+    const acquireOwner = vi.fn(() => true);
+    const releaseOwner = vi.fn();
+    const persistStage = vi.fn();
+    const { coordinator } = harness({ acquireOwner, releaseOwner, persistStage });
+    await coordinator.check(true);
+    expect(acquireOwner).toHaveBeenCalledTimes(1);
+    expect(releaseOwner).toHaveBeenCalledTimes(1);
+    expect(persistStage).toHaveBeenCalledWith({ phase: 'available', version: 'v2.0.0' });
+  });
+
+  it('does not start feed work when another process owns updates', async () => {
+    const check = vi.fn(async () => AVAILABLE);
+    const { coordinator } = harness({ acquireOwner: () => false, check });
+    await expect(coordinator.check(true)).resolves.toEqual({ phase: 'idle' });
+    expect(check).not.toHaveBeenCalled();
+  });
+
+  it('persists only phase or verified-installer transitions, not progress ticks', async () => {
+    const persistStage = vi.fn();
+    const download = vi.fn(async (_source, _version, progress) => {
+      progress(10); progress(35); progress(70); progress(100);
+      return 'C:/updates/Atlas-2.0.0-Setup.exe';
+    });
+    const { coordinator } = harness({ persistStage, download });
+    await coordinator.check(true);
+    await coordinator.download('v2.0.0');
+    expect(persistStage.mock.calls.map(([stage]) => stage.phase)).toEqual([
+      'available', 'downloading', 'verifying', 'ready',
+    ]);
+    expect(persistStage.mock.calls.at(-1)?.[0]).toMatchObject({ installerPath: 'C:/updates/Atlas-2.0.0-Setup.exe' });
+  });
+
   it('publishes nothing after dispose and refuses further operations', async () => {
     const { coordinator, published } = harness();
     await coordinator.check(true);

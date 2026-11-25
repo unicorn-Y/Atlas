@@ -89,13 +89,16 @@ async function pendingUpstreamCommit(root: string): Promise<string | null> {
 }
 
 /** Start the detached updater; it waits for this process to exit, then pulls, rebuilds and relaunches. */
-export function launchSourceUpdater(root: string): void {
-  const child = spawn('node',
-    [path.join(root, 'scripts', 'atlas-update.mjs'), '--wait-pid', String(process.pid), '--relaunch'], {
-      cwd: root,
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: true,
-    });
-  child.unref();
+export function launchSourceUpdater(root: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn('node',
+      [path.join(root, 'scripts', 'atlas-update.mjs'), '--wait-pid', String(process.pid), '--relaunch'], {
+        cwd: root,
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+    child.once('error', reject);
+    child.once('spawn', () => { child.unref(); resolve(); });
+  });
 }

@@ -15,6 +15,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createHash, randomUUID } from 'node:crypto';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -25,8 +26,15 @@ const logDir = path.join(root, 'data', 'logs');
 fs.mkdirSync(logDir, { recursive: true });
 const logFile = path.join(logDir, 'update.log');
 const log = (line) => fs.appendFileSync(logFile, `${new Date().toISOString()} ${line}\n`, 'utf8');
-const status = (value) => fs.writeFileSync(path.join(root, 'data', 'update-status.json'),
-  JSON.stringify({ ...value, at: new Date().toISOString() }, null, 2), 'utf8');
+function atomicJson(file, value) {
+  const temporary = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+  fs.renameSync(temporary, file);
+}
+const statusFile = path.join(root, 'data', 'update-status.json');
+const stageFile = path.join(root, 'data', 'update-stage.json');
+const status = (value) => atomicJson(statusFile, { ...value, at: new Date().toISOString() });
+const stage = (phase, detail = {}) => atomicJson(stageFile, { phase, pid: process.pid, at: new Date().toISOString(), ...detail });
 
 const isWin = process.platform === 'win32';
 const python = path.join(root, 'core', '.venv', isWin ? 'Scripts/python.exe' : 'bin/python');
@@ -64,14 +72,31 @@ function sh(command, commandArgs, options = {}) {
 async function waitForExit(pid, timeoutMs = 60_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    try { process.kill(pid, 0); } catch { return; }
+    try { process.kill(pid, 0); } catch (error) {
+      if (error?.code === 'ESRCH') return;
+      throw new Error(`无法确认进程 ${pid} 已退出：${error?.message || error}`);
+    }
     await new Promise((resolve) => setTimeout(resolve, 300));
   }
-  log(`pid ${pid} still alive after ${timeoutMs / 1000}s; continuing`);
+  throw new Error(`等待进程 ${pid} 超时；为保护仍在运行的 Atlas，已中止更新。`);
 }
 
 function changedFiles(before, after) {
   return before === after ? [] : sh('git', ['diff', '--name-only', before, after]).split('\n').filter(Boolean);
+}
+
+function findLinkedNodeModules(workspaceRoot) {
+  return ['node_modules', path.join('frontend', 'node_modules')].filter((relative) => {
+    try { return fs.lstatSync(path.join(workspaceRoot, relative)).isSymbolicLink(); } catch { return false; }
+  });
+}
+
+function assertDependenciesWritable(workspaceRoot, dependencyFilesChanged, electronBinaryExists) {
+  const linked = findLinkedNodeModules(workspaceRoot);
+  if ((dependencyFilesChanged || !electronBinaryExists) && linked.length) {
+    throw new Error(`检测到共享 node_modules junction/symlink（${linked.join(', ')}），为避免写入共享依赖，已停止依赖重装/Electron 安装；旧构建保留。`);
+  }
+  return linked;
 }
 
 // Pop an auto-stash, keeping the pulled tree if the local change now conflicts
@@ -186,8 +211,10 @@ function rebuild() {
   // Check the binary, not the package folder: a blocked install script once left
   // node_modules/electron without dist/electron.exe and Atlas could not start.
   const electronExe = path.join(root, 'node_modules', 'electron', 'dist', isWin ? 'electron.exe' : 'electron');
-  if ((changed !== null && (touched('package-lock.json') || touched('package.json') || touched('frontend/package.json')))
-      || !fs.existsSync(electronExe)) {
+  const dependencyFilesChanged = changed !== null
+    && (touched('package-lock.json') || touched('package.json') || touched('frontend/package.json'));
+  assertDependenciesWritable(root, dependencyFilesChanged, fs.existsSync(electronExe));
+  if (dependencyFilesChanged || !fs.existsSync(electronExe)) {
     sh(npm, ['ci', '--no-audit', '--no-fund']);
     steps.push('npm');
   }
@@ -201,10 +228,32 @@ function rebuild() {
   const built = fs.existsSync(path.join(root, 'frontend', 'dist', 'index.html'))
     && fs.existsSync(path.join(root, 'frontend', 'dist-electron', 'preload', 'index.cjs'));
   if (!built || touched('frontend/') || touched('backend-adapter/')) {
-    sh(npm, ['--prefix', 'frontend', 'run', 'build']);
-    steps.push('frontend');
+    const renderer = path.join(root, 'frontend', 'dist');
+    const electronOutput = path.join(root, 'frontend', 'dist-electron');
+    fs.mkdirSync(buildBackup, { recursive: true });
+    try {
+      stage('building-frontend', {
+        head, priorRenderer: fs.existsSync(renderer), priorElectron: fs.existsSync(electronOutput),
+      });
+      if (fs.existsSync(renderer)) fs.renameSync(renderer, buildBackupRenderer);
+      if (fs.existsSync(electronOutput)) fs.renameSync(electronOutput, buildBackupElectron);
+      const buildArgs = ['--prefix', 'frontend', 'run', 'build'];
+      if (!dependencyFilesChanged) buildArgs.push('--', '--configLoader', 'runner');
+      sh(npm, buildArgs);
+      if (!fs.existsSync(path.join(renderer, 'index.html'))
+          || !fs.existsSync(path.join(electronOutput, 'main', 'electron.js'))
+          || !fs.existsSync(path.join(electronOutput, 'preload', 'index.cjs'))) {
+        throw new Error('frontend build completed without required renderer/main/preload outputs');
+      }
+      stage('build-committed', { head });
+      fs.rmSync(buildBackup, { recursive: true, force: true });
+      steps.push('frontend');
+    } catch (error) {
+      recoverBuildArtifacts();
+      throw error;
+    }
   }
-  fs.writeFileSync(stampFile, JSON.stringify({ commit: head, at: new Date().toISOString(), steps }, null, 2), 'utf8');
+  atomicJson(stampFile, { commit: head, at: new Date().toISOString(), steps });
   return steps;
 }
 
@@ -215,6 +264,35 @@ function postMerge() {
   } catch (error) {
     log(`post-merge failed: ${String(error?.stderr || error?.message || error).trim().split('\n').slice(-5).join(' | ')}`);
   }
+}
+
+// Build output is the only mutable artifact in this transaction. If the owner died
+// between moving the old bundle and finishing the new one, restore the old bundle.
+const buildBackup = path.join(root, 'frontend', '.atlas-update-build-backup');
+const buildBackupRenderer = path.join(buildBackup, 'dist');
+const buildBackupElectron = path.join(buildBackup, 'dist-electron');
+function recoverBuildArtifacts() {
+  if (!fs.existsSync(buildBackup)) return;
+  let previous;
+  try { previous = JSON.parse(fs.readFileSync(stageFile, 'utf8')); } catch { previous = undefined; }
+  if (previous?.phase === 'build-committed') {
+    fs.rmSync(buildBackup, { recursive: true, force: true });
+    return;
+  }
+  log('recovering interrupted frontend build outputs');
+  for (const [backup, target, priorExists] of [
+    [buildBackupRenderer, path.join(root, 'frontend', 'dist'), previous?.priorRenderer],
+    [buildBackupElectron, path.join(root, 'frontend', 'dist-electron'), previous?.priorElectron],
+  ]) {
+    if (fs.existsSync(backup)) {
+      fs.rmSync(target, { recursive: true, force: true });
+      fs.renameSync(backup, target);
+    } else if (previous?.phase === 'building-frontend' && priorExists === false) {
+      fs.rmSync(target, { recursive: true, force: true });
+    }
+  }
+  fs.rmSync(buildBackup, { recursive: true, force: true });
+  stage('build-recovered', { previousPhase: previous?.phase });
 }
 
 // CDP is an unauthenticated debugging endpoint: any local process (or a page the
@@ -247,57 +325,143 @@ function launch() {
   log(`launched Atlas (pid ${child.pid}) debug-port=${debugPort ?? 'off'}`);
 }
 
-// The desktop must become visible before any dependency or build work starts: when the
-// last build matches HEAD (the usual case) launch right away; UpdateBanner checks for
-// updates in the background. Only a stale/missing build (manual pull, merge) rebuilds first.
-if (flag('--launch-only') && readStamp() === sh('git', ['rev-parse', 'HEAD'])) {
-  launch();
-  process.exit(0);
-}
-
 // One updater at a time: a double-clicked shortcut once started two, and the second launched
 // Atlas while the first was still swapping the Hermes checkout under it (ImportError at run time).
 const lockFile = path.join(root, 'data', 'update.lock');
+let lockToken;
+function parseOwner(contents) {
+  const legacyPid = String(contents).trim();
+  if (/^[1-9]\d*$/.test(legacyPid)) return { pid: Number(legacyPid), token: `legacy:${legacyPid}` };
+  try {
+    const owner = JSON.parse(contents);
+    if (Number.isSafeInteger(owner?.pid) && owner.pid > 0 && typeof owner.token === 'string' && owner.token) return owner;
+  } catch { /* corrupt markers fail closed */ }
+  return null;
+}
+function ownerIsDefinitelyDead(owner) {
+  try { process.kill(owner.pid, 0); return false; }
+  catch (error) { return error?.code === 'ESRCH'; } // EPERM and every uncertain result are busy.
+}
 function acquireLock() {
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      fs.writeFileSync(lockFile, String(process.pid), { flag: 'wx' });
+  const token = randomUUID();
+  const owner = { pid: process.pid, token };
+  const contents = `${JSON.stringify(owner)}\n`;
+  const temp = `${lockFile}.${process.pid}.${token}.tmp`;
+  fs.mkdirSync(path.dirname(lockFile), { recursive: true });
+  const fd = fs.openSync(temp, 'wx', 0o600);
+  try { fs.writeFileSync(fd, contents, 'utf8'); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  const tryPublish = () => {
+    try { fs.linkSync(temp, lockFile); return true; }
+    catch (error) { if (error?.code === 'EEXIST') return false; throw error; }
+  };
+  try {
+    if (tryPublish()) {
+      lockToken = token;
       return true;
-    } catch { /* held, or stale */ }
-    const holder = Number((() => { try { return fs.readFileSync(lockFile, 'utf8'); } catch { return ''; } })());
-    if (holder && holder !== process.pid) {
-      try { process.kill(holder, 0); return false; } catch { /* holder is gone */ }
     }
-    try { fs.unlinkSync(lockFile); } catch { /* raced with another cleanup */ }
+    let original;
+    let current;
+    try { original = fs.readFileSync(lockFile, 'utf8'); current = parseOwner(original); }
+    catch { return false; }
+    if (!current || !ownerIsDefinitelyDead(current)) return false;
+
+    // rename is the atomic stale-owner claim: among contenders, only one can move
+    // this exact directory entry. A crash leaves a unique claim; the next owner can
+    // publish into the now-free lock name and safely reap the dead claim later.
+    const sourceToken = createHash('sha256').update(current.token).digest('hex').slice(0, 16);
+    let recoveryToken = current.token;
+    let recoveryFile;
+    let ownsRecovery = false;
+    for (let depth = 0; depth < 16; depth += 1) {
+      const claimKey = createHash('sha256').update(recoveryToken).digest('hex').slice(0, 24);
+      recoveryFile = `${lockFile}.recover.${claimKey}`;
+      const candidateToken = randomUUID();
+      const recoveryTemp = `${recoveryFile}.${process.pid}.${candidateToken}.tmp`;
+      const recovery = { pid: process.pid, token: candidateToken, recoveryFor: recoveryToken };
+      const recoveryFd = fs.openSync(recoveryTemp, 'wx', 0o600);
+      try { fs.writeFileSync(recoveryFd, `${JSON.stringify(recovery)}\n`, 'utf8'); fs.fsyncSync(recoveryFd); }
+      finally { fs.closeSync(recoveryFd); }
+      try {
+        try { fs.linkSync(recoveryTemp, recoveryFile); ownsRecovery = true; recoveryToken = candidateToken; break; }
+        catch (error) {
+          if (error?.code !== 'EEXIST') return false;
+          let prior;
+          try { prior = parseOwner(fs.readFileSync(recoveryFile, 'utf8')); } catch { return false; }
+          if (!prior || !ownerIsDefinitelyDead(prior)) return false;
+          recoveryToken = prior.token;
+        }
+      } finally { try { fs.rmSync(recoveryTemp); } catch { /* temp hardlink source */ } }
+    }
+    if (!ownsRecovery || !recoveryFile) return false;
+    // Recovery claims form an immutable token chain. A new claimant only appends a
+    // child claim when the prior claimant is dead; no claimant ever moves/unlinks a
+    // possibly live claim. Recheck our exact claim and the source owner before unlink.
+    const heldClaim = parseOwner(fs.readFileSync(recoveryFile, 'utf8'));
+    if (heldClaim?.pid !== process.pid || heldClaim.token !== recoveryToken) return false;
+    let stillOld;
+    try { stillOld = fs.readFileSync(lockFile, 'utf8'); } catch { return false; }
+    const stillOldOwner = parseOwner(stillOld);
+    if (stillOld !== original || stillOldOwner?.token !== current.token || !ownerIsDefinitelyDead(stillOldOwner)) return false;
+    fs.rmSync(lockFile);
+    if (!tryPublish()) return false;
+    // Retain immutable recovery claims. They are the crash record for this chain;
+    // future takeovers append a child token and never create a reclaimable empty slot.
+    lockToken = token;
+    return true;
+  } finally {
+    try { fs.rmSync(temp); } catch { /* temp may have been removed */ }
   }
-  return false;
+}
+function releaseLock() {
+  if (!lockToken) return;
+  try {
+    const owner = parseOwner(fs.readFileSync(lockFile, 'utf8'));
+    if (owner?.pid === process.pid && owner.token === lockToken) fs.rmSync(lockFile);
+  } catch { /* already gone or another owner replaced it */ }
+  lockToken = undefined;
 }
 if (!acquireLock()) {
   log('another updater is running; it starts Atlas when done');
   process.exit(0);
 }
 process.on('exit', () => {
-  try { if (fs.readFileSync(lockFile, 'utf8') === String(process.pid)) fs.unlinkSync(lockFile); } catch { /* gone */ }
+  releaseLock();
 });
 
 const waitPid = Number(option('--wait-pid'));
+let safeToRelaunch = !waitPid;
 try {
-  if (waitPid) await waitForExit(waitPid);
+  if (waitPid) { await waitForExit(waitPid); safeToRelaunch = true; }
+  recoverBuildArtifacts();
+  // The desktop becomes visible immediately when its recovered build is current.
+  if (flag('--launch-only') && readStamp() === sh('git', ['rev-parse', 'HEAD'])) {
+    stage('complete', { reason: 'build-current' });
+    launch();
+    process.exit(0);
+  }
+  stage('starting');
   if (flag('--launch-only')) {
+    stage('rebuilding');
     rebuild();
+    stage('complete', { head: sh('git', ['rev-parse', '--short', 'HEAD']) });
   } else {
+    stage('pulling');
     const result = pull();
     log(result.pulled ? `pulled ${result.before?.slice(0, 7)}..${result.after?.slice(0, 7)} (${result.changed.length} files)`
       : (result.reason ?? 'already up to date'));
+    stage('rebuilding', { head: result.after });
     const steps = rebuild();
     if (result.pulled) postMerge();
     status({ ok: true, pulled: result.pulled, reason: result.reason, steps, head: sh('git', ['rev-parse', '--short', 'HEAD']) });
+    stage('complete', { head: sh('git', ['rev-parse', '--short', 'HEAD']) });
   }
 } catch (error) {
+  if (waitPid && /等待进程 .* 超时|无法确认进程/.test(String(error?.message || error))) safeToRelaunch = false;
   const detail = String(error?.stderr || error?.message || error).trim().split('\n').slice(-20).join('\n');
   log(`FAILED: ${detail}`);
   status({ ok: false, error: detail });
+  stage('interrupted', { error: detail });
   process.exitCode = 1;
 }
 // Relaunch even after a failed update: the previous build is still in place.
-if (flag('--relaunch') || flag('--launch-only')) launch();
+if (safeToRelaunch && (flag('--relaunch') || flag('--launch-only'))) launch();
