@@ -12,6 +12,7 @@ import copy
 import logging
 import re
 from typing import Any, Callable
+from urllib.parse import unquote
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +58,64 @@ def _rename_property_keys(props: dict, path: str) -> dict[str, str]:
         logger.debug("schema_sanitizer[%s]: renamed property key %r -> %r "
                      "(provider key-pattern compat)", path, key, candidate)
     return renames
+
+
+# RFC 6901: an array index is "0" or a number without leading zeros; "~" escapes only "~0" and "~1".
+_POINTER_INDEX = re.compile(r"0|[1-9][0-9]*")
+_BAD_POINTER_ESCAPE = re.compile(r"~(?![01])")
+
+
+def resolve_local_schema_ref(schema: Any, root_schema: Any = None, seen_refs: set[str] | None = None) -> Any:
+    """Follow a document-local ``$ref`` in *schema* against *root_schema*, for dispatch-time
+    decisions (argument coercion, key unrenaming). Remote, malformed or dangling refs come back
+    unchanged; sibling keywords are kept, and the referenced schema wins where they conflict.
+
+    ``root_schema`` defaults to *schema* itself, so a root-level
+    ``{"$ref": "#/$defs/TodoArgs"}`` document resolves without the caller passing the same dict
+    twice. Only ``#``-local JSON Pointers are resolved: external URIs (``https://``, ``file:``),
+    plain-name anchors (``#Address``) and malformed escapes are returned unchanged, so the
+    resolver can never be tricked into reading outside the supplied document.
+    """
+    if not isinstance(schema, dict):
+        return schema
+    root = schema if root_schema is None else root_schema
+    if not isinstance(root, dict):
+        return schema
+
+    ref = schema.get("$ref")
+    if not isinstance(ref, str) or not ref.startswith("#"):
+        return schema
+    # A $ref is a URI reference: percent-decode the fragment, then read it as a JSON Pointer.
+    pointer = unquote(ref[1:])
+    if pointer and not pointer.startswith("/"):
+        return schema  # a plain-name anchor such as "#Address", not a pointer
+    seen = seen_refs or set()
+    if ref in seen:
+        return schema
+
+    target: Any = root
+    for raw_token in pointer.split("/")[1:]:
+        if _BAD_POINTER_ESCAPE.search(raw_token):
+            return schema
+        token = raw_token.replace("~1", "/").replace("~0", "~")
+        if isinstance(target, dict) and token in target:
+            target = target[token]
+        elif isinstance(target, list) and _POINTER_INDEX.fullmatch(token) and int(token) < len(target):
+            # Path refs can pass through arrays, e.g. zod-to-json-schema's "#/properties/a/anyOf/0".
+            target = target[int(token)]
+        else:
+            return schema
+    if not isinstance(target, dict):
+        return schema
+
+    resolved = resolve_local_schema_ref(target, root, seen | {ref})
+    siblings = {key: value for key, value in schema.items() if key != "$ref"}
+    if not siblings or not isinstance(resolved, dict):
+        return resolved
+    combined = dict(resolved)
+    for key, value in siblings.items():
+        combined.setdefault(key, value)
+    return combined
 
 
 def unrename_tool_args(params_schema: Any, args: Any) -> Any:
@@ -386,3 +445,138 @@ def strip_slash_enum(tools: list[dict]) -> tuple[list[dict], int]:
         tools, _strip,
         "schema_sanitizer: stripped %d enum keyword(s) containing '/' "
         "from tool schemas (xAI Responses grammar-compile recovery)")
+
+
+# ---- Reactive recovery: decide from a real 400 body, retry once ----------
+# Two backend families reject a *schema shape* before emitting tokens and the
+# only reliable signal is the error wording:
+# * llama.cpp's ECMAScript-subset grammar converter chokes on ``pattern``/``format``;
+# * xAI's grammar compiler rejects enum values containing ``/``.
+# Cloud providers treat both as prompting hints, so stripping them is safe and
+# keeps every business property (only keyword positions are touched).
+_PATTERN_FORMAT_SIGNALS = (
+    "pattern", "format", "regex", "regular expression", "grammar", "convert",
+    "conversion", "parse error", "failed to parse", "invalid schema", "gjf",
+    "gbnf", "ecmascript", "not supported in schema",
+)
+_ENUM_SIGNALS = ("enum", "enumeration", "allowed values", "allowed_values")
+_SCHEMA_REJECTION_STATUSES = frozenset({400, 422})
+
+_ACTION_PATTERN_FORMAT = "pattern_format"
+_ACTION_SLASH_ENUM = "slash_enum"
+
+
+def _schema_rejection_actions(status: Any, error_text: Any) -> frozenset[str]:
+    """Which reactive strips a response asks for (empty = unrelated failure)."""
+    try:
+        code = int(status) if status is not None and str(status).strip().isdigit() else status
+    except (TypeError, ValueError):
+        code = status
+    if code not in _SCHEMA_REJECTION_STATUSES:
+        return frozenset()
+    body = str(error_text or "").lower()
+    if not body:
+        return frozenset()
+    actions: set[str] = set()
+    if any(signal in body for signal in _ENUM_SIGNALS) and (
+        "/" in body or "slash" in body or "enum" in body
+    ):
+        actions.add(_ACTION_SLASH_ENUM)
+    if any(signal in body for signal in _PATTERN_FORMAT_SIGNALS):
+        actions.add(_ACTION_PATTERN_FORMAT)
+    return frozenset(actions)
+
+
+def sanitize_after_rejection(
+    schemas: Any, status: Any, error_text: Any,
+) -> tuple[list[dict], dict]:
+    """Reactively sanitize tool schemas after a backend rejected their syntax.
+
+    ``schemas`` is an OpenAI-format tool list (``[{"type": "function",
+    "function": {"parameters": {...}}}]``). The 400 wording decides whether to
+    run ``strip_pattern_and_format``, ``strip_slash_enum`` or both; the returned
+    report says exactly what changed so a retry log can attribute the recovery.
+    Input is never mutated (a deep copy is sanitized on a hit).
+    """
+    report: dict[str, Any] = {
+        "changed": False,
+        "actions": [],
+        "stripped": 0,
+        "status": status,
+        "detail": str(error_text or "")[:200],
+    }
+    actions = _schema_rejection_actions(status, error_text)
+    report["actions"] = sorted(actions)
+    if not isinstance(schemas, list) or not schemas:
+        return schemas, report
+    if not actions:
+        return schemas, report
+    working = copy.deepcopy(schemas)
+    stripped = 0
+    if _ACTION_PATTERN_FORMAT in actions:
+        _, pattern_hits = strip_pattern_and_format(working)
+        stripped += pattern_hits
+    if _ACTION_SLASH_ENUM in actions:
+        _, enum_hits = strip_slash_enum(working)
+        stripped += enum_hits
+    report["stripped"] = stripped
+    report["changed"] = bool(stripped)
+    return (working if stripped else schemas), report
+
+
+def _response_status(response: Any) -> Any:
+    if isinstance(response, dict):
+        return response.get("status_code", response.get("status"))
+    return getattr(response, "status_code", getattr(response, "status", None))
+
+
+def _response_text(response: Any) -> str:
+    if isinstance(response, dict):
+        return str(response.get("text") or response.get("body") or "")
+    text = getattr(response, "text", "")
+    if isinstance(text, str):
+        return text
+    try:
+        return text.decode("utf-8", errors="replace")
+    except AttributeError:
+        return str(text or "")
+
+
+def request_with_schema_retry(
+    send: Callable[[dict], Any],
+    payload: dict,
+    *,
+    schemas: Any = None,
+    tools_key: str = "tools",
+    max_attempts: int = 2,
+    on_retry: Callable[[dict], None] | None = None,
+) -> Any:
+    """Perform one real retry with reactively sanitized tool schemas.
+
+    ``send(payload) -> response`` is the transport call (sync or async-lookalike
+    returning a response object with ``status_code``/``text``). The first
+    response is returned unchanged unless a 400/422 body asks for a schema
+    strip; then the request is re-sent exactly once with the sanitized tool
+    list. The caller's ``payload`` dict is never mutated.
+    """
+    if not isinstance(payload, dict):
+        return send(payload)
+    response = send(payload)
+    attempts = 1
+    while attempts < max(1, int(max_attempts)):
+        tools = schemas if schemas is not None else payload.get(tools_key)
+        sanitized, report = sanitize_after_rejection(
+            tools, _response_status(response), _response_text(response),
+        )
+        if not report["changed"]:
+            return response
+        attempts += 1
+        logger.info(
+            "schema_sanitizer: retrying request once after schema rejection (%s, stripped=%d)",
+            ",".join(report["actions"]), report["stripped"],
+        )
+        if on_retry is not None:
+            on_retry(report)
+        payload = {**payload, tools_key: sanitized}
+        response = send(payload)
+    return response

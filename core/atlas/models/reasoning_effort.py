@@ -19,7 +19,7 @@ rejects a level fix its declared set, never a predicate.
 from __future__ import annotations
 
 import re
-from typing import Optional, Sequence
+from typing import Any, Optional, Sequence
 
 #: Matches ``k3`` as a delimited token (``k3``, ``k3-256k``, ``kimi-k3-cot``), never K2-era names (``kimi-k2.6``).
 # From #76427 by @ruizanthony.
@@ -41,6 +41,8 @@ CODEX_LEGACY_EFFORTS: tuple[str, ...] = ("none", "low", "medium", "high", "xhigh
 # wire level; callers normalize those requests to ``low`` at the transport boundary.
 CODEX_ASTRA_EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
 ASTRA_MODEL_IDS: frozenset[str] = frozenset({"gpt-6-astra", "gpt-6-astra-900k"})
+#: GPT-6.2 Astra/Sol take the no-disable low..max ladder (live-verified upstream sync).
+GPT62_MODEL_IDS: frozenset[str] = frozenset({"gpt-6.2-astra", "gpt-6.2-sol"})
 #: GPT-6 Sol/Terra/Luna (the 5.6 successors; ``-pro``/``-900k``/dated snapshots share the prefix).
 GPT6_TIER_PREFIXES: tuple[str, ...] = ("gpt-6-sol", "gpt-6-luna")
 #: GPT-6.1 Sol takes Astra's ``low..max`` ladder (``none`` 400s, live 2026-09-29) without Astra's
@@ -106,7 +108,7 @@ def is_astra_model(model: Optional[str]) -> bool:
 def codex_supported_efforts(model: Optional[str]) -> tuple[str, ...]:
     """Supported effort set for an OpenAI/Codex Responses model."""
     bare = (model or "").strip().lower().rsplit("/", 1)[-1]
-    if is_astra_model(model) or bare.startswith(NO_DISABLE_TIER_PREFIXES):
+    if is_astra_model(model) or bare in GPT62_MODEL_IDS or bare.startswith(NO_DISABLE_TIER_PREFIXES):
         return CODEX_ASTRA_EFFORTS
     return (
         CODEX_GPT56_EFFORTS
@@ -233,3 +235,348 @@ def ox_alpha_reasoning_extras(reasoning_config: Optional[dict], model: Optional[
     effort = requested_effort(reasoning_config)
     clamped = clamp_effort(None if effort == "none" else effort, OX_ALPHA_EFFORTS, OX_ALPHA_OVERRIDES)
     return ({}, {"reasoning_effort": clamped}) if clamped in OX_ALPHA_EFFORTS else ({}, {})
+
+
+# ---------------------------------------------------------------------------
+# Gemini 4 thinking levels (live-verified on AI Studio / Vertex, 2026-10-13)
+# ---------------------------------------------------------------------------
+#: Gemini 4 ``thinkingLevel`` set: thinking cannot be disabled, and both
+#: ``minimal`` and the legacy numeric ``thinkingBudget`` answer HTTP 400.
+GEMINI4_THINKING_LEVELS: tuple[str, ...] = ("low", "medium", "high")
+
+#: Gemini 4 models with a fourth ``xhigh`` level (Argon and Carbon answer 400
+#: to it), on AI Studio and Vertex.
+GEMINI4_XHIGH_MODELS: tuple[str, ...] = ("gemini-4-hydrogen", "gemini-4-neon")
+
+#: Budget hint for pre-Gemini-4 models (the numeric style those wires accept).
+_GEMINI_BUDGET_BY_EFFORT: dict[str, int] = {
+    "none": 0, "minimal": 512, "low": 1024, "medium": 4096,
+    "high": 8192, "xhigh": 16384, "max": 24576, "ultra": 24576,
+}
+
+_GEMINI_CONFIG_MODEL_PREFIXES = ("gemini-4", "gemini-3", "gemini-2.5", "gemma-3")
+
+_CAMEL_TO_SNAKE = {
+    "thinkingLevel": "thinking_level",
+    "thinkingBudget": "thinking_budget",
+    "includeThoughts": "include_thoughts",
+}
+
+
+def bare_gemini_model_id(model: Optional[str]) -> str:
+    """Strip Gemini's own provider prefix from an aggregator-style model id.
+
+    The native Gemini client puts this id in the request URL, so thinking rules
+    keyed on the model must see the same id. Import-light (no HTTP stack).
+    """
+    name = (model or "").strip()
+    for prefix in ("google/", "gemini/"):
+        if name.lower().startswith(prefix):
+            return name[len(prefix):].strip() or name
+    return name
+
+
+def snake_case_gemini_thinking_config(thinking_config: Any) -> dict:
+    """CamelCase ``thinkingConfig`` → snake_case keys for Google's OpenAI-compat
+    layer (``extra_body.google.thinking_config``). Values are preserved."""
+    if not isinstance(thinking_config, dict):
+        return {}
+    return {
+        _CAMEL_TO_SNAKE.get(str(key), str(key)): value
+        for key, value in thinking_config.items()
+        if value is not None
+    }
+
+
+def gemini_top_thinking_level(
+    model: Optional[str], reasoning_config: object, thinking_config: Any,
+) -> dict:
+    """``thinking_config`` with ``xhigh`` for efforts above ``high`` on the models
+    that take it (the shared Gemini 4 mapping stops at ``high``)."""
+    if not isinstance(thinking_config, dict):
+        return {}
+    name = bare_gemini_model_id(model).lower()
+    effort = str(reasoning_config.get("effort") or "").strip().lower() \
+        if isinstance(reasoning_config, dict) else ""
+    above_high = effort in EFFORT_LADDER and EFFORT_LADDER.index(effort) >= EFFORT_LADDER.index("xhigh")
+    current = thinking_config.get("thinkingLevel", thinking_config.get("thinking_level"))
+    if name.startswith(GEMINI4_XHIGH_MODELS) and above_high and current == "high":
+        out = dict(thinking_config)
+        if "thinkingLevel" in out:
+            out["thinkingLevel"] = "xhigh"
+        if "thinking_level" in out:
+            out["thinking_level"] = "xhigh"
+        return out
+    return thinking_config
+
+
+def gemini_thinking_config(model: Optional[str], reasoning_config: object) -> Optional[dict]:
+    """Native Gemini ``thinkingConfig`` (camelCase) for an Atlas reasoning config.
+
+    ``None`` when the model takes no such field or no reasoning config is set.
+    Gemini 4 never emits ``minimal`` or ``thinkingBudget`` (both 400): thinking
+    cannot be disabled there, so a disable request degrades to ``low``. Gemini
+    4 xhigh models lift ``xhigh`` above ``high`` via :func:`gemini_top_thinking_level`.
+    """
+    cfg = reasoning_config if isinstance(reasoning_config, dict) else None
+    if cfg is None:
+        return None
+    bare = bare_gemini_model_id(model).lower()
+    if not bare.startswith(_GEMINI_CONFIG_MODEL_PREFIXES):
+        return None
+    effort = requested_effort(cfg)
+    disabled = cfg.get("enabled") is False or effort in {"none", "off", "false", "disabled"}
+    if not effort and not disabled:
+        return None
+    if bare.startswith("gemini-4"):
+        levels = (
+            ("low", "medium", "high", "xhigh")
+            if bare.startswith(GEMINI4_XHIGH_MODELS) else GEMINI4_THINKING_LEVELS
+        )
+        if disabled:
+            level = "low"
+        else:
+            clamped = clamp_effort(effort, levels)
+            level = clamped if clamped in levels else "low"
+        return gemini_top_thinking_level(bare, cfg, {"thinkingLevel": level, "includeThoughts": True})
+    if disabled:
+        return {"thinkingBudget": 0}
+    level = clamp_effort(effort, tuple(_GEMINI_BUDGET_BY_EFFORT))
+    budget = _GEMINI_BUDGET_BY_EFFORT.get(str(level or "").lower())
+    return {"thinkingBudget": budget} if budget is not None else None
+
+
+def solstice_thinking_config(
+    model: Optional[str],
+    reasoning_config: object,
+    levels_resolver: Any = None,
+) -> Optional[dict]:
+    """Per-model native ``thinking_config`` (``includeThoughts`` + ``thinkingLevel``).
+
+    ``levels_resolver(model)`` returns the model's allowed level tuple (the
+    quota endpoint's hardcoded sets) or ``None`` for a model outside that list,
+    in which case the shared Gemini mapping is used.
+    """
+    model_id = bare_gemini_model_id(model)
+    resolved_levels = levels_resolver(model_id) if callable(levels_resolver) else None
+    levels = tuple(resolved_levels) if resolved_levels else ()
+    if not levels:
+        return gemini_thinking_config(model_id, reasoning_config)
+    cfg = reasoning_config if isinstance(reasoning_config, dict) else None
+    if cfg is None:
+        return {"includeThoughts": True, "thinkingLevel": "medium" if "medium" in levels else levels[-1]}
+    effort = requested_effort(cfg)
+    if cfg.get("enabled") is False or effort in {"none", "off", "false", "disabled"}:
+        level = "low" if "low" in levels else levels[0]
+    elif not effort:
+        level = "medium" if "medium" in levels else levels[-1]
+    else:
+        clamped = clamp_effort(effort, levels)
+        level = clamped if clamped in levels else ("medium" if "medium" in levels else levels[-1])
+    return {"includeThoughts": True, "thinkingLevel": level}
+
+
+# ---------------------------------------------------------------------------
+# Provider-specific thinking switches (accepted-and-dropped traps)
+# ---------------------------------------------------------------------------
+# DashScope documents ``preserve_thinking`` (Qwen3.6+ and the Kimi K2.6/K2.7 it
+# hosts) and a top-level ``clear_thinking`` (its GLM-5.x) as the switches that
+# make the server KEEP replayed prior-turn reasoning; without them the replay is
+# accepted and silently dropped.
+_DASHSCOPE_PRESERVE_MODELS = ("qwen3.6", "qwen3.7", "qwen3.8", "kimi-k2.6", "kimi-k2.7")
+
+
+def dashscope_preserve_thinking_extras(model: Optional[str]) -> dict:
+    """``extra_body`` keys that keep replayed reasoning on a DashScope-hosted model."""
+    m = (model or "").strip().lower()
+    if any(token in m for token in _DASHSCOPE_PRESERVE_MODELS):
+        return {"preserve_thinking": True}
+    if m.rsplit("/", 1)[-1].startswith("glm-5"):
+        return {"clear_thinking": False}
+    return {}
+
+
+def generic_nested_reasoning(reasoning_config: Optional[dict]) -> dict:
+    """The OpenAI-compatible ``extra_body`` fallback for a route whose profile
+    declares no reasoning shape: ``{}`` with no config, ``{"reasoning": {"enabled":
+    False}}`` when disabled, else ``{"reasoning": {"enabled": True, "effort":
+    <effort or medium>}}``."""
+    if not reasoning_config or not isinstance(reasoning_config, dict):
+        return {}
+    if reasoning_config.get("enabled") is False:
+        return {"reasoning": {"enabled": False}}
+    return {"reasoning": {"enabled": True, "effort": reasoning_config.get("effort") or "medium"}}
+
+
+def tokenhub_effort(requested: Optional[str]) -> str:
+    """TokenHub's top-level ``reasoning_effort``: ``high`` when no level was
+    chosen, else the request clamped to low/medium/high."""
+    return "high" if requested is None else clamp_effort(requested, TOKENHUB_EFFORTS)
+
+
+def chat_endpoint_efforts(model: Optional[str] = None, base_url: Optional[str] = None) -> tuple[str, ...]:
+    """Levels an OpenAI-compatible chat request to *base_url* may carry for *model*.
+
+    The endpoint decides, whatever provider name the route carries. Atlas has no
+    local-runtime capability probe, so every endpoint gets the widest
+    OpenAI-compatible vocabulary; a strictly narrower provider clamps again
+    downstream (never upward). Signature kept compatible with the reference
+    implementation so callers can pass both arguments positionally.
+    """
+    return OPENAI_COMPAT_WIRE_EFFORTS
+
+
+# ---------------------------------------------------------------------------
+# Provider-declared toggle wrappers (mutual exclusion vs always-emit)
+# ---------------------------------------------------------------------------
+
+def _thinking_capable_deepseek(model: Optional[str]) -> bool:
+    name = (model or "").strip().lower().rsplit("/", 1)[-1]
+    return (name.startswith("deepseek-v") and not name.startswith("deepseek-v3")) or name == "deepseek-flash"
+
+
+def deepseek_thinking_extras(reasoning_config: Optional[dict], model: Optional[str] = None) -> tuple[dict, dict]:
+    """DeepSeek V4+ chat wire: ``thinking`` is emitted on EVERY request.
+
+    Omitting it lets the server default thinking ON and then demand a
+    ``reasoning_content`` echo on later turns; an explicit toggle keeps the
+    user's setting honoured. ``enabled: false`` (or an effort spelling of "off")
+    becomes ``thinking: {type: disabled}``.
+    """
+    if not _thinking_capable_deepseek(model):
+        return {}, {}
+    if isinstance(reasoning_config, dict):
+        effort = str(reasoning_config.get("effort") or "").strip().lower()
+        if reasoning_config.get("enabled") is False or effort in {"none", "false", "disabled"}:
+            return {"thinking": {"type": "disabled"}}, {}
+    return thinking_toggle_extras(
+        reasoning_config, DEEPSEEK_V4_EFFORTS, DEEPSEEK_V4_OVERRIDES, always_emit_toggle=True,
+    )
+
+
+def moonshot_thinking_extras(reasoning_config: Optional[dict], model: Optional[str] = None) -> tuple[dict, dict]:
+    """Moonshot/Kimi: ``thinking`` and ``reasoning_effort`` are mutually exclusive
+    (sending both is an HTTP 400), so an accepted effort replaces the toggle.
+    K2.x keeps replayed prior-turn reasoning only with ``thinking.keep: "all"``;
+    K3 keeps it unconditionally."""
+    extra_body, top_level = thinking_toggle_extras(
+        reasoning_config, kimi_supported_efforts(model), KIMI_K3_OVERRIDES,
+    )
+    thinking = extra_body.get("thinking")
+    if isinstance(thinking, dict) and thinking.get("type") == "enabled" and "k2" in (model or "").lower():
+        extra_body["thinking"] = {**thinking, "keep": "all"}
+    return extra_body, top_level
+
+
+# ---------------------------------------------------------------------------
+# Reasoning-only answer promotion
+# ---------------------------------------------------------------------------
+_ANSWER_IN_REASONING_CAPABILITY = "answer_in_reasoning"
+_NEMOTRON_PARSER_MODEL_MARKER = "nemotron-3.5-lightning"
+_CLEAN_STOP_REASONS = frozenset({"stop", "end", "eos", ""})
+
+
+def _route_field(route: Any, name: str, default: Any = None) -> Any:
+    if isinstance(route, dict):
+        return route.get(name, default)
+    return getattr(route, name, default)
+
+
+def should_promote_reasoning_answer(
+    route: Any, finish_reason: Any, has_visible_answer: bool,
+) -> bool:
+    """True when a reasoning-only clean stop may be promoted to the visible answer.
+
+    A field name is not provenance: OpenRouter, DeepSeek, Bedrock and several
+    adapters all put private chain-of-thought in ``reasoning``. Promotion is
+    therefore limited to trusted routes, decided from the *live* route passed by
+    the caller (fallback activation / model switches never carry a decision to
+    another route):
+
+    * an explicit ``answer_in_reasoning`` capability opt-in on the route,
+    * or the local Nemotron-3.5-Lightning parser route,
+    * never OpenRouter or a non-chat-completions transport,
+    * never when a visible answer already exists or the stop was not clean.
+    """
+    if has_visible_answer:
+        return False
+    reason = str(finish_reason).strip().lower() if finish_reason is not None else ""
+    reason = {"max_tokens": "length", "function_call": "tool_calls"}.get(reason, reason)
+    if reason not in _CLEAN_STOP_REASONS:
+        return False
+    provider = str(_route_field(route, "provider", "") or "").strip().lower()
+    base_url = str(_route_field(route, "base_url", "") or "")
+    api_mode = str(_route_field(route, "api_mode", "") or "").strip().lower()
+    if provider == "openrouter" or "openrouter.ai" in base_url.lower():
+        return False
+    if api_mode and api_mode not in {"openai", "chat_completions"}:
+        return False
+    configured = _route_field(route, "answer_in_reasoning", None)
+    if isinstance(configured, bool):
+        return configured
+    caps = _route_field(route, "capabilities", None)
+    if isinstance(caps, dict) and isinstance(caps.get(_ANSWER_IN_REASONING_CAPABILITY), bool):
+        return bool(caps[_ANSWER_IN_REASONING_CAPABILITY])
+    model = str(_route_field(route, "model", "") or "").lower()
+    if _NEMOTRON_PARSER_MODEL_MARKER in model:
+        from atlas.models.providers.profile import is_local_base_url
+
+        return is_local_base_url(base_url)
+    return False
+
+
+__all__ = [
+    "_KIMI_K3_SLUG_RE",
+    "ACTUAL_RELAY_EFFORTS",
+    "ASTRA_MODEL_IDS",
+    "CODEX_ASTRA_EFFORTS",
+    "CODEX_GPT56_EFFORTS",
+    "CODEX_LEGACY_EFFORTS",
+    "DAYBREAK_MODEL_IDS",
+    "DEEPSEEK_V4_EFFORTS",
+    "DEEPSEEK_V4_OVERRIDES",
+    "EFFORT_LADDER",
+    "GEMINI4_THINKING_LEVELS",
+    "GEMINI4_XHIGH_MODELS",
+    "GLM52_EFFORTS",
+    "GLM52_OVERRIDES",
+    "GLM53_EFFORTS",
+    "GLM53_OVERRIDES",
+    "GPT6_TIER_PREFIXES",
+    "GPT62_MODEL_IDS",
+    "KIMI_K2_EFFORTS",
+    "KIMI_K3_EFFORTS",
+    "KIMI_K3_OVERRIDES",
+    "META_AI_EFFORTS",
+    "NEBIUS_EFFORTS",
+    "NO_DISABLE_TIER_PREFIXES",
+    "OLLAMA_CLOUD_EFFORTS",
+    "OLLAMA_CLOUD_OVERRIDES",
+    "OPENAI_COMPAT_WIRE_EFFORTS",
+    "OX_ALPHA_EFFORTS",
+    "OX_ALPHA_OVERRIDES",
+    "SOLAR_EFFORTS",
+    "TOKENHUB_EFFORTS",
+    "bare_gemini_model_id",
+    "chat_endpoint_efforts",
+    "clamp_effort",
+    "clamp_reasoning_config",
+    "codex_supported_efforts",
+    "dashscope_preserve_thinking_extras",
+    "deepseek_thinking_extras",
+    "effort_display_label",
+    "gemini_thinking_config",
+    "gemini_top_thinking_level",
+    "generic_nested_reasoning",
+    "is_astra_model",
+    "kimi_supported_efforts",
+    "moonshot_thinking_extras",
+    "ox_alpha_reasoning_extras",
+    "requested_effort",
+    "route_supported_efforts",
+    "should_promote_reasoning_answer",
+    "snake_case_gemini_thinking_config",
+    "solstice_thinking_config",
+    "thinking_toggle_extras",
+    "tokenhub_effort",
+]
