@@ -84,7 +84,7 @@
 
   async function sendSelection() {
     const text = selection.value;
-    if (!text.trim()) { selectionMessage.textContent = '请先选中 Word 内容或 Excel 单元格，再刷新选区。'; return; }
+    if (!text.trim()) { selectionMessage.textContent = '请先选中 Word/PowerPoint 内容或 Excel 单元格，再刷新选区。'; return; }
     if (text.length > 50_000) { selectionMessage.textContent = '选区超过 50,000 个字符；请缩小选区后重试。'; return; }
     selectionMessage.textContent = '正在发送到 Atlas…';
     try {

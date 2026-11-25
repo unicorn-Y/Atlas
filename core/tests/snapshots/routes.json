@@ -3623,6 +3623,471 @@
       ]
     },
     {
+      "path": "/api/browser/run/close",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "close_browser_run_api_browser_run_close_post",
+          "parameters": [],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserRunRef"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Close Browser Run Api Browser Run Close Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/browser/runtime/ownership",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "browser_runtime_ownership_api_browser_runtime_ownership_get",
+          "parameters": [],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Browser Runtime Ownership Api Browser Runtime Ownership Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/browser/runtime/status",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "browser_runtime_status_api_browser_runtime_status_get",
+          "parameters": [],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Browser Runtime Status Api Browser Runtime Status Get",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/browser/runtime/sweep",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "sweep_browser_runtime_api_browser_runtime_sweep_post",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "timeout",
+              "required": false,
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Timeout"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Sweep Browser Runtime Api Browser Runtime Sweep Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/browser/session/click",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "click_browser_session_api_browser_session_click_post",
+          "parameters": [],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserClickRequest"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Click Browser Session Api Browser Session Click Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/browser/session/close",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "close_browser_session_api_browser_session_close_post",
+          "parameters": [],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserSessionRef"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Close Browser Session Api Browser Session Close Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/browser/session/navigate",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "navigate_browser_session_api_browser_session_navigate_post",
+          "parameters": [],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserNavigateRequest"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Navigate Browser Session Api Browser Session Navigate Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/browser/session/open",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "open_browser_session_api_browser_session_open_post",
+          "parameters": [],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserSessionOpenRequest"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Open Browser Session Api Browser Session Open Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/browser/session/snapshot",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "snapshot_browser_session_api_browser_session_snapshot_post",
+          "parameters": [],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserSessionRef"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Snapshot Browser Session Api Browser Session Snapshot Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/browser/session/type",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "type_browser_session_api_browser_session_type_post",
+          "parameters": [],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserTypeRequest"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Type Browser Session Api Browser Session Type Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/browser/session/{session_id}",
+      "operations": [
+        {
+          "method": "DELETE",
+          "operation_id": "release_browser_session_api_browser_session__session_id__delete",
+          "parameters": [
+            {
+              "in": "path",
+              "name": "session_id",
+              "required": true,
+              "schema": {
+                "title": "Session Id",
+                "type": "string"
+              }
+            },
+            {
+              "in": "query",
+              "name": "run_id",
+              "required": false,
+              "schema": {
+                "default": "",
+                "title": "Run Id",
+                "type": "string"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Release Browser Session Api Browser Session  Session Id  Delete",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
       "path": "/api/browser/settings",
       "operations": [
         {
@@ -6706,6 +7171,52 @@
                   "schema": {
                     "additionalProperties": true,
                     "title": "Response Resolve Computer Access Api Computer Access Requests  Request Id  Resolve Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/computer/audit",
+      "operations": [
+        {
+          "method": "GET",
+          "operation_id": "computer_permission_audit_api_computer_audit_get",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "limit",
+              "required": false,
+              "schema": {
+                "default": 50,
+                "title": "Limit",
+                "type": "integer"
+              }
+            }
+          ],
+          "request_body": null,
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Computer Permission Audit Api Computer Audit Get",
                     "type": "object"
                   }
                 }
@@ -24900,6 +25411,52 @@
       ]
     },
     {
+      "path": "/api/office/convert",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "convert_office_document_api_office_convert_post",
+          "parameters": [],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Body",
+                  "type": "object"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Convert Office Document Api Office Convert Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
       "path": "/api/office/handoffs/next",
       "operations": [
         {
@@ -24919,6 +25476,52 @@
                 }
               },
               "description": "Successful Response"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/office/inspect",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "inspect_office_document_api_office_inspect_post",
+          "parameters": [],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Body",
+                  "type": "object"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Inspect Office Document Api Office Inspect Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
             }
           }
         }
@@ -25372,6 +25975,98 @@
                   "schema": {
                     "additionalProperties": true,
                     "title": "Response Create Office Pairing Api Office Pairings Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/office/recalculate",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "recalculate_office_workbook_api_office_recalculate_post",
+          "parameters": [],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Body",
+                  "type": "object"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Recalculate Office Workbook Api Office Recalculate Post",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "Successful Response"
+            },
+            "422": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/HTTPValidationError"
+                  }
+                }
+              },
+              "description": "Validation Error"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "path": "/api/office/render-images",
+      "operations": [
+        {
+          "method": "POST",
+          "operation_id": "render_office_images_api_office_render_images_post",
+          "parameters": [],
+          "request_body": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Body",
+                  "type": "object"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "additionalProperties": true,
+                    "title": "Response Render Office Images Api Office Render Images Post",
                     "type": "object"
                   }
                 }
@@ -43392,6 +44087,172 @@
         "title": "Body_install_pet_api_pets_install_post",
         "type": "object"
       },
+      "BrowserClickRequest": {
+        "properties": {
+          "ref": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Ref",
+            "type": "string"
+          },
+          "run_id": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Run Id",
+            "type": "string"
+          },
+          "session_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Session Id",
+            "type": "string"
+          },
+          "task_id": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Task Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "ref"
+        ],
+        "title": "BrowserClickRequest",
+        "type": "object"
+      },
+      "BrowserNavigateRequest": {
+        "properties": {
+          "run_id": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Run Id",
+            "type": "string"
+          },
+          "session_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Session Id",
+            "type": "string"
+          },
+          "task_id": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Task Id",
+            "type": "string"
+          },
+          "url": {
+            "maxLength": 8192,
+            "minLength": 1,
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "url"
+        ],
+        "title": "BrowserNavigateRequest",
+        "type": "object"
+      },
+      "BrowserRunRef": {
+        "properties": {
+          "run_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "title": "BrowserRunRef",
+        "type": "object"
+      },
+      "BrowserSessionOpenRequest": {
+        "properties": {
+          "backend": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Backend"
+          },
+          "headless": {
+            "default": true,
+            "title": "Headless",
+            "type": "boolean"
+          },
+          "run_id": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Run Id",
+            "type": "string"
+          },
+          "session_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Session Id",
+            "type": "string"
+          },
+          "task_id": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Task Id",
+            "type": "string"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "maxLength": 8192,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "title": "BrowserSessionOpenRequest",
+        "type": "object"
+      },
+      "BrowserSessionRef": {
+        "properties": {
+          "run_id": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Run Id",
+            "type": "string"
+          },
+          "session_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Session Id",
+            "type": "string"
+          },
+          "task_id": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Task Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "title": "BrowserSessionRef",
+        "type": "object"
+      },
       "BrowserSettingsRequest": {
         "properties": {
           "cdp_url": {
@@ -43473,6 +44334,46 @@
           }
         },
         "title": "BrowserSettingsRequest",
+        "type": "object"
+      },
+      "BrowserTypeRequest": {
+        "properties": {
+          "ref": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Ref",
+            "type": "string"
+          },
+          "run_id": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Run Id",
+            "type": "string"
+          },
+          "session_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Session Id",
+            "type": "string"
+          },
+          "task_id": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Task Id",
+            "type": "string"
+          },
+          "text": {
+            "default": "",
+            "maxLength": 100000,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "ref"
+        ],
+        "title": "BrowserTypeRequest",
         "type": "object"
       },
       "BrowserUserStepRequest": {

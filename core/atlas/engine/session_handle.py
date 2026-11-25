@@ -113,12 +113,77 @@ class SessionHandle:
     # -- durable surface -----------------------------------------------------
 
     def read_events(self, *, after_seq: int = 0, limit: int = 1000) -> list[dict[str, Any]]:
-        """Read the append-only session event log (the canonical durable record)."""
-        return self.db.list_session_events(self.session_id, after_seq=after_seq, limit=limit)
+        """Read the append-only session event log (the canonical durable record).
+
+        Truncated/undecodable rows are never returned to the caller; use
+        :meth:`read_event_tail` to inspect them and any synthetic repair the
+        reader would apply.
+        """
+        from atlas.engine.state.atlas_state_events import read_valid_session_events
+
+        events, _truncated = read_valid_session_events(
+            self.db, self.session_id, after_seq=after_seq, limit=limit,
+        )
+        return events
+
+    def read_event_tail(self, *, after_seq: int = 0, limit: int = 1000) -> dict[str, Any]:
+        """Pure projection of the event tail: events + deterministic closers.
+
+        Never writes. Repeated reads of an unchanged log return identical
+        synthetic ``turn/end`` closers (DSH ``interruptedTurnClosers``).
+        """
+        from atlas.engine.state.atlas_state_events import read_session_event_tail_on_db
+
+        tail = read_session_event_tail_on_db(
+            self.db, self.session_id, after_seq=after_seq, limit=limit,
+        )
+        return {
+            "events": tail.events,
+            "synthetic_closers": tail.synthetic_closers,
+            "truncated_seqs": tail.truncated_seqs,
+            "open_turn_ids": tail.open_turn_ids,
+        }
 
     def append_event(self, event_type: str, payload: Mapping[str, Any]) -> int:
         """Append one immutable lifecycle event while still owning the lease."""
         return self.db.append_session_event(self.session_id, event_type, dict(payload))
+
+    def append_events(
+        self, events: list[tuple[str, Mapping[str, Any]]],
+    ) -> list[int]:
+        """Append an ordered event batch in ONE write transaction.
+
+        One transaction per logical batch, through the caller's cursor: the
+        SessionDB writer lock is non-reentrant, so each row is inserted with
+        :meth:`append_session_event_with_cursor` instead of nesting another
+        ``_execute_write``.
+        """
+        if not events:
+            return []
+        normalized = [
+            (str(event_type), dict(payload)) for event_type, payload in events
+        ]
+        if any(not event_type for event_type, _payload in normalized):
+            raise ValueError("session event type must not be empty")
+
+        def _do(conn: Any) -> list[int]:
+            return [
+                self.db.append_session_event_with_cursor(
+                    conn, self.session_id, event_type, payload,
+                )
+                for event_type, payload in normalized
+            ]
+
+        return list(self.db._execute_write(_do))
+
+    def checkpoint(self, label: str | None = None) -> dict[str, Any]:
+        """Fail-closed session checkpoint bound to this handle's turn lease."""
+        from atlas.engine.state.atlas_state_events import checkpoint_on_db
+
+        return checkpoint_on_db(
+            self.db, self.session_id, label=label,
+            lease_holder=self.holder, lease_ttl_seconds=self.ttl_seconds,
+        )
 
     def append_message(self, role: str, content: Any, metadata: dict[str, Any] | None = None) -> int:
         """Append one transcript message fenced by the turn lease.
@@ -127,18 +192,13 @@ class SessionHandle:
         lost (expired and taken over, or force-released), the write raises
         :class:`SessionTurnLeaseLostError` instead of silently diverging.
         """
-        fields = dict(metadata or {})
-        formal = (
-            "tool_name", "tool_calls", "tool_call_id", "token_count", "finish_reason",
-            "reasoning", "reasoning_content", "reasoning_details", "codex_reasoning_items",
-            "codex_message_items", "platform_message_id", "observed", "effect_disposition",
-            "_compressed_summary", "timestamp", "api_content", "display_kind",
-        )
-        kwargs = {key: fields.pop(key) for key in formal if key in fields}
+        from atlas.engine.state.atlas_state_messages import split_message_metadata
+
+        fields, display = split_message_metadata(metadata)
         return self.db.append_message(
-            self.session_id, role, content=content, display_metadata=fields or None,
+            self.session_id, role, content=content, display_metadata=display or None,
             turn_lease_holder=self.holder, turn_lease_ttl_seconds=self.ttl_seconds,
-            **kwargs,
+            **fields,
         )
 
     def flush(self) -> bool:

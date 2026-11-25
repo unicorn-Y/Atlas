@@ -1,7 +1,15 @@
-"""Office task pane pairing, active-selection handoff, and writeback queue."""
+"""Office task pane pairing, active-selection handoff, document operations, and writeback queue.
+
+The document endpoints (``inspect``, ``convert``, ``recalculate``,
+``render-images``) are thin transport over :mod:`atlas.office.kit`; every path
+must sit inside the workspace root supplied by the caller, and engine failures
+surface as classified ``detail.code`` values (``engine_unavailable``,
+``timeout``, ...) instead of a generic 500.
+"""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import secrets
 import time
@@ -14,14 +22,157 @@ from fastapi import APIRouter, Depends, Header, HTTPException
 
 from atlas.api.app_services import AppServices
 from atlas.api.dependencies import get_app_services
+from atlas.office import office_kit
 
 router = APIRouter(prefix="/api/office", tags=["office-addin"])
 _MAX_CONTEXT_CHARS = 50_000
 _PAIRING_TTL_SECONDS = 300
 
+#: HTTP status per classified Office kit failure. Unknown codes stay a 500 so a
+#: new code is never silently mistaken for a client error.
+_KIT_STATUS = {
+    "invalid_path": 400,
+    "input_missing": 404,
+    "unsupported_format": 415,
+    "invalid_request": 422,
+    "invalid_document": 422,
+    "engine_unavailable": 503,
+    "timeout": 504,
+    "invalid_output": 502,
+    "output_exists": 409,
+    "output_too_large": 413,
+    "failed": 500,
+}
+
+
+def _kit_result(result: dict[str, Any]) -> dict[str, Any]:
+    """Return a successful kit result or raise the matching HTTP failure."""
+    if result.get("status") == "ok":
+        return result
+    code = str(result.get("code") or "failed")
+    detail: dict[str, Any] = {"code": code, "message": result.get("message", "")}
+    for key in ("probed", "attempts", "supported", "output_path"):
+        if key in result:
+            detail[key] = result[key]
+    raise HTTPException(status_code=_KIT_STATUS.get(code, 500), detail=detail)
+
+
+def _body_root(body: dict[str, Any]) -> str:
+    root = body.get("root")
+    if not isinstance(root, str) or not root.strip():
+        raise HTTPException(status_code=422, detail="root (workspace directory) is required")
+    return root
+
+
+def _body_path(body: dict[str, Any]) -> str:
+    path = body.get("path")
+    if not isinstance(path, str) or not path.strip():
+        raise HTTPException(status_code=422, detail="path is required")
+    return path
+
+
+def _body_output_dir(body: dict[str, Any]) -> str | None:
+    value = body.get("output_dir")
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise HTTPException(status_code=422, detail="output_dir must be a non-empty string")
+    return value
+
+
+def _body_timeout(body: dict[str, Any]) -> float | None:
+    value = body.get("timeout")
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 1 <= value <= 3600:
+        raise HTTPException(status_code=422, detail="timeout must be between 1 and 3600 seconds")
+    return float(value)
+
 
 def _token_hash(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+@router.post("/inspect")
+async def inspect_office_document(body: dict[str, Any]) -> dict[str, Any]:
+    """Describe one workspace document: shape, formulas, errors, and available engines."""
+    root = _body_root(body)
+    path = _body_path(body)
+    return _kit_result(await asyncio.to_thread(office_kit.inspect, path, root=root))
+
+
+@router.post("/convert")
+async def convert_office_document(body: dict[str, Any]) -> dict[str, Any]:
+    """Export one workspace document to another format (PDF by default)."""
+    root = _body_root(body)
+    path = _body_path(body)
+    target = body.get("format", "pdf")
+    if not isinstance(target, str) or not target.strip():
+        raise HTTPException(status_code=422, detail="format must be a non-empty string")
+    sheet = body.get("sheet")
+    if sheet is not None and (not isinstance(sheet, str) or not sheet.strip()):
+        raise HTTPException(status_code=422, detail="sheet must be an exact worksheet name")
+    timeout = _body_timeout(body)
+    return _kit_result(await asyncio.to_thread(
+        office_kit.convert,
+        path,
+        target=target,
+        out_dir=_body_output_dir(body),
+        root=root,
+        sheet=sheet,
+        **({"timeout": timeout} if timeout is not None else {}),
+    ))
+
+
+@router.post("/recalculate")
+async def recalculate_office_workbook(body: dict[str, Any]) -> dict[str, Any]:
+    """Recalculate one workbook's formulas and save the same format with refreshed caches."""
+    root = _body_root(body)
+    path = _body_path(body)
+    format_name = body.get("format")
+    if format_name is not None and (not isinstance(format_name, str) or not format_name.strip()):
+        raise HTTPException(status_code=422, detail="format must be xlsx or ods")
+    timeout = _body_timeout(body)
+    return _kit_result(await asyncio.to_thread(
+        office_kit.recalculate,
+        path,
+        out_dir=_body_output_dir(body),
+        root=root,
+        format=format_name,
+        **({"timeout": timeout} if timeout is not None else {}),
+    ))
+
+
+@router.post("/render-images")
+async def render_office_images(body: dict[str, Any]) -> dict[str, Any]:
+    """Render selected pages, slides, or a whole document to PNG with a manifest."""
+    root = _body_root(body)
+    path = _body_path(body)
+    pages = body.get("pages")
+    if pages is not None and not isinstance(pages, (str, list, tuple)):
+        raise HTTPException(
+            status_code=422, detail="pages must be a list of numbers or a '1-3,5' range string",
+        )
+    dpi = body.get("dpi", office_kit.DEFAULT_DPI)
+    max_pages = body.get("max_pages", office_kit.DEFAULT_MAX_PAGES)
+    max_bytes = body.get("max_bytes", office_kit.DEFAULT_MAX_IMAGE_BYTES)
+    timeout = _body_timeout(body)
+    kwargs: dict[str, Any] = {"out_dir": _body_output_dir(body), "root": root}
+    if body.get("dpi") is not None:
+        kwargs["dpi"] = dpi
+    if body.get("max_pages") is not None:
+        if isinstance(max_pages, bool) or not isinstance(max_pages, int):
+            raise HTTPException(status_code=422, detail="max_pages must be an integer")
+        kwargs["max_pages"] = max_pages
+    if body.get("max_bytes") is not None:
+        if isinstance(max_bytes, bool) or not isinstance(max_bytes, int):
+            raise HTTPException(status_code=422, detail="max_bytes must be an integer")
+        kwargs["max_bytes"] = max_bytes
+    if timeout is not None:
+        kwargs["timeout"] = timeout
+    return _kit_result(
+        await asyncio.to_thread(office_kit.render_images, path, pages=pages, **kwargs),
+    )
 
 
 def _sessions(services: AppServices) -> dict[str, str]:
@@ -213,8 +364,11 @@ async def send_office_context(
     address = body.get("address", "")
     if not isinstance(selection, str) or not selection.strip() or len(selection) > _MAX_CONTEXT_CHARS:
         raise HTTPException(status_code=422, detail=f"selection must contain 1 to {_MAX_CONTEXT_CHARS} characters")
-    if host not in {"Word", "Excel"}:
-        raise HTTPException(status_code=422, detail="host must be Word or Excel")
+    # The manifest declares Document, Workbook, and Presentation hosts, so the
+    # handoff accepts exactly those three; PowerPoint selections used to be
+    # refused here even though the task pane and live-control routes accepted them.
+    if host not in {"Word", "Excel", "PowerPoint"}:
+        raise HTTPException(status_code=422, detail="host must be Word, Excel, or PowerPoint")
     if not isinstance(document_name, str) or len(document_name) > 300:
         raise HTTPException(status_code=422, detail="document_name is invalid")
     if not isinstance(address, str) or len(address) > 300:

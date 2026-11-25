@@ -76,6 +76,28 @@ _SHADOWED_CHECKPOINT_ROWS_SQL = ("SELECT id, codex_reasoning_items FROM messages
 _SET_CODEX_REASONING_SQL = "UPDATE messages SET codex_reasoning_items = ? WHERE id = ?"
 _INVALID = object()  # _json_or sentinel where the fallback must be distinguishable from JSON null
 
+#: Metadata keys that are first-class message columns rather than display metadata.
+#: One list, used by every transcript append surface (``append_message``,
+#: ``append_messages_batch`` and the engine handles) so a field can never be
+#: mapped into ``display_metadata`` by one writer and into its column by another.
+FORMAL_MESSAGE_FIELDS = (
+    "tool_name", "tool_calls", "tool_call_id", "token_count", "finish_reason",
+    "reasoning", "reasoning_content", "reasoning_details", "codex_reasoning_items",
+    "codex_message_items", "platform_message_id", "observed", "effect_disposition",
+    "_compressed_summary", "timestamp", "api_content", "display_kind",
+)
+
+
+def split_message_metadata(metadata: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Split caller metadata into (formal column kwargs, display metadata) once.
+
+    Returns ``(fields, display)``; the input mapping is not mutated. This is the
+    single column-mapping point shared by the handle and the sync wrappers.
+    """
+    values = dict(metadata or {})
+    fields = {key: values.pop(key) for key in FORMAL_MESSAGE_FIELDS if key in values}
+    return fields, values
+
 # Durable projection-cache rows are self-describing: the envelope carries a
 # format generation and a SHA-256 of the canonical payload. A row whose bytes
 # were truncated by a power loss, or tampered with, is a cache miss (the caller
@@ -525,6 +547,26 @@ class SessionMessagesMixin:
             conn.execute(
                 f"UPDATE sessions SET message_count = message_count + {inc} WHERE id = ?", (*params, session_id))
 
+    def _ensure_session_row_on_conn(
+        self, conn, session_id: str, source: str = "api_server",
+    ) -> None:
+        """Upsert a bare session row INSIDE an already-open write transaction.
+
+        The sync wrappers used to call ``ensure_session`` before every append:
+        two committed transactions per user message, each taking the global
+        writer lock. Folding the upsert into the message transaction keeps the
+        "session row never overwrites an existing owner" contract while paying
+        exactly one transaction. Never call ``_execute_write`` from here — the
+        writer lock is non-reentrant.
+        """
+        conn.execute(
+            "INSERT INTO sessions (id, source, created_source, started_at, profile_name) "
+            "VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET source = CASE "
+            "WHEN sessions.source = 'unknown' THEN COALESCE(excluded.source, 'unknown') "
+            "ELSE sessions.source END",
+            (str(session_id), str(source), str(source), time.time(), self._own_profile_name()),
+        )
+
     def append_message(
         self, session_id: str, role: str, content: str | None = None, tool_name: str | None = None, tool_calls: Any = None,
         tool_call_id: str | None = None, token_count: int | None = None, finish_reason: str | None = None, reasoning: str | None = None,
@@ -534,7 +576,7 @@ class SessionMessagesMixin:
         api_content: Optional[str] = None, display_kind: Optional[str] = None,
         display_metadata: Optional[dict[str, Any]] = None, compression_lock_holder: Optional[str] = None,
         turn_lease_holder: Optional[str] = None, turn_lease_ttl_seconds: float = 300.0,
-        message_uid: Optional[str] = None) -> int:
+        message_uid: Optional[str] = None, ensure_session: bool = False) -> int:
         """Append one message; returns the row id and bumps the session counters. ``platform_message_id``:
         the platform's own id. ``api_content``: byte-fidelity sidecar, the exact string sent to the API when
         it differed from ``content``, stored as sent except lone surrogates. ``message_uid``: the id a caller
@@ -550,6 +592,8 @@ class SessionMessagesMixin:
         params = self._message_row_params(
             session_id, role, msg, tool_calls, message_timestamp, keep_reasoning=True)
         def _do(conn):
+            if ensure_session:
+                self._ensure_session_row_on_conn(conn, session_id)
             self._check_transcript_write_guards(conn, session_id, compression_lock_holder,
                 turn_lease_holder=turn_lease_holder, turn_lease_ttl_seconds=turn_lease_ttl_seconds)
             msg_id = conn.execute(_INSERT_MESSAGE_SQL, params).lastrowid
@@ -607,9 +651,11 @@ class SessionMessagesMixin:
     def append_messages_batch(
         self, session_id: str, messages: list[dict[str, Any]], compression_lock_holder: Optional[str] = None,
         turn_lease_holder: Optional[str] = None, chunk_rows: Optional[int] = None,
-        turn_lease_ttl_seconds: float = 300.0) -> int:
+        turn_lease_ttl_seconds: float = 300.0, ensure_session: bool = False) -> int:
         """Append *messages* in ONE write txn (all rows land or none, guards run once); returns the inserted
-        count. ``chunk_rows`` bounds txn size for LARGE copies (branch seeds; FTS triggers run per row)."""
+        count. ``chunk_rows`` bounds txn size for LARGE copies (branch seeds; FTS triggers
+        run per row). ``ensure_session`` folds the bare session-row upsert into the first
+        transaction."""
         if not messages:
             return 0
         if chunk_rows is not None and len(messages) > chunk_rows:
@@ -618,9 +664,12 @@ class SessionMessagesMixin:
                 self._stamp_tool_call_uids(msg, _parse_tool_calls(msg.get("tool_calls")), tool_uid_index)
             return sum(self.append_messages_batch(session_id, messages[start:start + chunk_rows],
                     compression_lock_holder=compression_lock_holder, turn_lease_holder=turn_lease_holder,
-                    turn_lease_ttl_seconds=turn_lease_ttl_seconds)
+                    turn_lease_ttl_seconds=turn_lease_ttl_seconds,
+                    ensure_session=ensure_session and start == 0)
                 for start in range(0, len(messages), chunk_rows))
         def _do(conn):
+            if ensure_session:
+                self._ensure_session_row_on_conn(conn, session_id)
             self._check_transcript_write_guards(conn, session_id, compression_lock_holder,
                 turn_lease_holder=turn_lease_holder, turn_lease_ttl_seconds=turn_lease_ttl_seconds)
             from atlas.engine.agent.transcript_repair import resolve_and_repair_transcript_batch
