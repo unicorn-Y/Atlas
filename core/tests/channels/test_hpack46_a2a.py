@@ -447,4 +447,3 @@ async def test_adapter_rejects_invalid_card() -> None:
 
 async def _noop_dispatch(event) -> None:
     return None
-
