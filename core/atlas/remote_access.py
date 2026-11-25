@@ -35,7 +35,6 @@ import time
 from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any, Protocol
 
 from atlas.config import DATA_ROOT
@@ -276,32 +275,23 @@ def remote_token_valid(token: str | None) -> bool:
         return valid
 
 
-def _api_token() -> str:
-    expected = os.environ.get("ATLAS_API_TOKEN", "")
-    if expected:
-        return expected
-    data_dir = (
-        Path(os.environ.get("ATLAS_DATA_DIR")) / "data"
-        if os.environ.get("ATLAS_DATA_DIR")
-        else DATA_ROOT / "data"
-    )
-    try:
-        return (data_dir / "runtime" / "api-token").read_text(encoding="utf-8").strip()
-    except OSError:
-        return ""
-
-
 def principal_for_token(token: str | None) -> Principal | None:
     """Resolve a bearer token to the caller it represents, or ``None``.
 
     The desktop API token is the owner. A valid remote session keeps the
     principal recorded when it was minted; legacy records without a
     ``principal`` field stay owner sessions so existing links keep working.
+
+    Token resolution is imported from :mod:`atlas.origin_guard` instead of being
+    re-implemented here: the two copies could disagree on ``ATLAS_DATA_DIR`` and
+    the guard would trust a caller this module calls unauthenticated.
     """
+
+    from atlas.origin_guard import _expected_api_token
 
     if not token or len(token) > 256:
         return None
-    expected = _api_token()
+    expected = _expected_api_token()
     if expected:
         try:
             if secrets.compare_digest(token, expected):

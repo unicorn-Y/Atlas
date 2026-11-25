@@ -37,6 +37,13 @@ def build_node_context(graph: WorkflowGraph, node: WorkflowNode) -> str:
         details.append("Owned files:\n" + "\n".join(f"- {path}" for path in node.files))
     if dependencies:
         details.append("Completed dependency outputs:\n" + json.dumps(dependencies, ensure_ascii=False, indent=2))
+    if node.idempotency_key:
+        details.append(
+            "Node idempotency key (stable across retries and resume):\n"
+            f"{node.idempotency_key}\n"
+            "If you perform an external side effect, key it by this value so a retried "
+            "attempt does not duplicate work already committed for the same node."
+        )
     details.append("Execute only this node's scope. Return a concise report with changes, validation, and residual risk.")
     return "\n\n".join(details)
 

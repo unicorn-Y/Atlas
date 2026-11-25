@@ -114,12 +114,59 @@ async def list_runs(limit: int = 100) -> dict[str, Any]:
 
 
 @router.get("/runs/{workflow_id}")
-async def get_run(workflow_id: str) -> dict[str, Any]:
+async def get_run(workflow_id: str, after_sequence: int = 0) -> dict[str, Any]:
     journal = WorkflowJournal()
     try:
         graph = journal.load_graph(workflow_id)
         status = journal.status(workflow_id)
+        latest = journal.latest_sequence(workflow_id)
+        events = journal.observe(workflow_id, after_sequence=max(0, int(after_sequence)))
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Workflow run not found") from exc
-    return {"workflow_id": workflow_id, "status": status, "graph": graph_to_dict(graph),
-            "events": journal.events(workflow_id)}
+    return {
+        "workflow_id": workflow_id,
+        "status": status,
+        "graph": graph_to_dict(graph),
+        "latest_sequence": latest,
+        "events": events,
+        "node_commits": journal.node_commits(workflow_id),
+    }
+
+
+@router.get("/runs/{workflow_id}/events")
+async def get_run_events(workflow_id: str, after_sequence: int = 0) -> dict[str, Any]:
+    """Ordered observation read: the durable stream with monotonic sequence numbers.
+
+    A reconnecting observer passes the last sequence it saw and receives exactly
+    the events it missed; a paused or restarted run replays from the same stream.
+    """
+    journal = WorkflowJournal()
+    try:
+        latest = journal.latest_sequence(workflow_id)
+        events = journal.observe(workflow_id, after_sequence=max(0, int(after_sequence)))
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Workflow run not found") from exc
+    return {
+        "workflow_id": workflow_id,
+        "latest_sequence": latest,
+        "after_sequence": max(0, int(after_sequence)),
+        "events": events,
+        "has_more": bool(events) and int(events[-1].get("sequence", 0)) < latest,
+    }
+
+
+@router.get("/runs/{workflow_id}/commits")
+async def get_run_commits(workflow_id: str) -> dict[str, Any]:
+    """Node-level idempotency ledger: which side effects are durably committed."""
+    journal = WorkflowJournal()
+    try:
+        status = journal.status(workflow_id)
+        commits = journal.node_commits(workflow_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Workflow run not found") from exc
+    return {
+        "workflow_id": workflow_id,
+        "status": status,
+        "committed_node_ids": sorted(commits),
+        "commits": commits,
+    }

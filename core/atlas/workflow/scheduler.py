@@ -1,6 +1,12 @@
 # Ported from zai-org/ZCode@aac4755666d09fdcd70272fcf063c077a639015f: apps/zcode-cli/packages/core/src/workflow/scheduler.ts (Apache-2.0)
 # Collection scheduling thresholds follow apps/zcode-cli/packages/core/src/workflow/scheduler/collection-planner.ts at the same commit.
-"""Bounded DAG scheduling with durable events, retries, pause, and resume."""
+"""Bounded DAG scheduling with a durable, ordered observation stream.
+
+``journal.py`` owns ordering and idempotent node commits; this scheduler is the
+only runner that advances a graph. Pause, cancel, retry and crash recovery all
+pass through the same loop head, so there is no second execution path that could
+re-dispatch a node whose side effect is already durably committed.
+"""
 
 from __future__ import annotations
 
@@ -9,11 +15,16 @@ from collections.abc import Callable
 from typing import Any
 from uuid import uuid4
 
-from .events import emit_event
-from .graph import blocked_nodes, ordered_ready_nodes, validate_graph
+from .graph import (
+    blocked_nodes,
+    ensure_idempotency_keys,
+    ordered_ready_nodes,
+    validate_graph,
+)
 from .journal import WorkflowJournal
 from .lifecycle import activate_node, fail_node, reconcile_for_resume
 from .node_runner import run_workflow_node
+from .observe import WorkflowObserver
 from .planner import PlannerCallback, expand_collection
 from .types import NodeResult, SubagentRunner, WorkflowGraph, WorkflowNode, WorkflowResult
 
@@ -62,103 +73,127 @@ async def _run_workflow_impl(
     _resume: bool,
     _active: dict[str, asyncio.Task[tuple[float, NodeResult | None, Exception | None]]] | None = None,
 ) -> WorkflowResult:
-    """Run or resume a DAG, persisting every transition in the dedicated SQLite journal.
-
-    ``max_parallel`` is supplied by the caller for each run. Nodes run through the injected
-    ``SubagentRunner`` and planner model calls use only the optional callback.
-    """
+    """Run or resume a DAG, persisting every transition in the dedicated SQLite journal."""
     if not isinstance(max_parallel, int) or isinstance(max_parallel, bool) or max_parallel < 1:
         raise ValueError("max_parallel must be at least 1")
     if not graph.workflow_id:
         graph.workflow_id = str(uuid4())
     validate_graph(graph)
-    journal = journal or WorkflowJournal()
-    current, prior_status, pause_requested, created = journal.ensure_graph(graph, resume=_resume)
+    store = journal or WorkflowJournal()
+    current, prior_status, pause_requested, created = store.ensure_graph(graph, resume=_resume)
     if prior_status in {"completed", "failed", "cancelled"}:
         return WorkflowResult(current.workflow_id or "", prior_status, current)
+    ensure_idempotency_keys(current)
     if pause_requested:
-        journal.clear_pause_request(current.workflow_id or "")
+        store.clear_pause_request(current.workflow_id or "")
+
+    workflow_id = current.workflow_id or ""
+    observer = WorkflowObserver(store, workflow_id, on_event)
+    committed = {} if created else store.node_commits(workflow_id)
 
     if created:
-        await emit_event(journal, current, on_event, "workflow_started", message="Workflow started.", status="running")
+        await observer.emit(
+            current, "workflow_started", message="Workflow started.", status="running"
+        )
     else:
-        repaired = reconcile_for_resume(current)
-        await emit_event(
-            journal,
+        recovered = reconcile_for_resume(current, committed)
+        for node_id in recovered["adopted"]:
+            commit = committed.get(node_id) or {}
+            await observer.emit(
+                current,
+                "node_adopted",
+                node_id=node_id,
+                message=f"Node adopted from its durable commit: {node_id}",
+                payload={
+                    "idempotency_key": commit.get("idempotency_key"),
+                    "committed_at": commit.get("committed_at"),
+                    "attempt": commit.get("attempt"),
+                },
+                status="running",
+            )
+        await observer.emit(
             current,
-            on_event,
             "workflow_resumed",
-            message="Workflow resumed from its journal." if not repaired else "Workflow resumed; interrupted active nodes were reset to pending.",
-            payload={"repaired_node_ids": repaired},
+            message=(
+                "Workflow resumed from its journal."
+                if not recovered["repaired"] and not recovered["adopted"]
+                else "Workflow resumed; committed nodes were adopted and interrupted active nodes were reset."
+            ),
+            payload={
+                "adopted_node_ids": recovered["adopted"],
+                "repaired_node_ids": recovered["repaired"],
+            },
             status="running",
         )
 
     active = _active if _active is not None else {}
     consecutive_failures = 0
     threshold_reached = False
+    emitted_phases: set[str] = set()
 
     while True:
-        if journal.cancel_requested(current.workflow_id or ""):
-            for task in active.values():
-                if not task.done():
-                    task.cancel()
-            if active:
-                await asyncio.gather(*active.values(), return_exceptions=True)
-            active.clear()
-            for node in current.nodes:
-                if node.status == "active":
-                    node.status = "cancelled"
-            await emit_event(journal, current, on_event, "workflow_cancelled", message="Workflow stopped by user.", status="cancelled")
-            return WorkflowResult(current.workflow_id or "", "cancelled", current)
-        pause_now = journal.pause_requested(current.workflow_id or "")
+        if store.cancel_requested(workflow_id):
+            return await _cancel_result(current, observer, active)
+
+        # One pause decision for the whole loop head: a requested pause or the
+        # failure threshold drains in-flight nodes before settling.
+        pause_now = store.pause_requested(workflow_id)
         if pause_now or threshold_reached:
             if active:
-                await _collect_completed(active, current, journal, on_event)
+                await _collect_completed(active, current, observer, committed)
                 continue
             reason = "requested" if pause_now else "failure_threshold"
-            return await _pause_result(current, journal, on_event, reason)
+            return await _pause_result(current, observer, reason)
 
         planners_ran = 0
         if planner is not None:
-            planners_ran = await _advance_collections(current, planner, journal, on_event)
+            planners_ran = await _advance_collections(current, planner, observer)
 
-        if journal.pause_requested(current.workflow_id or ""):
-            if active:
-                await _collect_completed(active, current, journal, on_event)
-                continue
-            return await _pause_result(current, journal, on_event, "requested")
+        # Re-check at the head of the next iteration instead of duplicating the
+        # drain-and-pause branch here.
+        if store.pause_requested(workflow_id):
+            continue
 
         if _all_settled(current) and _collections_exhausted(current, planner is not None):
             final_status = "failed" if any(node.status == "failed" for node in current.nodes) else "completed"
-            await emit_event(
-                journal,
+            await observer.emit(
                 current,
-                on_event,
                 "workflow_completed",
                 message="Workflow graph reached a terminal state.",
-                payload={"status": final_status, "failed_node_ids": [node.id for node in current.nodes if node.status == "failed"]},
+                payload={
+                    "status": final_status,
+                    "failed_node_ids": [node.id for node in current.nodes if node.status == "failed"],
+                },
                 status=final_status,
             )
-            return WorkflowResult(current.workflow_id or "", final_status, current)
+            return WorkflowResult(workflow_id, final_status, current)
 
         ready = ordered_ready_nodes(current)
         if planners_ran and not ready and not active and not _all_settled(current):
             continue
         if planners_ran and _all_settled(current) and not _collections_exhausted(current, planner is not None):
             continue
+        if await _adopt_committed(ready, current, observer, committed):
+            continue
+        await _emit_phases(ready, current, observer, emitted_phases)
         dispatched = 0
         for node in ready:
             if len(active) >= max_parallel:
                 break
             activate_node(node)
-            await emit_event(
-                journal,
+            await observer.emit(
                 current,
-                on_event,
                 "node_started",
                 node_id=node.id,
                 message=f"Node started: {node.title or node.id}",
-                payload={"attempt": node.attempts + 1, "owner": node.owner, "files": node.files},
+                payload={
+                    "attempt": node.attempts + 1,
+                    "owner": node.owner,
+                    "files": node.files,
+                    "phase": node.phase,
+                    "label": node.label,
+                    "idempotency_key": node.idempotency_key,
+                },
                 status="running",
             )
             active[node.id] = asyncio.create_task(_run_node(current, node, runner))
@@ -167,7 +202,7 @@ async def _run_workflow_impl(
             continue
 
         if active:
-            outcomes = await _collect_completed(active, current, journal, on_event)
+            outcomes = await _collect_completed(active, current, observer, committed)
             for _, success in outcomes:
                 consecutive_failures = 0 if success else consecutive_failures + 1
                 if consecutive_failures >= current.failure_threshold:
@@ -176,16 +211,14 @@ async def _run_workflow_impl(
 
         # No node can progress and collection expansion did not add work: retain the graph
         # for explicit resume and expose the blocked frontier in the event journal.
-        await emit_event(
-            journal,
+        await observer.emit(
             current,
-            on_event,
             "workflow_paused",
             message="Workflow paused because pending nodes are blocked or the graph is deadlocked.",
             payload={"reason": "deadlock", "blocked_nodes": blocked_nodes(current)},
             status="paused",
         )
-        return WorkflowResult(current.workflow_id or "", "paused", current, "Workflow graph is deadlocked.")
+        return WorkflowResult(workflow_id, "paused", current, "Workflow graph is deadlocked.")
 
 
 def pause_workflow(workflow_id: str, *, journal: WorkflowJournal | None = None) -> None:
@@ -202,10 +235,13 @@ async def resume_workflow(
     planner: PlannerCallback | None = None,
     journal: WorkflowJournal | None = None,
 ) -> WorkflowResult:
-    """Load a journaled graph and continue it through the same scheduler entry point."""
+    """Load a journaled graph and continue it through the same scheduler entry point.
+
+    The scheduler itself clears a pending pause request on resume, so this is a
+    single delegation rather than a second resume branch.
+    """
     store = journal or WorkflowJournal()
     graph = store.load_graph(workflow_id)
-    store.clear_pause_request(workflow_id)
     return await run_workflow(
         graph,
         runner,
@@ -217,11 +253,76 @@ async def resume_workflow(
     )
 
 
+async def _adopt_committed(
+    ready: list[WorkflowNode],
+    graph: WorkflowGraph,
+    observer: WorkflowObserver,
+    committed: dict[str, dict[str, Any]],
+) -> bool:
+    """Complete ready nodes whose side effect already has a durable commit.
+
+    This is the last line of defence before dispatch: even a graph snapshot that
+    still lists a committed node as pending cannot cause a second execution.
+    """
+    adopted = False
+    for node in ready:
+        commit = committed.get(node.id)
+        if commit is None:
+            continue
+        node.status = "completed"
+        node.error = None
+        node.output = commit.get("output")
+        metadata = commit.get("metadata")
+        node.metadata = dict(metadata) if isinstance(metadata, dict) else {}
+        await observer.emit(
+            graph,
+            "node_adopted",
+            node_id=node.id,
+            message=f"Node adopted from its durable commit: {node.title or node.id}",
+            payload={
+                "idempotency_key": node.idempotency_key,
+                "committed_at": commit.get("committed_at"),
+                "attempt": commit.get("attempt"),
+            },
+            status="running",
+        )
+        adopted = True
+    return adopted
+
+
+async def _emit_phases(
+    ready: list[WorkflowNode],
+    graph: WorkflowGraph,
+    observer: WorkflowObserver,
+    emitted: set[str],
+) -> None:
+    """Announce each PTC phase once, before its first node starts."""
+    by_title = {phase.title: phase for phase in graph.phases}
+    for node in ready:
+        title = node.phase
+        if not title or title in emitted:
+            continue
+        emitted.add(title)
+        phase = by_title.get(title)
+        await observer.emit(
+            graph,
+            "workflow_phase",
+            message=f"Phase started: {title}",
+            payload={
+                "title": title,
+                "detail": getattr(phase, "detail", None),
+                "provider": getattr(phase, "provider", None),
+                "model": getattr(phase, "model", None),
+            },
+            status="running",
+        )
+
+
 async def _collect_completed(
     active: dict[str, asyncio.Task[tuple[float, NodeResult | None, Exception | None]]],
     graph: WorkflowGraph,
-    journal: WorkflowJournal,
-    on_event: Callable[[dict[str, Any]], Any],
+    observer: WorkflowObserver,
+    committed: dict[str, dict[str, Any]],
 ) -> list[tuple[str, bool]]:
     done, _ = await asyncio.wait(active.values(), return_when=asyncio.FIRST_COMPLETED)
     outcomes: list[tuple[str, bool]] = []
@@ -241,14 +342,16 @@ async def _collect_completed(
             ImportError, AssertionError,
         ) as exc:
             retry = fail_node(graph, node, str(exc) or exc.__class__.__name__)
-            await emit_event(
-                journal,
+            await observer.emit(
                 graph,
-                on_event,
                 "node_failed",
                 node_id=node.id,
                 message=node.error or "Node failed.",
-                payload={"attempt": node.attempts, "retry": retry},
+                payload={
+                    "attempt": node.attempts,
+                    "retry": retry,
+                    "idempotency_key": node.idempotency_key,
+                },
                 status="running",
             )
             outcomes.append((node_id, False))
@@ -257,16 +360,30 @@ async def _collect_completed(
             node.error = None
             node.output = result.response
             node.metadata = dict(result.metadata or {})
-            await emit_event(
-                journal,
+            commit = {
+                "node_id": node.id,
+                "idempotency_key": node.idempotency_key,
+                "attempt": node.attempts,
+                "output": result.response,
+                "metadata": node.metadata,
+            }
+            await observer.emit(
                 graph,
-                on_event,
                 "node_completed",
                 node_id=node.id,
                 message=f"Node completed: {node.title or node.id}",
-                payload={"model": result.model, "metadata": node.metadata},
+                payload={
+                    "model": result.model,
+                    "metadata": node.metadata,
+                    "idempotency_key": node.idempotency_key,
+                },
                 status="running",
+                node_commit=commit,
             )
+            committed[node.id] = {
+                **commit,
+                "committed_at": "",
+            }
             outcomes.append((node_id, True))
     return outcomes
 
@@ -289,8 +406,7 @@ async def _run_node(
 async def _advance_collections(
     graph: WorkflowGraph,
     planner: PlannerCallback,
-    journal: WorkflowJournal,
-    on_event: Callable[[dict[str, Any]], Any],
+    observer: WorkflowObserver,
 ) -> int:
     from .graph import collection_frontier, collection_node_ids
 
@@ -314,23 +430,27 @@ async def _advance_collections(
         if collection.planner_runs >= collection.max_planner_runs or collection.error_count >= collection.max_consecutive_errors:
             collection.exhausted = True
             collection.status = "exhausted"
-            await emit_event(
-                journal,
+            await observer.emit(
                 graph,
-                on_event,
                 "collection_exhausted",
-                payload={"collection_id": collection.collection_id, "reason": "planner_limit" if collection.planner_runs >= collection.max_planner_runs else "planner_error_threshold"},
+                payload={
+                    "collection_id": collection.collection_id,
+                    "reason": "planner_limit" if collection.planner_runs >= collection.max_planner_runs else "planner_error_threshold",
+                },
             )
             continue
 
         collection.planner_runs += 1
         planners_ran += 1
-        await emit_event(
-            journal,
+        await observer.emit(
             graph,
-            on_event,
             "planner_started",
-            payload={"collection_id": collection.collection_id, "frontier": frontier, "planner_runs": collection.planner_runs, "unseen_completions": unseen},
+            payload={
+                "collection_id": collection.collection_id,
+                "frontier": frontier,
+                "planner_runs": collection.planner_runs,
+                "unseen_completions": unseen,
+            },
         )
         try:
             added_ids = await expand_collection(
@@ -346,21 +466,25 @@ async def _advance_collections(
             collection.error_count += 1
             collection.exhausted = collection.error_count >= collection.max_consecutive_errors
             collection.status = "exhausted" if collection.exhausted else "draining"
-            await emit_event(
-                journal,
+            await observer.emit(
                 graph,
-                on_event,
                 "planner_failed",
                 message=str(exc),
-                payload={"collection_id": collection.collection_id, "error_count": collection.error_count, "exhausted": collection.exhausted},
+                payload={
+                    "collection_id": collection.collection_id,
+                    "error_count": collection.error_count,
+                    "exhausted": collection.exhausted,
+                },
             )
             continue
-        await emit_event(
-            journal,
+        await observer.emit(
             graph,
-            on_event,
             "planner_completed",
-            payload={"collection_id": collection.collection_id, "added_node_ids": added_ids, "node_count": len(added_ids)},
+            payload={
+                "collection_id": collection.collection_id,
+                "added_node_ids": added_ids,
+                "node_count": len(added_ids),
+            },
         )
     return planners_ran
 
@@ -375,16 +499,36 @@ def _collections_exhausted(graph: WorkflowGraph, has_planner: bool) -> bool:
     return all(not collection.explorable or collection.exhausted or collection.status == "exhausted" for collection in graph.collections)
 
 
+async def _cancel_result(
+    graph: WorkflowGraph,
+    observer: WorkflowObserver,
+    active: dict[str, asyncio.Task[tuple[float, NodeResult | None, Exception | None]]],
+) -> WorkflowResult:
+    for task in active.values():
+        if not task.done():
+            task.cancel()
+    if active:
+        await asyncio.gather(*active.values(), return_exceptions=True)
+    active.clear()
+    for node in graph.nodes:
+        if node.status == "active":
+            node.status = "cancelled"
+    await observer.emit(
+        graph,
+        "workflow_cancelled",
+        message="Workflow stopped by user.",
+        status="cancelled",
+    )
+    return WorkflowResult(graph.workflow_id or "", "cancelled", graph)
+
+
 async def _pause_result(
     graph: WorkflowGraph,
-    journal: WorkflowJournal,
-    on_event: Callable[[dict[str, Any]], Any],
+    observer: WorkflowObserver,
     reason: str,
 ) -> WorkflowResult:
-    await emit_event(
-        journal,
+    await observer.emit(
         graph,
-        on_event,
         "workflow_paused",
         message="Workflow paused after active nodes settled.",
         payload={"reason": reason},

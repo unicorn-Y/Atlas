@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import inspect
 import json
-from typing import Any, Awaitable, Callable, Mapping, Protocol
+from typing import Any, Awaitable, Mapping, Protocol
 
 from .graph import validate_graph
 from .prompts import build_collection_prompt, build_planner_prompt

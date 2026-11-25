@@ -6,7 +6,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol, TypedDict
 
-
 NodeStatus = Literal["pending", "active", "completed", "failed", "skipped", "cancelled"]
 WorkflowStatus = Literal["running", "paused", "completed", "failed", "cancelled"]
 
@@ -33,6 +32,23 @@ class WorkflowNode:
     output: str | None = None
     collection_id: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
+    #: PTC progress group this node belongs to (``phase("...")`` in a script).
+    phase: str | None = None
+    #: Display label, kept distinct from the node title for scripted workflows.
+    label: str = ""
+    #: Stable per-node idempotency key, persisted with the graph. A resumed run
+    #: never re-executes a node whose key already has a durable commit record.
+    idempotency_key: str = ""
+
+
+@dataclass
+class WorkflowPhase:
+    """One declared progress phase (PTC vocabulary only; no execution semantics)."""
+
+    title: str
+    detail: str | None = None
+    provider: str | None = None
+    model: str | None = None
 
 
 @dataclass
@@ -74,6 +90,12 @@ class WorkflowGraph:
     max_attempts: int = 3
     failure_threshold: int = 3
     collections: list[WorkflowCollection] = field(default_factory=list)
+    #: ``dag`` for planner/scheduler graphs, ``ptc`` for script-authored orchestration.
+    kind: str = "dag"
+    #: Declared progress phases for a PTC workflow, in script order.
+    phases: list[WorkflowPhase] = field(default_factory=list)
+    #: Inputs exposed verbatim to a PTC script as ``args``.
+    args: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass

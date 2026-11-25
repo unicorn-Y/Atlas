@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 
+from atlas.api import gateway_run_controller as run_control
 from atlas.api.app_services import AppServices
 from atlas.api.dependencies import get_app_services
 from atlas.cluster_control import audit, peer_by_id, read_state, update_peer, write_state
@@ -202,18 +203,15 @@ async def cluster_operation(
     if run is None:
         raise HTTPException(status_code=404, detail="Run is not present on this instance")
     if action == "pause":
-        run.pause_event.clear(); run.status = "paused"
-        await services.runtime_mgr.send_run(run, run.next_envelope("run.paused", {}), "")
+        outcome = await run_control.pause(services.runtime_mgr, run_id)
     elif action == "resume":
-        run.pause_event.set(); run.status = "running"
-        await services.runtime_mgr.send_run(run, run.next_envelope("run.resumed", {}), "")
+        outcome = await run_control.resume(services.runtime_mgr, run_id)
     else:
-        run.cancel_event.set()
-        if run.task is not None and not run.task.done():
-            run.task.cancel(); await asyncio.gather(run.task, return_exceptions=True)
-        run.status = "cancelled"
-        if not any(event.get("event") in {"run.completed", "run.failed", "run.cancelled"} for event in run.events):
-            await services.runtime_mgr.send_run(run, run.next_envelope("run.cancelled", {}), "")
+        outcome = await run_control.cancel(services.runtime_mgr, run_id)
+    if outcome.error is not None:
+        # The controller owns the state machine; a peer asking for an
+        # impossible transition gets the same reason the local socket sees.
+        raise HTTPException(status_code=409, detail=outcome.error)
     await services.runtime_mgr.persist_run(run)
     audit(f"run.{action}", subject_id=run_id)
     return {"run_id": run_id, "status": run.status}
