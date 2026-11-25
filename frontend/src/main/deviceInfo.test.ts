@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DeviceInfoSources } from './deviceInfo.js';
-import { readDeviceInfo } from './deviceInfo.js';
+import { readDeviceInfo, readHostDeviceInfo } from './deviceInfo.js';
 
 function sources(overrides: Partial<DeviceInfoSources> = {}): DeviceInfoSources {
   return {
@@ -33,5 +33,22 @@ describe('device info', () => {
   it('never includes identifying machine or user fields', () => {
     const result = readDeviceInfo(sources());
     for (const forbidden of ['hostname=', 'username=', 'serial=', 'user=']) expect(result).not.toContain(forbidden);
+  });
+
+  it('reports real process/native architecture and GPU fields when supplied', () => {
+    expect(readDeviceInfo(sources({ processArch: () => 'ia32', nativeArch: () => 'x64', gpu: () => 'NVIDIA RTX' })))
+      .toContain('app_arch=x64; process_arch=ia32; native_arch=x64');
+    expect(readDeviceInfo(sources({ gpu: () => 'NVIDIA RTX' }))).toContain('gpu=NVIDIA RTX');
+  });
+
+  it('omits failed architecture and GPU probes instead of inventing values', () => {
+    const value = readDeviceInfo(sources({ processArch: () => { throw Error('denied'); }, nativeArch: () => undefined, gpu: () => '' }));
+    expect(value).not.toMatch(/process_arch=|native_arch=|gpu=/);
+  });
+
+  it('loads GPU details asynchronously without blocking the synchronous formatter', async () => {
+    const gpuProbe = async () => '0x10de:0x2684';
+    await expect(readHostDeviceInfo(sources({ nativeArch: () => 'x64' }), gpuProbe))
+      .resolves.toContain('gpu=0x10de:0x2684');
   });
 });
