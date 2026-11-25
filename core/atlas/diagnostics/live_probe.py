@@ -1,6 +1,6 @@
 """Opt-in, bounded, read-only provider probes for Atlas diagnostics (HPACK-30).
 
-Port of the safety contract of the reference ``hermes doctor --live`` module:
+Port of the reference doctor --live safety contract:
 
 * **Opt-in only.** With ``live=False`` (the default) this module performs *zero*
   network I/O and returns an empty list — probe targets are not even resolved.
