@@ -328,7 +328,8 @@ class StuckDecision:
 
 class StuckDetector:
     def __init__(self, *, action_observation: int = 4, action_error: int = 3,
-                 monologue: int = 3, alternating_pattern: int = 6) -> None:
+                 monologue: int = 3, alternating_pattern: int = 6,
+                 max_tool_dispatches: int = 200) -> None:
         self.action_observation = max(1, action_observation)
         self.action_error = max(1, action_error)
         self.monologue = max(1, monologue)
@@ -341,6 +342,31 @@ class StuckDetector:
         self._sequence = 0
         self._last_decision_sequence = -1
         self._after_nudge: deque[tuple[str, Any]] = deque(maxlen=self.events.maxlen)
+        self.max_tool_dispatches = max(0, int(max_tool_dispatches))
+        self.tool_dispatches = 0
+        self._result_views: dict[tuple[str, str], tuple[int, str]] = {}
+
+    def allow_tool_dispatch(self) -> bool:
+        """Reserve one dispatch slot for this turn; call before handing off a tool."""
+        if self.max_tool_dispatches and self.tool_dispatches >= self.max_tool_dispatches:
+            return False
+        self.tool_dispatches += 1
+        return True
+
+    def model_result_view(self, tool_name: str, arguments: Any, content: Any,
+                          receipt: Any = None) -> tuple[Any, dict[str, Any]]:
+        """Compact duplicate text only; multimodal/non-text content always passes through."""
+        if not isinstance(content, str) or _contains_image_block(content):
+            return content, {"duplicate": False, "receipt": receipt}
+        key = (_fingerprint([tool_name, arguments]), _fingerprint(content))
+        prior = self._result_views.get(key)
+        if prior is None:
+            self._result_views[key] = (1, str(receipt or ""))
+            return content, {"duplicate": False, "receipt": receipt}
+        count, first_receipt = prior
+        self._result_views[key] = (count + 1, first_receipt)
+        stub = f"[Repeated {tool_name} result; see earlier result (receipt {first_receipt or 'unavailable'}).]"
+        return stub, {"duplicate": True, "receipt": receipt, "first_receipt": first_receipt}
 
     def _observe(self, kind: str, value: Any) -> None:
         event = (kind, value)
@@ -373,6 +399,8 @@ class StuckDetector:
         self._nudged = False
         self._sequence += 1
         self._last_decision_sequence = -1
+        self.tool_dispatches = 0
+        self._result_views.clear()
 
     def _reason(self, events: list[tuple[str, Any]]) -> str | None:
         pairs = [value for kind, value in events if kind == "tool"]
@@ -419,3 +447,13 @@ class StuckDetector:
 
     def is_stuck(self) -> bool:
         return self._reason(list(self.events)) is not None
+
+
+def _contains_image_block(value: Any) -> bool:
+    if isinstance(value, dict):
+        if str(value.get("type") or "").lower() in {"image", "image_url", "input_image"}:
+            return True
+        return any(_contains_image_block(item) for item in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_contains_image_block(item) for item in value)
+    return False
