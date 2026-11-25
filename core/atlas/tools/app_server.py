@@ -82,6 +82,38 @@ def _resolve_session_working_directory(
     return str(candidate)
 
 
+def _usage_context_window(orchestrator: Any, usage_row: dict[str, Any]) -> int:
+    """Context window for a provider usage row that carries no ``context_limit``.
+
+    Better-engineered agent usage rows omit the window; Zed's context indicator
+    still needs one, so ask the run's model manager for the row's model (then
+    the manager's current model). Any failure yields 0 — a missing window must
+    never interrupt the run.
+    """
+    try:
+        manager = getattr(orchestrator, "_model_mgr", None)
+        resolver = getattr(manager, "context_window_for_model", None)
+        if not callable(resolver):
+            return 0
+        current = getattr(manager, "current_model", "")
+        if callable(current):
+            current = current()
+        for candidate in (str(usage_row.get("model") or ""), str(current or "")):
+            if not candidate:
+                continue
+            try:
+                window = int(resolver(candidate) or 0)
+            except (TypeError, ValueError, KeyError, AttributeError, RuntimeError, OSError):
+                window = 0
+            if window > 0:
+                return window
+    except Exception:  # the indicator is optional; the run is not
+        logging.getLogger(__name__).debug(
+            "app-server could not resolve a fallback context window", exc_info=True,
+        )
+    return 0
+
+
 def _acp_config_options(permission_preset: str) -> list[dict[str, Any]]:
     from atlas.approval_policy import PERMISSION_PRESETS
 
@@ -169,9 +201,15 @@ async def serve_stdio(*, workspace: str | None = None,
         pending_session_waits: dict[str, list[asyncio.Future[None]]] = {}
         wait_responders: set[asyncio.Task[None]] = set()
         session_fs: dict[str, dict[str, bool]] = {}
+        from atlas.tools import acp_extensions as acp_ext
         from atlas.tools.acp_fs import (
-            AcpFilesystem, capabilities_from_initialize, reset_current, set_current,
+            AcpFilesystem,
+            capabilities_from_initialize,
+            reset_current,
+            set_current,
         )
+        # Raw initialize capabilities the typed SDK models drop (elicitation.form).
+        acp_client_features: dict[str, Any] = {}
         outgoing: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
 
         async def write_output() -> None:
@@ -617,9 +655,25 @@ async def serve_stdio(*, workspace: str | None = None,
             pending_attempt_text: dict[str, list[str]] = {}
             message_id = str(uuid.uuid4())
             outcome = "failed"
+            # Three-valued ACP edit gate; bound for this run only (never CLI/gateway).
+            edit_guard: acp_ext.EditApprovalGuard | None = None
+            # Last provider usage row that carried a real context window.
+            run_usage: dict[str, int] = {}
 
             async def approve(event_id: str, tool_name: str, args: dict[str, Any]) -> str:
                 if acp:
+                    proposal = acp_ext.build_edit_proposal(
+                        tool_name, args, str(session.get("workspace") or ""),
+                    )
+                    guard = acp_ext.current_edit_guard() or edit_guard
+                    if proposal is not None and guard is not None:
+                        # True -> allow, False -> deny, None -> the permission
+                        # card below is this run's ask channel.
+                        decision = guard.approve(proposal)
+                        if decision is True:
+                            return "allow"
+                        if decision is False:
+                            return "deny"
                     permission_id = f"acp-permission-{uuid.uuid4().hex}"
                     future = asyncio.get_running_loop().create_future()
                     pending_acp_permissions[permission_id] = future
@@ -673,7 +727,54 @@ async def serve_stdio(*, workspace: str | None = None,
             async def ask_user(call_id: str, prompt_text: str,
                                options: list[str] | None = None) -> str:
                 if acp:
-                    return "This ACP v1 adapter does not support free-text elicitation; use Atlas app-server input/request."
+                    if cancel.is_set():
+                        # A question that reaches a cancelled run must stop with
+                        # cancellation semantics, never hang or fake an answer.
+                        raise asyncio.CancelledError()
+                    if acp_client_features.get("elicitation_form"):
+                        request_id = f"acp-elicitation-{uuid.uuid4().hex}"
+                        future = asyncio.get_running_loop().create_future()
+                        pending_client_requests[request_id] = future
+                        try:
+                            await outgoing.put({
+                                "jsonrpc": "2.0", "id": request_id,
+                                "method": acp_ext.ELICITATION_METHOD,
+                                "params": acp_ext.build_elicitation_form(
+                                    session_id, prompt_text, list(options or []),
+                                ),
+                            })
+                            result = await _wait_with_cancel(future, cancel)
+                        finally:
+                            pending_client_requests.pop(request_id, None)
+                        if cancel.is_set():
+                            raise asyncio.CancelledError()
+                        answer = acp_ext.elicited_answer(result)
+                        # None means the client sent an unrecognized payload: an
+                        # unanswered question, never a fabricated string.
+                        return answer if answer is not None else ""
+                    # Clients without form elicitation still render permission
+                    # cards, so offer the choices there (last option: Skip).
+                    request_id = f"acp-permission-{uuid.uuid4().hex}"
+                    permission_params, answer_map = acp_ext.build_permission_fallback(
+                        session_id, prompt_text, list(options or []),
+                    )
+                    future = asyncio.get_running_loop().create_future()
+                    pending_acp_permissions[request_id] = future
+                    try:
+                        await outgoing.put({
+                            "jsonrpc": "2.0", "id": request_id,
+                            "method": "session/request_permission",
+                            "params": permission_params,
+                        })
+                        result = await _wait_with_cancel(future, cancel)
+                    finally:
+                        pending_acp_permissions.pop(request_id, None)
+                    if cancel.is_set():
+                        raise asyncio.CancelledError()
+                    outcome = result.get("outcome") if isinstance(result, dict) else None
+                    if isinstance(outcome, dict) and outcome.get("outcome") == "selected":
+                        return answer_map.get(str(outcome.get("optionId") or ""), "")
+                    return ""
                 if cancel.is_set():
                     # The run was cancelled before this question reached the
                     # client: never emit an input request that is already dead.
@@ -791,6 +892,7 @@ async def serve_stdio(*, workspace: str | None = None,
 
             failure_detail = ""
             fs_token = None
+            guard_token = None
             if not acp and not defer_session_cleanup:
                 # Whole-session running/idle transitions, DSH `session.status`
                 # semantics: one notification per transition, run-scoped.
@@ -815,6 +917,15 @@ async def serve_stdio(*, workspace: str | None = None,
                         read_enabled=fs_caps.get("read", False),
                         write_enabled=fs_caps.get("write", False),
                     ))
+                if acp:
+                    # Bound for this run only; reset in the finally below so no
+                    # other session (or thread) ever inherits the guard.
+                    edit_guard = acp_ext.EditApprovalGuard(
+                        str(session.get("workspace") or ""),
+                        str(session.get("acp_mode") or acp_ext.DEFAULT_MODE),
+                        defer_ask=True,
+                    )
+                    guard_token = acp_ext.set_edit_guard(edit_guard)
 
                 async def subagent_started(subtask_id: str, goal: str, name: str,
                                            metadata: dict[str, Any] | None = None) -> None:
@@ -919,6 +1030,24 @@ async def serve_stdio(*, workspace: str | None = None,
                             "sessionId": session_id,
                             "update": {"sessionUpdate": "plan", "entries": entries},
                         })
+                    elif acp and event.get("type") == "run_usage":
+                        # Keep the last row that names a real context window:
+                        # ``used`` is request pressure for that same row.
+                        usage_row = event.get("usage")
+                        if isinstance(usage_row, dict):
+                            try:
+                                window = int(usage_row.get("context_limit") or 0)
+                                used = (int(usage_row.get("input_tokens") or 0)
+                                        + int(usage_row.get("output_tokens") or 0))
+                            except (TypeError, ValueError):
+                                window, used = 0, 0
+                            if window <= 0:
+                                # Agent-package usage rows may omit the window;
+                                # fall back to the model manager's capability.
+                                window = _usage_context_window(orchestrator, usage_row)
+                            if window > 0:
+                                run_usage["context_limit"] = window
+                                run_usage["used_tokens"] = max(used, 0)
                     elif event.get("type") == "error":
                         failure_detail = str(event.get("detail") or "Agent run failed.")
                     if not acp and event.get("type") != "model_attempt_committed":
@@ -945,6 +1074,18 @@ async def serve_stdio(*, workspace: str | None = None,
                             "event": {"type": "error", "category": "inbox_ack_failed"},
                         })
                 if acp:
+                    usage_update = acp_ext.build_usage_update(
+                        run_usage.get("context_limit", 0), run_usage.get("used_tokens", 0),
+                    )
+                    if usage_update is not None:
+                        try:
+                            await notify("session/update", {
+                                "sessionId": session_id, "update": usage_update,
+                            })
+                        except (RuntimeError, ValueError, OSError) as exc:
+                            logging.getLogger(__name__).debug(
+                                "app-server failed to send ACP usage update: %s", exc,
+                            )
                     if failure_detail:
                         if request_id is not None:
                             await response(request_id, result={
@@ -1007,6 +1148,8 @@ async def serve_stdio(*, workspace: str | None = None,
                     })
                 if fs_token is not None:
                     reset_current(fs_token)
+                if guard_token is not None:
+                    acp_ext.reset_edit_guard(guard_token)
                 if inbox_ack is not None:
                     inbox_ack[0].set_current_turn_event(None)
                 if not acp and not defer_session_cleanup:
@@ -1019,7 +1162,11 @@ async def serve_stdio(*, workspace: str | None = None,
                     for waiter in pending_session_waits.pop(session_id, []):
                         if not waiter.done():
                             waiter.set_result(None)
-                    if session_id in sessions:
+                    # ACP has no next-turn inbox (`session/enqueue` is app-server
+                    # only); scheduling a worker would briefly re-register the
+                    # session as active, so an immediate set_mode/fork right
+                    # after the terminal response would be refused.
+                    if session_id in sessions and not acp:
                         schedule_next_turn_worker(session_id)
 
             return outcome
@@ -1161,7 +1308,8 @@ async def serve_stdio(*, workspace: str | None = None,
                 params = request.get("params") if isinstance(request.get("params"), dict) else {}
                 request_id = request.get("id")
                 acp_wire = method in {"session/new", "session/list",
-                                     "session/set_config_option"} or (
+                                     "session/set_config_option", "session/fork",
+                                     "session/set_mode"} or (
                     method == "session/resume"
                     and ("sessionId" in params or "cwd" in params)
                 ) or (
@@ -1173,7 +1321,8 @@ async def serve_stdio(*, workspace: str | None = None,
                               "session/events",
                               "session/pending_requests",
                               "session/task_status", "session/task_cancel",
-                              "session/set_config_option", "session/query",
+                              "session/set_config_option", "session/fork", "session/set_mode",
+                              "session/query",
                               "session/prompt", "session/cancel",
                               "session/close", "session/wait", "session/working-directory/get",
                               "session/working-directory/set", "shutdown"}:
@@ -1200,6 +1349,10 @@ async def serve_stdio(*, workspace: str | None = None,
                         })
                         continue
                     session_fs["__initialize__"] = capabilities_from_initialize(params)
+                    acp_client_features.clear()
+                    acp_client_features.update({
+                        "elicitation_form": acp_ext.client_supports_form_elicitation(params),
+                    })
                     if protocol == "acp":
                         await response(request_id, result={
                             "protocolVersion": 1,
@@ -1207,9 +1360,11 @@ async def serve_stdio(*, workspace: str | None = None,
                             "agentCapabilities": {
                                 "loadSession": False,
                                 "sessionCapabilities": {
-                                    # `list` is the ACP list-session extension;
-                                    # configOptions advertises Atlas' permissionPreset option.
+                                    # ACP extension capabilities: `list` is list-session,
+                                    # configOptions the permissionPreset selector, and
+                                    # fork/setMode/usage are the Atlas ACP additions.
                                     "close": {}, "resume": {}, "list": {}, "configOptions": {},
+                                    "fork": {}, "setMode": {}, "usage": {},
                                 },
                             },
                         })
@@ -1311,6 +1466,7 @@ async def serve_stdio(*, workspace: str | None = None,
                         "agent_preset_capabilities": preset_capabilities,
                         "permission_preset": permission_preset,
                         "permission_mode": PERMISSION_PRESETS[permission_preset]["mode"],
+                        "acp_mode": acp_ext.DEFAULT_MODE,
                     }
                     session_fs[session_id] = dict(session_fs.get("__initialize__", {})) if acp else {}
                     if not acp:
@@ -1322,6 +1478,7 @@ async def serve_stdio(*, workspace: str | None = None,
                         metadata["acp"] = {
                             "agentPresetId": agent_preset_id,
                             "permissionPreset": permission_preset,
+                            "mode": acp_ext.DEFAULT_MODE,
                         }
                         await memory.update_conversation(
                             conversation_id, workspace=cwd,
@@ -1331,6 +1488,7 @@ async def serve_stdio(*, workspace: str | None = None,
                         await response(request_id, result={
                             "sessionId": session_id,
                             "configOptions": _acp_config_options(permission_preset),
+                            "modes": acp_ext.modes_payload(),
                         })
                     else:
                         await response(request_id, result={
@@ -1497,7 +1655,8 @@ async def serve_stdio(*, workspace: str | None = None,
                         })
                         continue
                     from atlas.engine.session_sync import (
-                        classify_retry_recovery, read_session_events,
+                        classify_retry_recovery,
+                        read_session_events,
                     )
 
                     conversation_id = str(session["conversation_id"])
@@ -1812,11 +1971,212 @@ async def serve_stdio(*, workspace: str | None = None,
                         "agent_preset_capabilities": preset_capabilities,
                         "permission_preset": permission_preset,
                         "permission_mode": PERMISSION_PRESETS[permission_preset]["mode"],
+                        "acp_mode": str(acp_metadata.get("mode") or acp_ext.DEFAULT_MODE),
                     }
                     session_fs[session_id] = dict(session_fs.get("__initialize__", {}))
                     await response(request_id, result={
                         "configOptions": _acp_config_options(permission_preset),
+                        "modes": acp_ext.modes_payload(),
                     })
+                elif method == "session/fork":
+                    # ACP extension: branch an interactive session through its
+                    # persisted transcript. The fork's identity is a new durable
+                    # conversation registered as a fresh ACP session.
+                    session_id = str(params.get("sessionId") or "")
+                    source_session = sessions.get(session_id)
+                    if source_session is None:
+                        await response(request_id, error={
+                            "code": -32002, "message": "unknown ACP session",
+                        })
+                        continue
+                    if session_id in active or session_id in next_turn_workers:
+                        await response(request_id, error={
+                            "code": -32011,
+                            "message": "session cannot be forked during an active run",
+                        })
+                        continue
+                    try:
+                        forked_cwd = _resolve_session_working_directory(
+                            str(source_session["workspace"]),
+                            params.get("cwd") or str(source_session["workspace"]),
+                        )
+                    except (OSError, ValueError, TypeError) as exc:
+                        await response(request_id, error={"code": -32602, "message": str(exc)})
+                        continue
+                    source_conversation_id = str(source_session["conversation_id"])
+                    try:
+                        from atlas.config import DATA_ROOT
+                        from atlas.engine.session_sync import (
+                            SessionForkOpenTurnError,
+                            atlas_turn_ordinal,
+                            fork_session_through_turn,
+                            read_session_all_messages,
+                        )
+                    except ImportError as exc:
+                        await response(request_id, error={
+                            "code": -32603, "message": f"session fork is unavailable: {exc}",
+                        })
+                        continue
+                    try:
+                        source_messages = await asyncio.to_thread(
+                            read_session_all_messages, DATA_ROOT / "engine",
+                            source_conversation_id,
+                        )
+                    except (sqlite3.Error, OSError, ValueError, RuntimeError) as exc:
+                        await response(request_id, error={
+                            "code": -32603,
+                            "message": f"fork could not read the source transcript: {exc}",
+                        })
+                        continue
+                    user_turns = sum(1 for item in source_messages if item.get("role") == "user")
+                    through_message_id = params.get("throughMessageId")
+                    branch_message_id: str | None = None
+                    if through_message_id is not None:
+                        if not isinstance(through_message_id, str) or not through_message_id:
+                            await response(request_id, error={
+                                "code": -32602,
+                                "message": "throughMessageId must be a non-empty string",
+                            })
+                            continue
+                        resolved_turns = atlas_turn_ordinal(
+                            source_messages, through_message_id, through_target=True,
+                        )
+                        if resolved_turns is None:
+                            await response(request_id, error={
+                                "code": -32602,
+                                "message": "throughMessageId is not part of the source transcript",
+                            })
+                            continue
+                        user_turns, branch_message_id = resolved_turns, through_message_id
+                    if not source_messages or user_turns <= 0:
+                        await response(request_id, error={
+                            "code": -32602,
+                            "message": (
+                                "session/fork requires a source conversation "
+                                "with at least one user turn"
+                            ),
+                        })
+                        continue
+                    # Metadata first: the fork row must exist before the SessionDB
+                    # clone, exactly like the HTTP fork endpoint.
+                    fork_meta: dict[str, Any] | None = None
+                    forker = getattr(memory, "fork_conversation_metadata", None)
+                    if callable(forker):
+                        try:
+                            fork_meta = await forker(source_conversation_id)
+                        except (sqlite3.Error, OSError, ValueError, RuntimeError, TypeError) as exc:
+                            logging.getLogger(__name__).debug(
+                                "app-server fork metadata creation failed: %s", exc,
+                            )
+                    fork_id = str((fork_meta or {}).get("id") or uuid.uuid4())
+                    if fork_meta is None:
+                        await memory.save_conversation_metadata(
+                            fork_id, title_hint="Atlas ACP fork",
+                        )
+                    try:
+                        await asyncio.to_thread(
+                            fork_session_through_turn, DATA_ROOT / "engine",
+                            source_conversation_id, fork_id, user_turns,
+                            branch_message_id=branch_message_id,
+                        )
+                    except SessionForkOpenTurnError as exc:
+                        deleter = getattr(memory, "delete_conversation", None)
+                        if fork_meta is not None and callable(deleter):
+                            await deleter(fork_id)
+                        await response(request_id, error={"code": -32602, "message": str(exc)})
+                        continue
+                    except (sqlite3.Error, OSError, ValueError, RuntimeError) as exc:
+                        deleter = getattr(memory, "delete_conversation", None)
+                        if fork_meta is not None and callable(deleter):
+                            await deleter(fork_id)
+                        await response(request_id, error={
+                            "code": -32603, "message": f"session fork failed: {exc}",
+                        })
+                        continue
+                    fork_mode = str(source_session.get("acp_mode") or acp_ext.DEFAULT_MODE)
+                    fork_metadata = _conversation_metadata(
+                        await memory.get_conversation(fork_id) or {},
+                    )
+                    acp_metadata = fork_metadata.get("acp")
+                    if not isinstance(acp_metadata, dict):
+                        acp_metadata = {}
+                    acp_metadata.update({
+                        "agentPresetId": str(source_session.get("agent_preset_id") or "default"),
+                        "permissionPreset": str(source_session.get("permission_preset") or "ask"),
+                        "mode": fork_mode,
+                        "forkedFrom": source_conversation_id,
+                    })
+                    fork_metadata["acp"] = acp_metadata
+                    await memory.update_conversation(
+                        fork_id, parent_conversation_id=source_conversation_id,
+                        workspace=str(source_session["workspace"]),
+                        permission_mode=str(source_session.get("permission_mode") or "ask_writes"),
+                        metadata=fork_metadata,
+                    )
+                    fork_preset = str(source_session.get("permission_preset") or "ask")
+                    sessions[fork_id] = {
+                        "workspace": str(source_session["workspace"]),
+                        "conversation_id": fork_id,
+                        "working_directory": forked_cwd,
+                        "agent_preset_id": str(
+                            source_session.get("agent_preset_id") or "default",
+                        ),
+                        "agent_preset_capabilities": source_session.get(
+                            "agent_preset_capabilities",
+                        ),
+                        "permission_preset": fork_preset,
+                        "permission_mode": str(
+                            source_session.get("permission_mode") or "ask_writes",
+                        ),
+                        "acp_mode": fork_mode,
+                    }
+                    session_fs[fork_id] = dict(session_fs.get("__initialize__", {}))
+                    await response(request_id, result={
+                        "sessionId": fork_id,
+                        "configOptions": _acp_config_options(fork_preset),
+                        "modes": acp_ext.modes_payload(),
+                    })
+                elif method == "session/set_mode":
+                    session_id = str(params.get("sessionId") or "")
+                    session = sessions.get(session_id)
+                    if session is None:
+                        await response(request_id, error={
+                            "code": -32002, "message": "unknown ACP session",
+                        })
+                        continue
+                    if session_id in active:
+                        await response(request_id, error={
+                            "code": -32011,
+                            "message": "cannot change session mode during an active run",
+                        })
+                        continue
+                    mode_id = str(params.get("modeId") or "").strip()
+                    if mode_id not in acp_ext.ACP_EDIT_POLICY:
+                        await response(request_id, error={
+                            "code": -32602,
+                            "message": "unknown modeId: expected one of "
+                                       f"{sorted(acp_ext.ACP_EDIT_POLICY)}",
+                        })
+                        continue
+                    session["acp_mode"] = mode_id
+                    session["acp_edit_policy"] = acp_ext.edit_policy_for_mode(mode_id)
+                    # Every write still enters the approve callback, and sensitive
+                    # paths always cross the ACP guard; modes only relax
+                    # non-sensitive edits to auto-allow.
+                    session["permission_preset"] = "ask"
+                    session["permission_mode"] = "ask_writes"
+                    conversation = await memory.get_conversation(str(session["conversation_id"]))
+                    metadata = _conversation_metadata(conversation or {})
+                    acp_metadata = metadata.get("acp")
+                    if not isinstance(acp_metadata, dict):
+                        acp_metadata = {}
+                    acp_metadata.update({"mode": mode_id, "permissionPreset": "ask"})
+                    metadata["acp"] = acp_metadata
+                    await memory.update_conversation(
+                        str(session["conversation_id"]), permission_mode="ask_writes",
+                        metadata=metadata,
+                    )
+                    await response(request_id, result={"modes": acp_ext.modes_payload()})
                 elif method == "session/set_config_option":
                     # Atlas ACP extension: stable ACP v1 has no standardized
                     # permission-preset config option, so expose only this narrow
