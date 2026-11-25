@@ -259,3 +259,87 @@ enabled = true
 # 整理（dream）时顺带做一次"经历 → 语义"提炼：只写候选清单 语义候选.md，不动 我.md。
 # consolidate = true             # false 或环境变量 ATLAS_MEMORY_CONSOLIDATE=0 关闭
 # consolidate_window_days = 14   # 每次回看最近多少天的经历/日记
+
+# ---------------------------------------------------------------------------
+# 运维与工程自治（Batch 7）。以下各项全部为注释示例，注释掉即使用代码内安全默认值。
+# 标注“接线后生效”的段落由报告 §5 的跨批补丁读取；未接线前写入这些键不会改变行为。
+# ---------------------------------------------------------------------------
+# HPACK-17：按 cgroup 内存压力回收会话 Agent 缓存；无 cgroup 平台自动关闭压力回收，
+# 仅保留原有的条数/空闲上限（agent.agent_cache_size / agent.agent_cache_idle_seconds）。
+# [agent.agent_cache]
+# memory_high_mb = "auto"        # auto = 0.65 × cgroup 限额；低于 512MB 关闭；正数 MB 显式覆盖
+# max_evictions_per_pass = 16    # 单趟最多驱逐条数
+# protect_recent = 8             # 保留最近使用的 N 个（0 合法）
+# max_size = 16                  # 新命名空间上限（旧 agent.agent_cache_size 仍优先生效）
+# idle_ttl_secs = 1800           # 新命名空间空闲上限（旧键语义不变）
+
+# HPACK-61：长驻进程堆释放与资源上限（POSIX-only 项在 Windows 自动跳过）。
+# [runtime]
+# nofile_soft_limit = 4096       # RLIMIT_NOFILE 目标 soft 值；0/false 关闭
+# malloc_arena_max = 4           # glibc mallopt(M_ARENA_MAX)；0/false 关闭
+# [runtime.mem_trim]
+# enabled = true
+# cooldown_seconds = 60.0        # 普通 trim 冷却
+# force_floor_seconds = 5.0      # 强制 trim 地板，防批量关闭叠加全量收集
+# [runtime.prune_advisor]
+# enabled = true
+# low_free_floor_bytes = 2147483648      # 低盘绝对线 2GiB
+# low_free_percent = 10.0                # 低盘百分比线
+# low_free_headroom_bytes = 21474836480  # 百分比分支的可用空间上限 20GiB
+# snooze_days = 7.0                      # “稍后”间隔
+# estimate_ttl_days = 7.0                # 全表字节估算缓存 TTL
+# retention_days = 90
+# vacuum_after_prune = true
+# [runtime.code_skew]
+# marker_path = "state/code-skew.json"   # 相对路径按 DATA_ROOT 解析；重启后自动清除
+
+# HPACK-57：worktree 池回收、git 断电自愈与数据擦除门禁。
+# [worktree.prune]
+# base_hours = 24.0              # 老化基数；人命名树 ×3
+# max_ahead_commits = 20
+# workers = 4                    # 只读分类并行度
+# archive = true                 # 删除前归档
+# dry_run = true                 # 默认只规划不删除
+# [worktree.git]
+# lock_min_age_floor_seconds = 600   # 只能抬高 10 分钟地板
+# commit_graph_slot_hours = 6.0
+# commit_graph_budget_seconds = 600.0
+# [worktree.pack_tidy]
+# budget_seconds = 60.0
+# target_packs = 8
+# min_pack_age_seconds = 3600
+# merge_batch_bytes = 268435456
+# [worktree.data_removal]
+# drain_timeout_seconds = 30.0   # 夹在 [5,120]
+# poll_interval_seconds = 0.05
+# identity_timeout_seconds = 2.0
+# [worktree.maintenance]        # 接线后生效（报告 §5.2）；默认关闭
+# enabled = false                # 启动后的后台维护趟（清理陈旧锁、commit-graph、pack tidy、池清扫）
+# budget_seconds = 120.0
+# sweep_dry_run = true
+
+# HPACK-48：安全审计、URL/SSRF、自仓库护栏与生命周期看门狗。
+# 以下 [security.audit] 与 [lifecycle] 段由报告 §5 的启动接线读取；接线后才生效。
+# [security.audit]
+# enabled = true
+# startup_budget_seconds = 5.0
+# osv_base_url = "https://api.osv.dev/v1/querybatch"
+# max_snapshot_age_days = 7
+# allow_private_urls = false
+# url_allowlist = []
+# protected_paths = [".git", "core", "scripts", "frontend/src"]
+# allow_self_repo_writes = false     # .git 永不放行
+# spill_root = "spill"
+# spill_max_bytes = 67108864
+# [lifecycle]
+# shutdown_watchdog_grace_seconds = 60.0
+# shutdown_watchdog_exit_code = 1    # 取消注释才硬退出；留空/null = 只写取证不硬退
+# startup_watchdog_seconds = 300.0
+# forensics_max_files = 5
+# [lifecycle.restart_loop]
+# window_seconds = 60.0
+# max_restarts = 3
+# cooldown_seconds = 0.0
+# [lifecycle.restart_when_idle]
+# minimum_idle_seconds = 300.0
+# cgroup_cleanup = false             # 仅在 ExecStopPost 或显式运维调用时开启

@@ -11,7 +11,7 @@ from pathlib import Path
 
 from atlas.models.router import RouteSpec, _openai_payload
 from atlas.projects import ProjectStore
-from atlas.security_audit import audit
+from atlas.security.audit import audit
 
 
 async def check_project_roots() -> None:
