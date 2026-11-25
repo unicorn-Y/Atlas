@@ -13,6 +13,7 @@ import hashlib
 import inspect
 import ipaddress
 import json
+import os
 import threading
 import time
 import uuid
@@ -20,7 +21,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import httpx
 
@@ -51,6 +52,12 @@ _CONTEXT_1M_BETA = "context-1m-2025-08-07"
 _OLLAMA_LOCAL_BASE_URL = "http://127.0.0.1:11434/v1"
 _PROVIDER_SEMAPHORES: dict[str, threading.BoundedSemaphore] = {}
 _PROVIDER_SEMAPHORES_LOCK = threading.Lock()
+_REJECTED_CARRIERS: Any | None = None
+_SIGNATURE_REJECTIONS: Any | None = None
+_CODEX_REASONING: Any | None = None
+_AUX_EXECUTOR: Any | None = None
+# Wire modes that do not use the OpenAI chat-completions payload builder.
+_NATIVE_API_MODES = frozenset({"codex_responses", "bedrock_converse", "gemini_native"})
 
 
 def _provider_semaphore(route: Any) -> threading.BoundedSemaphore:
@@ -228,6 +235,28 @@ def _model_for_provider(model: dict[str, Any], native: bool) -> str:
     return litellm_model.split("/", 1)[1] if "/" in litellm_model else litellm_model
 
 
+def _foundry_endpoint(base_url: str | None, provider: str | None = None) -> bool:
+    """True for Azure Foundry's ``/anthropic`` surface (Entra identity, ``api-version``).
+
+    Deliberately host-scoped: Minimax also serves an ``/anthropic`` path but is
+    not Foundry and must keep its own beta/auth contract. A loopback endpoint is
+    only treated as Foundry for an azure/foundry provider row (test emulators);
+    ordinary local Anthropic-compatible servers keep ``x-api-key``.
+    """
+    try:
+        from atlas.models.cloud_transports.azure_entra import is_foundry_anthropic
+
+        if not is_foundry_anthropic(base_url):
+            return False
+        host = (urlsplit(str(base_url or "")).hostname or "").lower()
+        if host in {"127.0.0.1", "localhost", "::1"}:
+            name = str(provider or "").lower()
+            return "foundry" in name or "azure" in name
+        return any(marker in host for marker in ("azure.com", "azure.cn", "cognitiveservices"))
+    except (ImportError, ValueError, TypeError):
+        return False
+
+
 def _anonymous_endpoint(base_url: str | None) -> bool:
     """Whether an endpoint may legitimately serve requests without a key."""
     try:
@@ -243,6 +272,48 @@ def _anonymous_endpoint(base_url: str | None) -> bool:
     except ValueError:
         return False
     return address.is_loopback or address.is_private or address.is_link_local
+
+
+
+
+def _record_candidate_success(route: RouteSpec, candidate: str) -> None:
+    from atlas.models.credential_pool.cooldown import record_success
+
+    record_success(route.wire_model or route.model or candidate)
+
+
+def _recover_aux_failure(route: RouteSpec, exc: BaseException) -> bool:
+    """One in-place recovery for a failed auxiliary candidate: rotate or retry same.
+
+    Only pooled routes get the extra attempt; a route without a pool keeps the
+    old candidate-advance behavior. The pool owns the "bench (credential,
+    model)" decision and the classifier owns the verdict.
+    """
+    from atlas.agent.error_classifier import classify_api_error
+    from atlas.models.aux_executor import retry_after_from_response
+    from atlas.models.credential_pool.cooldown import record_failure
+
+    classified = classify_api_error(exc)
+    model = route.wire_model or route.model
+    if classified.retryable:
+        record_failure(model)
+    pool = route.credential_pool
+    recover = getattr(pool, "recover_from_failure", None)
+    if not callable(recover):
+        return False
+    recovery = recover(
+        classified.status_code, model=model, api_key_hint=route.key,
+    )
+    if not recovery.should_retry:
+        return False
+    wait = classified.retry_after_s
+    response = getattr(exc, "response", None)
+    if wait is None and response is not None:
+        wait = retry_after_from_response(response)
+    if wait is not None:
+        executor = _aux_executor()
+        executor._sleep(min(max(0.0, float(wait)), executor.retry_after_cap))
+    return True
 
 
 class ModelRouter:
@@ -265,7 +336,9 @@ class ModelRouter:
         raw_provider = str(selected.get("atlas_provider") or selected.get("provider") or "")
         provider_id = catalog.resolve_catalog_id(raw_provider) or raw_provider
         provider_entry = catalog.get_provider(provider_id) or {}
-        configured_mode = str(selected.get("api_mode") or provider_entry.get("api_mode") or "openai")
+        configured_mode = self._canonical_mode(
+            str(selected.get("api_mode") or provider_entry.get("api_mode") or "openai")
+        )
         native_supported = configured_mode == "anthropic_messages"
         litellm_model = _model_for_provider(selected, native=False)
         native_model = _model_for_provider(selected, native=True)
@@ -306,7 +379,8 @@ class ModelRouter:
             provider_key = model_key
         pool = self.model_manager.credential_pool(provider_id)
         if pool is not None and not model_key:
-            entry = pool.select(model=native_model)
+            _choose = getattr(pool, "choose", None) or pool.select
+            entry = _choose(model=native_model)
             if entry is not None:
                 provider_key = entry.runtime_api_key
         provider_base = (
@@ -321,6 +395,8 @@ class ModelRouter:
         override = self.model_manager.get_api_mode_override(provider_id)
         if not override and selected.get("custom"):
             override = str(selected.get("api_mode") or "") or None
+        if override:
+            override = self._canonical_mode(override)
 
         if override == "anthropic_messages" and not native_supported:
             raise ValueError(f"Provider {provider_id} does not declare Anthropic Messages support")
@@ -334,12 +410,46 @@ class ModelRouter:
                     provider_key if use_provider_credentials else (None if custom_endpoint else gateway_key),
                     pool if use_provider_credentials and not model_key else None,
                     "anthropic_messages", purpose, wire_model=native_model,
+                    allow_keyless=_foundry_endpoint(provider_base, provider_id),
+                )
+            if override in _NATIVE_API_MODES:
+                if override == "codex_responses":
+                    base_url = provider_base if provider_key or custom_endpoint else gateway_base
+                    key = provider_key or (None if custom_endpoint else gateway_key) or None
+                    return self._route(
+                        selected, provider_id, native_model, base_url or None, key,
+                        pool if provider_key else None, override, purpose,
+                        wire_model=native_model,
+                    )
+                return self._route(
+                    selected, provider_id, native_model, provider_base, provider_key,
+                    pool if provider_key else None, override, purpose,
+                    wire_model=native_model, allow_keyless=True,
                 )
             base_url = provider_base if provider_key or custom_endpoint else gateway_base
             key = provider_key or (None if custom_endpoint else gateway_key) or None
             return self._route(
                 selected, provider_id, litellm_model, base_url or None, key, pool if provider_key else None,
                 self._canonical_mode(override), purpose, wire_model=native_model,
+            )
+
+        if configured_mode in _NATIVE_API_MODES:
+            # A provider/model row that declares a native cloud wire must not fall
+            # back to the gateway's chat-completions endpoint (which speaks a
+            # different protocol); route it directly, keyless when the vendor
+            # identity (AWS/ADC/Entra) is the credential.
+            if configured_mode == "codex_responses":
+                base_url = provider_base if provider_key or custom_endpoint else gateway_base
+                key = provider_key or (None if custom_endpoint else gateway_key) or None
+                return self._route(
+                    selected, provider_id, native_model, base_url or None, key,
+                    pool if provider_key else None, configured_mode, purpose,
+                    wire_model=native_model,
+                )
+            return self._route(
+                selected, provider_id, native_model, provider_base, provider_key,
+                pool if provider_key else None, configured_mode, purpose,
+                wire_model=native_model, allow_keyless=True,
             )
 
         if native_supported and provider_key:
@@ -355,6 +465,14 @@ class ModelRouter:
                 selected, provider_id, litellm_model, str(provider_base), None, None,
                 self._canonical_mode(override or configured_mode), purpose,
                 wire_model=native_model,
+            )
+
+        if native_supported and not provider_key and _foundry_endpoint(provider_base, provider_id):
+            # Azure AI Foundry /anthropic: the credential is the Entra identity, not a
+            # static key, so never diverge to the gateway's chat-completions wire.
+            return self._route(
+                selected, provider_id, native_model, provider_base, None, None,
+                "anthropic_messages", purpose, wire_model=native_model, allow_keyless=True,
             )
 
         if native_supported and gateway_base and gateway_key and not custom_endpoint:
@@ -419,13 +537,19 @@ class ModelRouter:
 
     @staticmethod
     def _canonical_mode(value: str) -> str:
-        return "chat_completions" if value == "openai" else value
+        mode = str(value or "").strip().lower()
+        if mode == "openai":
+            return "chat_completions"
+        if mode in {"generate_content", "generatecontent"}:
+            return "gemini_native"
+        return value
 
     @staticmethod
     def _route(
         model_data: dict[str, Any], provider: str, model: str, base_url: str | None,
         key: str | None, pool: Any | None, api_mode: str, purpose: str,
         fallback_reason: str | None = None, wire_model: str = "", direct_local: bool = False,
+        allow_keyless: bool = False,
     ) -> RouteSpec:
         network = ModelNetworkSettings() if direct_local else load_model_network_settings()
         assert_transport_supported(network, provider=provider, api_mode=api_mode)
@@ -433,7 +557,7 @@ class ModelRouter:
             provider=provider, api_mode=api_mode, model=model, base_url=base_url,
             key=key, credential_pool=pool, purpose=purpose, fallback_reason=fallback_reason,
             missing_credential=bool(
-                not key and not direct_local and not _anonymous_endpoint(base_url)
+                not allow_keyless and not key and not direct_local and not _anonymous_endpoint(base_url)
             ),
             wire_model=wire_model or model, model_id=str(model_data.get("id") or ""),
             capabilities=dict(model_data.get("capabilities") or {})
@@ -490,6 +614,8 @@ class ModelRouter:
                 budget.release(request_id)
             raise
         text = _response_text(response)
+        if not text:
+            text = _promoted_reasoning_text(route, response)
         usage = response.get("usage") if isinstance(response, dict) else getattr(response, "usage", None)
         if usage is None:
             # The provider sent no counters: charge nothing and release the
@@ -603,13 +729,19 @@ class ModelRouter:
         last_error: Exception | None = None
         attempted: list[str] = []
         for candidate in candidates:
-            try:
-                route = await self.resolve(candidate, purpose)
-                return await self.complete(route, messages, **kwargs)
-            except (httpx.HTTPError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, ImportError, AssertionError) as exc:
-                attempted.append(candidate)
-                last_error = exc
-                continue
+            for attempt in range(2):
+                route: RouteSpec | None = None
+                try:
+                    route = await self.resolve(candidate, purpose)
+                    result = await self.complete(route, messages, **kwargs)
+                    _record_candidate_success(route, candidate)
+                    return result
+                except (httpx.HTTPError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, ImportError, AssertionError) as exc:
+                    last_error = exc
+                    if attempt == 0 and route is not None and _recover_aux_failure(route, exc):
+                        continue
+                    break
+            attempted.append(candidate)
         # Raise the FIRST failure, not the last. The candidate list ends with
         # hardcoded fallbacks ("deepseek-v4.1-flash", "deepseek-v3"); raising the
         # last error meant a genuinely broken primary route surfaced as
@@ -695,6 +827,38 @@ def _auxiliary_image_tokens(route: RouteSpec, messages: list[dict[str, Any]]) ->
         return 0
 
 
+def _promoted_reasoning_text(route: RouteSpec, response: Any) -> str:
+    """A clean reasoning-only stop on an explicitly trusted route becomes the answer.
+
+    Only routes that opt in via ``capabilities.answer_in_reasoning`` (or the
+    documented local parser route) are promoted; OpenRouter and non-chat
+    transports are always refused by :func:`should_promote_reasoning_answer`.
+    """
+    from types import SimpleNamespace
+
+    from atlas.models.reasoning_effort import should_promote_reasoning_answer
+
+    choice = (response.get("choices") if isinstance(response, dict) else getattr(response, "choices", None)) or []
+    first = choice[0] if choice else None
+    message = (first.get("message") if isinstance(first, dict) else getattr(first, "message", None)) or {}
+    finish = first.get("finish_reason") if isinstance(first, dict) else getattr(first, "finish_reason", None)
+    reasoning = message.get("reasoning_content") if isinstance(message, dict) else getattr(message, "reasoning_content", "")
+    details = message.get("reasoning_details") if isinstance(message, dict) else getattr(message, "reasoning_details", None)
+    text = str(reasoning or "")
+    if not text and isinstance(details, list):
+        text = "".join(
+            str(part.get("thinking") or "") for part in details
+            if isinstance(part, dict) and part.get("type") == "thinking"
+        )
+    if not text.strip():
+        return ""
+    view = SimpleNamespace(
+        provider=route.provider, base_url=route.base_url, api_mode=route.api_mode,
+        answer_in_reasoning=route.capabilities.get("answer_in_reasoning"),
+    )
+    return text if should_promote_reasoning_answer(view, finish, False) else ""
+
+
 def _response_text(response: Any) -> str:
     choices = response.get("choices") if isinstance(response, dict) else getattr(response, "choices", None)
     if choices:
@@ -722,129 +886,36 @@ def _endpoint(base_url: str | None, suffix: str) -> str:
 
 
 def _anthropic_payload(route: RouteSpec, messages: list[dict[str, Any]], kwargs: dict[str, Any]) -> dict[str, Any]:
-    system: list[dict[str, Any]] = []
-    converted: list[dict[str, Any]] = []
-    for message in messages:
-        role = str(message.get("role") or "user")
-        content = message.get("content") or ""
-        if role in {"system", "developer"}:
-            if isinstance(content, str):
-                system.append({"type": "text", "text": content})
-            elif isinstance(content, list):
-                for part in content:
-                    if isinstance(part, dict) and part.get("type", "text") == "text":
-                        block = {"type": "text", "text": str(part.get("text") or "")}
-                        if isinstance(part.get("cache_control"), dict):
-                            block["cache_control"] = part["cache_control"]
-                        system.append(block)
-        elif role == "tool":
-            result_block = {
-                "type": "tool_result", "tool_use_id": str(message.get("tool_call_id") or ""),
-                "content": str(content),
-            }
-            if isinstance(message.get("cache_control"), dict):
-                result_block["cache_control"] = message["cache_control"]
-            converted.append({"role": "user", "content": [result_block]})
-        else:
-            blocks: list[dict[str, Any]] = []
-            if isinstance(content, str) and content:
-                blocks.append({"type": "text", "text": content})
-            elif isinstance(content, list):
-                for part in content:
-                    if isinstance(part, dict) and part.get("type") == "text":
-                        block = {"type": "text", "text": str(part.get("text") or "")}
-                        if isinstance(part.get("cache_control"), dict):
-                            block["cache_control"] = part["cache_control"]
-                        blocks.append(block)
-                    elif isinstance(part, dict) and part.get("type") in {"image", "image_url"}:
-                        # Atlas tool results use OpenAI's image_url wrapper, while some
-                        # callers already provide Anthropic's source block. Normalize
-                        # both without fetching remote URLs or exposing image bytes.
-                        source = part.get("source") if part.get("type") == "image" else None
-                        image_url = part.get("image_url") if part.get("type") == "image_url" else None
-                        if isinstance(source, dict):
-                            if source.get("type") in {"base64", "url"}:
-                                blocks.append({"type": "image", "source": dict(source)})
-                            else:
-                                raise ValueError("Unsupported Anthropic image source type")
-                        elif isinstance(image_url, dict):
-                            url = str(image_url.get("url") or "")
-                            if url.startswith("data:") and ";base64," in url:
-                                header, data = url[5:].split(",", 1)
-                                media_type = header.split(";", 1)[0]
-                                if "base64" not in header.lower():
-                                    raise ValueError("Anthropic image data URLs must be base64 encoded")
-                                blocks.append({"type": "image", "source": {
-                                    "type": "base64", "media_type": media_type, "data": data,
-                                }})
-                            elif url.startswith(("https://", "http://")):
-                                blocks.append({"type": "image", "source": {"type": "url", "url": url}})
-                            else:
-                                raise ValueError("Anthropic image_url must contain an HTTP(S) URL or base64 data URL")
-                        else:
-                            raise ValueError("Anthropic image content requires source or image_url")
-                    elif isinstance(part, dict) and part.get("type") == "thinking":
-                        blocks.append({key: part[key] for key in ("type", "thinking", "signature") if key in part})
-            if role == "assistant":
-                for detail in message.get("reasoning_details") or []:
-                    if isinstance(detail, dict) and detail.get("type") == "thinking":
-                        blocks.append({"type": "thinking", "thinking": str(detail.get("thinking") or ""),
-                                       "signature": str(detail.get("signature") or "")})
-                for call in message.get("tool_calls") or []:
-                    function = call.get("function") or {}
-                    try:
-                        arguments = json.loads(function.get("arguments") or "{}")
-                    except (TypeError, ValueError) as exc:
-                        raise ValueError("Anthropic tool arguments must be valid JSON") from exc
-                    blocks.append({"type": "tool_use", "id": call.get("id") or "", "name": function.get("name") or "", "input": arguments})
-            converted.append({"role": "assistant" if role == "assistant" else "user", "content": blocks})
-    if not converted:
-        converted = [{"role": "user", "content": ""}]
-    max_tokens = kwargs.get("max_tokens") or kwargs.get("max_output_tokens") or 8192
-    payload: dict[str, Any] = {
-        "model": route.wire_model or route.model, "messages": converted,
-        "max_tokens": max(1, int(max_tokens)),
-    }
-    if system:
-        payload["system"] = system
-    reasoning = kwargs.get("reasoning_config")
-    if isinstance(reasoning, dict):
-        effort = str(reasoning.get("effort") or "").strip().lower()
-        if reasoning.get("enabled") is False or effort in THINKING_OFF:
-            payload["thinking"] = {"type": "disabled"}
-        elif effort:
-            max_tokens = int(payload["max_tokens"])
-            numeric = None
-            try:
-                numeric = float(effort)
-            except ValueError:
-                pass
-            if numeric is not None:
-                effort = "low" if numeric <= 50 else "medium" if numeric <= 85 else "high"
-            budget = {
-                "minimal": 512, "low": 1024, "medium": 4096,
-                "high": 8192, "max": 8192,
-            }.get(effort, 4096)
-            payload["thinking"] = {"type": "enabled", "budget_tokens": min(budget, max(1, max_tokens - 1))}
+    """Build the Messages body through the family-aware Anthropic wire pass.
+
+    The wire module owns the Claude 4.6+/4.7+/5.x thinking matrix, sampling
+    stripping, tool-id/orphan/role sanitation, cache_control migration and
+    redacted-thinking replay; the router still owns endpoint, credentials and
+    the files-API rewrite applied by the caller.
+    """
+    from atlas.models.anthropic_wire import (
+        build_anthropic_payload,
+        endpoint_kind,
+        replay_policy,
+    )
+
     tools = kwargs.get("tools")
     if route.capabilities.get("supports_tools") is False:
         tools = None
-    if tools:
-        payload["tools"] = []
-        for tool in tools:
-            function = tool.get("function") or {}
-            converted_tool = {
-                "name": function.get("name", ""),
-                "description": function.get("description", ""),
-                "input_schema": function.get("parameters") or {"type": "object", "properties": {}},
-            }
-            if isinstance(tool.get("cache_control"), dict):
-                converted_tool["cache_control"] = tool["cache_control"]
-            payload["tools"].append(converted_tool)
-    if kwargs.get("temperature") is not None:
-        payload["temperature"] = kwargs["temperature"]
-    payload["stream"] = bool(kwargs.get("stream", False))
-    return payload
+    options = dict(kwargs)
+    kind = endpoint_kind(route.base_url, route.provider)
+    if kind == "third_party" and str(route.provider or "").lower() in {"anthropic", "claude"}             and _anonymous_endpoint(route.base_url):
+        # A local Anthropic-compatible server (test harness, on-box proxy) round-trips
+        # signed thinking exactly like the native API; never strip local replay.
+        kind = "native"
+    options["thinking_replay"] = replay_policy(kind)
+    return build_anthropic_payload(
+        route.wire_model or route.model,
+        messages,
+        tools,
+        options,
+        provider=route.provider,
+    )
 
 
 THINKING_OFF = frozenset({"off", "none", "disabled", "false", "0"})
@@ -873,6 +944,20 @@ def _reasoning_wire(route: RouteSpec, reasoning: Any) -> dict[str, Any]:
         if "deepseek" in provider or "deepseek" in model:
             return {"thinking": {"type": "enabled"}}
         return {}
+    from atlas.models.providers import get_profile
+
+    profile = get_profile(provider)
+    if profile is not None and profile.id == "lmstudio":
+        # LM Studio crops to the per-model ``allowed_options``; an unsupported
+        # level is omitted (the model's own default applies), never substituted.
+        from atlas.models.providers.profile import crop_lmstudio_effort
+
+        if effort in THINKING_OFF:
+            return {}
+        cropped = crop_lmstudio_effort(
+            route.capabilities.get("lmstudio_reasoning_options"), effort,
+        )
+        return {"reasoning_effort": cropped} if cropped else {}
     if effort not in THINKING_OFF:
         if "deepseek" in provider or "deepseek" in model:
             supported = DEEPSEEK_V4_EFFORTS if "v4" in model else ("low", "medium", "high")
@@ -898,20 +983,70 @@ def _reasoning_wire(route: RouteSpec, reasoning: Any) -> dict[str, Any]:
     return {}
 
 
+_OPENAI_MESSAGE_KEYS = frozenset({
+    "role", "content", "tool_calls", "tool_call_id", "name", "refusal",
+    "reasoning_content", "reasoning", "reasoning_details",
+})
+
+
+def _rejected_carrier_memory():
+    """Process-wide learned 400 carrier rejections, keyed by (provider, host, model)."""
+    global _REJECTED_CARRIERS
+    if _REJECTED_CARRIERS is None:
+        from atlas.models.providers.reasoning_carriers import RejectedCarrierMemory
+
+        _REJECTED_CARRIERS = RejectedCarrierMemory()
+    return _REJECTED_CARRIERS
+
+
+def _openai_wire_messages(route: RouteSpec, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Sanitize the wire copy of chat-completions history without touching stored messages."""
+    from atlas.engine.agent.message_sanitization import (
+        close_interrupted_tool_sequence,
+        repair_tool_call_arguments,
+    )
+
+    cleaned = close_interrupted_tool_sequence(messages)
+    repaired: list[dict[str, Any]] = []
+    for message in cleaned:
+        if not isinstance(message, dict):
+            continue
+        tool_calls = message.get("tool_calls")
+        if message.get("role") == "assistant" and isinstance(tool_calls, list) and tool_calls:
+            rebuilt = []
+            for call in tool_calls:
+                if not isinstance(call, dict):
+                    rebuilt.append(call)
+                    continue
+                function = call.get("function")
+                if not isinstance(function, dict):
+                    rebuilt.append(call)
+                    continue
+                arguments, changed = repair_tool_call_arguments(function.get("arguments"))
+                if not changed:
+                    rebuilt.append(call)
+                    continue
+                rebuilt.append({
+                    **call,
+                    "function": {**function, "arguments": arguments},
+                })
+            message = {**message, "tool_calls": rebuilt}
+        repaired.append(message)
+    memory = _rejected_carrier_memory()
+    return memory.filter_messages(
+        repaired, route.provider, route.base_url, route.wire_model or route.model,
+    )
+
+
 def _openai_payload(route: RouteSpec, messages: list[dict[str, Any]], kwargs: dict[str, Any]) -> dict[str, Any]:
     if route.api_mode not in {"openai", "chat_completions"}:
         raise NotImplementedError(f"Atlas direct transport does not support API mode {route.api_mode!r}")
+    wire_messages = _openai_wire_messages(route, messages)
     payload: dict[str, Any] = {
         "model": route.wire_model or route.model,
         "messages": [
-            {key: value for key, value in message.items() if key in {
-                "role", "content", "tool_calls", "tool_call_id", "name", "refusal",
-                *(('reasoning_content',) if (
-                    "deepseek" in (route.provider or "").lower()
-                    or "deepseek" in (route.wire_model or route.model or "").lower()
-                ) else ()),
-            }}
-            for message in messages
+            {key: value for key, value in message.items() if key in _OPENAI_MESSAGE_KEYS}
+            for message in wire_messages
         ],
         "stream": bool(kwargs.get("stream", False)),
     }
@@ -919,6 +1054,21 @@ def _openai_payload(route: RouteSpec, messages: list[dict[str, Any]], kwargs: di
         if kwargs.get(key) is not None:
             payload[key] = kwargs[key]
     payload.update(_reasoning_wire(route, kwargs.get("reasoning_config")))
+    from atlas.models.providers import get_profile
+
+    profile = get_profile(route.provider)
+    if profile is not None:
+        # Declarative per-family extras (Gemini/DashScope/GLM/LM Studio…). Pure and
+        # HTTP-free; a caller's explicit extra_body still wins, below.
+        reasoning = kwargs.get("reasoning_config")
+        payload.update(profile.build_extra_body(
+            route.wire_model or route.model,
+            reasoning.get("effort") if isinstance(reasoning, dict) else None,
+            reasoning,
+            allowed_options=route.capabilities.get("lmstudio_reasoning_options"),
+            base_url=route.base_url,
+            supports_reasoning=route.capabilities.get("supports_reasoning", True) is not False,
+        ))
     extra = kwargs.get("extra_body")
     if isinstance(extra, dict):
         payload.update(extra)
@@ -1050,14 +1200,90 @@ def _apply_files_api(route: RouteSpec, payload: dict[str, Any]) -> tuple[dict[st
     return payload, True
 
 
+def _signature_memory():
+    global _SIGNATURE_REJECTIONS
+    if _SIGNATURE_REJECTIONS is None:
+        from atlas.models.anthropic_wire import SignatureRejectionMemory
+
+        _SIGNATURE_REJECTIONS = SignatureRejectionMemory()
+    return _SIGNATURE_REJECTIONS
+
+
+def _codex_reasoning_memory():
+    global _CODEX_REASONING
+    if _CODEX_REASONING is None:
+        from atlas.models.codex_responses import IssuerBoundReasoning
+
+        _CODEX_REASONING = IssuerBoundReasoning()
+    return _CODEX_REASONING
+
+
+def _codex_response(route: RouteSpec, payload: Any) -> Any:
+    """Normalize a Responses JSON body into the OpenAI-shaped result callers expect."""
+    from types import SimpleNamespace
+
+    from atlas.models.codex_responses import codex_issuer, parse_codex_response
+
+    issuer = codex_issuer(route.base_url, route.provider)
+    completion = parse_codex_response(
+        payload, issuer=issuer, memory=_codex_reasoning_memory(),
+    )
+    if completion.error:
+        raise RuntimeError(f"Responses API request failed: {completion.error}")
+    reasoning_details = [{"type": "thinking", **item} for item in completion.reasoning_items]
+    message = SimpleNamespace(
+        content=completion.text,
+        tool_calls=[
+            SimpleNamespace(
+                id=call.get("id", ""), type="function",
+                function=SimpleNamespace(
+                    name=(call.get("function") or {}).get("name", ""),
+                    arguments=(call.get("function") or {}).get("arguments", "{}"),
+                ),
+            )
+            for call in completion.tool_calls
+        ] or None,
+        reasoning_details=reasoning_details or None,
+    )
+    usage = completion.usage or {}
+    return SimpleNamespace(
+        choices=[SimpleNamespace(message=message, finish_reason=completion.finish_reason)],
+        usage=SimpleNamespace(
+            prompt_tokens=usage.get("prompt_tokens"),
+            completion_tokens=usage.get("completion_tokens"),
+            total_tokens=usage.get("total_tokens"),
+            completion_tokens_details=SimpleNamespace(
+                reasoning_tokens=usage.get("reasoning_tokens", 0),
+            ),
+        ),
+        model=route.wire_model or route.model,
+    )
+
+
+def _filter_rejected_thinking(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop signatures a provider already rejected; only the outgoing copy changes."""
+    memory = _signature_memory()
+    filtered: list[dict[str, Any]] = []
+    for message in messages:
+        if not isinstance(message, dict):
+            filtered.append(message)
+            continue
+        content = message.get("content")
+        if not isinstance(content, list):
+            filtered.append(message)
+            continue
+        blocks = memory.filter_for_request(content)
+        if not blocks:
+            filtered.append({**message, "content": [{"type": "text", "text": "(empty)"}]})
+        else:
+            filtered.append({**message, "content": blocks})
+    return filtered
+
+
 def _request_details(route: RouteSpec, messages: list[dict[str, Any]], kwargs: dict[str, Any]) -> tuple[str, dict[str, str], dict[str, Any]]:
     used_files = False
     if route.api_mode == "anthropic_messages":
         url = _messages_endpoint(str(route.base_url or ""))
-        headers = {
-            "x-api-key": route.key or "", "anthropic-version": "2023-06-01",
-            "content-type": "application/json",
-        }
         requested_betas = kwargs.get("sdk_betas")
         if isinstance(requested_betas, str):
             requested_betas = [requested_betas]
@@ -1066,12 +1292,48 @@ def _request_details(route: RouteSpec, messages: list[dict[str, Any]], kwargs: d
             str(route.provider).lower() == "anthropic"
             and type(context_window) is int and context_window >= 1_000_000
         )
-        if eligible_1m and isinstance(requested_betas, (list, tuple, set, frozenset)):
-            # The only permitted direct Anthropic beta is the 1M context flag,
-            # and only for models whose catalog entry explicitly qualifies.
-            if _CONTEXT_1M_BETA in requested_betas:
-                headers["anthropic-beta"] = _CONTEXT_1M_BETA
+        from atlas.models.anthropic_wire import build_headers
+
+        headers = build_headers(
+            api_key=route.key,
+            base_url=route.base_url,
+            provider=route.provider,
+            model=route.wire_model or route.model,
+            is_oauth=bool(route.key and str(route.key).startswith("sk-ant-oat")),
+            # Preserve the existing contract: the 1M beta is only declared when the
+            # kernel explicitly requested it for a qualifying model.
+            supports_1m=bool(
+                eligible_1m and isinstance(requested_betas, (list, tuple, set, frozenset))
+                and _CONTEXT_1M_BETA in requested_betas
+            ),
+            betas=requested_betas if isinstance(requested_betas, (list, tuple, set, frozenset)) else (),
+            stream=bool(kwargs.get("stream", False)),
+        )
         payload = _anthropic_payload(route, messages, kwargs)
+        # A provider-rejected signature must never be replayed, but only the wire copy is filtered.
+        payload["messages"] = _filter_rejected_thinking(payload.get("messages") or [])
+        if _foundry_endpoint(route.base_url, route.provider):
+            from atlas.models.cloud_transports.azure_entra import (
+                SCOPE_AI_FOUNDRY_DEFAULT,
+                apply_foundry_api_version,
+                build_entra_headers,
+                build_token_provider,
+            )
+
+            api_version = str(
+                route.capabilities.get("api_version")
+                or os.environ.get("AZURE_FOUNDRY_API_VERSION")
+                or os.environ.get("AZURE_OPENAI_API_VERSION")
+                or ""
+            ).strip()
+            if api_version:
+                url = apply_foundry_api_version(url, api_version)
+            if route.key:
+                headers.pop("x-api-key", None)
+                headers["api-key"] = str(route.key)
+            else:
+                token = build_token_provider(scope=SCOPE_AI_FOUNDRY_DEFAULT)()
+                headers.update(build_entra_headers(token))
         payload, used_files = _apply_files_api(route, payload)
         if used_files:
             from atlas.models.files_api import FILES_API_BETA
@@ -1086,6 +1348,36 @@ def _request_details(route: RouteSpec, messages: list[dict[str, Any]], kwargs: d
         if route.key:
             headers["authorization"] = f"Bearer {route.key}"
         payload = _openai_payload(route, messages, kwargs)
+    elif route.api_mode == "codex_responses":
+        from atlas.models.codex_responses import build_codex_headers, build_codex_payload
+
+        url = _endpoint(route.base_url, "responses")
+        headers = build_codex_headers(
+            base_url=route.base_url,
+            api_key=route.key,
+            stream=bool(kwargs.get("stream", False)),
+        )
+        payload = build_codex_payload(
+            route.wire_model or route.model,
+            messages,
+            kwargs.get("tools") if route.capabilities.get("supports_tools") is not False else None,
+            kwargs,
+            provider=route.provider,
+            base_url=route.base_url,
+        )
+        reasoning = kwargs.get("reasoning_config")
+        if isinstance(reasoning, dict):
+            from atlas.models.reasoning_effort import clamp_reasoning_config, codex_supported_efforts
+
+            # The Responses wire has a narrower ladder than chat completions
+            # (minimal is rejected by several models); clamp before shaping.
+            clamped = clamp_reasoning_config(
+                reasoning, codex_supported_efforts(route.wire_model or route.model),
+            )
+            if isinstance(clamped, dict) and clamped.get("effort"):
+                payload["reasoning"] = {"effort": str(clamped["effort"]), "summary": "auto"}
+        if isinstance(kwargs.get("reasoning_config"), dict) and kwargs["reasoning_config"].get("enabled") is False:
+            payload.pop("reasoning", None)
     else:
         raise NotImplementedError(f"Atlas direct transport does not support API mode {route.api_mode!r}")
     extra_headers = kwargs.get("extra_headers")
@@ -1189,6 +1481,12 @@ class _PooledClient:
         )
 
     def __enter__(self) -> "_PooledClient":
+        # Evict sockets a NAT/VPN silently killed before spending a billed request
+        # on one. Cheap non-blocking MSG_PEEK; the failure retry below stays as the
+        # backstop for a connection that dies between this sweep and the send.
+        from atlas.models.dead_conn_sweep import pre_sweep
+
+        pre_sweep(self._client)
         return self
 
     def __exit__(self, *exc: Any) -> bool:
@@ -1232,11 +1530,12 @@ class _PooledClient:
             request = self._client.build_request("POST", url, timeout=self._timeout, **kwargs)
         assert response is not None
         if response.is_error:
-            # Read the body so error classification (context length, quota...) sees it.
-            try:
-                response.read()
-            finally:
-                response.close()
+            # Read the body so error classification (context length, quota...) sees it,
+            # but never let a slow/hostile error stream block the attempt: 64 KiB / 10 s.
+            from atlas.models.aux_executor import bounded_read
+
+            bounded_read(response)
+            response.close()
             response.raise_for_status()
         return response
 
@@ -1340,16 +1639,290 @@ def _post_completion_queued(route: RouteSpec, messages: list[dict[str, Any]],
         semaphore.release()
 
 
+def _commit_credential(route: RouteSpec) -> None:
+    """Record the chosen entry only when the request actually goes out.
+
+    ``resolve`` uses ``choose`` on strategy-aware pools (peek without counting);
+    this is the matching commit. Base pools expose ``select``-only and already
+    counted at resolve time, so the absence of ``commit`` is a no-op.
+    """
+    pool = getattr(route, "credential_pool", None)
+    if pool is None or not route.key:
+        return
+    commit = getattr(pool, "commit", None)
+    if not callable(commit):
+        return
+    resolve_id = getattr(pool, "entry_id_for_api_key", None)
+    entry_id = resolve_id(route.key) if callable(resolve_id) else None
+    if not entry_id:
+        return
+    try:
+        commit(entry_id, model=route.wire_model or route.model)
+    except (RuntimeError, ValueError, TypeError, KeyError, AttributeError):
+        pass
+
+
+def _route_identity(route: RouteSpec) -> str:
+    try:
+        host = (urlsplit(str(route.base_url or "")).hostname or "").lower()
+    except ValueError:
+        host = ""
+    return f"{route.provider or ''}:{host}"
+
+
+def _aux_executor():
+    global _AUX_EXECUTOR
+    if _AUX_EXECUTOR is None:
+        from atlas.models.aux_executor import AuxAttemptExecutor
+
+        _AUX_EXECUTOR = AuxAttemptExecutor()
+    return _AUX_EXECUTOR
+
+
+def _learn_failed_request(
+    route: RouteSpec, payload: dict[str, Any], kwargs: dict[str, Any], error_text: str,
+) -> dict[str, Any]:
+    """Record a 400 verdict and return the payload adjustments worth one resend."""
+    adjustments: dict[str, Any] = {}
+    model = route.wire_model or route.model
+    if route.api_mode == "anthropic_messages":
+        if "signature" in error_text.lower():
+            blocks = [
+                block
+                for message in payload.get("messages") or []
+                if isinstance(message, dict) and isinstance(message.get("content"), list)
+                for block in message["content"]
+            ]
+            if _signature_memory().note_rejection(blocks):
+                adjustments["messages"] = _filter_rejected_thinking(payload.get("messages") or [])
+        return adjustments
+    learned = _rejected_carrier_memory().note_rejection(
+        route.provider, route.base_url, model, error_text,
+        sent_messages=payload.get("messages"),
+    )
+    if learned:
+        adjustments["messages"] = _rejected_carrier_memory().filter_messages(
+            payload.get("messages") or [], route.provider, route.base_url, model,
+        )
+    executor = _aux_executor()
+    observed = executor.observe_failure(
+        _route_identity(route), model,
+        text=error_text,
+        reasoning=kwargs.get("reasoning_config"),
+        response_format=payload.get("response_format"),
+    )
+    if observed:
+        adjustments.update(observed)
+    if route.api_mode in {"openai", "chat_completions", "codex_responses"}:
+        from atlas.engine.agent.message_sanitization import (
+            looks_like_image_content_rejection,
+            strip_images_from_messages,
+        )
+
+        if looks_like_image_content_rejection(400, error_text):
+            base_messages = adjustments.get("messages") or payload.get("messages") or []
+            stripped = strip_images_from_messages(base_messages)
+            if stripped != base_messages:
+                adjustments["messages"] = stripped
+        tools = payload.get("tools")
+        if isinstance(tools, list) and tools:
+            from atlas.engine.tools.schema_sanitizer import sanitize_after_rejection
+
+            sanitized, report = sanitize_after_rejection(tools, 400, error_text)
+            if report.get("changed") and sanitized is not tools:
+                adjustments["tools"] = sanitized
+    return adjustments
+
+
+def _post_with_recovery(
+    client: "_PooledClient", url: str, headers: dict[str, str],
+    payload: dict[str, Any], route: RouteSpec, kwargs: dict[str, Any] | None = None,
+    *, allow_retries: bool = True,
+) -> tuple[httpx.Response, dict[str, Any]]:
+    """POST with the bounded recovery ladder: 429 same-credential wait, 400 learning.
+
+    The provider owns the 429 wait up to a small cap; a longer cooldown is left
+    to credential rotation instead of idling the request. A 400 is read through
+    the 64 KiB/10 s bound, the rejection is remembered, and exactly one resend
+    carries the learned carrier/schema/format adjustment.
+    """
+    from atlas.models.aux_executor import retry_after_from_response
+
+    kwargs = kwargs or {}
+    response = client.post(url, headers=headers, json=payload)
+    if response.status_code == 429 and allow_retries:
+        executor = _aux_executor()
+        for _attempt in range(2):
+            wait = retry_after_from_response(response)
+            if wait is None or wait > executor.retry_after_cap:
+                break
+            response.close()
+            executor._sleep(wait)
+            response = client.post(url, headers=headers, json=payload)
+    if response.status_code == 400:
+        error_text = _aux_executor().body_text(response)
+        adjustments = _learn_failed_request(route, payload, kwargs, error_text)
+        if adjustments and allow_retries:
+            response.close()
+            payload = {**payload, **adjustments}
+            if "drop_response_format" in adjustments:
+                payload.pop("response_format", None)
+            if "reasoning" in adjustments and isinstance(adjustments["reasoning"], dict):
+                from atlas.models.reasoning_effort import requested_effort
+
+                effort = requested_effort(adjustments["reasoning"])
+                if effort:
+                    payload["reasoning_effort"] = effort
+            response = client.post(url, headers=headers, json=payload)
+    return response, payload
+
+
+def _numeric_timeout(value: Any, default: float = 120.0) -> float:
+    """Read timeout for the sync cloud transports from an httpx.Timeout or a number."""
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, (int, float)):
+        return float(value)
+    read = getattr(value, "read", None)
+    if isinstance(read, (int, float)) and not isinstance(read, bool):
+        return float(read)
+    return default
+
+
+def _bedrock_region(route: RouteSpec) -> str:
+    host = ""
+    try:
+        host = urlsplit(str(route.base_url or "")).hostname or ""
+    except ValueError:
+        pass
+    if host.startswith("bedrock-runtime.") and host.endswith(".amazonaws.com"):
+        return host[len("bedrock-runtime."):-len(".amazonaws.com")] or "us-east-1"
+    return (
+        os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or "us-east-1"
+    ).strip()
+
+
+def _bedrock_endpoint(route: RouteSpec, model: str) -> str | None:
+    base = str(route.base_url or "").rstrip("/")
+    if not base:
+        return None
+    try:
+        host = urlsplit(base).hostname or ""
+    except ValueError:
+        host = ""
+    if host.startswith("bedrock-runtime.") and host.endswith(".amazonaws.com"):
+        return None  # canonical region endpoint; the transport builds it from region
+    return f"{base}/model/{quote(str(model), safe='.-_')}/converse"
+
+
+def _bedrock_complete(
+    route: RouteSpec, messages: list[dict[str, Any]], kwargs: dict[str, Any],
+) -> dict[str, Any]:
+    from atlas.models.cloud_transports.bedrock_converse import (
+        build_converse_request,
+        send_converse,
+    )
+
+    model = route.wire_model or route.model
+    region = _bedrock_region(route)
+    request = build_converse_request(
+        model, messages,
+        tools=kwargs.get("tools") if route.capabilities.get("supports_tools") is not False else None,
+        temperature=kwargs.get("temperature"),
+        top_p=kwargs.get("top_p"),
+        max_tokens=kwargs.get("max_tokens", kwargs.get("max_output_tokens")),
+        stop_sequences=kwargs.get("stop"),
+        reasoning=kwargs.get("reasoning_config"),
+        prompt_cache=kwargs.get("prompt_cache", True),
+        region=region,
+    )
+    completion = send_converse(
+        request,
+        endpoint=_bedrock_endpoint(route, model),
+        timeout=_numeric_timeout(kwargs.get("timeout")),
+    )
+    return completion.openai_response(model=model)
+
+
+def _gemini_auth(route: RouteSpec) -> tuple[str | None, Callable[[], str] | None]:
+    """``(api_key, token_provider)`` for the native Gemini transport."""
+    provider = (route.provider or "").strip().lower()
+    base = str(route.base_url or "").lower()
+    if provider in {"vertex", "vertex-ai", "google-vertex"} or "aiplatform.googleapis.com" in base:
+        from atlas.models.cloud_transports.vertex_auth import VertexAuth
+
+        auth = VertexAuth.from_env()
+        return None, auth.get_token
+    return route.key, None
+
+
+def _gemini_complete(
+    route: RouteSpec, messages: list[dict[str, Any]], kwargs: dict[str, Any],
+) -> dict[str, Any]:
+    from atlas.models.cloud_transports import gemini_long_decode as long_decode_mod
+    from atlas.models.cloud_transports.gemini_native import (
+        build_generate_content_payload,
+        parse_generate_content_response,
+        send_generate_content,
+    )
+    from atlas.models.reasoning_effort import gemini_thinking_config
+
+    model = route.wire_model or route.model
+    reasoning = kwargs.get("reasoning_config")
+    thinking = gemini_thinking_config(model, reasoning)
+    budget = long_decode_mod.long_decode_max_output_tokens(model, reasoning)
+    max_tokens = budget or kwargs.get("max_tokens", kwargs.get("max_output_tokens"))
+    payload = build_generate_content_payload(
+        model, messages,
+        kwargs.get("tools") if route.capabilities.get("supports_tools") is not False else None,
+        kwargs={**kwargs, "max_tokens": max_tokens, "thinking_config": thinking},
+    )
+    api_key, token_provider = _gemini_auth(route)
+    timeout = _numeric_timeout(kwargs.get("timeout"))
+
+    def send(body: dict[str, Any], *, stream: bool = False, timeout: float | None = None) -> Any:
+        if stream:
+            return iter(())
+        return send_generate_content(
+            route.base_url, model, body, api_key=api_key,
+            token_provider=token_provider, timeout=timeout or timeout_value,
+        )
+
+    timeout_value = timeout
+    if budget and long_decode_mod.long_decode_hops(budget) > 1:
+        result = long_decode_mod.long_decode(
+            send, payload, model=model, timeout=timeout,
+        )
+        data = result.payload
+    else:
+        data = send_generate_content(
+            route.base_url, model, payload, api_key=api_key,
+            token_provider=token_provider, timeout=timeout,
+        )
+    completion = parse_generate_content_response(data)
+    return completion.openai_response(model=model)
+
+
 def _post_completion(
     route: RouteSpec, messages: list[dict[str, Any]], kwargs: dict[str, Any],
     network: ModelNetworkSettings, *, allow_transport_retries: bool = True,
 ) -> dict[str, Any]:
+    if route.api_mode == "bedrock_converse":
+        return _bedrock_complete(route, messages, kwargs)
+    if route.api_mode == "gemini_native":
+        return _gemini_complete(route, messages, kwargs)
     timeout = kwargs.get("timeout") or httpx.Timeout(connect=15.0, read=120.0, write=30.0, pool=10.0)
     url, headers, payload = _request_details(route, messages, {**kwargs, "stream": False})
     with _client(route, network, timeout, allow_retries=allow_transport_retries) as client:
-        response = client.post(url, headers=headers, json=payload)
+        _commit_credential(route)
+        response, payload = _post_with_recovery(
+            client, url, headers, payload, route, kwargs,
+            allow_retries=allow_transport_retries,
+        )
         response.raise_for_status()
-        if route.api_mode == "anthropic_messages" and "text/event-stream" in response.headers.get("content-type", ""):
+        if route.api_mode == "codex_responses":
+            data = _codex_response(route, response.json())
+        elif route.api_mode == "anthropic_messages" and "text/event-stream" in response.headers.get("content-type", ""):
             from types import SimpleNamespace
 
             blocks: dict[int, dict[str, Any]] = {}
@@ -1466,12 +2039,56 @@ def _dump_payload(payload: dict[str, Any]) -> None:
         pass
 
 
+def _synthetic_stream(data: Any):
+    """Emit one non-stream result as the kernel's OpenAI chunk sequence."""
+    choices = data.get("choices") if isinstance(data, dict) else getattr(data, "choices", None)
+    first = choices[0] if choices else None
+    message = (first.get("message") if isinstance(first, dict) else getattr(first, "message", None)) or {}
+    text = (message.get("content") if isinstance(message, dict) else getattr(message, "content", None)) or ""
+    if isinstance(text, list):
+        text = "".join(str(part.get("text") or "") for part in text if isinstance(part, dict))
+    if text:
+        yield {"choices": [{"delta": {"content": str(text)}, "finish_reason": None}]}
+    tool_calls = message.get("tool_calls") if isinstance(message, dict) else getattr(message, "tool_calls", None)
+    for index, call in enumerate(tool_calls or []):
+        function = call.get("function") if isinstance(call, dict) else getattr(call, "function", None)
+        name = function.get("name") if isinstance(function, dict) else getattr(function, "name", "")
+        arguments = function.get("arguments") if isinstance(function, dict) else getattr(function, "arguments", "{}")
+        call_id = call.get("id") if isinstance(call, dict) else getattr(call, "id", "")
+        yield {"choices": [{"delta": {"tool_calls": [{
+            "index": index, "id": call_id, "type": "function",
+            "function": {"name": name or "", "arguments": arguments or "{}"},
+        }]}, "finish_reason": None}]}
+    usage = data.get("usage") if isinstance(data, dict) else getattr(data, "usage", None)
+    finish_reason = first.get("finish_reason") if isinstance(first, dict) else getattr(first, "finish_reason", "stop")
+    yield {
+        "choices": [{"delta": {}, "finish_reason": finish_reason or "stop"}],
+        "usage": usage if isinstance(usage, dict) else {
+            key: getattr(usage, key, None)
+            for key in ("prompt_tokens", "completion_tokens", "total_tokens")
+            if usage is not None
+        },
+    }
+
+
 def _stream_completion(
     route: RouteSpec, messages: list[dict[str, Any]], kwargs: dict[str, Any],
     network: ModelNetworkSettings, *, allow_transport_retries: bool = True,
     on_response: Callable[[httpx.Response | None], None] | None = None,
     retry_allowed: Callable[[], bool] | None = None,
 ):
+    # Native Converse / Gemini transports return one complete result; emit it as
+    # the two-chunk OpenAI stream shape the kernel already consumes. The wire
+    # call itself is real (and Gemini long-decode still runs its multi-hop loop).
+    if route.api_mode in {"bedrock_converse", "gemini_native"}:
+        plain = {key: value for key, value in kwargs.items() if key != "stream"}
+        data = (
+            _bedrock_complete(route, messages, plain)
+            if route.api_mode == "bedrock_converse"
+            else _gemini_complete(route, messages, plain)
+        )
+        yield from _synthetic_stream(data)
+        return
     # read is only a backstop for a socket that went silent; the kernel's stream watchdog
     # (first-chunk / idle limits) gives up and retries well before it.
     timeout = kwargs.get("timeout") or httpx.Timeout(connect=15.0, read=300.0, write=30.0, pool=10.0)
@@ -1483,6 +2100,7 @@ def _stream_completion(
         route, network, timeout, allow_retries=allow_transport_retries,
         retry_allowed=retry_allowed,
     ) as client:
+        _commit_credential(route)
         response = client.open_stream(url, headers=headers, json=payload)
         if on_response is not None:
             on_response(response)
@@ -1560,6 +2178,57 @@ def _stream_completion(
                             }, "finish_reason": item.get("delta", {}).get("stop_reason")}],
                             "usage": shaped_usage,
                         }
+            elif route.api_mode == "codex_responses":
+                from atlas.models.codex_responses import (
+                    codex_issuer,
+                    parse_codex_stream_event,
+                )
+
+                issuer = codex_issuer(route.base_url, route.provider)
+                memory = _codex_reasoning_memory()
+                tool_index = 0
+                for raw in response.iter_lines():
+                    if not raw.startswith("data:"):
+                        continue
+                    payload_text = raw[5:].lstrip()
+                    if payload_text == "[DONE]":
+                        break
+                    try:
+                        item = json.loads(payload_text)
+                    except ValueError:
+                        continue
+                    event = parse_codex_stream_event(item)
+                    if event.kind == "text_delta" and event.text:
+                        yield {"choices": [{"delta": {"content": event.text}, "finish_reason": None}]}
+                    elif event.kind == "item_done":
+                        item_type = str(event.item.get("type") or "")
+                        if item_type in {"function_call", "custom_tool_call"}:
+                            function = event.item.get("function") if isinstance(
+                                event.item.get("function"), dict) else {}
+                            name = str(function.get("name") or event.item.get("name") or "")
+                            arguments = function.get("arguments") or event.item.get("arguments") or "{}"
+                            call_id = str(event.item.get("call_id") or event.item.get("id") or "")
+                            yield {"choices": [{"delta": {"tool_calls": [{
+                                "index": tool_index, "id": call_id, "type": "function",
+                                "function": {"name": name, "arguments": arguments},
+                            }]}, "finish_reason": None}]}
+                            tool_index += 1
+                        elif item_type in {"reasoning", "compaction"}:
+                            encrypted = event.item.get("encrypted_content")
+                            if isinstance(encrypted, str) and encrypted:
+                                memory.remember(issuer, {
+                                    "type": item_type, "encrypted_content": encrypted,
+                                })
+                    elif event.kind in {"completed", "incomplete"}:
+                        yield {
+                            "choices": [{
+                                "delta": {},
+                                "finish_reason": "length" if event.kind == "incomplete" else "stop",
+                            }],
+                            "usage": event.usage,
+                        }
+                    elif event.kind == "failed":
+                        raise RuntimeError(f"Responses stream failed: {event.error}")
             else:
                 for raw in response.iter_lines():
                     # SSE allows "data:" without the space; some relays send it that way.

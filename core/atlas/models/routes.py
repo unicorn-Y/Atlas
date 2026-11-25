@@ -193,6 +193,7 @@ class ProviderConfigUpdateRequest(BaseModel):
     base_url: str | None = None
     api_mode_override: Literal[
         "auto", "chat_completions", "anthropic_messages", "codex_responses",
+        "bedrock_converse", "gemini_native", "generate_content",
     ] | None = None
 
 
