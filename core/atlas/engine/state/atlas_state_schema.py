@@ -20,6 +20,7 @@ from typing import Optional, Sequence
 
 from atlas.engine.atlas_constants import get_atlas_home
 from atlas.engine.state.startup_watchdog import report_startup_progress
+from atlas.engine.state.atlas_state_admissions import ensure_persistence_ledger_schema
 from atlas.engine.utils import safe_json_loads
 from atlas.engine.state.atlas_state_common import (
     DEFERRED_INDEX_SQL, FTS_CJK_STALE_KEY, FTS_REBUILD_DEFERRAL_KEY, FTS_STALE_KEY, FTS_SQL,
@@ -1025,6 +1026,9 @@ class SessionSchemaMixin:
         self._ensure_unique_title_index(cursor)
         if fts5_available:
             self._init_fts(cursor)
+        # Durable persistence ledger (HPACK-11): idempotent DDL in the same state DB, kept OUT of
+        # SCHEMA_SQL so ensure_persistence_ledger_schema stays the single authority for its shape.
+        ensure_persistence_ledger_schema(self._conn)
         self._conn.commit()
 
     def _run_data_migrations(self, cursor: sqlite3.Cursor, current_version: int, fts5_available: bool) -> None:
@@ -1403,4 +1407,7 @@ def reconcile_state_schema(conn: sqlite3.Connection) -> None:
     # connections.
     shim = object.__new__(SessionSchemaMixin)
     shim._reconcile_columns(conn.cursor())
+    # The ledger tables belong to the canonical shape too: out-of-band openers get the same DDL
+    # authority as a normal SessionDB open (HPACK-11).
+    ensure_persistence_ledger_schema(conn)
 

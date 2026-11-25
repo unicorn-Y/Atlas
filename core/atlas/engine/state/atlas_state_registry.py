@@ -100,9 +100,15 @@ _path_lifecycle_locks: dict[Path, threading.Lock] = {}
 
 
 def _open_session_db(path: Path) -> SessionDB:
-    """Construct the SessionDB for *path* (call-time import avoids cycles; tests patch this)."""
-    from atlas.engine.state.atlas_state import SessionDB
+    """Construct the SessionDB for *path* (call-time import avoids cycles; tests patch this).
 
+    Refuses a planted link immediately before construction (HPACK-15): callers that reach this
+    seam directly (tests, maintenance code) get the same path-integrity verdict as ``acquire``,
+    and the guard stays the last filesystem check before any descriptor is opened."""
+    from atlas.engine.state.atlas_state import SessionDB
+    from atlas.engine.state.atlas_state_dbfile import refuse_planted_state_db_link
+
+    refuse_planted_state_db_link(path)
     return SessionDB(db_path=path)
 
 
@@ -200,8 +206,13 @@ def acquire(db_path: Optional[Path] = None) -> SessionDB:
     whatever ``SessionDB.__init__`` raises; on a replacement-open failure the registry
     holds NO entry for the path."""
     from atlas.engine.state.atlas_state import _default_db_path
+    from atlas.engine.state.atlas_state_dbfile import refuse_planted_state_db_link
 
     raw_path = Path(db_path) if db_path is not None else Path(_default_db_path())
+    # Judge the LEXICAL path BEFORE resolve(): resolve() follows links, and a planted
+    # symlink/junction/hard link at the store path must be refused as a path-integrity problem
+    # (typed error), not silently opened as whatever it points at (HPACK-15).
+    refuse_planted_state_db_link(raw_path)
     try:
         path = raw_path.resolve()
     except OSError:
@@ -396,7 +407,59 @@ def close_all_under(directory: str | Path) -> int:
             if _generations.get(generation.path) is generation:
                 _generations.pop(generation.path, None)
             _retired.pop(id(generation.db), None)
-    return _teardown_swept_generations(generations, teardown_barriers, active_teardowns)
+    closed = _teardown_swept_generations(generations, teardown_barriers, active_teardowns)
+    _release_header_probes_under(root)
+    return closed
+
+
+def _release_header_probes_under(root: Path) -> None:
+    """Close the cached header probes of the state DBs under *root* (HPACK-15, bounded lifecycle).
+
+    Without this, a probe fd stays open until exit: one per profile a multiplexed gateway ever
+    served. Invariant: a probe is never closed while another descriptor in this process holds its
+    inode, because closing any descriptor cancels every POSIX lock the process holds on the file.
+    The paths' lifecycle locks, held from the scan to the close, make a registry open in flight
+    finish before the scan and keep a new one from starting. Those locks are keyed by pathname, so
+    the inode is rescanned inside ``offline_file_access``, which blocks tracked opens through any
+    spelling (a hard link too) until the close. An untracked ``sqlite3.connect`` that opens between
+    the scan and the close is not covered -- the same window the reference doc calls out.
+
+    Windows: no descriptor table to scan, so ``inodes_with_other_descriptors`` answers None and
+    nothing is closed; the probe cache is empty there anyway (``_pread_db_range`` only caches fds
+    on POSIX, where closing one can cancel a lock)."""
+    from atlas.engine.state.atlas_state_dbfile import (
+        close_header_probe_if_unchanged, header_probes_under, inodes_with_other_descriptors,
+    )
+    from atlas.engine.state.sqlite_safe_read import LiveConnectionError, offline_file_access
+
+    candidates: dict[str, tuple[Path, tuple[int, int, int]]] = {}
+    for key, entry in header_probes_under(root).items():
+        try:
+            candidates[key] = (Path(key).resolve(), entry)
+        except OSError:
+            candidates[key] = (Path(key), entry)
+    if not candidates:
+        return
+    with _lock:
+        locks = {path: _path_lifecycle_lock_locked(path) for path, _entry in candidates.values()}
+    with contextlib.ExitStack() as stack:
+        for path in sorted(locks, key=str):  # one fixed order: two sweeps never deadlock
+            stack.enter_context(locks[path])
+        held_elsewhere = inodes_with_other_descriptors(
+            {entry[1:] for _path, entry in candidates.values()})
+        if held_elsewhere is None:
+            return  # descriptor table unreadable: unknown is unsafe
+        for key, (path, entry) in candidates.items():
+            if entry[1:] in held_elsewhere:
+                continue
+            try:
+                with offline_file_access(path, what="close the header probe of"):
+                    held = inodes_with_other_descriptors({entry[1:]})
+                    if held is None or entry[1:] in held:
+                        continue  # opened after the first scan, maybe through another pathname
+                    close_header_probe_if_unchanged(key, entry)
+            except LiveConnectionError:
+                continue  # a tracked connection opened after the scan
 
 
 def other_generations_for_path(

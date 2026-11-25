@@ -27,6 +27,10 @@ logger = logging.getLogger("atlas_state")
 _IMPORT_SESSION_TEXT_FIELDS = (
     "source", "user_id", "model", "system_prompt", "end_reason", "cwd", "git_branch", "git_repo_root",
     "billing_provider", "billing_base_url", "billing_mode", "cost_status", "cost_source", "pricing_version", "title",
+    # Conversation identity: the gateway routing key and peer columns are part of the durable session row and
+    # must survive a cross-machine round trip, or an imported chat lists fine but can never be routed again.
+    "session_key", "chat_id", "chat_type", "thread_id", "display_name", "transport_profile", "created_source",
+    "profile_name",
 )
 # ``role`` is validated separately (non-empty string).
 _IMPORT_MESSAGE_TEXT_FIELDS = (
@@ -62,8 +66,9 @@ _IMPORT_MESSAGE_JSON_FIELDS = (
     "reasoning_details", "codex_reasoning_items", "codex_message_items", "absorbed_message_uids", "tool_call_uids",
 )
 _IMPORT_SESSION_INSERT_SQL = """INSERT INTO sessions (
-                           id, source, user_id, model, model_config, system_prompt,
-                           system_prompt_hash,
+                           id, source, created_source, user_id, session_key, chat_id, chat_type, thread_id,
+                           display_name, model, model_config, system_prompt,
+                           system_prompt_hash, profile_name, transport_profile,
                            parent_session_id, started_at, ended_at, end_reason,
                            message_count, tool_call_count, input_tokens, output_tokens,
                            cache_read_tokens, cache_write_tokens, reasoning_tokens,
@@ -73,8 +78,9 @@ _IMPORT_SESSION_INSERT_SQL = """INSERT INTO sessions (
                            pricing_version, title, api_call_count, archived, auto_archived, pinned, hidden
                        )
                        VALUES (
-                           :id, :source, :user_id, :model, :model_config,
-                           NULL, :system_prompt_hash, NULL, :started_at, :ended_at,
+                           :id, :source, :created_source, :user_id, :session_key, :chat_id, :chat_type, :thread_id,
+                           :display_name, :model, :model_config,
+                           NULL, :system_prompt_hash, :profile_name, :transport_profile, NULL, :started_at, :ended_at,
                            :end_reason, 0, 0, :input_tokens, :output_tokens,
                            :cache_read_tokens, :cache_write_tokens,
                            :reasoning_tokens, :cwd, :git_branch, :git_repo_root,
@@ -87,6 +93,7 @@ _IMPORT_SESSION_INSERT_SQL = """INSERT INTO sessions (
 _IMPORT_PASSTHROUGH_COLS = (
     "user_id", "model", "model_config", "end_reason", "cwd", "git_branch", "git_repo_root", "billing_provider",
     "billing_base_url", "billing_mode", "cost_status", "cost_source", "pricing_version", "title",
+    "created_source", "session_key", "chat_id", "chat_type", "thread_id", "display_name", "transport_profile",
 )
 _IMPORT_INT_COLS = (
     "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "reasoning_tokens", "api_call_count",
@@ -94,6 +101,60 @@ _IMPORT_INT_COLS = (
 _IMPORT_FLOAT_COLS = ("ended_at", "estimated_cost_usd", "actual_cost_usd")
 # Flags a restore must keep: pinned/hidden/auto_archived drive the prune, listings and resume-unarchive.
 _IMPORT_FLAG_COLS = ("archived", "auto_archived", "pinned", "hidden")
+
+#: Self-describing cross-machine envelope. A raw ``export_session`` payload (no ``format`` key) stays
+#: importable for backward compatibility; an envelope naming another format/version is REFUSED typed.
+SESSION_PORTABILITY_FORMAT = "atlas-session-portability"
+SESSION_PORTABILITY_FORMAT_VERSION = 1
+
+
+class SessionPortabilityError(ValueError):
+    """A portable conversation payload was refused before anything was written.
+
+    ``code`` is stable for callers/tests: ``foreign_format`` (another tool's payload),
+    ``unsupported_version`` (a newer Atlas envelope), ``invalid_payload`` (shape/type),
+    ``missing_parent_lineage`` (strict import), ``validation`` (the store rejected a payload).
+    The import is atomic: a refusal leaves no session, message, or event row behind.
+    """
+
+    def __init__(self, code: str, message: str) -> None:
+        self.code = code
+        super().__init__(f"{code}: {message}" if message else code)
+
+
+def _portable_envelope(payload: Any) -> dict[str, Any]:
+    """``(session payload, events, lineage ids)`` of a raw export or a self-describing envelope."""
+    if not isinstance(payload, dict):
+        raise SessionPortabilityError("invalid_payload", "a portable payload must be an object")
+    if "format" in payload or "session" in payload:
+        fmt = payload.get("format")
+        if fmt != SESSION_PORTABILITY_FORMAT:
+            raise SessionPortabilityError(
+                "foreign_format", f"payload format {fmt!r} is not Atlas conversation portability")
+        version = payload.get("format_version")
+        if type(version) is not int or version < 1:
+            raise SessionPortabilityError("invalid_payload", "portable payload has no valid format_version")
+        if version > SESSION_PORTABILITY_FORMAT_VERSION:
+            raise SessionPortabilityError(
+                "unsupported_version",
+                f"portable payload version {version} is newer than this Atlas build supports "
+                f"({SESSION_PORTABILITY_FORMAT_VERSION})")
+        session = payload.get("session")
+        if not isinstance(session, dict):
+            raise SessionPortabilityError("invalid_payload", "portable payload has no session object")
+        events = payload.get("events") or []
+        lineage = payload.get("lineage_session_ids") or []
+    else:
+        session, events, lineage = payload, [], []
+    if not isinstance(session.get("id"), str) or not session["id"].strip():
+        raise SessionPortabilityError("invalid_payload", "session id is required")
+    if not isinstance(session.get("messages", []), list):
+        raise SessionPortabilityError("invalid_payload", "messages must be a list")
+    if not isinstance(events, list):
+        raise SessionPortabilityError("invalid_payload", "events must be a list")
+    if not isinstance(lineage, list):
+        raise SessionPortabilityError("invalid_payload", "lineage_session_ids must be a list")
+    return {"session": session, "events": events, "lineage_session_ids": lineage}
 
 
 def _rich_select(select_cols: str, where: str, tail: str = "", prompt_select: Optional[str] = "") -> str:
@@ -368,6 +429,154 @@ class SessionPortabilityMixin:
                 )
         return [{**session, "messages": messages_by_session[session["id"]],
                  "timings": _export_timings(messages_by_session[session["id"]], session["id"])} for session in sessions]
+
+    # ── Portable conversation envelope (cross-machine / cross-profile) ──
+
+    def export_portable_session(self, session_id: str, *, include_compacted: bool = False,
+                                include_inactive: bool = True, max_events: int = 10_000) -> Optional[dict[str, Any]]:
+        """One self-describing portable payload: session row + every row + events + lineage ids.
+
+        ``include_inactive`` defaults ON so a round trip keeps rewind/compaction-retired rows, identity
+        flags and the append-only event projection (checkpoints included); importing it back restores
+        exactly that state instead of a display-pruned transcript. Returns None for an unknown session.
+        """
+        session = self.export_session(
+            session_id, include_compacted=include_compacted, include_inactive=include_inactive)
+        if session is None:
+            return None
+        events = self.list_session_events(session_id, limit=max(1, min(int(max_events), 10_000)))
+        lineage = self.get_compression_lineage(session_id) or [session_id]
+        return {
+            "format": SESSION_PORTABILITY_FORMAT,
+            "format_version": SESSION_PORTABILITY_FORMAT_VERSION,
+            "session": session,
+            "events": [
+                {"session_id": str(event["session_id"]), "event_type": str(event["event_type"]),
+                 "payload": event["payload"]}
+                for event in events
+            ],
+            "lineage_session_ids": list(lineage),
+        }
+
+    def export_portable_lineage(self, session_id: str, *, include_compacted: bool = False,
+                                include_inactive: bool = True) -> list[dict[str, Any]]:
+        """Every segment of one conversation's compression lineage as portable envelopes, root → tip.
+
+        The unit a cross-machine lineage move needs: importing the returned list with
+        ``strict_lineage=True`` re-attaches the chain instead of leaving it detached, and each segment
+        carries its own rows, identity columns, events and visibility flags.
+        """
+        identity = self.resolve_conversation_identity(session_id)
+        if identity is None:
+            return []
+        return [
+            envelope for segment_id in identity["lineage_session_ids"]
+            if (envelope := self.export_portable_session(
+                segment_id, include_compacted=include_compacted, include_inactive=include_inactive))
+        ]
+
+    def import_portable_sessions(
+        self, payloads: list[dict[str, Any]], *, session_events: Optional[list[dict[str, Any]]] = None,
+        strict_lineage: bool = False,
+    ) -> dict[str, Any]:
+        """Import self-describing envelopes (or raw export payloads) as ONE atomic transaction.
+
+        Every payload is validated before the write — another format, a newer envelope version, a wrong
+        shape, or (``strict_lineage``) a parent that is neither imported nor already present raises
+        :class:`SessionPortabilityError` and NOTHING is created. Existing ids are skipped (idempotent).
+        Message identity (``message_uid`` / ``tool_call_uids`` / ``tool_call_uid`` /
+        ``absorbed_message_uids``), ``active``/``compacted`` flags, session_key/profile identity and the
+        envelope's events are all carried through the ordinary import path, so the store's FTS triggers,
+        display index and lineage re-attachment apply exactly as for a local append.
+        """
+        if not isinstance(payloads, (list, tuple)):
+            raise SessionPortabilityError("invalid_payload", "payloads must be a list")
+        envelopes = [_portable_envelope(payload) for payload in payloads]
+        ids = {str(item["session"].get("id")).strip() for item in envelopes}
+        if strict_lineage:
+            existing = {
+                str(row[0]) for row in self._read_all(
+                    "SELECT id FROM sessions WHERE id IN (%s)" % ",".join("?" for _ in ids), tuple(ids))
+            } if ids else set()
+            missing = sorted(
+                str(item["session"].get("parent_session_id")).strip() for item in envelopes
+                if str(item["session"].get("parent_session_id") or "").strip()
+                and str(item["session"]["parent_session_id"]).strip() not in ids | existing)
+            # The envelope names the whole compression lineage: a segment absent from the payload and this
+            # store would import as a detached copy (or a dangling parent), so strict lineage refuses.
+            missing_lineage = sorted(
+                segment_id for item in envelopes for segment_id in item["lineage_session_ids"]
+                if isinstance(segment_id, str) and segment_id and segment_id not in ids | existing)
+            missing.extend(missing_lineage)
+            if missing:
+                raise SessionPortabilityError(
+                    "missing_parent_lineage",
+                    f"parent session(s) absent from the payload and this store: {', '.join(missing)}")
+        events: list[dict[str, Any]] = list(session_events or [])
+        for item in envelopes:
+            events.extend(event for event in item["events"] if str(event.get("session_id") or "").strip() in ids)
+        try:
+            result = self.import_sessions([item["session"] for item in envelopes], session_events=events)
+        except ValueError as exc:
+            raise SessionPortabilityError("validation", str(exc)) from exc
+        if not result.get("ok"):
+            details = "; ".join(str(error.get("error") or error) for error in result.get("errors") or ())
+            raise SessionPortabilityError("validation", details or "import was rejected")
+        return result
+
+    @staticmethod
+    def _portable_scalar(value: Any) -> Any:
+        """JSON-backed columns compare as decoded values; a serialized payload compares equal."""
+        if isinstance(value, str):
+            try:
+                return json.loads(value)
+            except (TypeError, ValueError):
+                return value
+        return value
+
+    def verify_imported_conversation(
+        self, session_id: str, expected_session: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Compare a store's read-back of an import against the payload it came from (identity round trip).
+
+        Checks the session identity columns that drive routing/lineage/profile (``id``, ``source``,
+        ``session_key``, peer columns, ``parent_session_id``, flags, title, ``model_config``) and every
+        message row's identity + visibility: ``message_uid``, ``tool_call_uid``, ``tool_call_uids``,
+        ``absorbed_message_uids``, role/content/tool fields, ``active``/``compacted``, display kind and
+        metadata. Row ids legitimately differ; logical identity must not. Returns ``{"ok", "mismatches",
+        "message_count"}``.
+        """
+        actual = self.export_session(session_id, include_inactive=True)
+        if actual is None:
+            return {"ok": False, "mismatches": ["session_missing"], "message_count": 0}
+        mismatches: list[str] = []
+        own_profile = self._own_profile_name()
+        for field in ("id", "source", "session_key", "chat_id", "chat_type", "thread_id",
+                      "parent_session_id", "profile_name", "title", "model_config",
+                      "archived", "pinned", "hidden", "auto_archived"):
+            if field == "profile_name" and own_profile and expected_session.get("profile_name") not in (None, own_profile):
+                # Destination stores own their rows: a cross-profile import deliberately adopts THIS
+                # store's profile, so the source value is not an identity mismatch.
+                continue
+            if self._portable_scalar(expected_session.get(field)) != self._portable_scalar(actual.get(field)):
+                mismatches.append(f"session.{field}")
+        expected_messages = expected_session.get("messages") or []
+        actual_messages = actual.get("messages") or []
+        if len(expected_messages) != len(actual_messages):
+            mismatches.append("message_count")
+        identity_fields = ("message_uid", "tool_call_uid")
+        json_identity_fields = ("tool_call_uids", "absorbed_message_uids")
+        row_fields = ("role", "content", "tool_call_id", "tool_name", "tool_calls", "active", "compacted",
+                      "display_kind", "display_metadata", "_compressed_summary")
+        for index, (expected, found) in enumerate(zip(expected_messages, actual_messages)):
+            for field in identity_fields + row_fields:
+                if self._portable_scalar(expected.get(field)) != self._portable_scalar(found.get(field)):
+                    mismatches.append(f"messages[{index}].{field}")
+            for field in json_identity_fields:
+                if self._portable_scalar(expected.get(field)) != self._portable_scalar(found.get(field)):
+                    mismatches.append(f"messages[{index}].{field}")
+        return {"ok": not mismatches, "mismatches": mismatches,
+                "message_count": len(actual_messages)}
 
     def adopt_session_lineage_from(self, donor_db: Any, session_id: str, *, retire_donor: bool = True) -> dict[str, Any]:
         """Adopt *session_id*'s full compression lineage from *donor_db* (stranded-bot-session
@@ -685,10 +894,17 @@ class SessionPortabilityMixin:
     def _import_session_row(self, conn, raw: dict[str, Any], messages: list[dict[str, Any]], session_id: str) -> None:
         """INSERT one normalized session + its messages; counts fixed up after."""
         started_at = coerce_epoch(raw.get("started_at"), session_id=session_id, field="started_at")
+        # Profile identity: a store owns exactly one profile, so the destination wins. A payload from the
+        # same profile (a backup restore) keeps it; a cross-profile sync adopts THIS store's profile; a
+        # store outside the profile tree derives nothing and keeps the payload's value (never fabricated).
+        own_profile = self._own_profile_name()
+        payload_profile = raw.get("profile_name") if isinstance(raw.get("profile_name"), str) else None
+        profile_name = own_profile if own_profile else (payload_profile or None)
         params = {
             "id": session_id, "source": str(raw.get("source") or "import"),
             "system_prompt_hash": self._store_system_prompt(conn, raw.get("system_prompt")),
             "started_at": time.time() if started_at is None else started_at,
+            "profile_name": profile_name,
             **{col: 1 if self._coerce_or(raw.get(col), int, 0) else 0 for col in _IMPORT_FLAG_COLS},
             **{col: raw.get(col) for col in _IMPORT_PASSTHROUGH_COLS},
             **{col: self._import_float_or_finite(raw.get(col), col) for col in _IMPORT_FLOAT_COLS},

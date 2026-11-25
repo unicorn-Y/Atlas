@@ -12,8 +12,11 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import secrets
 import sqlite3
+import sys
 import threading
+from collections import deque
 from pathlib import Path
 from typing import Optional
 
@@ -24,6 +27,16 @@ logger = logging.getLogger(__name__)
 _live_lock = threading.RLock()
 # canonical path -> number of live connections opened by this process
 _live_connections: dict[str, int] = {}
+# Keys whose connection SQLite has closed, queued from wherever that happened (possibly inside a
+# garbage collection) and applied under _live_lock by the next registry read. Lock-free on
+# purpose: a collection can run while any lock is held, so it must never wait for _live_lock.
+# This is the THIRD release path (after ``close()`` and the exception unwind in connect_tracked):
+# a connection collected without close() keeps its entry forever without it, and every raw byte
+# probe of that database is then refused for the life of the process with no self-heal.
+_released: deque[str] = deque()
+# Private, randomised name so no caller overloads it by accident (that would free the release
+# object early, while the connection is still open and its descriptors still hold POSIX locks).
+_RELEASE_FUNCTION = f"_atlas_release_{secrets.token_hex(8)}"
 
 
 class UntrackableConnectionError(RuntimeError):
@@ -77,11 +90,93 @@ def untrack_connection(path: Path | str) -> None:
         _track_key(_key(path), -1)
 
 
+def _apply_releases() -> None:
+    """Untrack every connection SQLite has finished closing (caller holds ``_live_lock``).
+
+    Entries are queued by :class:`_ReleaseOnClose.__del__`, which runs only after SQLite freed the
+    connection's function table -- i.e. after the database files were closed -- so a decrement here
+    can never race a still-open descriptor of the same generation."""
+    released = _released
+    if released is None:  # interpreter teardown rebound the module global
+        return
+    while released:
+        _track_key(released.popleft(), -1)
+
+
+class _ReleaseOnClose:
+    """Registered as a SQL function on each tracked connection, so SQLite holds the only reference.
+
+    SQLite frees a connection's functions after it has closed the database files (btrees first,
+    then the function table, in ``sqlite3LeaveMutexAndCloseZombie``; not an API promise, which the
+    tests pin), so this object is released only once the descriptors are gone: after ``close()``, or
+    when pysqlite closes a connection collected without it, on any thread (#149291). It only queues
+    its key; :func:`_apply_releases` turns the queue into decrements under ``_live_lock``.
+
+    Runtime caveat: the anchor is CPython's C-level reference being the ONLY one, so the refcount
+    hits zero synchronously at close. On a Python whose ``__del__`` timing is deferred (PyPy) or
+    whose SQLite wrapper keeps the callable alive past close, the queue entry may arrive on a later
+    collection pass; the registry then reports the database live a while longer (self-healing, never
+    a false "nothing is live"). The count is never wrong in the unsafe direction.
+    """
+
+    __slots__ = ("armed", "key")
+
+    def __init__(self, key: str) -> None:
+        self.key = key
+        self.armed = False
+
+    def __call__(self) -> None:
+        return None
+
+    def __del__(self) -> None:
+        # ``armed`` keeps the rollback/retry window in connect_tracked from ever queueing a
+        # decrement for an entry that was never made (or was already taken back).
+        if not self.armed:
+            return
+        try:
+            released = _released  # module globals may be cleared during interpreter teardown
+            if released is not None:
+                released.append(self.key)
+        except Exception:  # pragma: no cover - teardown only: never fail a finalizer
+            pass
+
+
+def _arm_gc_release(conn: sqlite3.Connection, key: str) -> _ReleaseOnClose:
+    """Register the GC-close release anchor on *conn*, arm it, and hand it back (caller holds
+    ``_live_lock``).
+
+    Registration must be verified: an opener/factory that silently drops the callable would leave a
+    connection whose close never reaches this module's registry, so on any failure the tracking
+    count taken for *key* is rolled back and the open raises instead of keeping an entry nothing can
+    release. The callable is registered as a zero-argument SQL function, so registering it never
+    runs SQL (a statement would read the schema and wait on locks during open)."""
+    release = _ReleaseOnClose(key)
+    getrefcount = getattr(sys, "getrefcount", None)
+    try:
+        if getrefcount is None:  # non-CPython: register, but the retention check is unavailable
+            conn.create_function(_RELEASE_FUNCTION, 0, release)
+        else:
+            before = getrefcount(release)
+            conn.create_function(_RELEASE_FUNCTION, 0, release)
+            if getrefcount(release) <= before:  # dropped: nothing would ever release the entry
+                raise sqlite3.ProgrammingError(
+                    "connection factory did not register the release function")
+    except Exception:
+        _track_key(key, -1)  # the anchor can never fire: take the count back
+        raise
+    release.armed = True
+    return release
+
+
 def _live_main_key(key: str) -> Optional[str]:
     """The tracked main-database key that makes *key* live, or ``None`` (caller holds ``_live_lock``).
 
     SQLite locks the main file and its WAL sidecars; a raw ``close()`` of any of those
-    inodes cancels this process's POSIX locks, but the registry is keyed by the main path."""
+    inodes cancels this process's POSIX locks, but the registry is keyed by the main path.
+    Applying queued releases first is what makes every reader of this registry
+    (``has_live_connection`` / ``offline_file_access`` / ``read_header_bytes_preopen``)
+    self-heal after a connection was closed by the garbage collector."""
+    _apply_releases()
     if key in _live_connections:
         return key
     for suffix in ("-wal", "-shm"):
@@ -99,27 +194,39 @@ def has_live_connection(path: Path | str) -> bool:
         return _live_main_key(_key(path)) is not None
 
 
+def live_connection_count(path: Path | str) -> int:
+    """How many live tracked connections this process holds on *path* (or on the database a
+    sidecar belongs to). Applies queued GC releases first, so a connection collected without
+    ``close()`` is not counted. Diagnostic / test surface for the registry census."""
+    with _live_lock:
+        key = _key(path)
+        main = _live_main_key(key)
+        return _live_connections.get(main or key, 0)
+
+
 class _TrackingMixin:
     """Untrack-on-close behaviour, mixable into any Connection subclass.
 
     The real ``close()`` and the unregister happen together under ``_live_lock`` so a concurrent
     probe can never observe "no live connection" while this descriptor is still open. Unregister
-    runs only after ``close()`` succeeds: untracking before a failing close (e.g. cross-thread
-    ProgrammingError) would leave the FD open while the byte-probe guard thinks nothing is live.
+    runs only after the files are closed: through the SQLite-registered :class:`_ReleaseOnClose`
+    anchor (freed by ``sqlite3_close`` after the btrees), so a failing close (e.g. cross-thread
+    ProgrammingError) keeps the entry while the FD stays open (#75629). The same anchor covers
+    connections the garbage collector closes without ``close()`` ever being called (#149291).
     """
 
     _atlas_tracked_path: str | None = None
 
     def close(self) -> None:  # type: ignore[misc]
         with _live_lock:
-            path = getattr(self, "_atlas_tracked_path", None)
             # Close first; untrack only once the descriptor is actually gone. Untracking before a failing
             # close (e.g. cross-thread ProgrammingError) leaves the FD open while the byte-probe guard
             # thinks nothing is live — see #75629.
             super().close()  # type: ignore[misc]
-            if path is not None:
-                self._atlas_tracked_path = None
-                untrack_connection(path)
+            self._atlas_tracked_path = None
+            # The close freed the connection's function table, so this connection's release anchor
+            # has already queued its key; apply it (and any other queued by a collection) now.
+            _apply_releases()
 
 
 class TrackedConnection(_TrackingMixin, sqlite3.Connection):
@@ -156,7 +263,9 @@ def connect_tracked(
     kwargs["factory"] = _tracking_factory(kwargs.get("factory", sqlite3.Connection))
 
     with _live_lock:
+        _apply_releases()  # a collected connection's entry must not pin an unrelated retry
         conn = opener(str(path), **kwargs)
+        release: Optional[_ReleaseOnClose] = None
         try:
             resolved = _key(tracking_path) if tracking_path is not None else _canonical_db_path(conn)
             if resolved is None:
@@ -166,10 +275,16 @@ def connect_tracked(
                 # simulating FTS5-less runtimes do this). Retag the instance's class so close()
                 # still releases the registry entry rather than silently losing probe safety.
                 conn = _retrofit_tracking(conn, resolved)
-            conn._atlas_tracked_path = resolved
             _track_key(resolved)
+            # Arm the GC-close anchor on BOTH paths: the retrofitted class above must also carry
+            # the release registration, or a connection collected without close() would stay
+            # counted live forever. On failure the count is taken back and the open fails.
+            release = _arm_gc_release(conn, resolved)
+            conn._atlas_tracked_path = resolved
             return conn
         except Exception:
+            if release is not None:
+                release.armed = False  # the entry was rolled back: never queue a late decrement
             try:
                 # Close via sqlite3 directly: the tracking entry was either never made or is
                 # being unwound here.
@@ -181,7 +296,10 @@ def connect_tracked(
 
 def _retrofit_tracking(conn: sqlite3.Connection, resolved: str) -> sqlite3.Connection:
     """Give an already-open connection untrack-on-close semantics by swapping ``__class__`` for
-    one mixing in the tracking ``close()`` (used when an opener ignored the factory we asked for)."""
+    one mixing in the tracking ``close()`` (used when an opener ignored the factory we asked for).
+
+    Callers must (re-)register the GC-close anchor afterwards: the swap only fixes ``close()``,
+    and a connection collected without close() still needs the SQLite-held release object."""
     cls = type(conn)
     try:
         conn.__class__ = _tracking_factory(cls)  # type: ignore[assignment]

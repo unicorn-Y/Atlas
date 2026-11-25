@@ -18,12 +18,13 @@ import logging
 import os
 import shutil
 import sqlite3
+import stat
 import struct
 import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, NamedTuple, Optional
 
 from atlas.engine.state.atlas_state_holders import canonical_sqlite_path, read_only_db_uri
 from atlas.engine.state.atlas_state_common import (
@@ -70,9 +71,323 @@ def _prepare_connection_retirement():
 # at a new inode (the very replacement this probe detects) the stale fd is RETIRED, never closed
 # — closing it would cancel the live connection's locks.  Replacements are rare and halt writes.
 _HEADER_PROBE_LOCK = threading.Lock()
+# close_header_probe_if_unchanged runs while the byte-probe lock is held (offline_file_access),
+# and a collection can finalize an unclosed connection inside _pread_db_range (which holds this
+# lock), so the release must never wait unbounded here or the two locks deadlock for good. 100 ms
+# is far more than any normal critical section needs (copy a dict / one open+preead) yet still
+# breaks the cycle in the rare contend-with-GC case; this path is unserve / delete / restore,
+# never a hot path.
+_HEADER_PROBE_LOCK_TIMEOUT = 0.1
 _HEADER_PROBE_FDS: dict[str, tuple[int, int, int]] = {}  # key -> (fd, dev, ino)
 _RETIRED_HEADER_PROBE_FDS: list[int] = []  # intentionally never closed
 _FTS_TABLE_NAMES = ("messages_fts", "messages_fts_trigram", "messages_fts_cjk")
+
+
+# ── Planted-link / path-integrity refusal (HPACK-15) ───────────────────────────────────────────
+#
+# ``Path.resolve()`` follows links, so a store path swapped for a link is invisible by the time
+# the registry canonicalises it -- every later check (identity, quarantine rename, generation
+# stamp) would describe the LINK'S TARGET as if it were the store. The guard therefore runs on
+# the lexical path BEFORE any canonicalisation and refuses three shapes:
+#   1. a symlink / junction / reparse point AT the store path,
+#   2. any link component inside the managed root (the store's own directory tree),
+#   3. a store file that already has another hard link (``st_nlink > 1``).
+# Policy notes, because both halves are deliberate:
+#   * The managed root is the TRUST ANCHOR and is not itself inspected. Its default is the
+#     store's own directory, so a legitimately symlinked Atlas home (``~/.atlas -> /data``)
+#     keeps working: the final ``state.db`` under it is a real file, and no component below the
+#     home is a link. Deployments that manage a multi-profile tree pass ``root=<Atlas home>`` so
+#     ``profiles/x`` is inspected too; a resolved target outside that root is then refused.
+#   * A hard link is refused only for the file the caller names as the managed store. Copies and
+#     backups are separate inodes (``st_nlink == 1``) and pass; a second NAME for the same inode
+#     is exactly the plant (rename the store, keep reading it here, or vice versa).
+#   * Constants are read with ``getattr``: the Windows reparse/attribute constants are present on
+#     every platform in CPython, but a stripped build must degrade to "not a link", never crash.
+
+class PlantedStateDbLinkError(RuntimeError):
+    """A managed state.db path is a link out of the store: a symlink, junction, reparse point, or
+    a file with another hard link. Raised before any connection is opened (and before any
+    canonicalisation), so a planted link can never redirect reads, writes, a WAL sidecar or a
+    quarantine rename onto another file. Carries the diagnostic fields below."""
+
+    def __init__(
+        self,
+        path,
+        *,
+        reason: str,
+        link_kind: Optional[str] = None,
+        target: Optional[str] = None,
+        resolved: Optional[str] = None,
+    ) -> None:
+        self.path = str(path)
+        self.reason = reason
+        self.link_kind = link_kind
+        self.target = target
+        self.resolved = resolved
+        detail = ""
+        if link_kind and target:
+            detail = f" ({link_kind} -> {target})"
+        elif link_kind:
+            detail = f" ({link_kind})"
+        super().__init__(f"refusing state.db path {self.path}: {reason}{detail}")
+
+
+class StateDbLinkInfo(NamedTuple):
+    """Diagnostics for one link-shaped store entry (see :func:`describe_state_db_link`)."""
+
+    path: str
+    link_kind: str  # "symlink" | "junction" | "reparse-point" | "hardlink"
+    target: Optional[str]  # readlink target; None for a hard link
+    resolved: Optional[str]  # realpath of *path* (the target the store would land on)
+    hardlink_count: int
+
+
+def _lexical_path(value) -> Optional[str]:
+    """Absolute LEXICAL form of a path argument, or None when it names no filesystem entry.
+
+    Lexical on purpose: ``abspath`` normalises separators and ``..`` without following links, so
+    the guard sees the name the caller spelled. ``:memory:`` and ``file:`` URIs name no entry of
+    their own (the URI's path is already canonicalised by ``read_only_db_uri``)."""
+    try:
+        text = os.fspath(value)
+    except TypeError:
+        return None
+    if isinstance(text, bytes):
+        try:
+            text = text.decode()
+        except UnicodeDecodeError:
+            return None
+    if not text or text == ":memory:" or text.startswith("file:"):
+        return None
+    return os.path.abspath(text)
+
+
+def _link_kind(st: os.stat_result) -> Optional[str]:
+    """How *st* names a link, or None for a plain file/directory.
+
+    POSIX: ``S_ISLNK``. Windows: ``os.lstat`` does NOT raise ``S_ISLNK`` for a directory junction,
+    so the reparse attribute is the only signal; ``st_reparse_tag`` (3.8+) splits a junction from a
+    symlink (both would be refused, but the diagnostic must say which)."""
+    if stat.S_ISLNK(st.st_mode):
+        return "symlink"
+    attributes = getattr(st, "st_file_attributes", 0)
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    if reparse_flag and attributes & reparse_flag:
+        tag = getattr(st, "st_reparse_tag", 0)
+        if tag == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", -1):
+            return "junction"
+        if tag == getattr(stat, "IO_REPARSE_TAG_SYMLINK", -1):
+            return "symlink"
+        return "reparse-point"
+    return None
+
+
+def _link_target(path: str) -> Optional[str]:
+    """The spelling a link points at, best effort (junctions included; ``readlink`` handles them
+    on Windows 3.8+). Falls back to the resolved path so the diagnostic is never empty."""
+    try:
+        return os.readlink(path)
+    except OSError:
+        return _resolved_path(path)
+
+
+def _resolved_path(path: str) -> Optional[str]:
+    """``os.path.realpath`` that never raises (a vanished path yields None)."""
+    try:
+        return os.path.realpath(path)
+    except OSError:
+        return None
+
+
+def _lstat_or_none(path: str) -> Optional[os.stat_result]:
+    """``os.lstat`` without following a link, or None when the entry is absent/unreadable."""
+    try:
+        return os.lstat(path)
+    except OSError:
+        return None
+
+
+def _path_is_under(path: str, root: str) -> bool:
+    """True when *path* is *root* or a name below it (``normcase`` so Windows case/spelling
+    differences do not defeat the comparison). Both arguments are used verbatim: callers decide
+    whether that is the lexical pair or the resolved pair."""
+    path_key = os.path.normcase(os.path.normpath(path))
+    root_key = os.path.normcase(os.path.normpath(root))
+    return path_key == root_key or path_key.startswith(root_key.rstrip(os.sep) + os.sep)
+
+
+def _managed_root(path: str, root) -> str:
+    """The trust anchor for a guard call: the explicit *root*, else the store's own directory."""
+    if root is None:
+        parent = os.path.dirname(path)
+        return parent or os.curdir
+    return os.path.abspath(os.path.expanduser(os.fspath(root)))
+
+
+def _ancestors_below(path: str, root: str) -> list[str]:
+    """Every directory name strictly between *root* and *path* (root excluded), built from
+    *path*'s own spelling. Empty when *path* is not under *root*."""
+    normalized_path = os.path.normpath(path)
+    normalized_root = os.path.normpath(root).rstrip(os.sep)
+    path_key = os.path.normcase(normalized_path)
+    root_key = os.path.normcase(normalized_root)
+    if path_key == root_key or not path_key.startswith(root_key + os.sep):
+        return []
+    parts = normalized_path[len(normalized_root) + 1:].split(os.sep)[:-1]
+    return [os.path.join(root, *parts[:index]) for index in range(1, len(parts) + 1)]
+
+
+def _refuse_link(path: str, st: os.stat_result, *, reason: str, link_kind: Optional[str] = None) -> None:
+    kind = link_kind or _link_kind(st)
+    raise PlantedStateDbLinkError(
+        path,
+        reason=reason,
+        link_kind=kind,
+        target=_link_target(path),
+        resolved=_resolved_path(path),
+    )
+
+
+def describe_state_db_link(path, *, root=None) -> Optional[StateDbLinkInfo]:
+    """Diagnostic details for the link-shaped component that would make *path* refuse, or None.
+
+    With the default root the final component is judged (symlink / junction / reparse point /
+    extra hard link). With an explicit *root* the ancestors inside it are judged first, so the
+    answer names the planted DIRECTORY component (e.g. ``profiles``) rather than the store file
+    the caller asked about. Never raises, never closes anything."""
+    lexical = _lexical_path(path)
+    if lexical is None:
+        return None
+    for ancestor in _ancestors_below(lexical, _managed_root(lexical, root)):
+        st = _lstat_or_none(ancestor)
+        if st is None:
+            break  # an absent ancestor means no component below it exists either
+        kind = _link_kind(st)
+        if kind is not None:
+            return StateDbLinkInfo(
+                path=ancestor,
+                link_kind=kind,
+                target=_link_target(ancestor),
+                resolved=_resolved_path(ancestor),
+                hardlink_count=int(getattr(st, "st_nlink", 1) or 1),
+            )
+    st = _lstat_or_none(lexical)
+    if st is None:
+        return None
+    kind = _link_kind(st)
+    hardlinks = int(getattr(st, "st_nlink", 1) or 1)
+    if kind is None:
+        if not (stat.S_ISREG(st.st_mode) and hardlinks > 1):
+            return None
+        kind = "hardlink"
+    return StateDbLinkInfo(
+        path=lexical,
+        link_kind=kind,
+        target=None if kind == "hardlink" else _link_target(lexical),
+        resolved=_resolved_path(lexical),
+        hardlink_count=hardlinks,
+    )
+
+
+def is_operator_store_link(path) -> bool:
+    """Whether *path* is a link this user owns to an existing file this user owns.
+
+    This mirrors the reference implementation's allow-rule as a DIAGNOSTIC so a refusal can be
+    explained to an operator; Atlas does not use it to authorize anything. Ownership is not
+    evidence of intent -- a same-user link still redirects the store, and Windows reports no
+    per-file owner through ``os.stat`` at all, so the answer there is only "the target exists"."""
+    lexical = _lexical_path(path)
+    if lexical is None:
+        return False
+    link_st = _lstat_or_none(lexical)
+    if link_st is None or _link_kind(link_st) is None:
+        return False
+    try:
+        target_st = os.stat(lexical)
+    except OSError:
+        return False  # dangling link: SQLite would create the store wherever it points
+    try:
+        uid = os.geteuid()
+    except AttributeError:  # Windows: no uid; existence of the target is all there is to check
+        return True
+    return link_st.st_uid == uid and target_st.st_uid == uid
+
+
+def refuse_planted_state_db_link(path, *, root=None) -> None:
+    """Refuse a planted link at or above a managed state.db path, BEFORE any canonicalisation.
+
+    Raises :class:`PlantedStateDbLinkError` when the path, a component inside *root*, or the
+    existing store file is a symlink / junction / reparse point / extra hard link, or when an
+    explicit *root*'s resolved target is escaped. A missing file is normal (first open): only the
+    ancestors that exist are judged. Plain files, apostrophes, Unicode and spaces in names are
+    untouched -- exactly one lstat decides the final component, and path text is never normalised
+    beyond ``abspath``.
+    """
+    lexical = _lexical_path(path)
+    if lexical is None:
+        return
+    managed_root = _managed_root(lexical, root)
+    for ancestor in _ancestors_below(lexical, managed_root):
+        st = _lstat_or_none(ancestor)
+        if st is None:
+            break  # an absent ancestor means no component below it exists either
+        kind = _link_kind(st)
+        if kind is not None:
+            _refuse_link(
+                ancestor, st,
+                reason=f"a {kind} inside the managed state root redirects the store",
+                link_kind=kind,
+            )
+    st = _lstat_or_none(lexical)
+    if st is None:
+        return  # nothing to plant yet; the opener creates a real file at a real path
+    kind = _link_kind(st)
+    if kind is not None:
+        _refuse_link(lexical, st, reason="the state.db name is a link, not the store file")
+    if stat.S_ISREG(st.st_mode):
+        hardlinks = int(getattr(st, "st_nlink", 1) or 1)
+        if hardlinks > 1:
+            raise PlantedStateDbLinkError(
+                lexical,
+                reason=(
+                    f"the managed store file has {hardlinks} hard links; a second name for the "
+                    "same inode can read or replace it behind the store's back (copies and "
+                    "backups are separate inodes and are not refused)"
+                ),
+                link_kind="hardlink",
+                target=None,
+                resolved=_resolved_path(lexical),
+            )
+    # Escape check is only meaningful against an EXPLICIT root: with the default (the store's own
+    # directory) every way out is a link component the checks above already refused, and resolving
+    # the pair on every connect would cost a filesystem round trip on the read-pool hot path.
+    if root is not None:
+        resolved_root = _resolved_path(managed_root)
+        resolved_path = _resolved_path(lexical)
+        if resolved_root is None or resolved_path is None:
+            raise PlantedStateDbLinkError(
+                lexical,
+                reason=f"the store or its managed root {managed_root} cannot be resolved",
+                resolved=resolved_path,
+            )
+        if _path_is_under(resolved_path, resolved_root) is False:
+            raise PlantedStateDbLinkError(
+                lexical,
+                reason=f"the resolved store path escapes the managed root {managed_root}",
+                resolved=resolved_path,
+            )
+
+
+def _state_db_guard_target(path, tracking_path) -> Optional[str]:
+    """Which argument names the store to judge for a connect, or None when neither names a file.
+
+    A ``file:`` URI has already been canonicalised (``read_only_db_uri`` resolves, which FOLLOWS
+    links), so the lexical ``tracking_path`` is judged instead; that is the only spelling under
+    which a planted link is still visible at connect time."""
+    lexical = _lexical_path(path)
+    if lexical is not None:
+        return lexical
+    return _lexical_path(tracking_path)
 
 
 def _pread_db_range(db_path: Path, offset: int, length: int) -> Optional[bytes]:
@@ -110,6 +425,109 @@ def _pread_db_range(db_path: Path, offset: int, length: int) -> Optional[bytes]:
         with contextlib.suppress(OSError):
             return os.pread(cached[0], length, offset)
     return None
+
+
+def header_probes_under(root: Path) -> dict[str, tuple[int, int, int]]:
+    """Snapshot of the cached header probes at or under *root*: key -> (fd, dev, ino).
+
+    The snapshot is a copy taken under the probe lock; callers re-validate each entry with
+    :func:`close_header_probe_if_unchanged` before closing anything."""
+    root_path = Path(root)
+    with _HEADER_PROBE_LOCK:
+        entries = dict(_HEADER_PROBE_FDS)
+    return {key: entry for key, entry in entries.items() if _path_is_under(key, str(root_path))}
+
+
+def _own_descriptors() -> Optional[list[tuple[int, tuple[int, int]]]]:
+    """Every ``(fd, (st_dev, st_ino))`` this process holds, or None when the fd table is
+    unreadable. Windows has neither ``/proc`` nor ``/dev/fd``, so the scan is UNSUPPORTED there:
+    callers must treat None as "unknown" and close nothing (identical to the reference)."""
+    for fd_dir in ("/proc/self/fd", "/dev/fd"):
+        try:
+            names = os.listdir(fd_dir)
+        except OSError:
+            continue
+        found: list[tuple[int, tuple[int, int]]] = []
+        for name in names:
+            if not name.isdigit():
+                continue
+            fd = int(name)
+            try:
+                st = os.fstat(fd)
+            except OSError:
+                continue
+            found.append((fd, (st.st_dev, st.st_ino)))
+        return found
+    return None
+
+
+def inodes_with_other_descriptors(
+    identities: set[tuple[int, int]],
+) -> Optional[set[tuple[int, int]]]:
+    """Which of *identities* (``(st_dev, st_ino)``) have a NON-probe descriptor open in this
+    process; None when the descriptor table is unreadable, so callers close nothing.
+
+    Probe descriptors are left out (they hold no locks, so two spellings of one path must not pin
+    each other). The probe lock is taken only to copy the fds, never across the scan, and never
+    unbounded: callers run this while a raw-access guard holds the byte-probe lock, and a writer
+    holding this lock inside :func:`_pread_db_range` may be waiting on that guard behind a
+    collection that finalizes an unclosed connection. On timeout this returns None."""
+    if not _HEADER_PROBE_LOCK.acquire(timeout=_HEADER_PROBE_LOCK_TIMEOUT):
+        logger.debug(
+            "header-probe scan skipped: probe lock busy for %.2fs, closing nothing",
+            _HEADER_PROBE_LOCK_TIMEOUT)
+        return None
+    try:
+        probe_fds = {entry[0] for entry in _HEADER_PROBE_FDS.values()}
+        probe_fds.update(_RETIRED_HEADER_PROBE_FDS)  # retired probes hold no locks either
+    finally:
+        _HEADER_PROBE_LOCK.release()
+    descriptors = _own_descriptors()
+    if descriptors is None:
+        return None
+    return {ident for fd, ident in descriptors if fd not in probe_fds and ident in identities}
+
+
+def close_header_probe_if_unchanged(path, probe_identity) -> bool:
+    """Close the cached header-probe descriptor for *path* only when nothing about it changed.
+
+    Returns False -- and the descriptor STAYS open -- when the path no longer maps to the exact
+    ``(dev, ino)`` the probe was opened for, when the cached entry differs from
+    ``probe_identity`` (another thread retired or replaced it), or when the probe lock cannot be
+    taken within ``_HEADER_PROBE_LOCK_TIMEOUT``. Closing a probe for a REPLACED generation would
+    cancel every POSIX lock this process holds on the OLD inode (a live connection still writing
+    it), which is why the identity check is part of the close, not the caller's problem.
+
+    This runs while the raw-access guard is held; waiting unbounded for the probe lock here can
+    deadlock against a collection that finalizes an unclosed connection inside
+    :func:`_pread_db_range` (probe lock held). On timeout the entry is left alone and the sweep
+    keeps the probe for another round."""
+    key = os.fspath(path)
+    if isinstance(key, bytes):
+        key = key.decode(errors="replace")
+    expected = tuple(probe_identity)
+    if len(expected) != 3:
+        return False
+    if not _HEADER_PROBE_LOCK.acquire(timeout=_HEADER_PROBE_LOCK_TIMEOUT):
+        logger.debug(
+            "header probe of %s kept: probe lock busy for %.2fs, the next sweep retries",
+            key, _HEADER_PROBE_LOCK_TIMEOUT)
+        return False
+    try:
+        if _HEADER_PROBE_FDS.get(key) != expected:
+            return False
+        try:
+            st = os.stat(key)
+        except OSError:
+            return False  # path gone: the probe may still name a live connection's inode
+        if (st.st_dev, st.st_ino) != (expected[1], expected[2]):
+            return False
+        del _HEADER_PROBE_FDS[key]
+        with contextlib.suppress(OSError):
+            os.close(expected[0])
+    finally:
+        _HEADER_PROBE_LOCK.release()
+    return True
 
 
 def _pread_db_header(db_path: Path, length: int) -> Optional[bytes]:
@@ -442,22 +860,10 @@ def _own_descriptor_for_identity(identity) -> Optional[int]:
     if not identity:
         return None
     wanted = tuple(identity)
-    for fd_dir in ("/proc/self/fd", "/dev/fd"):
-        try:
-            names = os.listdir(fd_dir)
-        except OSError:
-            continue
-        for name in names:
-            if not name.isdigit():
-                continue
-            try:
-                st = os.fstat(int(name))
-            except OSError:
-                continue
-            if (st.st_dev, st.st_ino) == wanted:
-                return int(name)
-        return None  # the table was readable: a definitive miss
-    return None
+    descriptors = _own_descriptors()
+    if descriptors is None:
+        return None
+    return next((fd for fd, ident in descriptors if ident == wanted), None)
 
 
 def _copy_range(read: Callable[[int, int], Optional[bytes]], dest: Path, *, size: int) -> dict[str, Any]:
@@ -606,8 +1012,17 @@ def _connect_tracked_db(path, tracking_path=None, **kwargs):
     """``sqlite3.connect`` that registers the open fd so byte-level probes of a live file are
     refused (an ``open()``/``close()`` would cancel every POSIX lock, even a running VACUUM's
     EXCLUSIVE).  The ONLY tolerated fallback is the helper being absent (scaffold/embed installs
-    without hermes_cli); a real connection failure must propagate — a silent untracked retry
-    would disable the guard for that connection."""
+    without the read helper); a real connection failure must propagate — a silent untracked retry
+    would disable the guard for that connection.
+
+    A planted link at the store path is refused BEFORE the connect (HPACK-15): the tracked open is
+    the last point where the lexical path is still visible (``read_only_db_uri`` resolves), and a
+    hard-linked or symlinked ``state.db`` would otherwise be opened as if it were the managed
+    store. Only concrete filesystem paths are judged; ``file:`` URIs fall back to
+    ``tracking_path`` and ``:memory:`` opens skip the guard entirely."""
+    guard_target = _state_db_guard_target(path, tracking_path)
+    if guard_target is not None:
+        refuse_planted_state_db_link(guard_target)
     try:
         from atlas.engine.state.sqlite_safe_read import connect_tracked
     except ImportError:
@@ -616,6 +1031,20 @@ def _connect_tracked_db(path, tracking_path=None, **kwargs):
         return sqlite3.connect(str(path), **kwargs)
     # Open through THIS module's sqlite3.connect so tests patching atlas_state.sqlite3.connect keep control.
     return connect_tracked(path, tracking_path=tracking_path, connect_fn=sqlite3.connect, **kwargs)
+
+
+def open_state_db_guarded(path, *, root=None, tracking_path=None, **kwargs):
+    """Tracked open that refuses a planted link at the store path first (HPACK-15).
+
+    Drop-in for :func:`_connect_tracked_db` when a caller wants the path-integrity guard explicit
+    and scoped to a managed tree (``root`` = the Atlas home, so ``profiles/<id>`` components are
+    inspected too). :func:`_connect_tracked_db` already applies the guard with the default root,
+    so this helper exists for the ONE-line wiring at a ``SessionDB`` open site that prefers to
+    name the guard rather than inherit it."""
+    guard_target = _state_db_guard_target(path, tracking_path)
+    if guard_target is not None:
+        refuse_planted_state_db_link(guard_target, root=root)
+    return _connect_tracked_db(path, tracking_path=tracking_path, **kwargs)
 
 
 def _preopen_header(path: Path, probe_bytes: int, force: bool) -> Optional[bytes]:

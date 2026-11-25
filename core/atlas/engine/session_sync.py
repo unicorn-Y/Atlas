@@ -1621,6 +1621,42 @@ def capture_session(home: str | Path, conversation_id: str) -> dict[str, Any] | 
         return db.export_session(conversation_id, include_inactive=True)
 
 
+def capture_portable_session(home: str | Path, conversation_id: str) -> dict[str, Any] | None:
+    """Self-describing cross-machine/cross-profile envelope for one conversation segment.
+
+    The canonical identity of the conversation is its compression lineage: the envelope carries the
+    ordered ``lineage_session_ids`` of the whole chain plus this segment's rows, identity columns, events
+    and visibility flags. Export every segment with :func:`capture_portable_lineage` when the move must
+    re-attach the chain (a strict import refuses a lineage it cannot complete).
+    """
+    with _open_db(home) as db:
+        identity = db.resolve_conversation_identity(conversation_id)
+        if identity is None:
+            return None
+        return db.export_portable_session(identity["session_id"], include_inactive=True)
+
+
+def capture_portable_lineage(home: str | Path, conversation_id: str) -> list[dict[str, Any]]:
+    """Every segment of one conversation's lineage as portable envelopes (root → tip)."""
+    with _open_db(home) as db:
+        return db.export_portable_lineage(conversation_id, include_inactive=True)
+
+
+def _portability_payload(payload: dict[str, Any]):
+    """``(session payload, portable envelope or None)`` for a raw export or a self-describing envelope."""
+    from atlas.engine.state.atlas_state_portability import (
+        SESSION_PORTABILITY_FORMAT, SessionPortabilityError, _portable_envelope)
+
+    if "format" in payload or "session" in payload:
+        fmt = payload.get("format")
+        if fmt is not None and fmt != SESSION_PORTABILITY_FORMAT:
+            raise SessionPortabilityError(
+                "foreign_format", f"payload format {fmt!r} is not Atlas conversation portability")
+        envelope = _portable_envelope(payload)
+        return envelope["session"], payload
+    return payload, None
+
+
 def restore_session(home: str | Path, payload: dict[str, Any] | None) -> None:
     """Direct SessionDB write: replace a session with an exported payload (导入).
 
@@ -1628,24 +1664,40 @@ def restore_session(home: str | Path, payload: dict[str, Any] | None) -> None:
     deleted: the old order (delete, then import) permanently destroyed the
     session whenever the payload was rejected. If the import still fails after
     validation, the pre-delete export is put back.
+
+    A self-describing portable envelope is accepted too: its events (checkpoints
+    included) are imported with the rows and its message identity/flags round-trip.
+    The probe additionally runs the canonical conversation-coverage report, so a
+    structurally incomplete payload (an orphan tool result, a split display
+    generation) is refused before the live row is touched.
     """
     if not payload:
         return
-    session_id = str(payload.get("id") or "")
+    session_payload, envelope = _portability_payload(payload)
+    session_id = str(session_payload.get("id") or "")
     from atlas.engine.state.atlas_state import SessionDB
+
+    def _import(db, payloads):
+        if envelope is not None:
+            return db.import_portable_sessions(payloads)
+        return db.import_sessions(payloads)
 
     with tempfile.TemporaryDirectory(prefix=".atlas-restore-probe-") as probe_dir:
         with SessionDB(db_path=Path(probe_dir) / "state.db") as probe:
-            probe_result = probe.import_sessions([payload])
+            probe_result = _import(probe, [payload])
             if not probe_result.get("ok") or probe_result.get("imported") != 1:
                 raise RuntimeError(
                     f"Atlas session restore rejected: {probe_result.get('errors', probe_result)}"
                 )
+            coverage = probe.validate_conversation_coverage(session_id)
+            if not coverage["ok"]:
+                raise RuntimeError(
+                    f"Atlas session restore rejected: durable coverage gaps {coverage['gaps']}")
     with _open_db(home) as db:
         previous = db.export_session(session_id, include_inactive=True) if session_id else None
         if session_id:
             db.delete_session(session_id)
-        result = db.import_sessions([payload])
+        result = _import(db, [payload])
         if not result.get("ok") or result.get("imported") != 1:
             if previous:
                 db.import_sessions([previous])
@@ -1655,8 +1707,11 @@ def restore_session(home: str | Path, payload: dict[str, Any] | None) -> None:
             # and checkpoints can distinguish this transcript from a lost write.
             db.append_session_event(session_id, EVENT_IMPORT_COMPLETE, {
                 "source": "restore",
-                "message_count": len(payload.get("messages") or []),
+                "message_count": len(session_payload.get("messages") or []),
             })
+            identity = db.resolve_conversation_identity(session_id)
+            if identity is None:
+                raise RuntimeError(f"Atlas session restore lost the conversation identity of {session_id!r}")
 
 
 def delete_session(home: str | Path, conversation_id: str) -> bool:
@@ -1688,12 +1743,29 @@ def rewind_user_turn(
     home: str | Path, conversation_id: str, user_ordinal: int,
 ) -> dict[str, Any] | None:
     """Direct SessionDB write: export a redo snapshot, then rewind the durable
-    transcript to just before user turn ``user_ordinal`` (0 = oldest)."""
+    transcript to just before user turn ``user_ordinal`` (0 = oldest).
+
+    The durable coverage plan is validated FIRST (target user index present, no
+    unknown tool-result gap in the retained prefix): a rewind that cannot be
+    proven safe refuses before the redo snapshot is taken or any row changes.
+    The rewind itself remains one SessionDB operation and appends its
+    ``messages.deactivated`` event, so the redo snapshot is the pre-rewind
+    transcript and the event projection stays causal.
+    """
+    from atlas.engine.state.atlas_state_rewind import RewindCoverageError, RewindTargetUnavailableError
+
     with _open_db(home) as db:
+        plan = db.validate_rewind_coverage(conversation_id, user_ordinal)
+        if not plan["ok"]:
+            raise RewindCoverageError(
+                "durable rewind coverage is incomplete: " + ", ".join(plan["gaps"]))
         snapshot = db.export_session(conversation_id, include_inactive=True)
         if snapshot is None:
             return None
-        db.rewind_user_turn(conversation_id, user_ordinal)
+        try:
+            db.rewind_user_turn(conversation_id, user_ordinal, validate_coverage=False)
+        except RewindTargetUnavailableError:
+            raise
         return snapshot
 
 
@@ -1857,9 +1929,16 @@ def restore_session_checkpoint(
 
 
 def reconcile_session_transcript(home: str | Path, conversation_id: str) -> dict[str, Any]:
-    """Read-only event-projection vs ``messages`` same-source reconciliation."""
+    """Read-only event-projection vs ``messages`` same-source reconciliation, plus durable coverage.
+
+    The canonical conversation-coverage report rides along under ``coverage``: an event-consistent
+    transcript can still hold an unpaired tool result or two active generations of one logical message,
+    and the caller gets both verdicts from one read-only pass. The report never mutates.
+    """
     with _open_db(home) as db:
-        return reconcile_event_projection(db, conversation_id)
+        result = reconcile_event_projection(db, conversation_id)
+        result["coverage"] = db.validate_conversation_coverage(conversation_id)
+        return result
 
 
 def list_branch_tree(home: str | Path, conversation_id: str) -> list[dict[str, Any]]:
