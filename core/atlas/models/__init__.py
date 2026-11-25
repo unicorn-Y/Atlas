@@ -34,6 +34,13 @@ _CAPABILITY_FIELDS = ("context_window", "max_output_tokens", "supports_vision", 
 CONTEXT_1M_BETA = "context-1m-2025-08-07"
 _ALLOWED_SDK_BETAS = frozenset({CONTEXT_1M_BETA})
 _MIN_OUTPUT_LIMIT_OVERRIDE = 4096
+# Wire modes the direct transport can execute. `auto`/None means "catalog default";
+# the native cloud modes are credentials-from-environment transports (AWS chain,
+# ADC, Entra identity), not plain API-key endpoints.
+_ALLOWED_API_MODES = frozenset({
+    None, "auto", "openai", "chat_completions", "anthropic_messages",
+    "codex_responses", "bedrock_converse", "gemini_native", "generate_content",
+})
 # 模型编辑（M6）允许修改的字段；id 与 custom 标记不可改，密钥不在这里改。
 _MODEL_PATCH_FIELDS = ("name", "base_url", "litellm_model", "native_model", "atlas_provider", "max_output_tokens", "price", "capabilities", "api_mode")
 
@@ -468,10 +475,11 @@ class ModelManager:
                 "base_url": entry.get("base_url") or None,
                 "keys": [key for key in keys if isinstance(key, dict)] if isinstance(keys, list) else [],
                 "api_mode_override": entry.get("api_mode_override")
-                if entry.get("api_mode_override") in {None, "auto", "openai", "chat_completions", "anthropic_messages", "codex_responses"}
+                if entry.get("api_mode_override") in _ALLOWED_API_MODES
                 else None,
                 "api_mode_probe": dict(entry["api_mode_probe"])
                 if isinstance(entry.get("api_mode_probe"), dict) else None,
+                "credential_strategy": str(entry.get("credential_strategy") or "").strip() or None,
             }
         return providers
 
@@ -540,7 +548,7 @@ class ModelManager:
         pid = self._require_provider(provider_id)
         if api_mode in (None, "", "auto"):
             value = None
-        elif api_mode in {"openai", "chat_completions", "anthropic_messages", "codex_responses"}:
+        elif api_mode in _ALLOWED_API_MODES:
             value = "chat_completions" if api_mode == "openai" else api_mode
         else:
             raise ValueError(f"不支持的 API 模式: {api_mode}")
@@ -659,16 +667,19 @@ class ModelManager:
         return os.environ.get(env_key) or None
 
     def credential_pool(self, provider_id: str) -> Any | None:
-        """B2 的 AtlasCredentialPool；该服务商 keys<2 或未配置时返回 None。
+        """Strategy-aware credential pool; ``keys<2`` or unconfigured providers return None.
 
-        函数内 import：credentials 模块由并行组 B2 提供，避免无谓的启动期依赖。
+        The storage and cooldown matrix stay in ``atlas.models.credentials``; this
+        factory supplies the HPACK-36 subclass so selection strategy, choose/commit
+        and classifier-driven rotation are reachable from the router.
         """
         pid = _catalog.resolve_catalog_id(str(provider_id or "").strip()) or ""
         if len(self._providers.get(pid, {}).get("keys", [])) < 2:
             return None
-        from atlas.models.credentials import AtlasCredentialPool  # noqa: PLC0415 — B2 模块
+        from atlas.models.credential_pool import CredentialPool  # noqa: PLC0415 — HPACK-36
 
-        return AtlasCredentialPool(pid)
+        strategy = self._providers.get(pid, {}).get("credential_strategy") or "fill_first"
+        return CredentialPool(pid, strategy=strategy)
 
     @staticmethod
     def _model_keyring_account(model_id: str) -> str:
@@ -719,10 +730,11 @@ class ModelManager:
             raise ValueError("仅支持编辑自定义模型")
         if not isinstance(patch, dict):
             raise ValueError("模型更新内容必须是对象")
-        if "api_mode" in patch and patch["api_mode"] not in {
-            None, "openai", "chat_completions", "anthropic_messages",
-        }:
-            raise ValueError("api_mode must be openai, chat_completions, or anthropic_messages")
+        if "api_mode" in patch and patch["api_mode"] not in _ALLOWED_API_MODES:
+            raise ValueError(
+                "api_mode must be openai, chat_completions, anthropic_messages, "
+                "codex_responses, bedrock_converse, or gemini_native"
+            )
         # atlas_provider 存的是 hermes id（qwen→alibaba、kimi→kimi-coding），
         # 校验必须走别名映射；存储/返回仍保持运行时路由期望的 hermes id。
         hermes_pid = patch.get("atlas_provider")

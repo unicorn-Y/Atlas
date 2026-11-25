@@ -183,16 +183,21 @@ def _assert_no_secret(text: str, secrets: list[str]) -> None:
 
 
 async def test_providers_list_has_full_catalog_without_secrets(client: AsyncClient) -> None:
+    from atlas.models.catalog import PROVIDERS
+
     resp = await client.get("/api/providers")
     assert resp.status_code == 200
     providers = resp.json()
-    assert len(providers) == 16
+    assert len(providers) == len(PROVIDERS)
     by_id = {p["id"]: p for p in providers}
     assert "deepseek" in by_id and "siliconflow" in by_id and "custom" in by_id
+    assert "bedrock" in by_id and "vertex" in by_id
     for provider in providers:
         assert provider["label"]  # 中文标签
         assert provider["atlas_provider"]
-        assert provider["api_mode"] in {"openai", "anthropic_messages"}
+        assert provider["api_mode"] in {
+            "openai", "anthropic_messages", "bedrock_converse", "gemini_native",
+        }
         assert provider["docs_url"] == "" or provider["docs_url"].startswith("http")
         assert isinstance(provider["configured"], bool)
         assert isinstance(provider["keys"], list)

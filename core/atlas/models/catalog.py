@@ -202,6 +202,39 @@ PROVIDERS: list[dict] = [
         # 无官方文档链接（用户自填 OpenAI 兼容端点）。
         "notes": "任意 OpenAI 兼容端点，base_url 必填；密钥与服务商配置同普通服务商。查证 2026-10-02。",
     },
+    {
+        "id": "bedrock",
+        "label": "AWS Bedrock",
+        "atlas_provider": "bedrock",
+        "api_mode": "bedrock_converse",
+        "default_base_url": "https://bedrock-runtime.us-east-1.amazonaws.com",
+        "docs_url": "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html",
+        # 原生 Converse：Atlas 直连 HTTPS 并用 SigV4 签名，不经过 HTTPX 代理/CA 钩子。
+        # 区域优先级 capabilities.bedrock_region > AWS_REGION > us-east-1。
+        "notes": "Converse 原生传输（SigV4）；凭据走 AWS 链，无需在这里填 API key。查证 2026-11-25。",
+    },
+    {
+        "id": "vertex",
+        "label": "Google Vertex AI",
+        "atlas_provider": "vertex",
+        "api_mode": "gemini_native",
+        "default_base_url": "https://aiplatform.googleapis.com",
+        "docs_url": "https://cloud.google.com/vertex-ai/generative-ai/docs/multimodal/send-chat-prompts-gemini",
+        # 原生 generateContent：base_url 由 VertexAuth 按 project/region 推导，
+        # 凭据走 ADC/service account，禁止把 JSON 路径当 API key 填入。
+        "notes": "Vertex 原生传输（ADC/service account）；项目/区域用 VERTEX_PROJECT_ID/VERTEX_REGION。查证 2026-11-25。",
+    },
+    {
+        "id": "azure-foundry",
+        "label": "Azure AI Foundry",
+        "atlas_provider": "azure-foundry",
+        "api_mode": "anthropic_messages",
+        "default_base_url": "",
+        "docs_url": "https://learn.microsoft.com/azure/ai-foundry/model-inference/concepts/endpoints",
+        # /anthropic 表面：base_url 必填（资源专属），api-version 由
+        # AZURE_FOUNDRY_API_VERSION / AZURE_OPENAI_API_VERSION 注入；凭据走 Entra。
+        "notes": "Foundry Claude /anthropic 表面；base_url 必填，Entra 身份或 api-key。查证 2026-11-25。",
+    },
 ]
 
 _PROVIDER_INDEX: dict[str, dict] = {entry["id"]: entry for entry in PROVIDERS}

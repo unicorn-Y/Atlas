@@ -79,15 +79,15 @@ _TOOL = {
 @pytest.fixture(autouse=True)
 def _isolated_retry_state(tmp_path, monkeypatch):
     """Keep every test off machine config, cooldowns and the global registry."""
-    from atlas.agent import fallback_cooldown
+    from atlas.models.credential_pool import cooldown as model_breaker
 
-    fallback_cooldown.clear()
+    model_breaker.clear()
     reset_retry_states()
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
     monkeypatch.setattr("atlas.config.load_user_settings", lambda: {})
     reset_stream_resilience()
     yield
-    fallback_cooldown.clear()
+    model_breaker.clear()
     reset_retry_states()
     reset_stream_resilience()
 

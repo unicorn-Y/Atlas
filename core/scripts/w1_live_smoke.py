@@ -248,7 +248,7 @@ class _FakeRouter:
 
 
 async def _fake_failure_recovery() -> None:
-    from atlas.agent.fallback_cooldown import clear, is_cooling
+    from atlas.models.credential_pool.cooldown import clear, is_cooling
     from atlas.kernel.model_call import ModelCallError, complete_stream
 
     agent = SimpleNamespace(_model_router=_FakeRouter({
