@@ -181,6 +181,269 @@ def record_exit_is_error(record: Any, exit_code: int | None) -> bool:
     return command_exit_is_error(record.exit_code_command or record.command, exit_code)
 
 
+# --- Exit-code meaning / recovery hints (Source: upstream agent@1bddac5b8c (MIT)) ---
+# Annotation only: ``command_exit_is_error`` and the ``is_error`` outcome are never
+# changed here, the model just stops having to guess what a bare -9 / 137 / 124 means.
+
+# Signal-death notes keyed by signum, used for both ``-signum`` (subprocess) and
+# ``128+signum`` (shell) encodings. Curated, not exhaustive, so a legitimate application
+# exit code is never mislabeled; 130/SIGINT is owned by the interrupt-marker path.
+_SIGNAL_EXIT_NOTES: dict[int, str] = {
+    1: "SIGHUP (hangup — the terminal or controlling process went away)",
+    3: "SIGQUIT (quit from keyboard)",
+    4: "SIGILL (illegal instruction — corrupt binary or wrong architecture)",
+    6: "SIGABRT (abort — assertion failure, fatal runtime error, or libc abort)",
+    7: "SIGBUS (bus error — misaligned or unmapped memory access)",
+    8: "SIGFPE (fatal arithmetic error, e.g. integer division by zero)",
+    9: "SIGKILL — often the kernel OOM killer on memory exhaustion, or an explicit kill -9",
+    11: "SIGSEGV (segmentation fault — the program crashed)",
+    13: "SIGPIPE (wrote to a closed pipe — e.g. output piped to a reader that exited)",
+    15: "SIGTERM (terminated — kill/timeout or shutdown requested it to stop)",
+    24: "SIGXCPU (CPU time limit exceeded)",
+    25: "SIGXFSZ (file size limit exceeded)",
+}
+
+
+def interpret_signal_exit(exit_code: int) -> str | None:
+    """Note for a signal-termination exit code, or None.
+
+    Negative codes are definite (subprocess semantics); ``128+signum`` is the shell
+    convention and a program *can* exit 139 itself, so those notes say "usually".
+    """
+    if exit_code < 0:
+        signum = -exit_code
+        if signum == 2:  # SIGINT — the interrupt-marker path owns rc=130
+            return None
+        if note := _SIGNAL_EXIT_NOTES.get(signum):
+            return f"Command terminated by signal {signum}: {note}"
+        try:
+            name = signal.Signals(signum).name
+        except ValueError:
+            name = f"signal {signum}"
+        return f"Command terminated by {name} (signal {signum})"
+    if exit_code > 128 and (note := _SIGNAL_EXIT_NOTES.get(exit_code - 128)):
+        return (f"Exit code {exit_code} usually means the command was "
+                f"terminated by signal {exit_code - 128}: {note}")
+    return None
+
+
+# Informational non-zero exit codes per base command.
+_EXIT_CODE_SEMANTICS: dict[str, dict[int, str]] = {
+    **{key: {1: "No matches found (not an error)"} for key in ("grep", "egrep", "fgrep", "rg", "ag", "ack")},
+    **{key: {1: "Files differ (expected, not an error)"} for key in ("diff", "colordiff")},
+    **{key: {1: "Condition evaluated to false (expected, not an error)"} for key in ("test", "[")},
+    "find": {1: "Some directories were inaccessible (partial results may still be valid)"},
+    "curl": {6: "Could not resolve host", 7: "Failed to connect to host",
+             22: "HTTP response code indicated error (e.g. 404, 500)", 28: "Operation timed out"},
+    "git": {1: "Non-zero exit (often normal — e.g. 'git diff' returns 1 when files differ)"},
+}
+
+# Exit-code-only hints for codes the per-command table does not cover.
+_EXIT_CODE_HINTS: dict[int, str] = {
+    126: "Exit 126: the file was found but is not executable — `chmod +x` it or invoke it via its interpreter (e.g. `bash script.sh`).",
+    124: "Exit 124: the command hit its timeout. Raise the timeout, or run it as a background process and wait for completion.",
+}
+
+
+def interpret_exit_code(command: str, exit_code: int) -> str | None:
+    """Note for a non-zero exit code that is informational rather than an error.
+
+    Covers signal deaths and per-command conventions (``grep`` 1 = "no matches",
+    ``diff`` 1 = "files differ") so the model does not burn turns investigating them.
+    None for 0 or an unclassified real error.
+    """
+    if exit_code == 0:
+        return None
+    if (signal_note := interpret_signal_exit(exit_code)) is not None:
+        return signal_note
+    # The last command of a pipeline/chain determines the exit code; base command =
+    # its first word that isn't a VAR=val assignment, basename'd.
+    segments = re.split(r"\s*(?:\|\||&&|[|;])\s*", command)
+    last_segment = (segments[-1] if segments else command).strip()
+    base_cmd = next((word.split("/")[-1] for word in last_segment.split()
+                     if "=" not in word or word.startswith("-")), "")
+    return _EXIT_CODE_SEMANTICS.get(base_cmd, {}).get(exit_code)
+
+
+# --- Output-pattern recovery hints (Source: upstream agent@1bddac5b8c (MIT)) ---
+# Only fires on non-zero exit; first match wins, patterns ordered by observed production
+# frequency; scans only the first ``_SCAN_CHARS`` so hints key on error headers, not deep
+# context. Hints state the *next action* in 1-2 sentences; pure function, no I/O.
+_SCAN_CHARS = 4000
+
+_MISSING_COMMAND_HINTS = {
+    "python": "This system has no bare `python` — use `python3`, or the project venv's "
+              "interpreter (e.g. .venv/bin/python).",
+    "pip": "This system has no bare `pip` — use `pip3`, `python3 -m pip`, or the project venv's "
+           "pip (e.g. .venv/bin/pip).",
+}
+
+
+def _missing_command_hint(missing: str) -> str:
+    return _MISSING_COMMAND_HINTS.get(missing) or (
+        f"`{missing}` is not installed or not on PATH. Verify with `which {missing}`; install it "
+        "or use an absolute path instead of retrying the same command.")
+
+
+def _regex_hint(pattern: str, message: str | Callable[[str], str], flags: int = 0):
+    """Hint firing when *pattern* matches; {0} = first group, or ``message(group1)``."""
+    rx = re.compile(pattern, flags)
+
+    def hint(command: str, output: str) -> str | None:
+        match = rx.search(output)
+        if match:
+            return message(match.group(1)) if callable(message) else message.format(*match.groups())
+        return None
+
+    return hint
+
+
+# Ordered by production frequency — first match wins.
+_OUTPUT_HINTS: list[Callable[[str, str], str | None]] = [
+    _regex_hint(r'Unknown JSON field: "?(\w+)',
+                "The installed gh does not support the JSON field '{0}'. The valid field list is "
+                "printed in the output above — retry using only fields from that list."),
+    _regex_hint(r"^CONFLICT |Automatic merge failed|needs merge",
+                "Git merge conflict. Do not retry this command. Resolve the conflicted files "
+                "listed above (edit, then `git add`), then continue (`git rebase --continue` / "
+                "commit the merge) — or abort with `--abort`.", re.MULTILINE),
+    _regex_hint(r"(?:bash: line \d+: |bash: |sh: \d*:? ?)?([\w.+-]+): command not found",
+                _missing_command_hint),
+    # Almost always a venv-activation slip, not a missing dependency.
+    _regex_hint(r"(?:ModuleNotFoundError|ImportError): No module named '?([\w.]+)",
+                "Python cannot import '{0}'. Most often the wrong interpreter is running: "
+                "activate the project venv (e.g. `source .venv/bin/activate`) or invoke its python "
+                "directly. Only pip install if the package is genuinely absent from that venv."),
+    _regex_hint(r"(?:fatal|error):.*?'([^']+)' already exists",
+                "'{0}' already exists — retrying unchanged will keep failing. Reuse it, choose "
+                "another name, or delete it first if it is genuinely stale."),
+    _regex_hint(r"API rate limit|was submitted too quickly",
+                "GitHub API rate limit hit — immediate retries will keep failing. Continue with "
+                "other work and retry this operation later."),
+    _regex_hint(r"Permission denied|EACCES",
+                "Permission denied. Check ownership/mode of the target path (`ls -la`); prefer a "
+                "user-writable location. Only escalate to sudo if the task genuinely requires it."),
+]
+
+# The per-command wrapper runs ``cd -- <cwd> || exit 126`` before the command when it
+# may not fall back (an explicit workdir), so a 126 whose last line is the shell's error
+# for that ``cd`` means the command never ran: the working directory is the problem, and
+# the chmod hint above sends the model after the wrong file. The shell path may start
+# with a drive letter, and bash localizes "line N: ".
+_WRAPPER_CD_FAILURE = re.compile(r"(?:[A-Za-z]:)?[^:\n]*: (?:[^:\n]+ \d+ ?: )?cd: (.+): ([^:\n]+)")
+
+
+def _wrapper_cd_hint(output: str) -> str | None:
+    last_line = (output or "")[-_SCAN_CHARS:].rstrip().rsplit("\n", 1)[-1]
+    match = _WRAPPER_CD_FAILURE.fullmatch(last_line)
+    if not match:
+        return None
+    return (f"The command never ran: Atlas could not enter its working directory {match.group(1)} "
+            f"({match.group(2)}) before running it, so a `cd` inside the command cannot help. Pass "
+            "``cwd`` set to an accessible directory (on each call while this one stays unusable).")
+
+
+# Masked-success detection: `cargo build 2>&1 | tail -20` exits with tail's 0 (no
+# pipefail) and `cargo build || echo FAILED` with echo's 0, so the model can conclude a
+# build passed while the output says it failed. Conservative: BOTH a masking command
+# shape AND a strong tool-specific failure shape must hold, and read-only heads are
+# excluded because their output legitimately contains error text. Advisory only —
+# exit_code is never changed.
+_PASSTHROUGH_CONSUMERS = r"(?:tail|head|cat|tee|less|more|wc|sort|uniq)"
+
+_MASKING_SHAPES: list[tuple[re.Pattern[str], str]] = [
+    # Top-level `... | tail -20` (not `||`); consumer must be the LAST segment.
+    (re.compile(r"(?<!\|)\|(?!\|)\s*" + _PASSTHROUGH_CONSUMERS + r"\b[^|]*$"),
+     "exit_code 0 here is the status of the last pipeline command (tail/head/cat/...), NOT of "
+     "the command before the pipe — and the output contains failure indicators. Treat this run "
+     "as FAILED until proven otherwise: re-run the command WITHOUT the pipe (output is "
+     "auto-truncated and the full text is saved to a file, so piping through tail/head is never "
+     "needed) to get the real exit code."),
+    # `cmd || echo ...` / `cmd || true` — fallback swallows the failure status.
+    (re.compile(r"\|\|\s*(?:echo\b|printf\b|true\b|:\s|:$)"),
+     "exit_code 0 here is the status of the `||` fallback (echo/true), NOT of the command "
+     "before it — and the output contains failure indicators. Treat this run as FAILED until "
+     "proven otherwise: re-run the command bare to get its real exit code."),
+]
+
+_READONLY_HEADS = frozenset({
+    "grep", "rg", "ag", "find", "ls", "cat", "head", "tail", "jq", "awk",
+    "sed", "strings", "zcat", "journalctl", "dmesg", "echo", "printf"})
+
+# Strong failure shapes keyed to specific tools so that error-mentioning *content*
+# (diffs, logs, commit messages) rarely matches.
+_FAILURE_SHAPES = re.compile(
+    r"(?:"
+    r"error\[E\d+\]"                          # rustc
+    r"|error: could not compile"              # cargo
+    r"|error: aborting due to"                # rustc summary
+    r"|Traceback \(most recent call last\)"   # python
+    r"|(?m:^(?:=+ )?\d+ failed)"              # pytest summary
+    r"|(?m:^FAILED (?:\S+::|\S+\.py))"        # pytest per-test lines
+    r"|compilation terminated\."              # gcc/clang
+    r"|npm ERR!"                              # npm
+    r"|BUILD FAILED|Build FAILED"             # gradle/msbuild/echoed fallbacks
+    r"|FAILED: "                              # ninja
+    r"|(?m:^make(?:\[\d+\])?: \*\*\*)"        # make
+    r")")
+
+
+def _first_token(command: str) -> str:
+    """Basename of the command head, skipping leading env-var assignments."""
+    for token in (command or "").strip().split():
+        if "=" not in token or token.startswith(("=", "./", "/")):
+            return token.rsplit("/", 1)[-1]
+    return ""
+
+
+def annotate_masked_success(command: str, output: str) -> str | None:
+    """Warning note when an exit-0 result likely masks a failure (caller gates on 0)."""
+    cmd = command or ""
+    window = (output or "")[:_SCAN_CHARS]
+    if (not cmd or not window or _first_token(cmd) in _READONLY_HEADS
+            or not _FAILURE_SHAPES.search(window)):
+        return None
+    return next((note for rx, note in _MASKING_SHAPES if rx.search(cmd)), None)
+
+
+def annotate_failure(command: str, exit_code: int, output: str) -> str | None:
+    """One short recovery hint for a failed command, or None (exit 0)."""
+    if exit_code == 0:
+        return None
+    if exit_code == 126 and (hint := _wrapper_cd_hint(output)):
+        return hint
+    window = (output or "")[:_SCAN_CHARS]
+    for fn in _OUTPUT_HINTS if window else ():
+        try:
+            if hint := fn(command or "", window):
+                return hint
+        except (re.error, IndexError, KeyError):
+            continue
+    return _EXIT_CODE_HINTS.get(exit_code)
+
+
+def annotate_exit_code_fields(
+    data: dict[str, Any], command: str, exit_code: int | None, output: str = "",
+) -> None:
+    """Attach optional ``exit_code_meaning`` / ``hint`` keys to a result dict in place.
+
+    Pure annotation: nothing is added for a plain success, and no existing key (notably
+    ``is_error``) is touched. Re-annotating (e.g. a timeout that reports 124 over the
+    kill code) replaces the earlier meaning/hint instead of stacking them.
+    """
+    data.pop("exit_code_meaning", None)
+    data.pop("hint", None)
+    if exit_code is None:
+        return
+    meaning = interpret_exit_code(command, exit_code)
+    if meaning:
+        data["exit_code_meaning"] = meaning
+    hint = (annotate_masked_success(command, output) if exit_code == 0
+            else None if meaning else annotate_failure(command, exit_code, output))
+    if hint:
+        data["hint"] = hint
+
+
 def git_command_timeout(action: str, requested: Any = None) -> float:
     """Bound git provider operations with short read deadlines and a push hook budget."""
     if requested is None:
@@ -2206,6 +2469,14 @@ class LocalExecutionRuntime:
             # switch (or was produced from an untrusted name) cannot inject one.
             command.extend(["--", *path_args] if path_args else ["--", "."])
         command.extend(extra_args)
+        if action in {"diff", "show", "log"}:
+            # Attribute-scoped diff drivers named by the repository (.gitattributes
+            # ``* diff=evil`` + .git/config ``textconv=``/``command=``) execute arbitrary
+            # programs on a plain diff; --no-ext-diff kills ``command=`` and
+            # --no-textconv kills ``textconv=``. Idempotent, placed before any ``--``.
+            from atlas.tools.git_diff_hardening import harden_git_argv
+
+            command = harden_git_argv(command)
         repo = self._path(args["repo"])
         timeout = git_command_timeout(action, args.get("timeout"))
         invocation = {
@@ -2754,6 +3025,10 @@ class LocalExecutionRuntime:
                     result["outcome"] = "timed_out"
                     result["data"].update({"state": "timed_out", "timed_out": True,
                                            "exit_code": 124, "waitReason": "timeout"})
+                    annotate_exit_code_fields(
+                        result["data"], record.exit_code_command or record.command, 124,
+                        (result["data"].get("stdout") or "") + (result["data"].get("stderr") or ""),
+                    )
                     result["is_error"] = True
                     return result
                 result = self._result(record)
@@ -2772,6 +3047,10 @@ class LocalExecutionRuntime:
             result["outcome"] = "timed_out"
             result["data"].update({"state": "timed_out", "timed_out": True,
                                    "exit_code": 124, "waitReason": "timeout"})
+            annotate_exit_code_fields(
+                result["data"], record.exit_code_command or record.command, 124,
+                (result["data"].get("stdout") or "") + (result["data"].get("stderr") or ""),
+            )
             result["content"] = [{
                 "type": "text",
                 "text": f"Process timed out after {float(timeout):g}s.\n{result['content'][0]['text']}",
@@ -2826,6 +3105,10 @@ class LocalExecutionRuntime:
                 ),
             }
         )
+        annotate_exit_code_fields(
+            data, record.exit_code_command or record.command, record.exit_code,
+            (stdout["text"] or "") + (stderr["text"] or ""),
+        )
         if record.sandbox_confined and record.sandbox_mode:
             data["sandbox_permissions"] = record.sandbox_mode
             data["sandbox_enforced"] = True
@@ -2841,6 +3124,10 @@ class LocalExecutionRuntime:
                     "stdout": stdout["text"],
                     "stderr": stderr["text"],
                 })
+                annotate_exit_code_fields(
+                    payload["data"], record.exit_code_command or record.command, record.exit_code,
+                    (stdout["text"] or "") + (stderr["text"] or ""),
+                )
                 return payload
         elif record.sandbox_mode:
             # A confining mode ran without a restricted token: report the

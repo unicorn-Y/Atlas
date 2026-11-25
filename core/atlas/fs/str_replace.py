@@ -7,10 +7,13 @@ One implementation serves both Atlas replacement surfaces:
 * ``local_edit_batch`` — up to 32 files validated before the first write and
   rolled back from the in-memory originals if a later commit fails.
 
-Line endings are normalized for matching and restored on publication, so an
+Line endings and byte-level encoding are handled by
+:mod:`atlas.fs.encoding_preserve`: matching runs on LF-normalised text, and the
+published bytes restore the file's original codec, BOM and newline style, so an
 ``old_string`` written with LF matches a CRLF file without rewriting the file's
-style.  A missing or ambiguous match is a typed refusal (``ValueError`` with the
-same wording the model saw before) and changes nothing.
+style and a UTF-16+BOM document stays byte-identical outside the edited region.
+A missing or ambiguous match is a typed refusal (``ValueError`` with the same
+wording the model saw before) and changes nothing.
 """
 
 from __future__ import annotations
@@ -22,13 +25,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from atlas.fs.observation_policy import FileVersion, StaleObservationError, file_version
-from atlas.fs.patch_engine import (
-    atomic_write_file,
-    detect_line_endings,
-    normalize_line_endings,
-    restore_line_endings,
+from atlas.fs.encoding_preserve import (
+    DecodedFile,
+    UndecodableTextError,
+    decode_exact,
+    detect_bom,
+    encode_exact,
+    normalize_to_lf,
 )
+from atlas.fs.observation_policy import FileVersion, StaleObservationError, file_version
+from atlas.fs.patch_engine import atomic_write_file
 from atlas.fs.workspace_path import assert_within_workspace
 
 __all__ = [
@@ -100,23 +106,46 @@ class _EditSnapshot:
     text: str
     line_endings: str
     mode: int | None
+    decoded: DecodedFile
 
 
 def read_for_edit(path: str | os.PathLike[str], encoding: str) -> _EditSnapshot:
-    """Read a file once: raw bytes, LF-normalized text and original style."""
+    """Read a file once: raw bytes, LF-normalized text and original style.
+
+    ``encoding`` is a hint used only when the file carries no BOM; a BOM always
+    selects the file's own explicit-endian codec.  The snapshot proves that the
+    decoded document re-encodes to the exact bytes read, so publication can keep
+    every untouched byte.
+    """
     target = Path(path)
     raw = target.read_bytes()
-    if b"\x00" in raw:
+    try:
+        decoded = decode_exact(raw, encoding=encoding)
+    except UndecodableTextError as exc:
+        has_bom = detect_bom(raw)[1] is not None
+        if b"\x00" in raw and not has_bom and not _is_wide_codec(encoding):
+            raise ValueError(f"cannot edit {str(target)!r}: binary file") from exc
+        raise ValueError(f"cannot edit {str(target)!r}: {exc}") from exc
+    if "\x00" in decoded.text and not decoded.encoding.startswith(("utf-16", "utf-32")):
         raise ValueError(f"cannot edit {str(target)!r}: binary file")
-    text = raw.decode(encoding)
     mode = stat_module.S_IMODE(target.stat().st_mode)
     return _EditSnapshot(
         path=target,
         raw=raw,
-        text=normalize_line_endings(text),
-        line_endings=detect_line_endings(text),
+        text=decoded.text,
+        line_endings=decoded.newline_style,
         mode=mode,
+        decoded=decoded,
     )
+
+
+def _is_wide_codec(encoding: str) -> bool:
+    """Whether the caller declared an explicit UTF-16/UTF-32 codec."""
+    name = str(encoding or "").strip().lower()
+    prefixes = (
+        "utf-16", "utf-16le", "utf-16be", "utf-32", "utf-32le", "utf-32be", "utf_16", "utf_32",
+    )
+    return name.startswith(prefixes)
 
 
 def _require_version(path: Path, expected: FileVersion | Mapping[str, Any] | None, *, phase: str) -> FileVersion:
@@ -144,10 +173,10 @@ def replace_literal(
     :raises ValueError: empty search text, no match, or an ambiguous match when
         ``replace_all`` is false.
     """
-    old = normalize_line_endings(old_string)
+    old = normalize_to_lf(old_string)
     if old == "":
         raise ValueError("old_string must be a non-empty string; use write to create content")
-    new = normalize_line_endings(new_string)
+    new = normalize_to_lf(new_string)
     matches = count_occurrences(content, old)
     if matches == 0:
         raise ValueError(
@@ -195,18 +224,17 @@ def edit_file(
         replace_all=replace_all,
         display_path=display_path or str(target),
     )
-    published = restore_line_endings(updated_text, snapshot.line_endings)
-    payload = published.encode(encoding)
+    published = encode_exact(snapshot.decoded, updated_text)
     # Recheck immediately before publication so a concurrent writer between the
     # read and the rename becomes a stale refusal, not a silent overwrite.
     _require_version(target, expected, phase="commit")
-    bytes_written = atomic_write_file(target, payload, mode=snapshot.mode)
+    bytes_written = atomic_write_file(target, published, mode=snapshot.mode)
     return ReplaceOutcome(
         path=str(target),
         replacements=replacements,
         bytes_written=bytes_written,
         before=snapshot.text,
-        after=normalize_line_endings(published),
+        after=updated_text,
         version=file_version(target),
     )
 
@@ -253,9 +281,9 @@ def edit_files_batch(
             display_path=str(target),
             batch=True,
         )
-        published = restore_line_endings(updated_text, snapshot.line_endings)
+        published = encode_exact(snapshot.decoded, updated_text)
         staged.append((
-            target, original, published.encode(edit.encoding),
+            target, original, published,
             snapshot.line_endings, snapshot.mode, expected or current,
         ))
 

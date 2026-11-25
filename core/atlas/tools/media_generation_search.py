@@ -34,6 +34,14 @@ from urllib.parse import urlparse
 
 import httpx
 from atlas.models.network_transport import build_tool_httpx_client
+from atlas.tools.media_providers import (
+    DEFAULT_IMAGE_PROVIDER,
+    DEFAULT_VIDEO_PROVIDER,
+    OPENAI_IMAGE_PROVIDER,
+    get_provider,
+    prune_params,
+    record_provider_usage,
+)
 
 _MAX_IMAGE_BYTES = 20 * 1024 * 1024
 _MAX_SCAN_FILES = 40
@@ -265,7 +273,18 @@ async def image_generate(args: dict[str, Any], model_mgr: Any) -> dict[str, Any]
         n = max(1, min(int(args.get("n", 1)), 4))
     except (TypeError, ValueError):
         return _error("n must be an integer from 1 to 4")
-    payload = {"model": model, "prompt": prompt, "size": size, "n": n}
+    gateway_base, gateway_key = _gateway_credentials(model_mgr)
+    provider = get_provider(DEFAULT_IMAGE_PROVIDER if gateway_base and gateway_key else OPENAI_IMAGE_PROVIDER)
+    if provider is None:
+        return _error("No image-generation provider is registered.")
+    raw_params: dict[str, Any] = {"model": model, "prompt": prompt, "size": size, "n": n}
+    for extra in ("quality", "style", "negative_prompt", "seed"):
+        if args.get(extra) is not None:
+            raw_params[extra] = args[extra]
+    for marker in ("explicit", "_explicit_override"):
+        if marker in args:
+            raw_params[marker] = args[marker]
+    payload = prune_params(provider, raw_params).params
     try:
         async with build_tool_httpx_client("media_generation", base_url=base_url, async_mode=True, timeout=180) as client:
             response = await client.post(
@@ -284,9 +303,9 @@ async def image_generate(args: dict[str, Any], model_mgr: Any) -> dict[str, Any]
     images = _extract_images(body)
     if not images:
         return _error("Configured image provider returned no image payload")
-    gateway_base, gateway_key = _gateway_credentials(model_mgr)
-    provider = "atlas_model_gateway" if gateway_base and gateway_key else "openai"
-    data = {"provider": provider, "model": model, "images": images}
+    _record_media_usage(model_mgr, provider, "image_generate", model, body.get("usage"))
+    provider_name = provider.provider_id
+    data = {"provider": provider_name, "model": model, "images": images}
     return _success(data, f"Generated {len(images)} image(s) with {model}.")
 
 
@@ -310,12 +329,26 @@ async def image_edit(args: dict[str, Any], model_mgr: Any, runtime: Any) -> dict
     size = str(args.get("size") or "1024x1024")
     if size not in {"auto", "1024x1024", "1024x1536", "1536x1024"}:
         return _error("Unsupported image size")
+    gateway_base, gateway_key = _gateway_credentials(model_mgr)
+    provider = get_provider(DEFAULT_IMAGE_PROVIDER if gateway_base and gateway_key else OPENAI_IMAGE_PROVIDER)
+    if provider is None or not provider.supports("supports_edit"):
+        return _unavailable("The configured image provider does not support image editing.")
+    raw_params: dict[str, Any] = {"model": model, "prompt": prompt, "size": size}
+    for extra in ("quality", "style", "negative_prompt", "seed"):
+        if args.get(extra) is not None:
+            raw_params[extra] = args[extra]
+    for marker in ("explicit", "_explicit_override"):
+        if marker in args:
+            raw_params[marker] = args[marker]
+    pruned = prune_params(provider, raw_params).params
+    form = {key: str(pruned[key]) for key in ("model", "prompt", "size") if key in pruned}
+    form["n"] = "1"
     try:
         async with build_tool_httpx_client("media_generation", base_url=base_url, async_mode=True, timeout=180) as client:
             response = await client.post(
                 f"{base_url.rstrip('/')}/images/edits",
                 headers={"Authorization": f"Bearer {api_key}"},
-                data={"model": model, "prompt": prompt, "size": size, "n": "1"},
+                data=form,
                 files={"image": (filename, image_bytes, mime)},
             )
     except httpx.HTTPError as exc:
@@ -329,9 +362,8 @@ async def image_edit(args: dict[str, Any], model_mgr: Any, runtime: Any) -> dict
     images = _extract_images(body)
     if not images:
         return _error("Configured image provider returned no edited image payload")
-    gateway_base, gateway_key = _gateway_credentials(model_mgr)
-    provider = "atlas_model_gateway" if gateway_base and gateway_key else "openai"
-    data = {"provider": provider, "model": model, "images": images}
+    _record_media_usage(model_mgr, provider, "image_edit", model, body.get("usage"))
+    data = {"provider": provider.provider_id, "model": model, "images": images}
     return _success(data, f"Edited the image with {model}.")
 
 
@@ -524,6 +556,16 @@ async def video_job_start(
                 payload["duration"] = max(2, min(int(args["duration"]), 10))
             except (TypeError, ValueError):
                 return _error("duration must be an integer from 2 to 10")
+    provider = get_provider(DEFAULT_VIDEO_PROVIDER)
+    if provider is None:
+        return _error("No video-generation provider is registered.")
+    for extra in ("seed", "negative_prompt", "aspect_ratio", "generate_audio"):
+        if args.get(extra) is not None:
+            payload[extra] = args[extra]
+    for marker in ("explicit", "_explicit_override"):
+        if marker in args:
+            payload[marker] = args[marker]
+    payload = prune_params(provider, payload).params
     try:
         async with build_tool_httpx_client("media_generation", base_url="https://api.x.ai", async_mode=True, timeout=90) as client:
             response = await client.post(
@@ -542,6 +584,8 @@ async def video_job_start(
     request_id = body.get("request_id") if isinstance(body, dict) else None
     if not isinstance(request_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{8,100}", request_id):
         return _error("xAI accepted no recognizable video job id")
+    _record_media_usage(model_mgr, provider, f"video_{operation}", model,
+                        body.get("usage") if isinstance(body, dict) else None)
     data = {
         "provider": "xai",
         "operation": operation,
@@ -849,6 +893,26 @@ def _model_manager(agent: Any, runtime: Any) -> Any:
         if manager is not None:
             return manager
     return None
+
+
+def _usage_meter(model_mgr: Any) -> Any:
+    """Duck-typed token-usage sink: a meter object or a bare ``record_usage`` callable."""
+    for attr in ("usage_meter", "record_usage"):
+        hook = getattr(model_mgr, attr, None)
+        if hook is not None:
+            return hook
+    return None
+
+
+def _record_media_usage(model_mgr: Any, provider: Any, operation: str, model: str,
+                        usage: Any) -> None:
+    """Best-effort token billing for token-priced media providers; never blocks the call."""
+    if provider is None or not isinstance(usage, dict) or not usage:
+        return
+    record_provider_usage(
+        _usage_meter(model_mgr), provider=provider, operation=operation,
+        model=model, usage=usage,
+    )
 
 
 def _gateway_credentials(model_mgr: Any) -> tuple[str, str]:

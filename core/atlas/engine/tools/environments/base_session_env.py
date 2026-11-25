@@ -36,6 +36,113 @@ _SHELL_ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _SNAP_TMP_SUFFIX = ".tmp.XXXXXXXXXX"
 _SNAP_TMP = '"$__atlas_snap_tmp"'
 
+# Credential handoff (Source: upstream agent@1bddac5b8c (MIT)). A backend with an
+# in-memory secret channel passes ``secret_fd`` in the scripts it runs: the dump sends
+# each secret export there (``NAME=<declare -p NAME>\0`` records, then one empty
+# record) instead of to the file on disk, and the file's first line only names the
+# dump generation (``__sgen=<token>``). The backend opens the snapshot the next command
+# sources, reads that line, and hands the shell the open file plus a pipe carrying
+# exactly that generation's declarations, so the two always come from the same dump.
+#
+# Names whose value is a credential by convention. A false positive costs nothing: the
+# export still reaches the next command through the channel, it is only kept out of the
+# file on disk.
+_SECRET_SHAPED_NAME_GLOBS = (
+    "*_TOKEN", "*_TOKENS", "TOKEN", "*AUTHTOKEN", "*_KEY", "KEY", "*APIKEY", "*PRIVATEKEY", "*_KEY_ID",
+    "*_ACCESS_KEY*", "*_CLIENT_ID", "*_SECRET", "*_SECRET_*", "SECRET", "*PASSWORD", "*_PASSWD", "PASSWD",
+    "*_PASS", "PASS", "*_PWD", "*_AUTH", "*_BEARER", "*_DSN", "*_CREDENTIAL*", "*_CREDS*", "*COOKIE*",
+    "*_WEBHOOK*")
+# Names whose value may embed ``user:pass@`` (``DATABASE_URL=postgres://u:pw@db/app``):
+# only these have their VALUE checked, so the dump never reads every variable's value.
+_URL_SHAPED_NAME_GLOBS = ("*URL*", "*URI*", "*_DSN*", "*PROXY*", "*DATABASE*", "*CONN*", "*_HOST*")
+# A cheap superset of both lists for ``compgen -X``: bash tests every export against
+# every pattern there, and the exact lists above as per-letter classes cost ~5 ms of CPU
+# per command. The loop then applies the exact lists to the few names this lets through.
+_CANDIDATE_NAME_GLOBS = (
+    "*TOKEN*", "*KEY*", "*SECRET*", "*PASS*", "*PWD*", "*AUTH*", "*BEARER*", "*DSN*", "*CRED*",
+    "*COOKIE*", "*WEBHOOK*", "*_CLIENT_ID", "*UR[LI]*", "*PROXY*", "*DATABASE*", "*CONN*", "*_HOST*")
+
+_GENERATION_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+# A built script may carry a per-spawn placeholder instead of the number (the backend
+# allocates the pipe, then substitutes the real fd at spawn); both shapes are a fixed
+# character set, so neither can become shell syntax.
+_FD_RE = re.compile(r"^(?:\d{1,6}|__ATLAS_(?:SFD|SSRC|SRST)_[0-9a-f]{12}__)$")
+
+
+def _shell_fd_number(fd: str, what: str) -> str:
+    """Validate a script-interpolated fd number or spawn placeholder."""
+    if not isinstance(fd, str) or not _FD_RE.fullmatch(fd):
+        raise ValueError(f"{what} must be a decimal file-descriptor number or placeholder, got {fd!r}")
+    return fd
+
+
+def _any_case(glob: str) -> str:
+    """*glob* with every letter as a ``[Xx]`` class (bracket expressions kept as written,
+    then both cases of their letters), so ``compgen -X`` matches a name in any case:
+    bash 3.2's ``compgen -X`` ignores ``nocasematch``, which ``case`` honours on every
+    version."""
+    return re.sub(r"\[([^]]*)\]|([A-Za-z])", lambda match: (
+        f"[{''.join(dict.fromkeys(c for ch in match[1] for c in (ch.upper(), ch.lower())))}]"
+        if match[1] is not None
+        else f"[{match[2].upper()}{match[2].lower()}]"), glob)
+
+
+def _secret_handoff_snippet(secret_fd: str, secret_names: Iterable[str], generation: str) -> str:
+    """Dump-subshell lines that send each secret export to fd *secret_fd* and drop it.
+
+    The ``export -p`` after them never sees the value, so the snapshot file on disk
+    carries no plaintext secret. Each record is ``NAME=<declare -p NAME>\\0`` (bash's
+    own re-readable declaration, so arrays and the readonly/integer/case attributes
+    survive), one empty record closes the set. The first line printed is
+    ``__sgen=<generation>``: the backend opens the file the next command will source,
+    reads that line, and hands the shell that dump's declarations only, so the file
+    and its secrets always come from the same dump.
+
+    A secret is a name the session's secret sources define or ever held
+    (*secret_names*), a credential-shaped name (``_SECRET_SHAPED_NAME_GLOBS``, any
+    case) or a URL-shaped name whose value holds ``user:pass@``. One ``compgen -X``
+    picks the candidates inside bash and every write is a builtin redirect, so the
+    shell forks nothing per variable. ``export -n`` also clears a readonly export,
+    which ``unset`` refuses. A failed write still drops the value and withholds the
+    closing record, so the backend keeps nothing from that dump (fail closed: lost,
+    never on disk). IFS / ``set -e`` are pinned: the user's command may have changed
+    either, or shadowed a command name.
+    """
+    _shell_fd_number(secret_fd, "secret fd")
+    if not isinstance(generation, str) or not _GENERATION_RE.fullmatch(generation):
+        raise ValueError(f"secret generation must match {_GENERATION_RE.pattern}, got {generation!r}")
+    names = sorted({name for name in secret_names if isinstance(name, str) and _SHELL_ENV_NAME_RE.fullmatch(name)})
+    secret = "|".join((*_SECRET_SHAPED_NAME_GLOBS, *names))
+    url = "|".join(_URL_SHAPED_NAME_GLOBS)
+    candidates = "|".join((*map(_any_case, _CANDIDATE_NAME_GLOBS), *names))
+    return (
+        "builtin set +e; builtin trap '' PIPE; builtin shopt -s extglob; "
+        "__atlas_ifs=${IFS-}; IFS=$'\\n'; __atlas_bad=; "
+        f"builtin printf '__sgen=%s\\n' {generation}; "
+        f"__atlas_c=$(builtin compgen -A export -X '!@({candidates})'); builtin shopt -s nocasematch; "
+        "for __atlas_v in $__atlas_c; do "
+        f'case "$__atlas_v" in {secret}) ;; {url}) '
+        'case "${!__atlas_v-}" in *://*:*@*) ;; *) continue ;; esac ;; *) continue ;; esac; '
+        "{ builtin printf '%s=' \"$__atlas_v\" && builtin declare -p \"$__atlas_v\" && builtin printf '\\0'; } "
+        f">&{secret_fd} 2>/dev/null || __atlas_bad=1; "
+        'builtin export -n "$__atlas_v"; builtin unset "$__atlas_v" 2>/dev/null; done; '
+        f"[ -z \"$__atlas_bad\" ] && builtin printf '\\0' >&{secret_fd} 2>/dev/null; "
+        "IFS=$__atlas_ifs; builtin unset __atlas_v __atlas_c __atlas_ifs __atlas_bad; ")
+
+
+def _secret_restore_lines(restore_fd: str) -> str:
+    """Run right after the snapshot is sourced: read the declarations the backend wrote
+    to fd *restore_fd* (a pipe, never process env: an escaped value doubles in
+    ``declare -p`` and one oversize env entry would make every later spawn fail) and
+    ``eval`` them, then drop the generation marker the snapshot line defined.
+    ``read -d ''`` + ``eval``, not ``source /dev/fd/N``: bash 3.2 sources nothing from a
+    pipe. ``read`` returns 1 at the EOF it always reaches (the set holds no NUL), so
+    ``|| :`` keeps an inherited ``errexit`` from ending the command before it runs."""
+    _shell_fd_number(restore_fd, "secret restore fd")
+    return (
+        f"IFS= builtin read -r -d '' __atlas_d <&{restore_fd} || :; builtin eval \"${{__atlas_d-}}\"; "
+        "builtin unset __atlas_d __sgen")
+
 
 def _cwd_marker(session_id: str) -> str:
     return f"__HERMES_CWD_{session_id}__"
@@ -47,7 +154,10 @@ def _cwd_marker_printf(marker: str) -> str:
     return f"printf '\\n{marker}%s{marker}\\n' \"$(pwd -P)\""
 
 
-def _export_dump_excluding_session_vars(tmp_path: str, excluded_names: Iterable[str] = ()) -> str:
+def _export_dump_excluding_session_vars(
+    tmp_path: str, excluded_names: Iterable[str] = (), *, secret_fd: str = "",
+    secret_names: Iterable[str] = (), secret_gen: str = "",
+) -> str:
     """Shell snippet dumping ``export -p`` to *tmp_path* minus the per-session bridged vars (see
     ``_SNAPSHOT_EXCLUDED_ENV_REGEX``) and *excluded_names*. The vars are ``unset`` in a subshell
     BEFORE ``export -p``: a line-based ``grep -vE`` is unsafe because bash 3.2 prints a value
@@ -59,13 +169,16 @@ def _export_dump_excluding_session_vars(tmp_path: str, excluded_names: Iterable[
 
     ``curl … | bash #`` smuggled into a Matrix room/display name via ``HERMES_SESSION_CHAT_NAME``) land in
     the snapshot and execute on the next ``source`` (issue #71296). Unsetting first means ``export -p``
-    never emits those vars — including any continuation lines.
+    never emits those vars — including any continuation lines. With *secret_fd* the secret exports
+    leave through that fd instead (``_secret_handoff_snippet``), so the file on disk only carries
+    the ``__sgen=<secret_gen>`` generation line and no plaintext secret.
     """
     # ${!PREFIX*} is bash 3.2+ name-prefix expansion; empty matches are ignored
     # under 2>/dev/null. Caller names are quoted so malformed config can never
     # become shell syntax (valid names stay unquoted by shlex.quote()).
     safe_names = {name for name in excluded_names if isinstance(name, str) and name}
     extra_unset = "".join(f" {shlex.quote(name)}" for name in sorted(safe_names))
+    handoff = (_secret_handoff_snippet(secret_fd, secret_names, secret_gen) if secret_fd else "")
     return (
         "{ ( unset ${!HERMES_SESSION_*} ${!HERMES_CRON_AUTO_DELIVER_*} "
         "${!HERMES_BROWSER_CONTROL_*} "
@@ -82,12 +195,13 @@ def _export_dump_excluding_session_vars(tmp_path: str, excluded_names: Iterable[
         # on the backend and outlive the private dir it protects.
         "${!HERMES_RPC_*} HERMES_KERNEL_DIR "
         f"HERMES_UI_SESSION_ID{extra_unset} 2>/dev/null; "
-        "export -p; ) || true; } "
+        f"{handoff}export -p; ) || true; }} "
         f"> {tmp_path}")
 
 
 def _snapshot_bootstrap_script(
     *, quoted_cwd: str, quoted_snap: str, snap_tmp_template: str, excluded_names: Iterable[str], cwd_marker: str,
+    secret_fd: str = "", secret_names: Iterable[str] = (), secret_gen: str = "",
 ) -> str:
     """Login-shell bootstrap that captures env/functions/aliases into the snapshot. Atomic publish:
     assemble in a ``mktemp`` file, then ``mv`` over the final path so a concurrent ``source`` never
@@ -96,11 +210,13 @@ def _snapshot_bootstrap_script(
     ``declare -F`` (a line-based ``declare -f | grep -v`` strips the header and leaves an orphaned
     body that breaks every sourced command); the non-empty guard matters because bare ``declare -f``
     dumps ALL functions. The trailing ``cd`` restores the configured cwd after profile scripts (e.g.
-    ``cd ~``) so ``pwd -P`` reports terminal.cwd, not the profile's directory."""
+    ``cd ~``) so ``pwd -P`` reports terminal.cwd, not the profile's directory.
+    With *secret_fd* the dump hands secret exports to that fd (see
+    ``_secret_handoff_snippet``) and the file only names their generation."""
     return (
         "umask 077\n"
         f"__atlas_snap_tmp=$(mktemp {snap_tmp_template}) || exit 1\n"
-        f"{_export_dump_excluding_session_vars(_SNAP_TMP, excluded_names)}\n"
+        f"{_export_dump_excluding_session_vars(_SNAP_TMP, excluded_names, secret_fd=secret_fd, secret_names=secret_names, secret_gen=secret_gen)}\n"
         "__atlas_fns=$(declare -F | awk '{print $3}' | grep -vE '^_[^_]') || true\n"
         f"[ -n \"$__atlas_fns\" ] && declare -f $__atlas_fns >> {_SNAP_TMP} 2>/dev/null || true\n"
         f"alias -p >> {_SNAP_TMP}\n"
@@ -131,7 +247,9 @@ def _passthrough_save_restore(names: Iterable[str]) -> tuple[list[str], list[str
 
 def _wrap_command_script(
     command: str, *, quoted_cwd: str, quoted_snap: str, snap_tmp_template: str,
-    passthrough_names: Iterable[str], snapshot_ready: bool, cwd_marker: str) -> str:
+    passthrough_names: Iterable[str], snapshot_ready: bool, cwd_marker: str,
+    secret_fd: str = "", secret_names: Iterable[str] = (), secret_gen: str = "",
+    secret_src: str = "", secret_restore: str = "") -> str:
     """Per-command bash script: source snapshot, cd, run, re-dump env, emit CWD marker.
     ``source`` stdout goes to /dev/null because macOS bash 3.2 / some Homebrew builds echo
     ``declare -x`` lines when sourcing. AI_AGENT/HERMES_AGENT advertise the harness to remote
@@ -139,27 +257,46 @@ def _wrap_command_script(
     GIT_PAGER/PAGER=cat stop pager-happy tools hanging a PTY-backed command. The env re-dump
     uses the same mktemp+mv atomic publish as the bootstrap and chains ``mv`` on the dump
     succeeding so a failed dump never replaces a good snapshot. ``umask 077`` is applied after
-    the user's command so snapshot files (which may carry secrets) are private without
-    changing the command's umask.
+    the user's command so snapshot files are private without changing the command's umask.
+
+    Secret handoff: with *secret_src* the backend already opened the snapshot to source (its
+    own, else the first ancestor's), so the script reads that open file instead of a newer one
+    published meanwhile, then restores the generation's declarations from *secret_restore*.
+    *secret_fd* is closed for the user's command, so nothing it starts (``server &``) holds
+    the channel open. The re-dump hands the next generation's secrets to *secret_fd* again.
     """
     escaped = command.replace("'", "'\\''")
     save, restore = _passthrough_save_restore(passthrough_names)
     parts = list(save)
-    if snapshot_ready:
+    if snapshot_ready and secret_src:
+        _shell_fd_number(secret_src, "secret source fd")
+        parts += [f"source /dev/fd/{secret_src} >/dev/null 2>&1 || true",
+                  _secret_restore_lines(secret_restore)]
+    elif snapshot_ready:
         parts.append(f"source {quoted_snap} >/dev/null 2>&1 || true")
     parts += restore
+    run = f"eval '{escaped}'"
+    if secret_fd:
+        _shell_fd_number(secret_fd, "secret fd")
+        close_fds = f"{secret_fd}>&-"
+        if snapshot_ready and secret_src:
+            close_fds += f" {secret_src}>&- {secret_restore}<&-"
+        run = f"{run} {close_fds}"
     parts += [
         'export AI_AGENT="${AI_AGENT:-hermes-agent}" HERMES_AGENT="${HERMES_AGENT:-true}"',
         'export GIT_PAGER="${GIT_PAGER:-cat}" PAGER="${PAGER:-cat}"',
         # ``--`` keeps hyphen-prefixed directory names from being parsed as options.
         f"builtin cd -- {quoted_cwd} || exit 126",
-        f"eval '{escaped}'",
+        run,
         "__atlas_ec=$?",
         "umask 077"]
     if snapshot_ready:
+        dump = _export_dump_excluding_session_vars(
+            _SNAP_TMP, passthrough_names, secret_fd=secret_fd,
+            secret_names=secret_names, secret_gen=secret_gen)
         parts.append(
             f"__atlas_snap_tmp=$(mktemp {snap_tmp_template}) && "
-            f"{{ {_export_dump_excluding_session_vars(_SNAP_TMP, passthrough_names)} "
+            f"{{ {dump} "
             f"&& mv -f {_SNAP_TMP} {quoted_snap}; }} "
             f"2>/dev/null || rm -f {_SNAP_TMP} 2>/dev/null || true")
     parts += [_cwd_marker_printf(cwd_marker), "exit $__atlas_ec"]
