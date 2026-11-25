@@ -6,15 +6,23 @@ clone lookup) and sync markers after commit."""
 from __future__ import annotations
 
 import hashlib
+import json
+import re
 import sqlite3
-from typing import Any, Callable, Dict, List, Mapping
+from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence
 
-from atlas.engine.agent.context_compressor import _DB_PERSISTED_MARKER
+from atlas.engine.agent.context_compressor import (
+    MODEL_ONLY_DISPLAY_METADATA_KEY, _DB_PERSISTED_MARKER, is_compaction_summary_message,
+    split_user_originated_turn)
 from atlas.engine.agent.message_metadata import (
-    CANONICAL_ROW, DB_ROW_SNAPSHOT, MESSAGE_UID, copy_identity_fields, message_uid_or_none)
+    CANONICAL_ROW, DB_ROW_SNAPSHOT, MESSAGE_UID, TOOL_CALL_UID, TOOL_CALL_UIDS, copy_identity_fields,
+    message_uid_or_none)
+from atlas.engine.agent.message_sanitization import (
+    coalesce_tool_call_id, tool_call_id_variants, tool_result_id_variants)
 from atlas.engine.state.atlas_state_common import _id_chunks, _placeholders
-from atlas.engine.state.atlas_state_identity import _fill_missing_tool_call_uids, _restore_row_identity
-from atlas.engine.state.atlas_state_messages import _MESSAGE_WRITE_COLUMNS
+from atlas.engine.state.atlas_state_identity import (
+    _fill_missing_tool_call_uids, _restore_row_identity, _stable_tool_key)
+from atlas.engine.state.atlas_state_messages import SessionMessagesMixin, _MESSAGE_WRITE_COLUMNS
 
 
 # Durable payload columns a row-addressed rewrite may change: every INSERT column except row identity,
@@ -41,6 +49,368 @@ _SYNC_FIELDS = ("role",) + _REPAIR_COLUMNS
 # dict over a filled assistant row adopts only its content.
 _METADATA_ONLY = "_metadata_only"
 _CONTENT_ONLY = "_content_only"
+
+# ── Canonical display projection (works with the messages display index) ───────────────────────────
+#: ``display_kind`` Atlas derives for a compaction/turn handoff carrier: model-facing scaffolding the
+#: display projections never paint (``atlas.engine.agent.context_compressor`` stamps the same value).
+DISPLAY_KIND_HIDDEN = "hidden"
+#: Presentation kinds the gateway/TUI render as a system notice rather than a model turn. They are
+#: durable row semantics (a failed turn / a safety-refused ask), so the projection may never drop them.
+SYSTEM_NOTICE_DISPLAY_KINDS = frozenset({"failed_turn", "content_refused", "async_delegation_complete"})
+#: Display-metadata keys whose value must be the text the user typed. A non-string is a bug upstream;
+#: the canonical projection drops it so a display reader never renders a dict as a prompt.
+_DISPLAY_METADATA_TEXT_KEYS = ("typed_ask", "withheld_prompt")
+#: Provider id prefix families. The suffix is the same occurrence across them (an Anthropic ``toolu_``
+#: result may meet an OpenAI ``call_`` call after a provider move, and legacy writers minted ``tool_`` /
+#: ``fc_``), so occurrence matching compares these normalized spellings as aliases.
+_PROVIDER_ID_PREFIXES = ("toolu_", "call_", "tool_", "fc_", "call-", "toolu-", "fc-")
+#: Legacy function-call index spelling of a tool result id (``functions.read_file:0``).
+_FUNCTION_INDEX_ID_RE = re.compile(r"^(?:functions?|tools?)\.([A-Za-z0-9_.-]+):(\d+)$")
+#: Columns compared by the re-hand guard: the payload a next request replays, through the writer's own
+#: serializer (``token_count`` and ``_compressed_summary`` may legitimately be absent on a restored dict).
+_REPLAY_COLUMNS = _OWNED_COLUMNS + ("api_content", "codex_reasoning_items")
+_RESTORE_MAY_OMIT = (("token_count", "token_count"), ("_compressed_summary", "_compressed_summary"),
+                     ("tool_call_uids", TOOL_CALL_UIDS), ("absorbed_message_uids", "_absorbed_message_uids"))
+
+
+def _provider_id_core(value: str) -> str:
+    """The occurrence core of one provider id spelling: the suffix after a known provider prefix."""
+    lowered = value.lower()
+    for prefix in _PROVIDER_ID_PREFIXES:
+        if lowered.startswith(prefix) and len(value) > len(prefix):
+            return value[len(prefix):]
+    return value
+
+
+def _call_field(tool_call: Any, key: str) -> Any:
+    return tool_call.get(key) if isinstance(tool_call, dict) else getattr(tool_call, key, None)
+
+
+def _raw_tool_id_variants(value_or_call: Any) -> set[str]:
+    """Every raw pairing id spelling (no normalization) this call entry / result id carries."""
+    if isinstance(value_or_call, str):
+        return {part for part in tool_result_id_variants(value_or_call) if part}
+    variants: set[str] = set()
+    for key in ("call_id", "id", "response_item_id"):
+        raw = _call_field(value_or_call, key)
+        if isinstance(raw, str) and raw.strip():
+            variants.update(tool_call_id_variants({key: raw.strip()}))
+    return variants
+
+
+def tool_occurrence_aliases(value_or_call: Any) -> FrozenSet[str]:
+    """Every spelling that aliases ONE tool-call occurrence: raw ids, provider-normalized cores, index forms.
+
+    One canonical occurrence key across providers and legacy rows: ``call_abc``, ``toolu_abc`` and the
+    ``call_id|response_item_id`` bridge spelling all alias core ``abc``; an index-form call/result spells
+    ``index:<n>`` (plus ``<n>`` for an id-less legacy result). Ids with no known prefix alias under
+    ``raw:<id>`` so they never collide with a core alias.
+    """
+    aliases: set[str] = set()
+    raws = _raw_tool_id_variants(value_or_call)
+    for raw in raws:
+        aliases.add(f"raw:{raw}")
+        core = _provider_id_core(raw)
+        aliases.add(f"core:{core}")
+        match = _FUNCTION_INDEX_ID_RE.match(raw)
+        if match:
+            aliases.update((f"index:{match.group(2)}", f"name:{match.group(1)}"))
+    if not isinstance(value_or_call, str):
+        index = _call_field(value_or_call, "index")
+        if isinstance(index, int) and not isinstance(index, bool) and index >= 0:
+            aliases.add(f"index:{index}")
+            if not raws:
+                aliases.add(f"raw:{index}")
+        if not raws:
+            function = _call_field(value_or_call, "function")
+            name = function.get("name") if isinstance(function, dict) else None
+            if isinstance(name, str) and name and isinstance(index, int) and not isinstance(index, bool):
+                aliases.add(f"name:{name}")
+    return frozenset(aliases)
+
+
+def canonical_tool_occurrence_key(value_or_call: Any) -> str:
+    """The ONE canonical occurrence key of a tool call or result id, ``""`` when it names none.
+
+    Effective id first (``call_id`` before ``id``, bridge suffix split), normalized across provider
+    prefixes so both sides of a call/result pair compare equal; an id-less legacy index form keys on
+    ``index:<n>``.
+    """
+    effective = coalesce_tool_call_id(value_or_call) if not isinstance(value_or_call, str) else ""
+    if not effective:
+        if isinstance(value_or_call, str):
+            raw = value_or_call.strip()
+            effective = raw.split("|", 1)[0].strip() or raw
+        elif not _raw_tool_id_variants(value_or_call):
+            index = _call_field(value_or_call, "index")
+            if isinstance(index, int) and not isinstance(index, bool) and index >= 0:
+                return f"index:{index}"
+    if not effective:
+        return ""
+    return f"core:{_provider_id_core(effective)}"
+
+
+def _call_occurrence_uid(index: Mapping[str, Any], call_id: str, seen: Dict[str, int]) -> Optional[str]:
+    """The uid one call occurrence owns in a ``_tool_call_uids`` map (a list holds one uid per occurrence)."""
+    uid = index.get(call_id)
+    if isinstance(uid, list):
+        nth = seen[call_id] = seen.get(call_id, -1) + 1
+        uid = uid[nth] if nth < len(uid) else None
+    return uid if isinstance(uid, str) and uid else None
+
+
+def resolve_tool_occurrence_uid(
+    assistant_messages: Sequence[Mapping[str, Any]], tool_call_id: Any,
+) -> Optional[str]:
+    """The uid the NEAREST preceding assistant names for a result id, through any provider spelling.
+
+    A result pairs with the nearest assistant that names its id; a user turn ends the search (a result
+    never pairs across a user turn). Exact raw variants win; when no assistant carries the exact spelling,
+    provider-normalized aliases are compared, and only a UNIQUE call in that assistant is adopted (an
+    ambiguous alias match pairs nothing rather than mispairing). Assistant dicts without a
+    ``_tool_call_uids`` map (legacy rows) pair their results with nothing, exactly like the exact matcher.
+    """
+    if not isinstance(tool_call_id, str) or not tool_call_id:
+        return None
+    raw_wanted = tool_result_id_variants(tool_call_id)
+    alias_wanted = tool_occurrence_aliases(tool_call_id)
+    for assistant in reversed(list(assistant_messages)):
+        if not isinstance(assistant, Mapping):
+            continue
+        if assistant.get("role") == "user":
+            return None
+        if assistant.get("role") != "assistant":
+            continue
+        calls = assistant.get("tool_calls")
+        calls = calls if isinstance(calls, list) else []
+        if not calls:
+            continue
+        exact_ids = {coalesce_tool_call_id(call) for call in calls if coalesce_tool_call_id(call)}
+        if not exact_ids and not any(tool_occurrence_aliases(call) & alias_wanted for call in calls):
+            continue
+        uids = assistant.get(TOOL_CALL_UIDS)
+        uids = uids if isinstance(uids, dict) else {}
+        if not uids:
+            return None  # the nearest naming row has no identity map: a legacy row, nothing to adopt
+        # Exact spelling first: the nearest assistant naming the id owns the result even when it has no uid.
+        if raw_wanted & exact_ids:
+            seen: Dict[str, int] = {}
+            for call in calls:
+                call_id = coalesce_tool_call_id(call)
+                if not call_id:
+                    continue
+                uid = _call_occurrence_uid(uids, call_id, seen)
+                if call_id in raw_wanted:
+                    return uid
+            return None
+        matches: list[tuple[str, Optional[str]]] = []
+        seen = {}
+        for call in calls:
+            call_id = coalesce_tool_call_id(call)
+            if not call_id:
+                continue
+            uid = _call_occurrence_uid(uids, call_id, seen)
+            if tool_occurrence_aliases(call) & alias_wanted:
+                matches.append((call_id, uid))
+        return matches[0][1] if len(matches) == 1 else None
+    return None
+
+
+def canonical_display_projection(message: Mapping[str, Any]) -> dict[str, Any]:
+    """The ONE display projection of one message dict (live batch row or decoded durable row).
+
+    Derives the durable presentation fields Atlas stores — ``display_kind`` and ``display_metadata`` —
+    plus the display generation identity, reusing the existing Atlas turn/compaction rules rather than
+    re-deriving them: a compaction carrier (``is_compaction_summary_message`` / ``_compressed_summary``)
+    projects as the hidden handoff (``"hidden"``) unless the row carries a system-notice kind; a user
+    carrier projects its live ask (``split_user_originated_turn``) for the display dedupe key; tool rows
+    keep ``model_only`` scaffolding out of display projections. Returns ``display_kind``,
+    ``display_metadata``, ``model_only``, ``compaction_carrier``, ``system_notice``, ``dedupe_content``,
+    ``display_key`` and ``display_identity`` (the sha256 the durable display index stores).
+    """
+    role = str(message.get("role") or "unknown")
+    metadata = message.get("display_metadata")
+    metadata = dict(metadata) if isinstance(metadata, Mapping) else None
+    if metadata is not None:
+        if MODEL_ONLY_DISPLAY_METADATA_KEY in metadata:
+            metadata[MODEL_ONLY_DISPLAY_METADATA_KEY] = bool(metadata[MODEL_ONLY_DISPLAY_METADATA_KEY])
+        for key in _DISPLAY_METADATA_TEXT_KEYS:
+            value = metadata.get(key)
+            if value is not None and not (isinstance(value, str) and value):
+                metadata.pop(key, None)
+        if not metadata:
+            metadata = None
+    kind = message.get("display_kind")
+    kind = kind.strip() if isinstance(kind, str) and kind.strip() else None
+    carrier = bool(message.get("_compressed_summary")) or is_compaction_summary_message(message)
+    if carrier and kind is None:
+        kind = DISPLAY_KIND_HIDDEN
+    dedupe_content = message.get("content")
+    if role == "user":
+        handoff, live_view = split_user_originated_turn(message)
+        if handoff is not None and live_view is not None:
+            dedupe_content = live_view.get("content")
+    # Compaction carriers keep a logical identity by message uid (reference ``_fold_summary_carrier``);
+    # a carrier's content is the wrapped prior tail, not the message it copies, so it folds by uid.
+    raw_calls = message.get("tool_calls")
+    encoded_calls = raw_calls if isinstance(raw_calls, str) else (
+        json.dumps(raw_calls) if raw_calls else None)
+    display_key = _stable_tool_key({
+        "role": role,
+        "tool_calls": encoded_calls,
+        "timestamp": message.get("timestamp"),
+        "tool_call_id": message.get("tool_call_id"),
+        "tool_name": message.get("tool_name"),
+    })
+    if display_key is None:
+        display_key = (role, dedupe_content if role in ("user", "assistant") else message.get("content"),
+                       message.get("timestamp"), message.get("tool_call_id"),
+                       raw_calls, message.get("tool_name"))
+    identity = hashlib.sha256(repr(display_key).encode("utf-8", "surrogatepass")).digest()
+    return {
+        "role": role,
+        "display_kind": kind,
+        "display_metadata": metadata,
+        "model_only": bool(metadata and metadata.get(MODEL_ONLY_DISPLAY_METADATA_KEY)),
+        "compaction_carrier": carrier,
+        "system_notice": kind in SYSTEM_NOTICE_DISPLAY_KINDS,
+        "dedupe_content": dedupe_content,
+        "display_key": display_key,
+        "display_identity": identity,
+    }
+
+
+def stored_display_identity(row: Mapping[str, Any], encode_content: Callable[[Any], Any]) -> bytes:
+    """The durable ``display_identity`` of a ``SELECT *`` messages row, from the one display key.
+
+    Mirrors :meth:`SessionMessagesMixin._display_dedupe_key` for a caller without a SessionDB instance:
+    a user compaction carrier's live-view content is re-encoded exactly as the display index does, and a
+    compaction carrier folds to the first row sharing its ``message_uid``. *encode_content* is the store's
+    encoder (``SessionMessagesMixin._encode_content``), so the key matches the stored one byte-for-byte.
+    """
+    from atlas.engine.state.atlas_state_messages import SessionMessagesMixin
+    key = _stable_tool_key(row)
+    if key is None:
+        dedupe_content = row["content"]
+        if row["role"] == "user":
+            handoff, live_view = split_user_originated_turn({
+                "role": "user", "content": SessionMessagesMixin._decode_content(row["content"]),
+                "display_kind": row["display_kind"],
+                "display_metadata": SessionMessagesMixin._decode_display_metadata(row["display_metadata"])})
+            if handoff is not None and live_view is not None:
+                dedupe_content = encode_content(live_view.get("content"))
+        key = (row["role"], dedupe_content, row["timestamp"], row["tool_call_id"],
+               row["tool_calls"], row["tool_name"])
+    return hashlib.sha256(repr(key).encode("utf-8", "surrogatepass")).digest()
+
+
+def fill_missing_tool_result_uids(conn: sqlite3.Connection, session_id: str, messages: list[dict[str, Any]]) -> int:
+    """Pair this batch's id-less tool results with their assistant's occurrence uid (any id spelling).
+
+    Reuses the canonical writer (``SessionMessagesMixin._stamp_tool_call_uids``: minting one uid per
+    provider id, shadowing an earlier occurrence) for assistant rows that lack uids, then resolves tool
+    results through :func:`resolve_tool_occurrence_uid`, so a result whose ``tool_call_id`` differs only
+    by provider prefix still lands on the correct occurrence. Only a MISSING uid is filled: a stored uid
+    is never rewritten, and this helper writes nothing to the store (the insert does). Returns results set.
+    """
+    from atlas.engine.state.atlas_state_messages import SessionMessagesMixin, _parse_tool_calls
+
+    assistants: list[dict[str, Any]] = []
+    filled = 0
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        role = msg.get("role")
+        if role == "user":
+            assistants.clear()
+            continue
+        if role == "assistant":
+            SessionMessagesMixin._stamp_tool_call_uids(msg, _parse_tool_calls(msg.get("tool_calls")), {})
+            assistants.append(msg)
+            continue
+        if role == "tool" and not msg.get(TOOL_CALL_UID):
+            uid = resolve_tool_occurrence_uid(assistants, msg.get("tool_call_id"))
+            if uid:
+                msg[TOOL_CALL_UID] = uid
+                filled += 1
+    return filled
+
+
+def repair_tool_occurrence_uids(conn: sqlite3.Connection, session_id: str) -> dict[str, int]:
+    """Durably backfill per-occurrence tool identity on ACTIVE legacy rows (idempotent, CAS-safe).
+
+    The store wrote per-occurrence uids only since schema v31; older rows carry none, and the read path
+    resolves them in memory. This repair makes the identity durable so a compaction/host copy keeps it:
+    an assistant row with tool calls but no uid map gets one minted per provider id (the canonical
+    writer's rule: a repeated id in one response shares ONE uid), and each id-less result is resolved
+    against the nearest preceding active assistant row through every provider spelling
+    (:func:`resolve_tool_occurrence_uid`). Writes are made only where the column is still NULL and the
+    row is still active — a concurrent winner's value is adopted, an inactive row is never resurrected,
+    and no row is reordered. Runs inside the caller's write transaction. Returns
+    ``{"scanned", "updated", "minted_assistant_uids", "unresolved"}``.
+    """
+    from atlas.engine.state.atlas_state_messages import SessionMessagesMixin, _parse_tool_calls
+
+    rows = conn.execute(
+        "SELECT id, role, message_uid, tool_call_id, tool_call_uid, tool_calls, tool_call_uids "
+        "FROM messages WHERE session_id = ? AND active = 1 ORDER BY id", (session_id,)).fetchall()
+    assistants: list[dict[str, Any]] = []
+    scanned = updated = minted = unresolved = 0
+    for row in rows:
+        role = row["role"]
+        if role == "user":
+            assistants.clear()
+            continue
+        if role == "assistant":
+            calls = _parse_tool_calls(row["tool_calls"])
+            if calls:
+                uids: dict[str, Any] = {}
+                if isinstance(row["tool_call_uids"], str) and row["tool_call_uids"]:
+                    try:
+                        parsed = json.loads(row["tool_call_uids"])
+                    except (TypeError, ValueError):
+                        parsed = None
+                    uids = parsed if isinstance(parsed, dict) else {}
+                assistant = {
+                    "role": "assistant", "tool_calls": calls, TOOL_CALL_UIDS: dict(uids),
+                    "message_uid": row["message_uid"]}
+                if not uids:
+                    # A legacy assistant row: mint the occurrence ids the writer would have minted, so
+                    # its results can pair durably. The column update is a NULL-CAS on an active row.
+                    SessionMessagesMixin._stamp_tool_call_uids(assistant, calls, {})
+                    minted_uids = assistant.get(TOOL_CALL_UIDS)
+                    if isinstance(minted_uids, dict) and minted_uids:
+                        changed = conn.execute(
+                            "UPDATE messages SET tool_call_uids = ? WHERE id = ? AND session_id = ? "
+                            "AND active = 1 AND tool_call_uids IS NULL",
+                            (json.dumps(minted_uids, sort_keys=True), int(row["id"]), session_id)).rowcount
+                        minted += 1 if changed else 0
+                        if not changed:
+                            # A concurrent repair won the NULL-CAS: adopt the durable map it wrote
+                            # rather than pairing against a value this transaction did not commit.
+                            winner = conn.execute(
+                                "SELECT tool_call_uids FROM messages WHERE id = ? AND session_id = ?",
+                                (int(row["id"]), session_id)).fetchone()
+                            try:
+                                parsed_winner = json.loads(winner["tool_call_uids"]) if winner and winner[0] else {}
+                            except (TypeError, ValueError):
+                                parsed_winner = {}
+                            assistant[TOOL_CALL_UIDS] = parsed_winner if isinstance(parsed_winner, dict) else {}
+                assistants.append(assistant)
+            continue
+        if role != "tool" or row["tool_call_uid"] or not row["tool_call_id"]:
+            continue
+        scanned += 1
+        uid = resolve_tool_occurrence_uid(assistants, row["tool_call_id"])
+        if not uid:
+            unresolved += 1
+            continue
+        changed = conn.execute(
+            "UPDATE messages SET tool_call_uid = ? WHERE id = ? AND session_id = ? "
+            "AND active = 1 AND tool_call_uid IS NULL", (uid, int(row["id"]), session_id)).rowcount
+        updated += 1 if changed else 0
+    return {"scanned": scanned, "updated": updated, "minted_assistant_uids": minted,
+            "unresolved": unresolved}
 
 
 def transcript_row_snapshot(row: Mapping[str, Any]) -> str:
@@ -108,6 +478,81 @@ def _active_logical_message_row(
     ).fetchone()
 
 
+def _active_uid_rows(
+    conn: sqlite3.Connection, session_id: str, messages: list[dict[str, Any]],
+) -> dict[str, list[Mapping[str, Any]]]:
+    """ACTIVE durable rows by uid among *messages*' born-durable, unaddressed, snapshot-less dicts.
+
+    The re-hand guard for a retried/replayed turn: only a dict the restore marked ``_db_persisted`` (it
+    was materialized FROM a durable row of this session) is a candidate — a copied uid alone is never
+    proof, so a fresh identical message always inserts. Dicts that still carry a ``_row_id`` or a stored-row
+    snapshot are excluded: the CAS path owns them and must keep their live edits reaching the row. Runs
+    inside the caller's write transaction, so the active set cannot change between this read and INSERT.
+    """
+    candidate_uids = sorted({
+        uid for msg in messages
+        if isinstance(msg, dict)
+        and msg.get(_DB_PERSISTED_MARKER) is True
+        and not isinstance(msg.get("_row_id"), int)
+        and not isinstance(msg.get(DB_ROW_SNAPSHOT), str)
+        and (uid := message_uid_or_none(msg))
+    })
+    durable: dict[str, list[Mapping[str, Any]]] = {}
+    for chunk in _id_chunks(candidate_uids):
+        for row in conn.execute(
+            f"SELECT * FROM messages WHERE session_id = ? AND active = 1 AND message_uid IN ({_placeholders(chunk)})",
+            (session_id, *chunk),
+        ).fetchall():
+            durable.setdefault(row["message_uid"], []).append(row)
+    return durable
+
+
+def _same_as_stored(
+    msg: dict[str, Any], rows: list[Mapping[str, Any]],
+    serialize_message_fn: Callable[[dict[str, Any], float], Mapping[str, Any]],
+    encode_content_fn: Callable[[Any], Any], decode_content_fn: Callable[[Any], Any],
+) -> bool:
+    """*msg* serializes to the replayed columns of one of its uid's active *rows*: the re-handed copy, not an edit.
+
+    The row is seen through the restore lens (``_loaded_view_content``: user/assistant text sanitized and
+    stripped on load), because that is what the dict was rebuilt from; the dict's own content is never
+    normalized, so text that differs after the lens is an edit and inserts.
+    """
+    for row in rows:
+        serialized = dict(serialize_message_fn(msg, float(row["timestamp"] or 0)))
+        for column, key in _RESTORE_MAY_OMIT:
+            if not msg.get(key):
+                serialized[column] = row[column]
+        if serialized["content"] == encode_content_fn(
+            SessionMessagesMixin._loaded_view_content(row["role"], decode_content_fn(row["content"]))
+        ):
+            serialized["content"] = row["content"]
+        if all(row[column] == serialized[column] for column in _REPLAY_COLUMNS):
+            return True
+    return False
+
+
+def _apply_canonical_display_fields(msg: dict[str, Any]) -> dict[str, Any]:
+    """Fill a new row's derived presentation fields from the ONE projection (never override an explicit one).
+
+    A compaction/turn handoff carrier that arrives without ``display_kind`` is stamped ``hidden`` (the
+    store's own model-facing scaffolding kind), and display metadata is normalized (``model_only`` as a
+    bool, a non-string typed/withheld ask dropped) so every append surface derives the same durable row.
+    """
+    if not isinstance(msg, dict):
+        return msg
+    existing_metadata = msg.get("display_metadata")
+    if isinstance(existing_metadata, str):
+        return msg  # an import payload's serialized metadata: the writer's codec owns it
+    projection = canonical_display_projection(msg)
+    if msg.get("display_kind") is None and projection["display_kind"] is not None:
+        msg["display_kind"] = projection["display_kind"]
+    metadata = projection["display_metadata"]
+    if metadata is not None and metadata != existing_metadata:
+        msg["display_metadata"] = metadata
+    return msg
+
+
 def resolve_and_repair_transcript_batch(
     conn: sqlite3.Connection,
     session_id: str,
@@ -126,6 +571,7 @@ def resolve_and_repair_transcript_batch(
     stream content repair. Returns only rows that need fresh inserts.
     """
     inserted_rows: list[dict[str, Any]] = []
+    durable_uids = _active_uid_rows(conn, session_id, messages)
     for msg in messages:
         existing_row_id = msg.get("_row_id") if isinstance(msg, dict) else None
         role = msg.get("role", "unknown") if isinstance(msg, dict) else "unknown"
@@ -138,7 +584,19 @@ def resolve_and_repair_transcript_batch(
             # has neither proof, even when role/content/timestamp happen to equal an older message exactly.
             target_row = _active_logical_message_row(conn, session_id, role, message_uid_or_none(msg))
         if target_row is None:
-            inserted_rows.append(msg)
+            if (
+                isinstance(msg, dict)
+                and (stored := durable_uids.get(message_uid_or_none(msg) or ""))
+                and _same_as_stored(msg, stored, serialize_message_fn, encode_content_fn, decode_content_fn)
+            ):
+                # Retry/replay re-hand: a restored logical message with no row address and no CAS version
+                # (a wire strip removes every underscore-prefixed field) whose uid already names an ACTIVE
+                # durable row holding the same payload. That is the re-insert defect after a retried turn,
+                # not a new message: stamp it durable so the retried turn stays ONE logical turn. A
+                # restored dict edited since (other content) inserts as before.
+                msg[_DB_PERSISTED_MARKER] = True
+                continue
+            inserted_rows.append(_apply_canonical_display_fields(msg))
             continue
 
         target_id = int(target_row["id"])
@@ -197,6 +655,11 @@ def resolve_and_repair_transcript_batch(
             msg[CANONICAL_ROW] = canonical
         else:
             msg.pop(CANONICAL_ROW, None)
+    # Pair fresh results through every provider spelling before the insert mints uids: a retried turn's
+    # replay can carry a ``toolu_`` call and a ``call_`` result (or a legacy index form), and the exact
+    # matcher alone would leave the occurrence unpaired. Assistant rows that already carry no uids get
+    # theirs from the canonical writer at insert (idempotent here).
+    fill_missing_tool_result_uids(conn, session_id, inserted_rows)
     return inserted_rows
 
 
