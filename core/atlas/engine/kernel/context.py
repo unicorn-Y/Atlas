@@ -19,6 +19,26 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Mapping, Sequence
 
+from atlas.compaction.archive import archive_watermark as compute_archive_watermark
+from atlas.compaction.pruner import (
+    PRUNE_MARKER as _PRUNE_MARKER,
+    prune_history,
+    resolve_prune_config,
+)
+from atlas.compaction.spill_policy import (
+    ClipResult as ToolOutputClip,
+    mask_tool_output,
+    preview_from_handle,
+    render_clip_preview,
+    render_mask_preview,
+)
+from atlas.spill_store import load_handle, save_payload, save_text
+
+# Backward-compatible re-export: consumers and tests import the deterministic
+# marker from the kernel module, while the implementation lives in
+# ``atlas.compaction.pruner``.
+PRUNE_MARKER = _PRUNE_MARKER
+
 DEFAULT_CONTEXT_WINDOW = 200_000
 OUTPUT_RESERVE_TOKENS = 21_000
 BUFFER_TOKENS = 13_000
@@ -722,6 +742,12 @@ class CompactionResult:
     tokens_saved: int = 0
     anchors: dict[str, list[str]] = field(default_factory=dict)
     trigger: str = ""
+    #: Newest durable row the compressor actually held (PACK-22 exact watermark);
+    #: a caller publishing the archive passes this instead of the current max id.
+    boundary_watermark: int = 0
+    #: Exact-coverage record: covered ids, lease watermark, and whether the
+    #: boundary was provable from the held snapshot. Empty when no row ids exist.
+    archive_coverage: dict[str, Any] = field(default_factory=dict)
 
     def stats_event_data(self, *, trigger: str = "", duration_ms: int | None = None) -> dict[str, Any]:
         """Payload for the existing ``run.compaction.progress`` stats contract.
@@ -748,6 +774,15 @@ class CompactionResult:
             data["duration_ms"] = max(0, int(duration_ms))
         if self.error:
             data["error"] = self.error
+        if self.boundary_watermark:
+            data["boundary_watermark"] = self.boundary_watermark
+        if self.archive_coverage:
+            data["archive_coverage"] = {
+                "covered_ids": list(self.archive_coverage.get("covered_ids") or []),
+                "lease_watermark": int(self.archive_coverage.get("lease_watermark") or 0),
+                "exact": bool(self.archive_coverage.get("exact")),
+                "unresolved_count": int(self.archive_coverage.get("unresolved_count") or 0),
+            }
         return data
 
 
@@ -771,68 +806,6 @@ class ToolResultPruneResult:
     tokens_saved: int
 
 
-PRUNE_MARKER = "\n\n[... tool result middle pruned ...]\n\n"
-PRUNE_DEFAULT_THRESHOLD_CHARS = 8192
-PRUNE_DEFAULT_HEAD_CHARS = 4096
-PRUNE_DEFAULT_TAIL_CHARS = 1024
-
-
-def _content_char_count(content: Any) -> int:
-    """Count text code points across a string or rich content-block list."""
-    if isinstance(content, str):
-        return len(content)
-    if isinstance(content, list):
-        total = 0
-        for part in content:
-            if isinstance(part, Mapping):
-                text = part.get("text")
-                if part.get("type") in {"text", "input_text", "output_text"} and isinstance(text, str):
-                    total += len(text)
-            elif isinstance(part, str):
-                total += len(part)
-        return total
-    return 0
-
-
-def _prune_content(content: Any, *, threshold: int, head: int, tail: int) -> Any | None:
-    """Remove one middle span while preserving rich-block order and code points."""
-    total = _content_char_count(content)
-    if total <= threshold:
-        return None
-    removed_start = head
-    removed_end = total - tail
-    if isinstance(content, str):
-        points = list(content)
-        return "".join(points[:removed_start] + [PRUNE_MARKER] + points[removed_end:])
-    pruned: list[Any] = []
-    consumed = 0
-    marker_inserted = False
-    for part in content:
-        if not isinstance(part, Mapping) or part.get("type") not in {"text", "input_text", "output_text"}:
-            pruned.append(part)
-            continue
-        text = part.get("text")
-        if not isinstance(text, str):
-            pruned.append(part)
-            continue
-        points = list(text)
-        block_start = consumed
-        block_end = block_start + len(points)
-        head_end = min(len(points), max(0, removed_start - block_start))
-        tail_start = min(len(points), max(0, removed_end - block_start))
-        intersects = block_start < removed_end and block_end > removed_start
-        marker = PRUNE_MARKER if intersects and not marker_inserted else ""
-        if marker:
-            marker_inserted = True
-        replacement = "".join(points[:head_end]) + marker + "".join(points[tail_start:])
-        if replacement:
-            pruned.append({**part, "text": replacement})
-        consumed = block_end
-    if not marker_inserted:
-        return None
-    return pruned
-
-
 _COMPACTION_POLICY_ALIASES = {
     "thresholdRatio": "threshold_ratio",
     "retainRatio": "retain_ratio",
@@ -852,34 +825,6 @@ def _normalize_compaction_policy(policy: dict[str, Any]) -> dict[str, Any]:
     for key, value in policy.items():
         normalized[_COMPACTION_POLICY_ALIASES.get(str(key), str(key))] = value
     return normalized
-
-
-def _utf8_prefix(text: str, max_bytes: int) -> str:
-    """Longest prefix of *text* whose UTF-8 encoding fits *max_bytes* (O(N), no char split)."""
-    if max_bytes <= 0 or not text:
-        return ""
-    encoded = text.encode("utf-8")
-    if len(encoded) <= max_bytes:
-        return text
-    return encoded[:max_bytes].decode("utf-8", errors="ignore")
-
-
-def _utf8_suffix(text: str, max_bytes: int) -> str:
-    """Longest suffix of *text* whose UTF-8 encoding fits *max_bytes* (O(N), no char split)."""
-    if max_bytes <= 0 or not text:
-        return ""
-    encoded = text.encode("utf-8")
-    if len(encoded) <= max_bytes:
-        return text
-    return encoded[-max_bytes:].decode("utf-8", errors="ignore")
-
-
-@dataclass(slots=True, frozen=True)
-class ToolOutputClip:
-    content: str
-    output_ref: str | None
-    original_bytes: int
-    clipped_bytes: int
 
 
 def _offload_history_images(
@@ -1060,15 +1005,28 @@ class ContextManager:
         }
 
     def _output_ref(self, message: dict[str, Any], content: str) -> str | None:
+        """Evidence seam: full bytes on disk before any preview replaces them.
+
+        ``message`` may carry ``_spill_payload`` (already-encoded bytes) so a
+        caller that encoded the text once does not pay for a second encode, and
+        ``_spill_meta`` for the handle's session/tool labels. A persisted
+        ``output_ref`` is reused as-is: the artifact was written once.
+        """
         ref = message.get("output_ref")
         if ref:
             return str(ref)
         if self.output_dir is None:
             return None  # Full evidence must exist before any output can be cut.
-        from atlas.spill_store import save_text
-
-        saved = save_text(content, directory=self.output_dir)
-        return str(saved["hint"]) if saved else None
+        payload = message.pop("_spill_payload", None)
+        meta = dict(message.pop("_spill_meta", {}) or {})
+        if payload is not None:
+            saved = save_payload(payload, directory=self.output_dir, **meta)
+        else:
+            saved = save_text(content, directory=self.output_dir, **meta)
+        if not saved:
+            return None
+        message["_spill_handle"] = saved
+        return str(saved["hint"])
 
     def clip_tool_result(self, content: str, *, tool_name: str = "") -> ToolOutputClip:
         """Persist and preview oversized tool text before adding it to model history.
@@ -1076,61 +1034,60 @@ class ContextManager:
         Claude Code caps a result at 50,000 characters and 100,000 estimated
         tokens (400,000 UTF-8 bytes), then gives the model a file reference. We
         retain a larger leading section and a useful tail; the complete result
-        remains available in the content-addressed output file.
+        remains available in the content-addressed output file and its durable
+        handle previews, so later passes reuse it instead of re-encoding.
         """
         raw = str(content)
-        original_bytes = len(raw.encode("utf-8"))
+        try:
+            payload = raw.encode("utf-8")
+        except UnicodeError:
+            return ToolOutputClip(raw, None, len(raw), len(raw))
         cfg = self.config.get("tool_result_limits", {})
         max_chars = max(0, int(cfg.get("max_chars", 50_000)))
         max_bytes = max(0, int(cfg.get("max_tokens", MAX_TOOL_RESULT_TOKENS))) * BYTES_PER_TOKEN
-        if len(raw) <= max_chars and original_bytes <= max_bytes:
-            return ToolOutputClip(raw, None, original_bytes, original_bytes)
-        message: dict[str, Any] = {}
+        if len(raw) <= max_chars and len(payload) <= max_bytes:
+            return ToolOutputClip(raw, None, len(payload), len(payload))
+        message: dict[str, Any] = {
+            "_spill_payload": payload,
+            "_spill_meta": {"tool_name": tool_name, "label": "result"},
+        }
         ref = self._output_ref(message, raw)
         if ref is None:
             # Preserve evidence when no durable destination was provided.
-            return ToolOutputClip(raw, None, original_bytes, original_bytes)
-        preview_budget = min(max_chars, max_bytes)
-        if preview_budget <= 256:
-            preview_budget = 256
-        notice = f"\n[Tool output truncated; source is {original_bytes} UTF-8 bytes; full output saved at {ref}]\n"
-        tool_prefix = f"[Tool: {tool_name}]\n" if tool_name else ""
-        # Both caps are honoured at once: a character budget (so a preview never
-        # exceeds max_chars) and a UTF-8 byte budget (multibyte CJK text would
-        # otherwise blow the token estimate). Slicing happens once per side and
-        # the byte cut decodes with errors="ignore", so this is O(N) instead of
-        # the previous encode-per-character O(N^2) shrink loop that froze the
-        # event loop on very large results.
-        char_budget = max(0, preview_budget - len(tool_prefix) - len(notice))
-        head_chars = min(char_budget * 3 // 4, len(raw))
-        tail_chars = min(char_budget - head_chars, max(0, len(raw) - head_chars))
-        byte_budget = max(0, max_bytes - len(tool_prefix.encode("utf-8")) - len(notice.encode("utf-8")))
-        head_byte_budget = byte_budget * 3 // 4
-        tail_byte_budget = byte_budget - head_byte_budget
-        head_text = _utf8_prefix(raw[:head_chars], head_byte_budget)
-        tail_text = _utf8_suffix(raw[-tail_chars:] if tail_chars else "", tail_byte_budget)
-        preview = tool_prefix + head_text + notice + tail_text
-        return ToolOutputClip(preview, ref, original_bytes, len(preview.encode("utf-8")))
+            return ToolOutputClip(raw, None, len(payload), len(payload))
+        rendered = render_clip_preview(
+            raw, payload, ref, tool_name=tool_name, max_chars=max_chars, max_bytes=max_bytes,
+        )
+        return ToolOutputClip(rendered.content, rendered.output_ref, rendered.original_bytes,
+                              rendered.clipped_bytes, message.get("_spill_handle"))
 
     def mask_persisted_tool_result(self, content: str, *, tool_name: str = "") -> ToolOutputClip:
         """Create a durable microcompact replacement while retaining the full output by reference."""
         raw = str(content)
+        try:
+            payload = raw.encode("utf-8")
+        except UnicodeError:
+            return ToolOutputClip(raw, None, len(raw), len(raw))
         cfg = dict(self.config.get("microcompact", {}))
         if cfg.get("enabled") is False:
-            return ToolOutputClip(raw, None, len(raw.encode("utf-8")), len(raw.encode("utf-8")))
+            return ToolOutputClip(raw, None, len(payload), len(payload))
         threshold = max(0, int(cfg.get("threshold_chars", MICROCOMPACT_TOOL_RESULT_THRESHOLD_CHARS)))
         if len(raw) <= threshold:
-            return ToolOutputClip(raw, None, len(raw.encode("utf-8")), len(raw.encode("utf-8")))
-        ref = self._output_ref({}, raw)
+            return ToolOutputClip(raw, None, len(payload), len(payload))
+        message: dict[str, Any] = {
+            "_spill_payload": payload,
+            "_spill_meta": {"tool_name": tool_name, "label": "result"},
+        }
+        ref = self._output_ref(message, raw)
         if ref is None:
-            return ToolOutputClip(raw, None, len(raw.encode("utf-8")), len(raw.encode("utf-8")))
+            return ToolOutputClip(raw, None, len(payload), len(payload))
         head = max(0, int(cfg.get("head_chars", MICROCOMPACT_TOOL_RESULT_HEAD_CHARS)))
         tail = max(0, int(cfg.get("tail_chars", MICROCOMPACT_TOOL_RESULT_TAIL_CHARS)))
-        notice = f"\n[Old tool output masked; full output: {ref}]\n"
-        preview = raw[:head] + notice + (raw[-tail:] if tail else "")
-        if tool_name:
-            preview = f"[Tool: {tool_name}]\n" + preview
-        return ToolOutputClip(preview, ref, len(raw.encode("utf-8")), len(preview.encode("utf-8")))
+        rendered = render_mask_preview(
+            raw, payload, ref, head_chars=head, tail_chars=tail, tool_name=tool_name,
+        )
+        return ToolOutputClip(rendered.content, rendered.output_ref, rendered.original_bytes,
+                              rendered.clipped_bytes, message.get("_spill_handle"))
 
     def prune_tool_results(
         self,
@@ -1148,48 +1105,24 @@ class ContextManager:
         point so a surrogate pair is never split. Unlike ``microcompact`` this
         pass does not require a spill store: the caller deciding to prune owns
         the full evidence in its durable transcript.
+
+        The pruning itself lives in :mod:`atlas.compaction.pruner` and is shared
+        by the automatic threshold trigger and the manual ``/compact`` entry.
         """
         cfg = dict(self.config.get("tool_result_prune")
                    or self.config.get("tool_result_pruner") or {})
         cfg = {_COMPACTION_POLICY_ALIASES.get(str(key), str(key)): value
                for key, value in cfg.items()}
-        threshold = max(1, int(threshold_chars if threshold_chars is not None
-                               else cfg.get("threshold_chars", PRUNE_DEFAULT_THRESHOLD_CHARS)))
-        head = max(0, int(head_chars if head_chars is not None
-                          else cfg.get("head_chars", PRUNE_DEFAULT_HEAD_CHARS)))
-        tail = max(0, int(tail_chars if tail_chars is not None
-                          else cfg.get("tail_chars", PRUNE_DEFAULT_TAIL_CHARS)))
-        if head + len(PRUNE_MARKER) + tail > threshold:
-            raise ValueError(
-                "tool_result_prune.head_chars + marker + tail_chars must be at most threshold_chars"
-            )
-        messages = copy.deepcopy([dict(message) for message in history])
-        chars_before = 0
-        chars_after = 0
-        pruned_count = 0
-        for message in messages:
-            if message.get("role") != "tool":
-                chars_after += _content_char_count(message.get("content"))
-                continue
-            content = message.get("content")
-            measured = _content_char_count(content)
-            chars_before += measured
-            if measured == 0 or measured <= threshold or message.get("middle_pruned"):
-                chars_after += measured
-                continue
-            replacement = _prune_content(content, threshold=threshold, head=head, tail=tail)
-            if replacement is None:
-                chars_after += measured
-                continue
-            message["content"] = replacement
-            message["middle_pruned"] = True
-            chars_after += _content_char_count(replacement)
-            pruned_count += 1
+        config = resolve_prune_config(
+            cfg, threshold_chars=threshold_chars, head_chars=head_chars, tail_chars=tail_chars,
+        )
+        outcome = prune_history(history, config)
         before_tokens = estimate_tokens(history)
-        after_tokens = estimate_tokens(messages)
+        after_tokens = estimate_tokens(outcome.messages)
         return ToolResultPruneResult(
-            messages=messages, pruned=pruned_count, chars_before=chars_before,
-            chars_after=chars_after, tokens_saved=max(0, before_tokens - after_tokens),
+            messages=outcome.messages, pruned=outcome.pruned,
+            chars_before=outcome.chars_before, chars_after=outcome.chars_after,
+            tokens_saved=max(0, before_tokens - after_tokens),
         )
 
     def materialize_file_references(
@@ -1309,17 +1242,53 @@ class ContextManager:
                 content = message["content"]
                 if len(content) <= threshold_chars:
                     continue
-                ref = self._output_ref(message, content)
-                if ref is None:
+                ref = message.get("output_ref")
+                if not ref:
+                    rendered = mask_tool_output(
+                        content, directory=self.output_dir,
+                        threshold_chars=threshold_chars, head_chars=head, tail_chars=tail,
+                    )
+                    if rendered.output_ref is None:
+                        continue
+                    message["content"] = rendered.content
+                    message["output_ref"] = rendered.output_ref
+                    message["microcompacted"] = True
+                    message["masked_content"] = True
                     continue
-                message["content"] = (content[:head] +
-                    f"\n[Old tool output masked; full output: {ref}]\n" +
-                    (content[-tail:] if tail else ""))
-                message["output_ref"] = ref
+                # A previous pass already persisted the full result: build the
+                # preview from the durable handle previews instead of re-writing.
+                try:
+                    handle = load_handle(str(ref))
+                except (OSError, ValueError):
+                    handle = None
+                if handle is not None:
+                    head_text, tail_text = preview_from_handle(handle, head_chars=head, tail_chars=tail)
+                else:
+                    head_text = content[:head]
+                    tail_text = content[-tail:] if tail else ""
+                message["content"] = (
+                    head_text + f"\n[Old tool output masked; full output: {ref}]\n" + tail_text
+                )
                 message["microcompacted"] = True
                 message["masked_content"] = True
         savings = estimate_tokens(history) - estimate_tokens(messages)
         return messages if savings >= int(cfg.get("min_token_savings", 256)) else copy.deepcopy(list(history))
+
+    @staticmethod
+    def _attach_archive_watermark(result: CompactionResult, archive: Any) -> CompactionResult:
+        """Carry the exact held-row boundary on every compaction result (PACK-22).
+
+        The publishing caller passes ``result.boundary_watermark`` instead of the
+        current maximum row id, so rows appended after the compressor's snapshot
+        are cloned rather than archived unseen (zero watermark gap).
+        """
+        result.boundary_watermark = int(archive.boundary_watermark)
+        result.archive_coverage = archive.to_dict()
+        return result
+
+    def compaction_watermark(self, history: Sequence[Mapping[str, Any]]) -> Any:
+        """Public accessor for the exact boundary the held snapshot can prove."""
+        return compute_archive_watermark(history)
 
     async def prepare(self, history: Sequence[Mapping[str, Any]], *, model_window: int = DEFAULT_CONTEXT_WINDOW,
                       summarize: Callable[[list[dict[str, Any]], str], Awaitable[str]] | None = None,
@@ -1330,6 +1299,7 @@ class ContextManager:
                       workspace: str | Path | None = None,
                       trigger: str = "") -> CompactionResult:
         budget = self.budget(model_window)
+        archive = compute_archive_watermark(history)
         source_history: list[dict[str, Any]] = list(history)
         file_references: FileReferenceResolution | None = None
         if workspace:
@@ -1366,9 +1336,12 @@ class ContextManager:
         selected_trigger = trigger
         if not selected_trigger and message_trigger:
             selected_trigger = "message_count"
-        result = self._result(messages, method, before, after, budget,
-                              source=source_history, anchors=anchors,
-                              trigger=selected_trigger)
+        result = self._attach_archive_watermark(
+            self._result(messages, method, before, after, budget,
+                         source=source_history, anchors=anchors,
+                         trigger=selected_trigger),
+            archive,
+        )
 
         def recover_by_trimming(note: str) -> CompactionResult:
             if not force:
@@ -1378,11 +1351,11 @@ class ContextManager:
                                         aggressive=True)
             trimmed_size = estimate_tokens(trimmed) + prefix_tokens
             if trimmed != messages and trimmed_size < after:
-                return self._result(
+                return self._attach_archive_watermark(self._result(
                     trimmed, "aggressive_microcompact", before, trimmed_size, budget,
                     source=source_history, anchors=anchors, recovery_note=note,
                     trigger=result.trigger,
-                )
+                ), archive)
             result.error = note
             return result
         announced = False
@@ -1518,9 +1491,12 @@ class ContextManager:
             self.consecutive_failures += 1
             return recover_by_trimming(f"summary failed: {exc}")
         self.consecutive_failures = 0
-        result = self._result(replacement, "summary", before, size, budget,
-                              source=source_history, anchors=anchors,
-                              trigger=result.trigger)
+        result = self._attach_archive_watermark(
+            self._result(replacement, "summary", before, size, budget,
+                         source=source_history, anchors=anchors,
+                         trigger=result.trigger),
+            archive,
+        )
         if file_references is not None:
             result.anchors = {**result.anchors, "file_reference_stats": [json.dumps(
                 file_references.event_data(), ensure_ascii=False, default=str)]}

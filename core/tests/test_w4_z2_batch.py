@@ -63,7 +63,7 @@ def test_anchor_does_not_mutate_input_nodes():
 
 SESSION_QUERY_TOOLS = {
     "session_event_search", "session_trace", "session_event_trace", "session_event_read",
-    "session_context_search", "session_context_read",
+    "session_context_search", "session_context_read", "session_list",
 }
 
 
@@ -92,8 +92,14 @@ def test_query_tool_schemas_are_offered_and_match_kernel_names():
     offered = {item["function"]["name"] for item in query_tools()}
     assert offered == SESSION_QUERY_TOOLS
     for item in query_tools():
+        name = item["function"]["name"]
         parameters = item["function"]["parameters"]
-        assert parameters["required"], item["function"]["name"]
+        if name == "session_list":
+            # DSH tool-session-list takes only optional paging/cwd filters, so
+            # unlike the single-record readers it has no required arguments.
+            assert parameters["additionalProperties"] is False
+            continue
+        assert parameters["required"], name
         assert parameters["additionalProperties"] is False
 
 

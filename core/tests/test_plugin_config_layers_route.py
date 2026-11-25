@@ -86,7 +86,16 @@ def test_config_layers_route_scrubs_secret_shaped_values(tmp_path: Path) -> None
     assert secret not in str(body["patches"]["row:relay"]["api_key"])
 
 
-def test_config_layers_route_without_plugin_runtime_is_503() -> None:
+def test_config_layers_route_without_plugin_runtime_is_503(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import atlas.server as server
+
+    # ``_service`` falls back to the server module seam when the per-app
+    # container has no runtime. A previous test in the same session may have
+    # populated that seam through the real app's lifespan, so pin it to None
+    # for this test's premise (order-independence, not a production change).
+    monkeypatch.setattr(server, "plugin_runtime", None, raising=False)
     services = AppServices()
     app = FastAPI()
     app.state.services = services

@@ -318,7 +318,13 @@ async def execute_plugin_manager_tool(
             if not any(item.get("name") == plugin_name for item in plugin_runtime.discover()):
                 raise KeyError(plugin_name)
             await plugin_runtime.set_enabled(plugin_name, False)
-            removed = await asyncio.to_thread(plugin_runtime.uninstall, plugin_name)
+            # The async form releases hook handlers and MCP connections on this
+            # loop before the plugin directory is removed; the sync fallback is
+            # only for runtimes without it.
+            if hasattr(plugin_runtime, "uninstall_plugin"):
+                removed = await plugin_runtime.uninstall_plugin(plugin_name)
+            else:
+                removed = await asyncio.to_thread(plugin_runtime.uninstall, plugin_name)
             result = {"name": plugin_name, "removed": bool(removed)}
             result["load_report"] = await plugin_runtime.load_all(
                 hook_bus=getattr(agent, "hooks", None),

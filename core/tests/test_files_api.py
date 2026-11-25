@@ -627,6 +627,7 @@ def test_index_is_reused_across_processes(server, tmp_path) -> None:
             env=env,
             capture_output=True,
             text=True,
+            encoding="utf-8",
             timeout=120,
             check=False,
         )

@@ -15,10 +15,8 @@ import asyncio
 import base64
 import codecs
 import copy
-import contextlib
 import glob as glob_module
 import functools
-import hashlib
 import json
 import math
 import os
@@ -36,6 +34,12 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+from atlas.fs import observation_policy as fs_observation
+from atlas.fs import patch_engine as fs_patch
+from atlas.fs import search as fs_search
+from atlas.fs import str_replace as fs_replace
+from atlas.fs.search import SearchCancelledError
 
 
 def _redact_nested(value: Any, redact: Any) -> Any:
@@ -89,10 +93,6 @@ _GIT_FORBIDDEN_OPTIONS = (
 _GIT_READ_ONLY_ACTIONS = frozenset({"status", "diff", "log", "branch", "show"})
 
 
-class SearchCancelledError(Exception):
-    """Raised when a running Atlas search is cancelled by its owning run."""
-
-
 def _git_child_env_overrides() -> dict[str, object]:
     """Explicit overrides for _spawn; None removes inherited repo selection state."""
     return {
@@ -132,66 +132,19 @@ def search_files(
     encoding: str = "utf-8",
     cancel_check: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
-    """Search text files with bounded time/results and explicit partial results.
+    """Compatibility facade over :func:`atlas.fs.search.search_files`.
 
-    A timeout with no matches is an error, so callers cannot mistake an
-    incomplete search for a clean negative. If complete matches were collected,
-    they are returned with ``partial`` and a reason flag for model-facing context.
+    The bounded walk, ignore rules, binary skipping and deadline live in the
+    shared package; this wrapper only pins Atlas' historical defaults so old
+    callers keep the same signature and result keys.
     """
-    root = Path(path)
-    if timeout_seconds < 0 or max_results < 1:
-        raise ValueError("timeout_seconds must be non-negative and max_results must be positive")
-    deadline = time.monotonic() + timeout_seconds
-    matches: list[dict[str, Any]] = []
-    timed_out = False
-    overflow = False
-    visited_lines = 0
-
-    def check_cancelled() -> None:
-        if cancel_check is not None and cancel_check():
-            raise SearchCancelledError("File search cancelled.")
-
-    def files():
-        if root.is_file():
-            yield root
-            return
-        def onerror(exc: OSError) -> None:
-            log.debug("local_execution.search_directory_skipped", path=str(exc.filename or root))
-        for directory, _, names in os.walk(root, onerror=onerror):
-            for name in names:
-                yield Path(directory) / name
-
-    for item in files():
-        check_cancelled()
-        if time.monotonic() >= deadline:
-            timed_out = True
-            break
-        try:
-            with item.open("r", encoding=encoding) as stream:
-                for number, line in enumerate(stream, 1):
-                    visited_lines += 1
-                    if visited_lines % 1024 == 0:
-                        check_cancelled()
-                    if time.monotonic() >= deadline:
-                        timed_out = True
-                        break
-                    if query in line:
-                        matches.append({
-                            "path": str(item), "line": number, "text": line.rstrip("\r\n"),
-                        })
-                        if len(matches) >= max_results:
-                            overflow = True
-                            break
-        except (OSError, UnicodeError):
-            continue
-        if timed_out or overflow:
-            break
-    if timed_out and not matches:
-        raise TimeoutError(f"Search timed out after {timeout_seconds:g}s before finding matches.")
-    return {
-        "path": str(root), "matches": matches,
-        "partial": timed_out or overflow, "timed_out": timed_out, "overflow": overflow,
-    }
+    return fs_search.search_files(
+        path, query,
+        timeout_seconds=timeout_seconds,
+        max_results=max_results,
+        encoding=encoding,
+        cancel_check=cancel_check,
+    )
 
 
 def command_exit_is_error(command: str, exit_code: int | None) -> bool:
@@ -908,60 +861,45 @@ class LocalExecutionRuntime:
         self._processes: dict[str, LocalProcess] = {}
         self._terminal_sessions: dict[str, str] = {}
         self._closed = False
-        self._session_reads: dict[tuple[str, str], dict[str, Any]] = {}
+        # Session-scoped read/modify versions live in atlas.fs (single
+        # implementation shared with the patch engine and the editor facade).
+        self._observations = fs_observation.ObservationPolicy()
 
     @staticmethod
     def _file_version(path: Path) -> dict[str, Any]:
-        try:
-            stat = path.stat()
-        except FileNotFoundError:
-            return {"exists": False}
-        if not path.is_file():
-            return {"exists": True, "is_file": False, "mtime_ns": stat.st_mtime_ns,
-                    "size": stat.st_size, "inode": stat.st_ino}
-        digest = hashlib.sha256()
-        with path.open("rb") as stream:
-            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                digest.update(chunk)
-        return {"exists": True, "is_file": True, "mtime_ns": stat.st_mtime_ns,
-                "size": stat.st_size, "inode": stat.st_ino,
-                "sha256": digest.hexdigest()}
+        return fs_observation.file_version(path).as_dict()
 
     @staticmethod
     def _observation_identity(path: Path, args: dict[str, Any]) -> tuple[str, str]:
         return str(args.get("_atlas_conversation_id") or ""), str(path)
 
-    def _record_observation(self, path: Path, args: dict[str, Any], token: dict[str, Any]) -> None:
+    def _record_observation(self, path: Path, args: dict[str, Any], token: Any) -> None:
         session_id, resolved = self._observation_identity(path, args)
-        if session_id:
-            from atlas.config import DATA_ROOT
-            from atlas.engine.session_sync import record_file_observation
-
-            record_file_observation(DATA_ROOT / "engine", session_id, resolved, token)
-        else:
-            self._session_reads[(session_id, resolved)] = token
+        self._observations.record(session_id, resolved, token)
 
     def _get_observation(self, path: Path, args: dict[str, Any]) -> dict[str, Any] | None:
         session_id, resolved = self._observation_identity(path, args)
-        if session_id:
-            from atlas.config import DATA_ROOT
-            from atlas.engine.session_sync import get_file_observation
-
-            return get_file_observation(DATA_ROOT / "engine", session_id, resolved)
-        return self._session_reads.get((session_id, resolved))
+        observed = self._observations.get(session_id, resolved)
+        return None if observed is None else observed.as_dict()
 
     def _require_current_observation(
         self, path: Path, args: dict[str, Any], *, allow_unobserved_create: bool = False,
     ) -> dict[str, Any]:
-        observed = self._get_observation(path, args)
-        current = self._file_version(path)
-        if observed is None:
-            if allow_unobserved_create and not current.get("exists"):
-                return current
-            raise ValueError(f"read the file first with local_file action=read ({path})")
-        if observed != current:
-            raise RuntimeError(f"File changed since this session observed it: {path}")
-        return current
+        session_id, resolved = self._observation_identity(path, args)
+        try:
+            token = self._observations.require_current(
+                session_id, resolved, allow_unobserved_create=allow_unobserved_create,
+            )
+        except fs_observation.NotObservedError as exc:
+            # Preserve the historical ValueError contract for callers/tests that
+            # distinguish argument-shaped failures from state-shaped ones.
+            raise ValueError(str(exc)) from exc
+        return token.as_dict()
+
+    def _require_not_stale(self, path: Path, args: dict[str, Any]) -> dict[str, Any]:
+        """Patch guard: refuse only a *recorded* observation that no longer matches."""
+        session_id, resolved = self._observation_identity(path, args)
+        return self._observations.require_not_stale(session_id, resolved).as_dict()
 
     def get_tools_for_llm(self) -> list[dict[str, Any]]:
         tools = copy.deepcopy(LOCAL_TOOLS)
@@ -1804,9 +1742,15 @@ class LocalExecutionRuntime:
         return {"PYTHONPATH": core} if core else {}
 
     def _edit_operation(self, args: dict[str, Any]) -> dict[str, Any]:
-        """Precise string-replacement edit: read-before-edit + uniqueness."""
+        """Precise string-replacement edit: read-before-edit + uniqueness.
+
+        Delegates the match/uniqueness/line-ending/atomic-publication contract to
+        :mod:`atlas.fs.str_replace`; this method keeps the tool argument contract
+        (fence, workspace-root protection, observation bookkeeping).
+        """
         path = self._path(args.get("path"), args.get("cwd"))
-        self._ensure_workspace_path(path, self._workspace_root(args))
+        workspace = self._workspace_root(args)
+        self._ensure_workspace_path(path, workspace)
         fenced = self._filesystem(args)
         path = Path(fenced.check_target(path, operation="edit").target_key)
         old_string = str(args.get("old_string", ""))
@@ -1815,38 +1759,18 @@ class LocalExecutionRuntime:
         if not old_string:
             raise ValueError("old_string is required (use local_file write for new files)")
         expected = self._require_current_observation(path, args)
-        content = path.read_text(encoding=_normalized_encoding(args.get("encoding")))
-        count = content.count(old_string)
-        if count == 0:
-            raise ValueError("old_string not found in file (file may have changed)")
-        if count > 1 and not replace_all:
-            raise ValueError(
-                f"old_string matches {count} locations; add more context or set replace_all"
-            )
-        updated = content.replace(old_string, new_string) if replace_all else (
-            content.replace(old_string, new_string, 1)
+        outcome = fs_replace.edit_file(
+            path, old_string, new_string,
+            replace_all=replace_all,
+            encoding=_normalized_encoding(args.get("encoding")),
+            expected=expected,
+            workspace_root=workspace,
         )
-        if self._file_version(path) != expected:
-            raise RuntimeError(f"File changed while preparing edit: {path}")
-        fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".atlas-tmp", dir=path.parent)
-        try:
-            with os.fdopen(fd, "w", encoding=_normalized_encoding(args.get("encoding")), newline="") as stream:
-                stream.write(updated)
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.chmod(temp_name, path.stat().st_mode)
-            if self._file_version(path) != expected:
-                raise RuntimeError(f"File changed before edit commit: {path}")
-            os.replace(temp_name, path)
-        finally:
-            with contextlib.suppress(FileNotFoundError):
-                os.unlink(temp_name)
-        self._record_observation(path, args, self._file_version(path))
-        replacements = count if replace_all else 1
+        self._record_observation(path, args, outcome.version)
         return {
             "path": str(path),
-            "replacements": replacements,
-            "size": len(updated.encode(_normalized_encoding(args.get("encoding")))),
+            "replacements": outcome.replacements,
+            "size": outcome.bytes_written,
         }
 
     def _edit_batch_operation(self, args: dict[str, Any]) -> dict[str, Any]:
@@ -1857,7 +1781,7 @@ class LocalExecutionRuntime:
         workspace = self._workspace_root(args)
         cwd = workspace or Path(args.get("cwd") or Path.cwd())
         fenced = self._filesystem(args)
-        staged: list[tuple[Path, bytes, bytes, dict[str, Any]]] = []
+        pending: list[fs_replace.PendingEdit] = []
         seen: set[Path] = set()
         for edit in edits:
             if not isinstance(edit, dict):
@@ -1869,58 +1793,21 @@ class LocalExecutionRuntime:
                 raise ValueError(f"Duplicate edit target: {path}")
             seen.add(path)
             expected = self._require_current_observation(path, args)
-            encoding = _normalized_encoding(edit.get("encoding"))
             old = str(edit.get("old_string", ""))
             if not old:
                 raise ValueError("old_string must not be empty")
-            original = path.read_bytes()
-            if len(original) > _MAX_READ_PAGE_BYTES:
-                raise ValueError(f"Batch edit target exceeds {_MAX_READ_PAGE_BYTES} bytes: {path}")
-            text = original.decode(encoding)
-            count = text.count(old)
-            if count == 0:
-                raise ValueError(f"old_string not found in file: {path}")
-            replace_all = bool(edit.get("replace_all", False))
-            if count > 1 and not replace_all:
-                raise ValueError(f"old_string matches {count} locations in {path}; set replace_all")
-            updated = text.replace(old, str(edit.get("new_string", "")), -1 if replace_all else 1)
-            staged.append((path, original, updated.encode(encoding), expected))
-
-        replaced: list[tuple[Path, bytes]] = []
-        temp_paths: list[Path] = []
-        try:
-            for path, original, updated, signature in staged:
-                if self._file_version(path) != signature:
-                    raise RuntimeError(f"File changed during batch validation: {path}")
-                fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".atlas-tmp", dir=path.parent)
-                temp_path = Path(temp_name)
-                temp_paths.append(temp_path)
-                with os.fdopen(fd, "wb") as stream:
-                    stream.write(updated)
-                    stream.flush()
-                    os.fsync(stream.fileno())
-                os.chmod(temp_path, path.stat().st_mode)
-                if self._file_version(path) != signature:
-                    raise RuntimeError(f"File changed before batch edit commit: {path}")
-                os.replace(temp_path, path)
-                replaced.append((path, original))
-        except Exception:
-            for path, original in reversed(replaced):
-                rollback = path.with_name(f".{path.name}.{uuid.uuid4().hex}.atlas-rollback")
-                try:
-                    rollback.write_bytes(original)
-                    os.replace(rollback, path)
-                finally:
-                    rollback.unlink(missing_ok=True)
-            raise
-        finally:
-            for temp_path in temp_paths:
-                temp_path.unlink(missing_ok=True)
-        for path, _original, _updated, _signature in staged:
-            self._record_observation(path, args, self._file_version(path))
-        return {"committed": True, "applied": len(staged),
-                "paths": [str(item[0]) for item in staged],
-                "atomicity": "all-target-validation plus rollback-on-failure; replacements are sequential"}
+            pending.append(fs_replace.PendingEdit(
+                path=path,
+                old_string=old,
+                new_string=str(edit.get("new_string", "")),
+                replace_all=bool(edit.get("replace_all", False)),
+                encoding=_normalized_encoding(edit.get("encoding")),
+                expected=expected,
+            ))
+        outcome = fs_replace.edit_files_batch(pending, workspace_root=workspace)
+        for edit in pending:
+            self._record_observation(edit.path, args, self._file_version(edit.path))
+        return outcome.as_payload()
 
     @staticmethod
     def _workspace_root(args: dict[str, Any]) -> Path | None:
@@ -2141,9 +2028,32 @@ class LocalExecutionRuntime:
                 result.update({"offset": 1, "next_offset": next_offset})
             return result
         if action == "patch":
-            report = fenced.patch_text(path, str(args.get("patch") or ""), encoding=encoding)
-            self._record_observation(path, args, self._file_version(path))
-            return report.as_payload()
+            patch_text = str(args.get("patch") or "")
+
+            def guard(target: Path, verb: str) -> None:
+                """Policy fence + workspace boundary + stale-observation check."""
+                checked = Path(fenced.check_target(target, operation=verb).target_key)
+                self._ensure_workspace_path(checked, workspace)
+                if checked.exists() and verb != "move-destination":
+                    self._require_not_stale(checked, args)
+
+            dry_run = bool(args.get("dry_run"))
+            report = fs_patch.apply_patch_input(
+                path, patch_text,
+                encoding=encoding,
+                dry_run=dry_run,
+                workspace_root=workspace,
+                guard=guard,
+            )
+            if not dry_run:
+                affected = (
+                    [path] if report.get("format") != "codex"
+                    else [Path(item) for item in report.get("affected_paths", [])]
+                )
+                for item in affected:
+                    token: Any = self._file_version(item) if item.exists() else {"exists": False}
+                    self._record_observation(item, args, token)
+            return report
         if action in ("write", "append"):
             self._ensure_workspace_path(path, workspace)
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -2152,31 +2062,14 @@ class LocalExecutionRuntime:
             )
             payload = str(args.get("content", "")).encode(encoding)
             if action == "append":
-                if self._file_version(path) != expected:
-                    raise RuntimeError(f"File changed before append: {path}")
-                with path.open("ab") as stream:
-                    stream.write(payload)
-                    stream.flush()
-                    os.fsync(stream.fileno())
+                fs_patch.append_bytes(path, payload, expected=expected)
             elif expected.get("exists"):
-                fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".atlas-tmp", dir=path.parent)
-                try:
-                    with os.fdopen(fd, "wb") as stream:
-                        stream.write(payload)
-                        stream.flush()
-                        os.fsync(stream.fileno())
-                    os.chmod(temp_name, path.stat().st_mode)
-                    if self._file_version(path) != expected:
-                        raise RuntimeError(f"File changed before write: {path}")
-                    os.replace(temp_name, path)
-                finally:
-                    with contextlib.suppress(FileNotFoundError):
-                        os.unlink(temp_name)
+                # Recheck immediately before publication: an external edit
+                # between validation and replace must be a stale refusal.
+                self._require_current_observation(path, args)
+                fs_patch.atomic_write_file(path, payload)
             else:
-                with path.open("xb") as stream:
-                    stream.write(payload)
-                    stream.flush()
-                    os.fsync(stream.fileno())
+                fs_patch.create_file_exclusive(path, payload)
             self._record_observation(path, args, self._file_version(path))
             return {"path": str(path), "size": path.stat().st_size}
         if action == "mkdir":
