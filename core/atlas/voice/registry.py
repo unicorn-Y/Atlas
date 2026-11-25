@@ -11,7 +11,11 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from atlas.voice.errors import VoiceError, VoiceErrorCode
-from atlas.voice.protocol import ProviderStatus, SpeechToTextProvider
+from atlas.voice.protocol import (
+    ProviderStatus,
+    SpeechToTextProvider,
+    StreamingSpeechToTextProvider,
+)
 
 DEFAULT_PROVIDER_ID = "sensevoice-local"
 
@@ -26,6 +30,7 @@ class ProviderRegistry:
         default_provider: str | None = None,
     ) -> None:
         self._providers: dict[str, SpeechToTextProvider] = {}
+        self._streaming_wrappers: dict[str, StreamingSpeechToTextProvider] = {}
         self._default: str | None = None
         for provider in providers:
             self.register(provider)
@@ -50,6 +55,7 @@ class ProviderRegistry:
 
     def unregister(self, provider_id: str) -> None:
         removed = self._providers.pop(provider_id, None)
+        self._streaming_wrappers.pop(provider_id, None)
         if removed is None:
             return
         if self._default == provider_id:
@@ -75,6 +81,30 @@ class ProviderRegistry:
             )
         return provider
 
+    def get_streaming(
+        self, provider_id: str | None = None
+    ) -> StreamingSpeechToTextProvider:
+        """Resolve the streaming seam for a provider (identical unknown semantics).
+
+        A provider that implements ``open_stream`` is used directly. A batch-only
+        provider is wrapped in :class:`BatchBackedStreamingProvider`, which is
+        lazy: it opens a session without loading a model and re-transcribes the
+        buffered audio for partials. The wrapper is cached per provider id so
+        every connection of one provider shares the same status/adapter.
+        """
+        provider = self.get(provider_id)
+        if callable(getattr(provider, "open_stream", None)):
+            return provider  # type: ignore[return-value] - structural match
+        selected = provider_id or self._default
+        assert selected is not None  # get() already rejected the empty roster
+        wrapper = self._streaming_wrappers.get(selected)
+        if wrapper is None:
+            from atlas.voice.streaming_stt import BatchBackedStreamingProvider
+
+            wrapper = BatchBackedStreamingProvider(provider)
+            self._streaming_wrappers[selected] = wrapper
+        return wrapper
+
     @property
     def provider_ids(self) -> list[str]:
         return list(self._providers)
@@ -98,6 +128,7 @@ class ProviderRegistry:
     async def close(self) -> None:
         """Release every provider; one failure must not strand the rest."""
         failures: list[BaseException] = []
+        self._streaming_wrappers.clear()
         for provider in list(self._providers.values()):
             try:
                 await provider.close()
