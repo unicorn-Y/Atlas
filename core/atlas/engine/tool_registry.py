@@ -403,7 +403,13 @@ def _read_file_result(agent: Any, arguments: dict[str, Any], result: str) -> str
 def bind_atlas_tools(agent: Any, runtime: Any, loop: asyncio.AbstractEventLoop) -> None:
     """Expose Atlas tool schemas and bind sync Hermes handlers to this async Atlas run."""
     from atlas.engine.tools.registry import registry
+    from atlas.engine.tools.vision_tools import register_vision_tools
     from atlas.repomap import REPOMAP_TOOL_SPEC
+
+    # HPACK-54: register the native vision tool under the exact name the
+    # read_file image probe above looks up, so a local image is rendered as a
+    # multimodal tool result even when the active model has no vision support.
+    register_vision_tools(registry)
 
     if registry.get_entry("new_context_window") is None:
         registry.register(

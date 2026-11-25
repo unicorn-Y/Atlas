@@ -57,7 +57,7 @@ def _make_directory_link(link: Path, target: Path) -> None:
 
         result = subprocess.run(
             ["cmd", "/c", "mklink", "/J", str(link), str(target)],
-            capture_output=True, text=True)
+            capture_output=True, text=True, encoding="utf-8", errors="replace")
         if result.returncode == 0:
             return
         raise OSError(result.stderr.strip() or "mklink /J failed")

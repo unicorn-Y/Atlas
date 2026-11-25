@@ -162,6 +162,8 @@ def test_checkpoint_is_cross_process_readable_and_restores_identity(tmp_path: Pa
             [sys.executable, "-c", reader, str(path)],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=10,
         )
         assert completed.returncode == 0, completed.stderr
