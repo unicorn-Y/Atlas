@@ -409,3 +409,12 @@ lifecycle contract in `packages/core/src/tool/plugin/opencode.ts` from
 (Copyright (c) 2024-2026 OpenCode contributors; MIT License). Atlas-specific
 approval, metadata persistence, and clean-worktree restrictions remain Atlas
 code.
+
+## HPACK-58 security guidance patterns
+
+`core/atlas/safety/code_security_guidance.py` adapts the 25 rule prompts and
+trigger table from Anthropic's `claude-plugins-official` security-guidance hook
+(`https://github.com/anthropics/claude-plugins-official`), Copyright (c)
+Anthropic, PBC, licensed under the Apache License 2.0. Atlas rewrites the data
+as native tables with no upstream telemetry, environment reads or I/O, gates
+rules by file extension, and adds its own warn/block wiring.

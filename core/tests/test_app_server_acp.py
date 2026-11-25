@@ -462,7 +462,7 @@ async def test_acp_approval_waits_for_client_and_rejects_reject_once(tmp_path, m
 
 
 @pytest.mark.asyncio
-async def test_acp_free_text_input_fails_explicitly_without_waiting_or_permission(tmp_path, monkeypatch):
+async def test_acp_free_text_input_falls_back_to_permission_card(tmp_path, monkeypatch):
     cwd = str(tmp_path.resolve())
     lines = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize",
@@ -472,7 +472,7 @@ async def test_acp_free_text_input_fails_explicitly_without_waiting_or_permissio
          "params": {"sessionId": "conv-acp-test", "prompt": [{"type": "text", "text": "ask"}]}},
     ]
     rpc_in = _QueueInput([json.dumps(item) for item in lines])
-    rpc_out = _PermissionOutput(rpc_in, selected="allow_once")
+    rpc_out = _PermissionOutput(rpc_in, selected="choice-1")
     memory = _Memory()
     monkeypatch.setattr(app_server.uuid, "uuid4", _FakeUuid)
     monkeypatch.setattr(app_server, "_claim_stdio_channel", lambda: (rpc_in, rpc_out))
@@ -491,11 +491,13 @@ async def test_acp_free_text_input_fails_explicitly_without_waiting_or_permissio
     await app_server.serve_stdio(protocol="acp")
 
     messages = [json.loads(line) for line in rpc_out.lines if line.strip()]
-    assert _ACPAskUserOrchestrator.last_answer == (
-        "This ACP v1 adapter does not support free-text elicitation; use Atlas app-server input/request."
+    assert _ACPAskUserOrchestrator.last_answer == "two"
+    permission = next(
+        item for item in messages if item.get("method") == "session/request_permission"
     )
-    assert not any(item.get("method") in {"input/request", "session/request_permission"}
-                   for item in messages)
+    assert {option["optionId"] for option in permission["params"]["options"]} == {
+        "choice-0", "choice-1", "skip",
+    }
     assert next(item for item in messages if item.get("id") == 3)["result"]["stopReason"] == "end_turn"
 
 
