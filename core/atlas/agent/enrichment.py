@@ -748,7 +748,7 @@ class DelegationService:
             return False
 
     async def _pick_backend(self) -> str:
-        """First installed external Agent, Hermes preferred; a clear error when none is installed."""
+        """Use the configured backend, or the first available external Agent."""
         names = list(getattr(self.host, "backends", {}) or {})
         if not names:
             raise RuntimeError("没有配置可用的子 Agent。")
@@ -760,14 +760,14 @@ class DelegationService:
             known = set(AGENT_COMMANDS)
         except Exception:
             log.debug("agent.external_backend_status_unavailable", exc_info=True)
-            return "hermes" if "hermes" in names else names[0]
-        ordered = sorted(names, key=lambda name: (name != "hermes", names.index(name)))
+            return names[0]
+        ordered = names
         for name in ordered:
             # Adapters that aren't CLI-backed (tests, custom hosts) are taken as available.
             if name in available or name not in known:
                 return name
         raise RuntimeError(
-            "子任务需要一个外部 Agent 来执行，但这台电脑上没有装 Hermes、Claude Code、Codex 等命令行程序。"
+            "子任务需要一个外部 Agent 来执行，但这台电脑上没有可用的外部 Agent（Codex、Claude Code、Pi、ZCode、Hermes 等）。"
             "请安装其中一个，或者直接让 Atlas 自己按顺序完成这些事。"
         )
 
@@ -1235,7 +1235,8 @@ class DelegationService:
             async with semaphore:
                 async def setup_failed(summary: str) -> dict[str, Any]:
                     subtask_id = f"{group_id}-{index}"
-                    backend = "hermes" if "hermes" in (getattr(self.host, "backends", {}) or {}) else "unknown"
+                    backends = getattr(self.host, "backends", {}) or {}
+                    backend = next(iter(backends), "unknown")
                     await call(on_started, subtask_id, goal, backend, metadata)
                     await call(
                         on_completed, subtask_id, "failed", summary, 0, metadata,

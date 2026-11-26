@@ -1,4 +1,4 @@
-"""Register Atlas-owned model tools in Hermes and dispatch through Atlas run policy."""
+"""Register Atlas-owned model tools in the Atlas kernel and dispatch through Atlas run policy."""
 
 from __future__ import annotations
 
@@ -213,7 +213,7 @@ def _read_text_for_lsp(raw_path: Any, runtime: Any) -> str | None:
 def _v4a_touched_paths(args: dict[str, Any], runtime: Any) -> list[str]:
     """Path-less V4A patch → local files named in its headers, workspace-resolved.
 
-    Reuses Hermes' own V4A header collector (the same one its write-precheck uses);
+    Reuses the engine's own V4A header collector (the same one its write-precheck uses);
     returns ``[]`` for anything that is not a V4A patch or whose headers are invalid
     (the native handler will surface that error itself).
     """
@@ -317,7 +317,7 @@ def _lsp_attach_v4a_report(
     runtime: Any, loop: asyncio.AbstractEventLoop | None,
     pre_state: dict[str, str | None], result: str, details: dict[str, Any],
 ) -> str:
-    """Path-less V4A patch: per-file delta over Hermes' own ``files_modified`` result metadata.
+    """Path-less V4A patch: per-file delta over the engine's own ``files_modified`` result metadata.
 
     Emits the normal per-file ``lsp.diagnostics`` events; zero-new-diagnostics files stay
     silent; unreadable (deleted/binary) files never crash the patch result.
@@ -401,7 +401,7 @@ def _read_file_result(agent: Any, arguments: dict[str, Any], result: str) -> str
 
 
 def bind_atlas_tools(agent: Any, runtime: Any, loop: asyncio.AbstractEventLoop) -> None:
-    """Expose Atlas tool schemas and bind sync Hermes handlers to this async Atlas run."""
+    """Expose Atlas tool schemas and bind sync registry handlers to this async Atlas run."""
     from atlas.engine.tools.registry import registry
     from atlas.engine.tools.vision_tools import register_vision_tools
     from atlas.repomap import REPOMAP_TOOL_SPEC
@@ -509,7 +509,7 @@ def bind_atlas_tools(agent: Any, runtime: Any, loop: asyncio.AbstractEventLoop) 
             name = str(function.get("name", ""))
             if not name or name.startswith("local_"):
                 continue
-            # Hermes supplies richer schemas for its own tools. Atlas only replaces
+            # The registry supplies richer schemas for its core tools. Atlas only replaces
             # dispatch so those calls pass through Atlas permissions and checkpoints.
             if name in _HERMES_CORE_TOOLS and name not in _ALIASES:
                 continue
@@ -624,7 +624,7 @@ def bind_atlas_tools(agent: Any, runtime: Any, loop: asyncio.AbstractEventLoop) 
                         }), bound_loop).result()
                     return _append_repetition_reminder(bound_runtime, _name, args, result)
                 if _name in NATIVE_FILE_TOOLS and not str(bound_runtime.workspace or "").startswith("ssh://"):
-                    # Keep Hermes' complete file implementation: paging, ripgrep,
+                    # Keep the engine's complete file implementation: paging, ripgrep,
                     # stale-write guards, fuzzy/V4A patching and document readers.
                     lsp_pre = _lsp_pre_write(args, bound_runtime) if _name in _LSP_WRITE_TOOLS else _LSP_SKIP
                     native = _engine_fallback_handlers[_name]
@@ -687,7 +687,7 @@ def bind_atlas_tools(agent: Any, runtime: Any, loop: asyncio.AbstractEventLoop) 
             names.append(name)
 
         # `toolsets` is the shared resolver table; the schema source and handlers remain
-        # registered through Hermes' canonical registry.
+        # registered through the Atlas engine's canonical registry.
         if not plan_mode:
             registered.add("new_context_window")
             # X2 computer/browser: one surface each, same approval/checkpoint
@@ -767,7 +767,7 @@ def clear_atlas_tool_context() -> None:
 def _translate(
     name: str, arguments: dict[str, Any], runtime: Any = None,
 ) -> tuple[str, dict[str, Any]]:
-    """Translate a Hermes tool call to its Atlas execution shape.
+    """Translate a legacy engine tool call to its Atlas execution shape.
 
     ``runtime`` is the session-bound Atlas run context (resolved by session_id in
     the caller, H3); the thread-local is only a fallback for legacy callers.

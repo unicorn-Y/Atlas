@@ -261,6 +261,37 @@ def test_extension_config_wires_custom_runtime_and_bundled_roots(tmp_path: Path)
     assert wired is not None and wired.source == "runtime"
 
 
+def test_external_skills_config_accepts_new_key_and_legacy_alias(tmp_path: Path) -> None:
+    external = tmp_path / "external-root"
+    legacy = tmp_path / "legacy-root"
+    write_skill(external, "external-skill", "external root")
+    write_skill(legacy, "legacy-skill", "legacy root")
+
+    overrides = skill_source_config_overrides(
+        AtlasConfig({"extensions": {"external_skills": str(external)}}),
+    )
+    assert overrides == {"external_skills_dir": str(external)}
+    sources = sources_by_name(
+        atlas_home=tmp_path / "atlas", user_home=tmp_path / "home", **overrides,
+    )
+    assert sources["hermes"].root == external
+
+    legacy_overrides = skill_source_config_overrides(
+        AtlasConfig({"extensions": {"hermes_skills": str(legacy)}}),
+    )
+    assert legacy_overrides == {"external_skills_dir": str(legacy)}
+
+    both_overrides = skill_source_config_overrides(AtlasConfig({"extensions": {
+        "external_skills": str(external),
+        "hermes_skills": str(legacy),
+    }}))
+    assert both_overrides == {"external_skills_dir": str(external)}
+
+    assert skill_source_config_overrides(
+        AtlasConfig({"extensions": {"external_skills": ""}}),
+    ) == {}
+
+
 def test_project_sources_do_not_escape_the_workspace(tmp_path: Path) -> None:
     workspace = tmp_path / "ws"
     sibling = tmp_path / "sibling"

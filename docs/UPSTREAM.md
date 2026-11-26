@@ -7,7 +7,7 @@
 
 | 分类 | 来源 | 怎么更新 |
 |---|---|---|
-| Agent 内核 | Hermes fork（`core/pyproject.toml` `[tool.atlas.hermes]`） | 把上游 `upstream_ref` 合进 fork，跑 Atlas 补丁测试，推送 fork，改锁定提交 |
+| Agent 内核 | Atlas 自有内核（`core/atlas/engine/kernel/`；借鉴来源登记在 `core/atlas/engine/PORTED.md`） | 按 `PORTED.md` 的来源表对照上游改动，合入后跑 Atlas 测试；不再固定 Hermes 运行时依赖 |
 | 记忆 | MemOS fork（`vendor/memos-local-plugin/.atlas-upstream.json`） | 下载基准版与新版 npm 包，逐文件三方合并，重建 |
 | Python 依赖 / 外部 Agent / 浏览器与电脑操作 / 渠道 / 模型接入 | `core/pyproject.toml` | 改 `==` 锁定版本，装新版，重写 `core/requirements.lock` |
 | 学习与进化 | pyproject 里的 `git+https://github.com/...@提交号` | 换成上游最新提交 |

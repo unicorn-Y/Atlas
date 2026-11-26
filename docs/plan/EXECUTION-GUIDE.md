@@ -4,12 +4,12 @@
 
 - 仓库：`github.com/unicorn-Y/Atlas`，分支 `main`。
 - 结构：
-  - `core/`：Python 后端（FastAPI + uvicorn，端口 8765；Atlas `ModelRouter` 路由模型，Hermes runtime adapter 执行对话；DBOS；APScheduler）。
+  - `core/`：Python 后端（FastAPI + uvicorn，端口 8765；Atlas `ModelRouter` 路由模型，Atlas 自有内核 `AtlasKernel`（`core/atlas/engine/kernel/`）执行对话；DBOS；APScheduler）。
   - `frontend/`：Electron + React + Vite（Tailwind v4 + Radix）。
   - `backend-adapter/`：前端调用后端的 TypeScript 客户端。
 - 用户的两台机器（细节见 `tasks/HANDOFF.md`）：
-  - 笔记本：`C:\Users\youdu\Desktop\Atlas`，venv 在 `core/.venv`（Python 3.12；C1 起升到 3.14，因为 Hermes 内核需要）。
-  - 主机：`ssh zhuji`，`D:\Atlas`，用户在这里用 Codex 桌面端；C1 起另有 Hermes fork 克隆在 `D:\hermes-agent`。
+  - 笔记本：`C:\Users\youdu\Desktop\Atlas`，venv 在 `core/.venv`（Python 3.12；`core/pyproject.toml` 要求 >=3.11）。
+  - 主机：`ssh zhuji`，`D:\Atlas`，用户在这里用 Codex 桌面端；C1 时期另有 Hermes fork 克隆在 `D:\hermes-agent`（见第三点六节的历史工作流）。
 - 用户用的模型：设置里配的 OpenAI 兼容网关（`api.monkeyapi.net`），默认 Claude 系列模型。
 
 ### 常用命令（在仓库根目录）
@@ -40,7 +40,7 @@ cd frontend && npx tsc -p tsconfig.renderer.json --noEmit && npx tsc -p tsconfig
 
 | 要改什么 | 看哪里 |
 | --- | --- |
-| **Hermes 对话运行时** | Atlas 接线：`core/atlas/engine/hermes_runtime.py`、`local_runtime_adapter.py`；公开 Atlas pin 见 `core/pyproject.toml`，fork API 源见该 pin 的 `run_agent.py` / `agent/`，见第三点六节 |
+| **Atlas 对话运行时** | Atlas 自有内核：`core/atlas/engine/kernel/loop.py::AtlasKernel`；历史兼容入口 `core/atlas/engine/atlas_runtime.py`；借鉴来源见 `core/atlas/engine/PORTED.md` |
 | Atlas Agent run API | `core/atlas/agent/__init__.py::run()` 是薄适配；`core/atlas/agent/run_phases.py` 定义 `RunRequest`、`RunCallbacks` 与 `execute_run()` |
 | 模型路由与配置 | `core/atlas/models/router.py::ModelRouter`；`core/atlas/models/__init__.py::ModelManager` |
 | 权限判断 | `core/atlas/agent/tool_node.py`、`core/atlas/engine/tool_permissions.py`：`permission_mode`（`full_access` / `ask_writes` / `read_only`）、写操作判断和审批接线 |
@@ -106,7 +106,10 @@ cd frontend && npx tsc -p tsconfig.renderer.json --noEmit && npx tsc -p tsconfig
 7. **登记**：在 `docs/plan/VENDORED.md` 加一行。
 8. **用户看得到的文字改成中文**。
 
-## 三点六、Hermes 内核 fork 的工作流（C1 起）
+## 三点六、历史：Hermes 内核 fork 的工作流（C1 起，已退役）
+
+> Atlas 当前使用自有内核（`core/atlas/engine/kernel/`），不再固定 `hermes-agent` 运行时依赖。
+> 下面保留为 C1 时期的历史参考，不代表当前依赖或发布流程。
 
 - 内核在 `unicorn-Y/hermes-agent` 的 `atlas` 分支上；主机克隆在 `D:\hermes-agent`，远端 `origin` 是 fork，`upstream` 是 `NousResearch/hermes-agent`。
 - **Atlas 专属的东西放在 Atlas 仓库**：适配层、Atlas 工具、权限插件都在 `core/atlas/engine/`，用 Hermes 的注册表和钩子接进去。**只有非改内核不可的才改 fork**，比如给 `terminal` 加 PowerShell、修换行。fork 改得越少，合并上游越容易。
@@ -160,7 +163,7 @@ git -C D:\hermes-agent merge upstream/main
 
 端到端隔离做法：独立 `ATLAS_DATA_DIR`（复制 `config/atlas.toml`，删掉所有 `[tools.servers.*]`）、`ATLAS_SCHEDULER_ENABLED=false`、独立端口（如 8775）、临时工作目录和假文件、假模型服务；用一个小脚本通过 WebSocket `/ws/chat` 发 `run.start`（字段见 `backend-adapter/src/types.ts` 的 `RunStartRequest`），记录事件序列。**不要碰用户 8765 上的开发后端，也不要动用户的真实文件。**
 
-1. 拉代码（Atlas 和 hermes fork 都拉），装新依赖，**自己跑一遍全量测试**，不要相信交付方的结果。先对比搬入代码和来源的规模，看有没有自写的缩水版。
+1. 拉代码（Atlas 仓库），装新依赖，**自己跑一遍全量测试**，不要相信交付方的结果。先对比搬入代码和来源的规模，看有没有自写的缩水版。
 2. 对照 CORE-PARITY 本波的每一行：「最强做法」写到的细节，代码里有没有、测试有没有覆盖。
 3. 看已有功能有没有倒退（CORE-PARITY 第 11 节）。
 4. 看权限有没有被绕过：新工具有没有进写操作集合；`ask_writes`、`read_only` 下是否正确拦截；子 Agent 的权限是否不超过父级。

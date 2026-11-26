@@ -1177,15 +1177,17 @@ def plugin_skill_sources(
 def skill_source_config_overrides(config: Any | None) -> dict[str, Any]:
     """Translate the ``[extensions]`` skill-root keys into source kwargs.
 
-    Reuses the plain-config convention already used for
-    ``extensions.hermes_skills`` (no separate schema registry): values are read
-    from ``atlas.toml``/the expert overlay through ``AtlasConfig.get``. The
-    keys are:
+    Reuses the plain-config convention used by the extension skill roots (no
+    separate schema registry): values are read from ``atlas.toml``/the expert
+    overlay through ``AtlasConfig.get``. The keys are:
 
     - ``extensions.custom_skill_dirs``: one path or a list of paths, each
       becoming its own ``custom:<name>`` source (priority 22).
     - ``extensions.runtime_skills_dir``: one directory (priority 25).
     - ``extensions.bundled_skills_dir``: one directory (priority 5).
+    - ``extensions.external_skills``: one directory (priority 15). The retired
+      ``extensions.hermes_skills`` spelling remains a deprecated alias; the new
+      key wins when both are set.
 
     Missing, blank and wrongly-typed values are ignored, so a stale config can
     never prevent boot. The returned paths are passed through unchanged to
@@ -1211,6 +1213,25 @@ def skill_source_config_overrides(config: Any | None) -> dict[str, Any]:
         value = config.get(key, None)
         if isinstance(value, str) and value.strip():
             overrides[kwargs_key] = value.strip()
+    external = config.get("extensions.external_skills", None)
+    legacy_external = config.get("extensions.hermes_skills", None)
+    external_set = isinstance(external, str) and bool(external.strip())
+    legacy_external_set = isinstance(legacy_external, str) and bool(legacy_external.strip())
+    if external_set:
+        if legacy_external_set:
+            log.warning(
+                "config.legacy_key_ignored",
+                key="extensions.hermes_skills",
+                preferred="extensions.external_skills",
+            )
+        overrides["external_skills_dir"] = external.strip()
+    elif legacy_external_set:
+        log.warning(
+            "config.deprecated_key",
+            key="extensions.hermes_skills",
+            replacement="extensions.external_skills",
+        )
+        overrides["external_skills_dir"] = legacy_external.strip()
     return overrides
 
 
@@ -1223,6 +1244,7 @@ def default_skill_sources(
     custom_skill_dirs: Sequence[Path | str] = (),
     runtime_skills_dir: Path | str | None = None,
     bundled_skills_dir: Path | str | None = None,
+    external_skills_dir: Path | str | None = None,
 ) -> list[SkillSource]:
     """Assemble every skill source feeding the single shared Atlas index.
 
@@ -1231,9 +1253,9 @@ def default_skill_sources(
       skills install under ``<skills dir>/community/<name>`` and stay inside
       this source. ``atlas_home/<name>`` overrides the root for tests or
       read-only installs.
-    - ``hermes``: Hermes bundled skills, only when the caller passes a
-      directory (the server gates this behind the
-      ``extensions.hermes_skills`` config point).
+    - ``hermes``: third-party Hermes skills, only when the caller passes a
+      directory (the server accepts ``extensions.external_skills`` and its
+      deprecated ``extensions.hermes_skills`` alias).
     - ``claude-user``: ``~/.claude/skills`` (priority 20).
     - ``claude-project``: ``<workspace>/.claude/skills`` (priority 30).
     - ``user-dsh`` / ``user-agents``: ``~/.dsh/skills`` / ``~/.agents/skills``
@@ -1276,9 +1298,12 @@ def default_skill_sources(
     sources.append(SkillSource(
         "library", library_skills_dir(), SKILL_SOURCE_PRIORITY["library"], layout="category",
     ))
-    if hermes_skills_dir:
+    # The new generic option wins if both spellings are supplied. Keep the old
+    # parameter as a compatibility alias for callers outside this repository.
+    selected_external_skills = external_skills_dir or hermes_skills_dir
+    if selected_external_skills:
         sources.append(SkillSource(
-            "hermes", Path(hermes_skills_dir).expanduser(),
+            "hermes", Path(selected_external_skills).expanduser(),
             SKILL_SOURCE_PRIORITY["hermes"], layout="category",
         ))
     home = Path(user_home).expanduser() if user_home else Path.home()

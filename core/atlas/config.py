@@ -122,6 +122,26 @@ class AtlasConfig:
         self._data: dict[str, Any] = data or {}
         # atlas.toml 本身（不含专家模式覆盖层）；往 atlas.toml 回写时必须用它。
         self._base: dict[str, Any] = base if base is not None else self._data
+        agent = self._data.get("agent")
+        if isinstance(agent, dict) and str(agent.get("engine", "")).strip().lower() == "hermes":
+            log.warning(
+                "config.deprecated_value",
+                key="agent.engine",
+                value="hermes",
+                replacement="atlas",
+                note="Hermes remains available as an External Agent",
+            )
+            # Preserve the source value for migration/audit; ``agent_engine``
+            # resolves the deprecated alias to Atlas at runtime.
+        engine = self._data.get("engine")
+        if isinstance(engine, dict) and str(engine.get("kernel", "")).strip().lower() == "hermes":
+            log.warning(
+                "config.deprecated_value",
+                key="engine.kernel",
+                value="hermes",
+                replacement="atlas",
+            )
+            # Preserve the source value; ``engine_kernel`` resolves the alias.
 
     # -- helpers --
 
@@ -178,6 +198,28 @@ class AtlasConfig:
     @property
     def raw(self) -> dict[str, Any]:
         return self._data
+
+    @property
+    def agent_engine(self) -> str:
+        """Return Atlas's native engine, accepting the retired Hermes value."""
+        value = str(self.get("agent.engine", "atlas") or "atlas").strip().lower()
+        if value == "hermes":
+            return "atlas"
+        if value != "atlas":
+            log.warning("config.invalid_engine", value=value, fallback="atlas")
+            return "atlas"
+        return value
+
+    @property
+    def engine_kernel(self) -> str:
+        """Return Atlas's native kernel, accepting the retired Hermes alias."""
+        value = str(self.get("engine.kernel", "atlas") or "atlas").strip().lower()
+        if value == "hermes":
+            return "atlas"
+        if value != "atlas":
+            log.warning("config.invalid_kernel", value=value, fallback="atlas")
+            return "atlas"
+        return value
 
     @property
     def base_raw(self) -> dict[str, Any]:

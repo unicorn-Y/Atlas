@@ -1,8 +1,9 @@
-"""X2 browser bridge: ONE model-facing browser runtime over the Hermes stack.
+"""X2 browser bridge: ONE model-facing browser runtime over the Atlas browser stack.
 
-The pinned ``hermes-agent`` package owns the real browser runtime (per-task
-agent-browser sessions, a11y snapshots with ``@eN`` refs, real-profile copy
-browser, CDP attach, extension routing, vault backends, dialogs, vision).  This
+The Atlas-owned browser runtime (ported from the pinned ``hermes-agent`` package;
+see the ``Ported from`` provenance headers on ``atlas.engine.tools.browser_*``)
+provides per-task agent-browser sessions, a11y snapshots with ``@eN`` refs, real-profile
+copy browser, CDP attach, extension routing, vault backends, dialogs and vision. This
 module wires it into the Atlas seams instead of forking it:
 
 - One tool surface: the familiar ``browser_*`` tool names (navigate, snapshot,
@@ -14,7 +15,7 @@ module wires it into the Atlas seams instead of forking it:
   as a second tool surface here.
 - Four takeover modes behind settings (设置 → 浏览器): ``standalone`` /
   ``copied real profile`` / ``cdp attach`` / ``extension``.  The mode is
-  persisted in user-settings.json and pushed into the Hermes engine config's
+  persisted in user-settings.json and pushed into the Atlas engine config's
   ``[browser]`` section via :mod:`atlas.tools.x2.atlas_config_sync`.
 - Human handoff: ``browser_handoff`` emits ``browser.handoff_required`` and
   blocks on ``X2Context.wait_input`` (options open_panel / done / give_up),
@@ -29,7 +30,7 @@ module wires it into the Atlas seams instead of forking it:
   panel), every successful mutating action is captured by
   :mod:`atlas.tools.x2.recording`.
 
-Test seam: the Hermes browser stack is injected (``backend=...`` factory or
+Test seam: the Atlas browser stack is injected (``backend=...`` factory or
 instance), so tests drive a fake browser with no network and no agent-browser
 process.
 """
@@ -89,7 +90,7 @@ _MODE_ALIASES = {
     "extension": "extension",
     "live_chrome": "live_chrome",
 }
-# Internal mode -> (Hermes backend that must serve the session, config keys).
+# Internal mode -> (browser backend that must serve the session, config keys).
 _MODE_BACKENDS = {
     "auto": "auto",
     "standalone": "local",
@@ -170,7 +171,7 @@ def apply_browser_settings(
 
 
 def backend_request(mode: str, cdp_url: str = "") -> dict[str, Any]:
-    """Which Hermes backend must serve the session for a takeover mode."""
+    """Which browser backend must serve the session for a takeover mode."""
     internal = normalize_mode(mode)
     return {
         "mode": internal,
@@ -190,7 +191,7 @@ _BROWSER_CONFIG_KEYS = {
 
 
 def _apply_browser_mode_to_engine(mode: str, cdp_url: str, proxy: str) -> None:
-    """Push the takeover mode into the Hermes engine config ``[browser]`` section
+    """Push the takeover mode into the Atlas engine config ``[browser]`` section
     (sync_x2_config owns the section's shape; only the mode keys are adjusted)."""
     internal = normalize_mode(mode)
     path = config_file()
@@ -302,7 +303,7 @@ def _ok(data: dict[str, Any], text: str | None = None) -> dict[str, Any]:
 
 
 def _normalize_payload(payload: Any) -> dict[str, Any]:
-    """Hermes browser tools return JSON strings; normalize to the Atlas
+    """``browser_*`` tools return JSON strings; normalize to the Atlas
     tool-result contract ``{data, content, is_error}``."""
     text = payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False, default=str)
     try:
@@ -333,16 +334,17 @@ def _summary_from(result: dict[str, Any]) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Default backend: lazy Hermes browser stack
+# Default backend: lazy Atlas browser stack
 # ---------------------------------------------------------------------------
 class BackendUnavailable(RuntimeError):
-    """The Hermes browser stack could not be loaded (offline / not installed)."""
+    """The Atlas browser stack could not be loaded (offline / not installed)."""
 
 
 class HermesBrowserBackend:
-    """Calls the Hermes ``browser_*`` functions (JSON-string returns) in a thread.
+    """Calls the Atlas ``browser_*`` functions in a thread (ported from the Hermes stack).
 
-    The import is lazy: importing this module must never load the Hermes stack.
+    The functions return JSON strings; the import is lazy, so importing this
+    module never loads the Atlas browser stack.
     """
 
     _FUNCTIONS = {
@@ -384,8 +386,8 @@ class HermesBrowserBackend:
             raise BackendUnavailable(f"浏览器后端返回了无法解析的结果：{exc}") from exc
 
 
-# Sentinel: distinguishes "no backend injected" (lazy Hermes acquisition) from
-# an explicit ``backend=False`` ("Hermes unavailable" — offline Chinese error).
+# Sentinel: distinguishes "no backend injected" (lazy Atlas acquisition) from
+# an explicit ``backend=False`` ("Atlas browser unavailable" — offline Chinese error).
 _UNSET = object()
 
 
@@ -456,7 +458,7 @@ _RECORDABLE = {
     "browser_press": "press",
 }
 
-# Schema name -> Hermes action key (identity for most).
+# Schema name -> internal action key (identity for most).
 _ACTION_BY_TOOL = {
     "browser_navigate": "navigate", "browser_snapshot": "snapshot", "browser_click": "click",
     "browser_type": "type", "browser_scroll": "scroll", "browser_back": "back",
@@ -464,7 +466,7 @@ _ACTION_BY_TOOL = {
     "browser_vault_list": "vault_list", "browser_vault_fill": "vault_fill",
 }
 
-# Hermes functions that accept task_id for session isolation.
+# Browser backend functions that accept task_id for session isolation.
 _TAKES_TASK_ID = {"navigate", "snapshot", "click", "type", "scroll", "back", "press",
                   "vision", "console", "get_images", "vault_fill"}
 
@@ -473,7 +475,7 @@ _TAKES_TASK_ID = {"navigate", "snapshot", "click", "type", "scroll", "back", "pr
 # Runtime
 # ---------------------------------------------------------------------------
 class X2BrowserRuntime:
-    """Bridges the single Atlas browser tool surface onto the Hermes stack."""
+    """Bridges the single Atlas browser tool surface onto the Atlas-owned browser stack."""
 
     def __init__(
         self,
@@ -500,7 +502,7 @@ class X2BrowserRuntime:
 
     # -- setup -------------------------------------------------------------
     def ensure_configured(self) -> None:
-        """Sync the takeover mode into the Hermes engine config and resolve the backend."""
+        """Sync the takeover mode into the Atlas engine config and resolve the backend."""
         with self._config_lock:
             if self._configured:
                 return
@@ -524,7 +526,7 @@ class X2BrowserRuntime:
 
     # -- backend -----------------------------------------------------------
     def acquire_backend(self) -> Any:
-        """The injected backend, the factory product, or the lazy Hermes stack."""
+        """The injected backend, the factory product, or the lazy Atlas browser stack."""
         if self._backend is not None:
             return self._backend
         if self._backend_injected:
@@ -569,9 +571,9 @@ class X2BrowserRuntime:
 
     # -- shutdown ----------------------------------------------------------
     async def shutdown(self) -> None:
-        """Close Hermes browser sessions at process exit; best-effort, never raises."""
+        """Close Atlas browser sessions at process exit; best-effort, never raises."""
         if self._backend_injected or self._backend_factory is not None:
-            return  # injected test / direct-mode runtime owns no Hermes sessions
+            return  # injected test / direct-mode runtime owns no browser sessions
         try:
             from atlas.engine.tools.browser_tool_lifecycle import cleanup_all_browsers
         except Exception as exc:  # noqa: BLE001 - stack absent offline
@@ -826,7 +828,7 @@ async def call_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[
 
 
 async def shutdown() -> None:
-    """Process-wide shutdown hook (server lifespan): close Hermes browser sessions."""
+    """Process-wide shutdown hook (server lifespan): close Atlas browser sessions."""
     global _runtime
     with _runtime_lock:
         runtime, _runtime = _runtime, None

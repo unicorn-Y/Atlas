@@ -32,11 +32,11 @@ reference_models = []
 max_references = 3
 
 [agent]
-engine = "hermes"
+engine = "atlas"
 verify_before_stop = true
 
 [engine]
-kernel = "atlas" # atlas | hermes
+kernel = "atlas"
 workflow_max_parallel = 4
 
 # 技能与工具库（省 token）：技能索引只放本轮最相关的几条，少用的工具 / MCP 工具折叠成名字清单
@@ -54,7 +54,7 @@ core_tools = []                   # 永远不折叠的工具名
 # custom_skill_dirs = ["D:/shared-skills", "~/team-skills"] # 每目录一个 custom:<名称> 源，优先级 22
 # runtime_skills_dir = "./data/runtime-skills"              # 运行时技能根（目录），优先级 25
 # bundled_skills_dir = ""                                   # 发行包自带技能根（category 布局），优先级 5
-# hermes_skills = ""                                        # 可选 Hermes 技能根，优先级 15
+external_skills = ""                                      # 可选外部技能根（旧 hermes_skills 仍兼容）
 
 # API gateway (monkeyapi or direct)
 [models.gateway]
@@ -157,6 +157,7 @@ max_line_length = 2000
 
 # P18X capability toggles; integrations remain independently disableable.
 [integrations.agents]
+# These toggle External Agents; Hermes is not Atlas's native engine.
 codex = true
 claude = true
 hermes = true

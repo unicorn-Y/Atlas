@@ -59,7 +59,7 @@ if os.name == "nt":
 _repair_no_proxy_ipv6()
 
 
-def _install_legacy_hermes_aliases() -> None:
+def _install_legacy_aliases() -> None:
     """Map retired ``hermes_*`` module names onto their ``atlas_*`` successors.
 
     The engine modules were renamed because Atlas owns this code; the old names
@@ -175,6 +175,8 @@ def _install_legacy_hermes_aliases() -> None:
         sys.meta_path.append(_LegacyHermesFinder())
 
 
-_install_legacy_hermes_aliases()
+# Deprecated callable alias retained for older tooling.
+_install_legacy_hermes_aliases = _install_legacy_aliases
+_install_legacy_aliases()
 
 __version__ = "0.1.0"

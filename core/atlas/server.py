@@ -456,7 +456,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # S2.1/S5: durable.start() — the DBOS launch + system-DB migrations — is
         # the deferred ``dbos`` component; the lifespan continues meanwhile.
 
-        # W6: pin HERMES_HOME before the hermes engine initializes — importing this
+        # W6: pin HERMES_HOME before the Atlas engine initializes — importing this
         # module pins the machine-level local-runtime home exactly once (setdefault).
         import atlas.engine.local_runtime_adapter  # noqa: F401  # W6 integration touchpoint
 
@@ -493,8 +493,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         agent_backend_host = AgentBackendHost()
 
         skill_mgr = SkillManager()
-        # E2: feed the one shared skill index from every source. Engine skills are
-        # strictly opt-in via `extensions.hermes_skills` in atlas.toml; plugin skill
+        # E2: feed the one shared skill index from every source. External skills are
+        # strictly opt-in via `extensions.external_skills`; `hermes_skills` remains
+        # a deprecated compatibility alias. The new key wins when both are set.
         # dirs join through _refresh_extension_sources once plugin_runtime exists.
         # DSH-parity roots are production-configurable through the same extension
         # point: `extensions.custom_skill_dirs` / `runtime_skills_dir` /
@@ -504,13 +505,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # workspace inside run_drive, never from this process-wide default.
         from atlas.skills import skill_source_config_overrides
 
-        hermes_skills = cfg.get("extensions.hermes_skills")
-        for source in default_skill_sources(
-            hermes_skills_dir=(
-                Path(str(hermes_skills).strip()) if isinstance(hermes_skills, str) and hermes_skills.strip() else None
-            ),
-            **skill_source_config_overrides(cfg),
-        ):
+        for source in default_skill_sources(**skill_source_config_overrides(cfg)):
             skill_mgr.register_skill_source(source)
         # S2.3: skill_mgr.scan_skills() is the deferred ``skills`` component; the
         # SkillManager object and its sources exist from here on.

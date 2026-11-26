@@ -618,9 +618,9 @@ def _resolve_legacy_bin_dir() -> str | None:
 
 
 def _prepend_legacy_bin_dir(existing_path: str) -> str:
-    """Prepend the hermes install dir to ``existing_path`` if missing. A sealed payload's
+    """Prepend the legacy Atlas install dir to ``existing_path`` if missing. A sealed payload's
     launcher dir moves to the front even when already listed: a login PATH can list
-    another install's ``hermes`` ahead of it."""
+    another install's ``atlas`` ahead of it."""
     bin_dir = _resolve_legacy_bin_dir()
     if bin_dir and _LEGACY_BIN_DIR_IS_PAYLOAD:
         rest = [entry for entry in existing_path.split(os.pathsep) if entry and entry != bin_dir]

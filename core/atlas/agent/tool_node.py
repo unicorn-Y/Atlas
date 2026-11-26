@@ -59,17 +59,19 @@ if TYPE_CHECKING:
 log = structlog.get_logger()
 
 
-# Hermes-facing tool names that the Atlas tool node executes natively. The
+# External Agent tool names that the Atlas tool node executes natively. The
 # MCP fallback below is only for tools that really belong to an MCP server;
 # without this normalization a local file/shell request would be sent to MCP
 # (or fail on a non-MCP agent), and write aliases would skip ask_writes.
-_HERMES_TOOL_ALIASES: dict[str, tuple[str, str | None]] = {
+_EXTERNAL_TOOL_ALIASES: dict[str, tuple[str, str | None]] = {
     "terminal": ("local_shell", None),
 "process_manage": ("local_process", None),
     # File aliases (read_file/write_file/search_files/patch) are deliberately
     # NOT rewritten here: their approval callback and event names are part of
     # the existing contract, and the engine fallback registration owns them.
 }
+# Kept for integrations that imported the old internal name.
+_HERMES_TOOL_ALIASES = _EXTERNAL_TOOL_ALIASES
 
 
 def _record_tool_trace(ctx, tc_id: str, fn_name: str, fn_args: dict[str, Any],
@@ -580,7 +582,7 @@ async def execute_tools_node(
     }
 
     for tc in last.tool_calls:
-        fn_name, alias_action = _HERMES_TOOL_ALIASES.get(str(tc["name"]), (str(tc["name"]), None))
+        fn_name, alias_action = _EXTERNAL_TOOL_ALIASES.get(str(tc["name"]), (str(tc["name"]), None))
         fn_args = tc["args"]
         if alias_action is not None:
             fn_args = {**fn_args, "action": alias_action}
@@ -723,10 +725,10 @@ async def execute_tools_node(
 
         await agent._emit_hook(ctx, "before_tool", name=fn_name, arguments=fn_args)
         is_write = (fn_name in ({"TaskStop", "local_edit", "local_edit_batch", "local_shell", "local_exec", "execute_command",
-                                # Agent-facing file tools: Hermes names (and the
-                                # kernel edit family) write files even when they
-                                # are not translated to ``local_*`` first.  A
-                                # missing entry here is how ``ask_writes``
+                                # Agent-facing file tools: external Agent names
+                                # (and the kernel edit family) write files even
+                                # when they are not translated to ``local_*``
+                                # A missing entry here is how ``ask_writes``
                                 # silently skipped its approval gate.
                                 "write_file", "edit_file", "delete_file", "move_file",
                                 "patch", "apply_patch", "notebook_edit", "write", "edit",
