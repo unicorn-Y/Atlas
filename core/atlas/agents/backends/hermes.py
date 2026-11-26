@@ -1,4 +1,4 @@
-"""Atlas' ACP protocol entry point for the Hermes external agent."""
+"""Third-party external agent backend for the Hermes CLI, not the Atlas engine."""
 
 from __future__ import annotations
 

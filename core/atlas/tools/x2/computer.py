@@ -1,14 +1,14 @@
-"""X2 computer bridge: one background-first desktop runtime over Hermes ``computer_use``.
+"""X2 computer bridge: one background-first desktop runtime owned by Atlas.
 
-The pinned ``hermes-agent`` package owns the real runtime (cua-driver over MCP:
-background input delivery, verify/escalate verdicts, auxiliary-vision routing,
-doctor diagnostics).  This module wires it into the Atlas seams instead of
-forking it:
+Atlas owns the active desktop runtime (cua-driver over MCP: background input
+delivery, verify/escalate verdicts, auxiliary-vision routing, doctor
+diagnostics). This module wires it into the Atlas seams; the former
+``hermes-agent`` computer tool is no longer imported:
 
 - Legacy Atlas tool names (``computer_observe/mouse/keyboard/window/clipboard``,
-  see ``atlas.tools.computer_use``) stay as thin aliases translated onto Hermes
+  see ``atlas.tools.computer_use``) stay as thin aliases translated onto Atlas
   `computer` actions, so the model never sees two desktop tool surfaces.
-  Actions Hermes does not implement (window move/resize, clipboard, raw
+  Actions Atlas does not implement (window move/resize, clipboard, raw
   mouse move/down/up) fall through to the legacy Windows runtime, which is
   kept ONLY as this fallback/alias layer.
 - Foreground escalation: when a background action reports it could not land,
@@ -17,11 +17,11 @@ forking it:
   ``computer.foreground_resumed``) and retries with ``delivery_mode="foreground"``.
 - Every dispatched action appends a ``computer.step`` event (action + thumbnail)
   for the frontend operation replay trail.
-- Screenshots are returned by Hermes' own capture pipeline, which routes them
+- Screenshots are returned by Atlas' own capture pipeline, which routes them
   through ``vision_routing`` / auxiliary vision when the main model cannot see
   images.
 
-Test seam: Hermes' ``tools.computer_use.tool`` accepts injected backends; this
+Test seam: the Atlas computer runtime accepts injected backends; this
 bridge accepts one too (``X2ComputerRuntime(backend=...)``), so tests run
 without any real UI automation.
 """
@@ -69,8 +69,8 @@ _LIVE_FRAME_INTERVAL = 0.2
 _LIVE_FRAME_LAST: dict[str, float] = {}
 _LIVE_FRAME_LOCK = threading.Lock()
 
-# Sentinel: distinguishes "no backend injected" (lazy Hermes acquisition) from
-# an explicit ``backend=None`` ("Hermes unavailable" — straight to legacy).
+# Sentinel: distinguishes "no backend injected" (lazy engine acquisition) from
+# an explicit ``backend=None`` ("engine unavailable" — straight to legacy).
 _UNSET = object()
 
 
@@ -85,10 +85,10 @@ def _delivery(args: dict[str, Any]) -> dict[str, Any]:
 def translate_legacy_tool(
     name: str, args: dict[str, Any],
 ) -> tuple[str, dict[str, Any]] | None:
-    """Translate a legacy Atlas computer tool call onto a Hermes action.
+    """Translate a legacy Atlas computer tool call onto an Atlas-native action.
 
-    Returns ``(hermes_action, hermes_args)``, or ``None`` when the call has no
-    Hermes equivalent and must run on the legacy Windows runtime (window
+    Returns ``(action, action_args)``, or ``None`` when the call has no
+    native equivalent and must run on the legacy Windows runtime (window
     management, clipboard, raw mouse move/down/up, element-token targeting).
     """
     if name == "computer_observe":
@@ -97,14 +97,14 @@ def translate_legacy_tool(
         if target == "desktop":
             hargs["app"] = "desktop"
         elif target == "monitor":
-            # Composited full-screen grab (image only) is the closest Hermes lane.
+            # Composited full-screen grab (image only) is the closest Atlas lane.
             hargs["app"] = "screen"
         elif target == "window":
             if args.get("window_id"):
                 hargs["window_id"] = int(args["window_id"])
             if args.get("pid"):
                 hargs["pid"] = int(args["pid"])
-        # active_window: no target keys -> Hermes frontmost window.
+        # active_window: no target keys -> Atlas frontmost window.
         return "capture", hargs
 
     if name == "computer_mouse":
@@ -144,7 +144,7 @@ def translate_legacy_tool(
                 index = args.get("element_index")
                 hargs = {"value": text}
                 if index is not None:
-                    # Legacy element indexes are 0-based; Hermes SOM indexes are 1-based.
+                    # Legacy element indexes are 0-based; Atlas SOM indexes are 1-based.
                     hargs["element"] = int(index) + 1
                 return "set_value", hargs
             return "type", {"text": text, **_delivery(args)}
@@ -163,7 +163,7 @@ def translate_legacy_tool(
 
 
 # ---------------------------------------------------------------------------
-# Result shaping (Hermes dispatch result -> legacy Atlas tool-result contract)
+# Result shaping (Atlas dispatch result -> legacy Atlas tool-result contract)
 # ---------------------------------------------------------------------------
 def _error(message: str) -> dict[str, Any]:
     return {
@@ -174,7 +174,7 @@ def _error(message: str) -> dict[str, Any]:
 
 
 def _normalize_dispatch(result: Any) -> dict[str, Any]:
-    """Normalize a Hermes ``_dispatch`` result (JSON str or ``_multimodal`` dict)."""
+    """Normalize an Atlas ``_dispatch`` result (JSON str or ``_multimodal`` dict)."""
     if isinstance(result, dict) and result.get("_multimodal"):
         meta = result.get("meta") or {}
         data = {"_multimodal": True, "summary": str(result.get("text_summary") or ""), **meta}
@@ -272,7 +272,7 @@ def _summary_from(result: dict[str, Any]) -> str:
 
 
 class X2ComputerRuntime:
-    """Bridges legacy Atlas computer tool calls onto the Hermes computer_use stack."""
+    """Bridges legacy Atlas computer tool calls onto the Atlas computer_use stack."""
 
     def __init__(
         self,
@@ -296,7 +296,7 @@ class X2ComputerRuntime:
 
     # -- setup -------------------------------------------------------------
     def ensure_configured(self) -> None:
-        """Sync Atlas [computer_use]/[browser] settings into the Hermes engine config."""
+        """Sync Atlas [computer_use]/[browser] settings into the Atlas engine config."""
         with self._config_lock:
             if self._configured:
                 return
@@ -319,7 +319,7 @@ class X2ComputerRuntime:
         if self._backend_injected:
             return self._injected_backend  # may be None: caller falls back to legacy
         # Production computer control is provided by Atlas' native runtime. Keep
-        # the injected Hermes seam only for focused compatibility tests.
+        # the injected compatibility seam only for focused compatibility tests.
         if hermes_tool is None:
             return None
         try:
@@ -370,7 +370,7 @@ class X2ComputerRuntime:
     async def _call_legacy_cli(
         self, action: str, args: dict[str, Any], *, legacy_name: str, ctx: X2Context,
     ) -> dict[str, Any] | None:
-        """Run one Hermes action; ``None`` = no Hermes backend, fall back to legacy."""
+        """Run one Atlas action; ``None`` = no Atlas backend, fall back to legacy."""
         hermes_tool = self._engine_tool()
         if hermes_tool is None:
             return None
@@ -460,7 +460,7 @@ class X2ComputerRuntime:
         return recovered
 
     async def _call_legacy(self, name: str, args: dict[str, Any], *, ctx: X2Context) -> dict[str, Any]:
-        """Legacy Windows runtime as the fallback/alias layer for non-Hermes actions."""
+        """Legacy Windows runtime as the fallback/alias layer for non-native actions."""
         runtime = self._ensure_legacy()
         if runtime is None:
             return _error(
@@ -502,7 +502,7 @@ class X2ComputerRuntime:
                 })
 
     async def shutdown(self) -> None:
-        """Release the Hermes session backend and stop the legacy runtime, best-effort."""
+        """Release the Atlas session backend and stop the legacy runtime, best-effort."""
         hermes_tool = self._engine_tool()
         if hermes_tool is not None and not self._backend_injected:
             try:
@@ -591,7 +591,7 @@ def get_runtime() -> X2ComputerRuntime:
     """Process-wide runtime (lazy; tests may replace it via :func:`set_runtime`).
 
     When ``ATLAS_X2_COMPUTER_FAKE`` is set, the runtime is built on the
-    deterministic fake backend + Hermes tool (:mod:`atlas.tools.x2.fake_computer`,
+    deterministic fake backend + compat tool (:mod:`atlas.tools.x2.fake_computer`,
     imported lazily so production never loads it) — the whole production path
     above the driver stays identical. Subprocess harnesses set the variable
     before spawning the server; it only matters at first construction here.
@@ -663,7 +663,7 @@ def status_snapshot() -> dict[str, Any]:
     """Readiness, driver version and diagnostics for GET /api/computer/status."""
     try:
         runtime = get_runtime()
-        runtime.ensure_configured()  # best-effort: reflect the synced Hermes config
+        runtime.ensure_configured()  # best-effort: reflect the synced Atlas config
         permission_mode = get_config().computer_use_permission_mode
         report = collect_doctor_report()
         ready = report.get("overall") == "ok" and permission_mode == "full_access"

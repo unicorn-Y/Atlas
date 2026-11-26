@@ -6912,7 +6912,7 @@ export const messages: Record<string, string> = {
   ,"该文件已导入；来源副本未写入或改动。": "This file was already imported; the source copy was not written or changed."
   ,"已导入 __U26_SLOT_0__ 条消息到会话 __U26_SLOT_1__。": "Imported __U26_SLOT_0__ messages into conversation __U26_SLOT_1__."
   ,"导入 JSONL 会话": "Import JSONL conversations"
-  ,"选择 Pi、Atlas 或 Atlas CLI（atlas --print --output-format jsonl）导出的 JSONL 文件。Atlas 只在内存中读取所选文件，不改动源文件；导入前会预览并允许调整字段映射。使用同一数据目录的 `atlas chat` 会话已经在 Atlas 会话列表中，无需重复迁移。": "Select a JSONL file exported by Pi, Hermes, or Atlas CLI (atlas --print --output-format jsonl). Atlas reads the selected file in memory without changing it; preview the messages and adjust field mappings before import. Sessions created by `atlas chat` with the same data directory already appear in Atlas and do not need to be imported again."
+  ,"选择 Pi、Hermes 或 Atlas CLI（atlas --print --output-format jsonl）导出的 JSONL 文件。Atlas 只在内存中读取所选文件，不改动源文件；导入前会预览并允许调整字段映射。使用同一数据目录的 `atlas chat` 会话已经在 Atlas 会话列表中，无需重复迁移。": "Select a JSONL file exported by Pi, Hermes, or Atlas CLI (atlas --print --output-format jsonl). Atlas reads the selected file in memory without changing it; preview the messages and adjust field mappings before import. Sessions created by `atlas chat` with the same data directory already appear in Atlas and do not need to be imported again."
   ,"选择 JSONL 会话文件": "Choose a JSONL conversation file"
   ,"文件超过 32 MiB 上限": "File exceeds the 32 MiB limit"
   ,"格式": "Format"

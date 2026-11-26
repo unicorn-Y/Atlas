@@ -4,7 +4,7 @@
 Source: zai-org/ZCode@aac4755666d09fdcd70272fcf063c077a639015f,
 ``apps/zcode-cli/packages/browser-use-plugin/docs/overview.md`` (Apache-2.0).
 This implements the documented operation names and safety behavior against
-Atlas's existing X2/Hermes browser session; no upstream source code is copied.
+Atlas's existing X2 browser session; no upstream source code is copied.
 
 Atlas has no ZCode IAB host registry. In particular, this module never treats
 the Atlas-controlled tab list as user tabs, never claims a desktop tab, and
@@ -59,7 +59,7 @@ def _optional_backend_errors() -> tuple[type[Exception], ...]:
 
 
 def _as_result(value: Any) -> dict[str, Any]:
-    """Normalize X2's ``{data, content, is_error}`` and Hermes CLI results."""
+    """Normalize X2's ``{data, content, is_error}`` and Atlas CLI results."""
     if not isinstance(value, dict):
         return _ok(value)
     if "data" in value and "is_error" in value:
@@ -104,7 +104,7 @@ def _descriptor(runtime: Any = None) -> dict[str, Any]:
     if backend is None and not getattr(rt, "_backend_injected", False):
         backend = HermesBrowserBackend()
     usable = isinstance(backend, HermesBrowserBackend)
-    reason = "requires Atlas's Hermes agent-browser backend" if not usable else ""
+    reason = "requires Atlas's agent-browser backend" if not usable else ""
 
     def item(supported: bool, detail: str = "") -> dict[str, Any]:
         return {"supported": supported, "reason": detail or (
@@ -192,7 +192,7 @@ def _descriptor(runtime: Any = None) -> dict[str, Any]:
 
 
 def _backend_context(runtime: Any, task_id: str):
-    """Resolve only the active X2 Hermes session; fail closed for other providers."""
+    """Resolve only the active X2 Atlas session; fail closed for other providers."""
     from atlas.tools.x2.browser import HermesBrowserBackend
 
     runtime.ensure_configured()
@@ -215,7 +215,7 @@ class _Unsupported(RuntimeError):
 
 
 def _guard(browser_tool: Any, session_id: str, *, read: bool, action: str) -> str | None:
-    """Reuse Hermes's current-page SSRF/content-action guard before CLI access."""
+    """Reuse Atlas's current-page SSRF/content-action guard before CLI access."""
     if read:
         return browser_tool._blocked_private_page_content(session_id)
     return browser_tool._blocked_private_page_action(session_id, action)

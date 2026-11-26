@@ -1,7 +1,7 @@
 """REST surface for the X4 Skill Market (``/api/skills/market/*``).
 
 Search, detail/preview, install, updates, uninstall, enable/disable and source
-(tap) management over the Hermes Skills Hub source layer. All skill state lives
+(tap) management over the Atlas skill hub source layer. All skill state lives
 in the ONE Atlas Registry (see ``atlas.skills.market``); this module is HTTP
 wiring only.
 

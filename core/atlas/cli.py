@@ -3125,9 +3125,9 @@ def _check_sessions() -> dict[str, Any]:
                     }
         except sqlite3.Error as exc:
             db_error = str(exc)
-    hermes_ids: set[str] = set()
+    legacy_ids: set[str] = set()
     atlas_session_ids: set[str] = set()
-    hermes_message_count = 0
+    legacy_message_count = 0
     count_mismatches: list[str] = []
     orphan_tool_results = 0
     state_error = ""
@@ -3140,7 +3140,7 @@ def _check_sessions() -> dict[str, Any]:
                 }
                 if "sessions" in tables:
                     session_rows = conn.execute("SELECT id, source, message_count FROM sessions").fetchall()
-                    hermes_ids = {str(row[0]) for row in session_rows}
+                    legacy_ids = {str(row[0]) for row in session_rows}
                     atlas_sources = {"api_server", "cli", "channel", "telegram", "atlas_import", "atlas", "hub"}
                     atlas_session_ids = {
                         str(row[0]) for row in session_rows if str(row[1] or "") in atlas_sources
@@ -3154,7 +3154,7 @@ def _check_sessions() -> dict[str, Any]:
                         messages = conn.execute(
                             "SELECT session_id, role, tool_calls, tool_call_id FROM messages WHERE active=1"
                         ).fetchall()
-                        hermes_message_count = len(messages)
+                        legacy_message_count = len(messages)
                         calls_by_session: dict[str, set[str]] = {}
                         for row in messages:
                             if row[1] != "assistant" or not row[2]:
@@ -3183,8 +3183,8 @@ def _check_sessions() -> dict[str, Any]:
     # for Atlas conversations whose legacy message rows prove that history exists.
     # Legacy rows remain read-only for one release, including rows whose metadata
     # was intentionally deleted. Only live metadata conversations require a session.
-    missing = sorted((atlas_ids & metadata_ids) - hermes_ids)
-    orphans = sorted((hermes_ids - metadata_ids) & atlas_session_ids)
+    missing = sorted((atlas_ids & metadata_ids) - legacy_ids)
+    orphans = sorted((legacy_ids - metadata_ids) & atlas_session_ids)
     ok = not missing and not orphans and not count_mismatches and not orphan_tool_results and not db_error and not state_error
     return {
         "ok": ok,
@@ -3193,8 +3193,11 @@ def _check_sessions() -> dict[str, Any]:
         "conversations_with_messages": len(atlas_ids),
         "atlas_legacy_messages": atlas_message_count,
         "atlas_home": str(atlas_home),
-        "hermes_sessions": len(hermes_ids),
-        "hermes_messages": hermes_message_count,
+        "legacy_sessions": len(legacy_ids),
+        "legacy_messages": legacy_message_count,
+        # Deprecated output aliases retained for one compatibility cycle.
+        "hermes_sessions": len(legacy_ids),
+        "hermes_messages": legacy_message_count,
         "session_message_count_mismatches": count_mismatches,
         "unpaired_tool_results": orphan_tool_results,
         "missing_in_engine": missing,

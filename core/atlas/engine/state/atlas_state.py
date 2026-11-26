@@ -1,6 +1,6 @@
 # ported from hermes-agent@c9e076b atlas_state.py (MIT)
 #!/usr/bin/env python3
-"""SQLite state store for Hermes Agent: session metadata, message history, model
+"""SQLite state store for Atlas Agent: session metadata, message history, model
 config, FTS5 search. WAL mode (concurrent readers + one writer); compression
 splits sessions via parent_session_id chains; sessions are source-tagged
 ('cli', 'telegram', ...). Batch-runner / RL trajectories live elsewhere.
@@ -126,9 +126,8 @@ class SessionResumeTooLargeError(ValueError):
         self.scope = scope
         super().__init__(
             f"This session is too long to reload safely ({message_count} messages; limit {limit}). "
-            "Start a fresh chat and keep a copy with the dashboard Sessions page's Export action or "
-            "`hermes sessions export --format md --session-id <id>` (neither is capped), or raise the limit "
-            "with `hermes config set sessions.max_resume_messages 0`."
+            "Start a fresh chat and keep a copy with the dashboard Sessions page's Export action "
+            "(not capped), or raise the limit with sessions.max_resume_messages: 0 in config.yaml."
         )
 
 
@@ -378,12 +377,12 @@ _SESSION_DB_CONSEQUENCE = "Sessions will not be saved until this is fixed."
 _NETWORK_DRIVE_HINT = " If the database lives on a network drive, move it to a local disk."
 _NETWORK_DRIVE_GLOSS = "the session database could not be opened; it may be on a network or unsupported drive"
 _NETWORK_DRIVE_ACTION = (
-    "Move it to a local disk (`hermes {profile_arg}doctor` shows where it is), then start Hermes again."
+    "Move it to a local disk (`atlas doctor` shows where it is), then start Atlas again."
 )
 
 
 def format_session_db_unavailable(
-    prefix: str = "Hermes can't open its session history right now",
+    prefix: str = "Atlas can't open its session history right now",
     *,
     details: bool = False,
 ) -> str:
@@ -393,15 +392,12 @@ def format_session_db_unavailable(
     surfaces (gateway, TUI) get the one-liner; ``details=True`` (the CLI banner) appends a
     ``Details: <raw cause>`` line for the raw SQLite text. Network filesystems (NFS/SMB/FUSE/ZFS)
     cannot host SQLite's write-ahead log: when the raw cause carries one of those markers the
-    message names the network-drive suspicion, because ``hermes doctor --fix`` cannot repair a
+    message names the network-drive suspicion, because ``atlas doctor`` cannot repair a
     mount — only moving the file can."""
-    from atlas.engine.atlas_constants import profile_cli_selector
-
-    profile_arg = profile_cli_selector()
     cause = get_last_init_error()
     if not cause:
         return (
-            f"{prefix}. {_SESSION_DB_CONSEQUENCE} Run `hermes {profile_arg}doctor` to check the "
+            f"{prefix}. {_SESSION_DB_CONSEQUENCE} Run `atlas doctor` to check the "
             "storage location."
         )
     from atlas.engine.state.atlas_state_user_copy import describe_storage_failure
@@ -409,7 +405,7 @@ def format_session_db_unavailable(
     gloss, action, hint = failure.gloss, failure.action, ""
     if any(m in cause.lower() for m in _WAL_INCOMPAT_MARKERS):
         if failure.cause == "unknown":
-            gloss, action = _NETWORK_DRIVE_GLOSS, _NETWORK_DRIVE_ACTION.replace("{profile_arg}", profile_arg)
+            gloss, action = _NETWORK_DRIVE_GLOSS, _NETWORK_DRIVE_ACTION
         else:
             hint = _NETWORK_DRIVE_HINT
     text = f"{prefix}: {gloss}. {_SESSION_DB_CONSEQUENCE} {action}{hint}"
@@ -796,9 +792,8 @@ class SessionDB(
         where = f"moved aside to {qpath}" if qpath else "left in place (it could not be moved aside)"
         msg = (
             f"state.db was empty or damaged ({zsize} bytes) and has been {where}; Atlas started with a "
-            "fresh, empty session database. To bring old sessions back, run "
-            f"`atlas sessions recover --source {qpath or self.db_path} --inspect-only`, or restore a "
-            "snapshot with `/snapshot list` then `/snapshot restore <id>`."
+            "fresh, empty session database. To bring old sessions back, inspect the old state.db, "
+            "or restore a snapshot with `/snapshot list` then `/snapshot restore <id>`."
         )
         logger.error(msg)
         _set_last_init_error(msg)
@@ -1426,8 +1421,7 @@ class SessionDB(
             "state.db %s reported structural corruption outside the FTS "
             "indexes (%s); quarantining this handle: no further writes, no "
             "automatic reopen, no explicit WAL checkpoint at close. Stop the "
-            "gateway and run `hermes sessions recover --source %s --inspect-only`.", self.db_path, exc,
-            self.db_path,
+            "gateway and inspect the session database before restarting.", self.db_path, exc,
         )
         err = self._corrupt_error()
         for attr in ("sqlite_errorcode", "sqlite_errorname"):
@@ -1630,8 +1624,8 @@ class SessionDB(
                     logger.warning(
                         "Skipping the close-time WAL checkpoint for %s: this "
                         "handle observed %s. Take a snapshot of state.db, -wal and -shm "
-                        "before restarting, then run `hermes sessions recover --source %s --inspect-only`.",
-                        self.db_path, quarantine_reason, self.db_path,
+                        "before restarting, then inspect the session database copy.",
+                        self.db_path, quarantine_reason,
                     )
                 elif not self.read_only and not generation_lost:  # PASSIVE, not TRUNCATE (see docstring)
                     try:

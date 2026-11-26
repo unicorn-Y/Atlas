@@ -757,7 +757,7 @@ async def test_delegation_explains_when_no_external_agent_is_installed(monkeypat
         {"id": "hermes", "available": False}, {"id": "claude", "available": False},
     ]})
     service = DelegationService(host, Hooks())
-    with pytest.raises(RuntimeError, match="没有装"):
+    with pytest.raises(RuntimeError, match="没有可用的外部 Agent"):
         await service._pick_backend()
 
     monkeypatch.setattr(external_agents, "external_agent_status", lambda cache: {"agents": [

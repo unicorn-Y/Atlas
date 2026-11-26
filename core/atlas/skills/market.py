@@ -1,11 +1,13 @@
 """Skill Market bridge — the single skill-marketplace layer for Atlas.
 
-Hermes' Skills Hub client (``tools/skills_hub*.py`` + ``skills_sync*.py`` from the
-local fork checkout) is wired in as the SEARCH / DETAIL / FETCH source layer only.
+The Atlas skill hub layer wires in the upstream Skills Hub client
+(``tools/skills_hub*.py`` + ``skills_sync*.py``, still loaded at runtime from the
+pinned ``hermes-agent`` checkout — a remaining external dependency not yet
+vendored into Atlas) as the SEARCH / DETAIL / FETCH source layer only.
 The Atlas skill Registry (``atlas.skills.registry.SkillRegistry``) stays the ONE
 installed-skill state: provenance, install bookkeeping, update state and audit
-history all live there. Hermes' own ``lock.json`` is never consulted for market
-installs and no second registry, lock file or update state is created.
+history all live there. The upstream client's own ``lock.json`` is never consulted
+for market installs and no second registry, lock file or update state is created.
 
 Install destinations are the Atlas discovery directories (see
 ``atlas.skills.SkillManager`` / ``default_skill_sources``):
@@ -116,7 +118,8 @@ ORIGIN_KINDS = (
 )
 DEFAULT_ORIGIN_KIND = "marketplace"
 
-# Hermes Skills Hub source adapters exposed by the market (id -> builtin flag).
+# Atlas skill hub source adapters exposed by the market (id -> builtin flag;
+# ``hermes-index`` is the upstream catalog id, kept verbatim).
 HUB_SOURCE_IDS = (
     "official", "hermes-index", "skills-sh", "well-known", "url",
     "github", "clawhub", "lobehub", "browse-sh",
@@ -285,11 +288,11 @@ class _DirectoryTapSource:
 
 
 class SkillMarket:
-    """Search/detail/install/update/uninstall bridge over Hermes hub sources.
+    """Search/detail/install/update/uninstall bridge over Atlas skill hub sources.
 
     ``registry`` is the single installed-skill state; ``skill_manager`` (optional)
     is the shared discovery index used for same-name conflict decisions and
-    post-install rescans. ``adapters`` overrides the Hermes source router (tests).
+    post-install rescans. ``adapters`` overrides the hub source router (tests).
     """
 
     def __init__(
@@ -318,16 +321,17 @@ class SkillMarket:
         self._hub_forced = False
 
     # ------------------------------------------------------------------
-    # Hermes hub wiring (source layer only)
+    # Skill hub wiring (source layer only)
     # ------------------------------------------------------------------
 
     def _force_hub_state(self, hub_mod: Any) -> None:
-        """Point the Hermes hub's skills/.hub state under the Atlas data dir.
+        """Point the skill hub's skills/.hub state under the Atlas data dir.
 
         ``tools.skills_hub`` resolves paths live and honors real module-attribute
         overrides; setting ``SKILLS_DIR`` relocates the whole tree (lock file,
-        taps, cache) away from the operator's HERMES_HOME. Market installs never
-        write Hermes' lock.json — it exists only so taps persist in one place.
+        taps, cache) away from the upstream client's default home (``HERMES_HOME``). Market
+        installs never write the upstream client's ``lock.json`` — it exists only so
+        taps persist in one place.
         """
         if self._hub_forced:
             return
@@ -571,7 +575,7 @@ class SkillMarket:
     def _proxy_env(self, name: str) -> Iterator[None]:
         """Apply a per-source proxy through the standard environment variables.
 
-        The Hermes adapters build plain ``httpx`` clients (``trust_env`` on), so
+        The upstream source adapters build plain ``httpx`` clients (``trust_env`` on), so
         the per-source proxy declared in market.json takes effect for that
         source's calls only. Best-effort by design; failures degrade to errors
         surfaced in Chinese.

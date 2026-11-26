@@ -125,7 +125,7 @@ function restoreAutoStash() {
 function pull() {
   const branch = sh('git', ['rev-parse', '--abbrev-ref', 'HEAD']);
   // A fast-forward only rewrites files that changed between before/after, so a
-  // dirty tree no longer blocks the update outright (the Hermes engine rewrites
+  // dirty tree no longer blocks the update outright (the Atlas engine rewrites
   // engine/config.yaml on every launch, which used to make updates silently
   // skip). Only stash when the incoming change actually collides with a locally
   // modified file.
@@ -326,7 +326,7 @@ function launch() {
 }
 
 // One updater at a time: a double-clicked shortcut once started two, and the second launched
-// Atlas while the first was still swapping the Hermes checkout under it (ImportError at run time).
+// Atlas while the first was still swapping the Atlas source checkout under it (ImportError at run time).
 const lockFile = path.join(root, 'data', 'update.lock');
 let lockToken;
 function parseOwner(contents) {

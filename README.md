@@ -4,11 +4,11 @@ All-in-one AI Personal Assistant. Local-first, model-agnostic, fully extensible.
 
 ## Quick Start
 
-For a Windows source checkout, install Git, Node.js 22.12 or newer and Python 3.14,
-then double-click `start-atlas.bat`. On first launch it prepares a project-local
-Python environment, clones the pinned Hermes engine next to the repository
-(`..\hermes-agent`) and installs the desktop dependencies. Every launch keeps that
-Hermes checkout at the commit pinned in `core/pyproject.toml`.
+For a Windows source checkout, install Git, Node.js 22.12 or newer and Python 3.11
+or newer, then double-click `start-atlas.bat`. On first launch it prepares a project-local
+Python environment and installs the desktop dependencies. Atlas's native runtime
+and kernel are maintained in this repository; the Hermes CLI integration is a
+separate External Agent option.
 
 For end users, use the Windows installer; it includes the backend runtime and
 does not require Python to be installed on the target machine.
@@ -21,23 +21,20 @@ The key is never part of the release package.
 ```bash
 # Alternative: run the development desktop workflow from a terminal
 npm ci
-py -3.14 -m venv core/.venv
-core/.venv/Scripts/python.exe core/scripts/setup_hermes.py
+py -3.11 -m venv core/.venv
 core/.venv/Scripts/python.exe -m pip install -e core
 npm run dev
 ```
 
-Hermes is not a pip dependency: the fork refuses wheel builds, so
-`core/scripts/setup_hermes.py` installs an editable checkout of the commit in
-`[tool.atlas.hermes]`. It enables Git long paths for that checkout (Hermes has deeply
-nested docs) and refuses to touch a checkout with uncommitted changes.
-`atlas doctor` reports when the installed Hermes is not at the pin.
+Atlas's engine and kernel are maintained in this repository; the core runtime does
+not require an external agent checkout. Optional External Agents are installed
+separately and enabled in `[integrations.agents]`.
 
 ## Windows Desktop Build
 
 The Windows installer is written to `frontend/windows-release/Atlas-<version>-Setup.exe`.
 It creates a desktop/start-menu entry and includes the backend runtime. Build it
-from Windows with Node.js 22.12 or newer and Python 3.14 (with Hermes set up as above):
+from Windows with Node.js 22.12 or newer and Python 3.11 or newer:
 
 ```powershell
 npm ci
@@ -65,19 +62,19 @@ keys out of release artifacts and source control.
 Atlas/
 ├── core/                 # Python backend
 │   ├── atlas/
-│   │   ├── engine/       # Hermes runtime adapter (agent loop, tools, MCP registration)
-│   │   ├── agent/        # Atlas run orchestration around the Hermes turn
+│   │   ├── engine/       # Atlas native runtime, kernel, and compatibility adapters
+│   │   ├── agent/        # Atlas run orchestration and External Agent delegation
 │   │   ├── api/          # FastAPI routers (server.py only builds the app)
 │   │   ├── models/       # Model catalog and the shared model router
 │   │   ├── memory/       # SQLite memory and conversation metadata
 │   │   ├── channels/     # Telegram / Slack / Feishu / DingTalk / WeCom / email / webhook
 │   │   ├── tools/        # MCP client, computer/browser runtimes, web tools
 │   │   └── cli.py        # `atlas run` (headless) and `atlas doctor`
-│   ├── scripts/setup_hermes.py
-│   ├── pyproject.toml    # [tool.atlas.hermes] pins the Hermes fork commit
+│   ├── pyproject.toml    # Python dependencies and tool configuration
 │   └── tests/
 ├── frontend/             # Electron + React desktop app
 ├── skills/               # Bundled skills
 ├── config/               # atlas.example.toml
-└── docs/plan/            # DATA-OWNERS, VENDORED, EXECUTION-GUIDE
+├── docs/plan/            # active parity, data-ownership and execution guides
+└── docs/research/archive/ # historical plans, audits, and migration notes
 ```

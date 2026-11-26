@@ -3,14 +3,14 @@
 每条记录的字段：
 - id: catalog id（settings/providers/<pid>、前端网格均用此 id）
 - label: 中文展示名（UI 文案）
-- atlas_provider: hermes 引擎的 provider id（B3 接线时传给 AIAgent(provider=...)）
+- atlas_provider: Atlas 引擎使用的 provider id（传给模型路由）
 - api_mode: "openai"（OpenAI 兼容 chat completions）或 "anthropic_messages"（Anthropic 原生）
-- default_base_url: 国内主站默认端点；hermes profile 默认若为海外端点，由 Atlas 传 base_url 覆盖
+- default_base_url: 国内主站默认端点；旧 provider profile 为海外端点时，由 Atlas 传 base_url 覆盖
 - docs_url: 2026-10 查证的官方文档链接
 - notes: 端点/思考参数说明
 
 端点与思考参数字段已于 2026-10-02 逐家对照当月官方文档核实（链接见各条 docs_url）。
-无 hermes profile 的服务商（siliconflow / volcengine-ark / openai）在 hermes 中按
+无旧 provider profile 的服务商（siliconflow / volcengine-ark / openai）在 Atlas 中按
 通用 openai-compat 兜底（providers.get_provider_profile 对未注册名返回 None → 通用路径）。
 """
 
@@ -26,7 +26,7 @@ PROVIDERS: list[dict] = [
         "default_base_url": "https://api.openai.com/v1",
         "docs_url": "https://platform.openai.com/docs/api-reference",
         # 思考参数：chat completions reasoning_effort；Responses API reasoning.effort。
-        # hermes 无 "openai" 插件 profile，走内置默认路径（Atlas 现网关行为同源）。
+        # 走 Atlas 内置默认路径（与现网关行为同源）。
         "notes": "chat completions 用 reasoning_effort；Responses API 用 reasoning.effort。查证 2026-10-02。",
     },
     {

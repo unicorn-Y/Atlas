@@ -93,6 +93,18 @@ class TestAtlasConfigFromData:
         assert datetime(2026, 1, 1, tzinfo=zone).utcoffset().total_seconds() == -5 * 3600
         assert datetime(2026, 7, 1, tzinfo=zone).utcoffset().total_seconds() == -4 * 3600
 
+    def test_engine_defaults_to_atlas(self) -> None:
+        cfg = AtlasConfig()
+
+        assert cfg.agent_engine == "atlas"
+        assert cfg.engine_kernel == "atlas"
+
+    def test_retired_hermes_engine_values_resolve_to_atlas(self) -> None:
+        cfg = AtlasConfig({"agent": {"engine": "hermes"}, "engine": {"kernel": "hermes"}})
+
+        assert cfg.agent_engine == "atlas"
+        assert cfg.engine_kernel == "atlas"
+
 
 class TestLoadConfig:
     def test_load_missing_file_returns_empty(self, tmp_path: Path) -> None:
