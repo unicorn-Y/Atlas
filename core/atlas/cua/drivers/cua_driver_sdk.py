@@ -6,6 +6,21 @@ tool catalog and lifecycle.  It now lives here as :class:`CuaDriverSdk`, exposed
 both through the async legacy surface (``connect``/``tools``/``call``/``stop``)
 and through the unified :class:`~atlas.cua.drivers.base.CuaDriver` sync surface
 used by :class:`~atlas.cua.service.CuaService`.
+
+Safety contract
+---------------
+* The native package is imported lazily and only when an action is dispatched;
+  constructing the adapter never imports ``cua_driver``.
+* If the package is missing, the host platform is unsupported, or the SDK
+  reports ``is_available() == False``, every action raises
+  ``CuaDriverError(CUA_DRIVER_UNAVAILABLE)``.  There is no silent fallback to
+  Windows host input.
+* :meth:`CuaDriverSdk.manifest` / :meth:`CuaDriverSdk.probe` return a structured
+  :class:`~atlas.cua.drivers.sdk_manifest.SdkManifest` and never leak a raw
+  third-party exception.
+* ``release_input`` reports exactly what it could release.  Drivers that expose
+  no release tool report an empty ``released_tools`` list and
+  ``supports_release_input=False`` instead of pretending input was cleared.
 """
 
 from __future__ import annotations
@@ -16,8 +31,16 @@ import threading
 from collections.abc import Coroutine
 from typing import Any
 
-from ..errors import CUA_DRIVER_FAILED, CUA_DRIVER_UNSUPPORTED, CuaDriverError
+from ..errors import (
+    CUA_DRIVER_FAILED,
+    CUA_DRIVER_UNAVAILABLE,
+    CUA_DRIVER_UNSUPPORTED,
+    CuaDriverError,
+    CuaError,
+)
+from . import sdk_manifest
 from .base import CuaDriver
+from .sdk_manifest import SdkManifest
 
 
 class _CompletedAwaitable:
@@ -62,47 +85,149 @@ def _run_coroutine(coro: Coroutine[Any, Any, Any]) -> Any:
     return outcome.get("value")
 
 
+def _create_native_driver() -> Any:
+    """Instantiate the in-process SDK runtime (never launches a daemon).
+
+    ``CuaDriver.create`` gained a required ``options`` argument in 0.34; older
+    releases were called without it.  Support both shapes so the adapter keeps
+    working across the pinned range.
+    """
+    from cua_driver import CuaDriver as NativeCuaDriver
+
+    try:
+        return NativeCuaDriver.create(None)
+    except TypeError:
+        return NativeCuaDriver.create()
+
+
 class CuaDriverSdk(CuaDriver):
     """Async Cua Driver SDK client plus the unified synchronous driver surface."""
 
     name = "cua_sdk"
 
-    def __init__(self, backend: Any = None, *, guard=None) -> None:
-        super().__init__(guard=guard)
+    def __init__(
+        self,
+        backend: Any = None,
+        *,
+        artifact_dir: Any = None,
+        guard=None,
+    ) -> None:
+        super().__init__(artifact_dir=artifact_dir, guard=guard)
         self._driver: Any = backend
         self._tools: list[dict[str, Any]] | None = None
+        self._availability: bool | None = None
+        self._unavailable_detail: str | None = None
+        self._state_lock = threading.RLock()
 
     # -- legacy async surface -------------------------------------------
     async def connect(self) -> dict[str, Any]:
+        """Create/verify the SDK runtime; returns a structured availability payload."""
         if self._driver is None:
-            from cua_driver import CuaDriver
-
-            self._driver = CuaDriver.create()
-        metadata = await self._driver.metadata()
-        available = self._driver.is_available()
-        metadata_value = (
-            metadata.model_dump(mode="json")
-            if hasattr(metadata, "model_dump")
-            else {
-                name: getattr(metadata, name)
-                for name in dir(metadata)
-                if not name.startswith("_") and not callable(getattr(metadata, name))
+            with self._state_lock:
+                if self._driver is None and self._unavailable_detail is None:
+                    try:
+                        self._driver = _create_native_driver()
+                    except Exception as exc:  # noqa: BLE001 - third-party startup
+                        self._unavailable_detail = (
+                            f"cua_driver is unavailable: {exc.__class__.__name__}: {exc}"
+                        )
+        if self._driver is None:
+            return {
+                "available": False,
+                "metadata": {},
+                "detail": self._unavailable_detail or "cua_driver is unavailable.",
             }
-        )
-        return {"available": bool(available), "metadata": metadata_value}
+        metadata: Any = {}
+        available = True
+        try:
+            metadata_reader = getattr(self._driver, "metadata", None)
+            if callable(metadata_reader):
+                metadata = await metadata_reader()
+            availability_reader = getattr(self._driver, "is_available", None)
+            if callable(availability_reader):
+                available = bool(availability_reader())
+        except Exception as exc:  # noqa: BLE001 - third-party probe
+            self._unavailable_detail = (
+                f"cua_driver availability probe failed: {exc.__class__.__name__}: {exc}"
+            )
+            return {"available": False, "metadata": {}, "detail": self._unavailable_detail}
+        self._availability = available
+        detail = "cua_driver is available"
+        if not available:
+            detail = "cua_driver reports is_available() == False on this host"
+            self._unavailable_detail = detail
+        return {
+            "available": available,
+            "metadata": sdk_manifest.metadata_to_dict(metadata),
+            "detail": detail,
+        }
+
+    async def _ensure_ready(self) -> None:
+        """Fail closed with ``CUA_DRIVER_UNAVAILABLE`` when the runtime is unusable."""
+        if self._unavailable_detail is not None:
+            raise CuaDriverError(CUA_DRIVER_UNAVAILABLE, self._unavailable_detail)
+        if self._driver is None:
+            platform = sdk_manifest.current_platform()
+            if platform not in sdk_manifest.SUPPORTED_PLATFORMS:
+                raise CuaDriverError(
+                    CUA_DRIVER_UNAVAILABLE,
+                    f"cua_driver does not support platform {platform!r}.",
+                )
+            payload = await self.connect()
+            if not payload.get("available"):
+                raise CuaDriverError(
+                    CUA_DRIVER_UNAVAILABLE,
+                    str(payload.get("detail") or "cua_driver is unavailable."),
+                )
+        if self._availability is None:
+            reader = getattr(self._driver, "is_available", None)
+            if callable(reader):
+                try:
+                    self._availability = bool(reader())
+                except Exception as exc:  # noqa: BLE001 - third-party probe
+                    self._unavailable_detail = (
+                        f"cua_driver availability probe failed: {exc.__class__.__name__}: {exc}"
+                    )
+                    raise CuaDriverError(
+                        CUA_DRIVER_UNAVAILABLE, self._unavailable_detail
+                    ) from exc
+            else:
+                # An injected backend (tests, remote transport) without an
+                # availability hook is trusted as-is; the native path always
+                # has is_available().
+                self._availability = True
+        if not self._availability:
+            detail = (
+                self._unavailable_detail
+                or "cua_driver reports is_available() == False on this host"
+            )
+            self._unavailable_detail = detail
+            raise CuaDriverError(CUA_DRIVER_UNAVAILABLE, detail)
 
     async def tools(self) -> list[dict[str, Any]]:
-        if self._driver is None:
-            await self.connect()
+        await self._ensure_ready()
         if self._tools is None:
-            raw = await self._driver.list_tools_json()
-            result = json.loads(raw) if isinstance(raw, str) else raw
-            self._tools = result if isinstance(result, list) else result.get("tools", [])
+            try:
+                raw = await self._driver.list_tools_json()
+                result = json.loads(raw) if isinstance(raw, str) else raw
+                if isinstance(result, dict):
+                    parsed = result.get("tools", [])
+                elif isinstance(result, list):
+                    parsed = result
+                else:
+                    parsed = []
+                self._tools = [item for item in parsed if isinstance(item, dict)]
+            except CuaDriverError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - third-party inventory
+                raise CuaDriverError(
+                    CUA_DRIVER_FAILED,
+                    f"cua_driver tool list failed: {exc.__class__.__name__}: {exc}",
+                ) from exc
         return self._tools
 
     async def call(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        if self._driver is None:
-            await self.connect()
+        await self._ensure_ready()
         tool = next((item for item in await self.tools() if item.get("name") == name), None)
         if tool is None:
             raise ValueError(f"Cua Driver does not expose tool {name!r}")
@@ -112,7 +237,15 @@ class CuaDriverSdk(CuaDriver):
         missing = set(schema.get("required", [])) - supported.keys()
         if missing:
             raise ValueError(f"Cua Driver tool {name!r} requires {sorted(missing)}")
-        result = await self._driver.call_tool(name, json.dumps(supported))
+        try:
+            result = await self._driver.call_tool(name, json.dumps(supported))
+        except CuaDriverError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - third-party transport
+            raise CuaDriverError(
+                CUA_DRIVER_FAILED,
+                f"cua_driver tool {name!r} failed: {exc.__class__.__name__}: {exc}",
+            ) from exc
         raw = (
             result.model_dump(mode="json", by_alias=True)
             if hasattr(result, "model_dump")
@@ -152,20 +285,32 @@ class CuaDriverSdk(CuaDriver):
         """Use a driver cancellation tool when the installed SDK exposes one."""
         if self._driver is None:
             return False
-        names = {"stop", "computer_stop", "cancel", "cancel_action"}
-        tool = next((item for item in await self.tools() if item.get("name") in names), None)
+        names = set(sdk_manifest.STOP_TOOL_NAMES)
+        try:
+            tool = next((item for item in await self.tools() if item.get("name") in names), None)
+        except CuaError:
+            return False
         if tool is None:
             return False
         schema = tool.get("inputSchema", tool.get("input_schema", {}))
         if schema.get("required"):
             return False
-        await self._driver.call_tool(tool["name"], "{}")
+        try:
+            await self._driver.call_tool(tool["name"], "{}")
+        except Exception:  # noqa: BLE001 - best-effort cancellation
+            return False
         return True
 
     async def aclose(self) -> None:
-        if self._driver is not None:
-            await self._driver.shutdown()
-            self._driver = None
+        driver = self._driver
+        self._driver = None
+        self._tools = None
+        self._availability = None
+        if driver is not None:
+            try:
+                await driver.shutdown()
+            except Exception:  # noqa: BLE001, S110 - best-effort disposal
+                pass
 
     def close(self) -> Any:
         """Synchronous disposal for the unified lease lifecycle.
@@ -175,9 +320,28 @@ class CuaDriverSdk(CuaDriver):
         """
         try:
             _run_coroutine(self.aclose())
-        except (OSError, RuntimeError, ValueError):
+        except Exception:  # noqa: BLE001, S110 - close must never raise out of a lease
             pass
         return _CompletedAwaitable()
+
+    # -- capability manifest --------------------------------------------
+    def manifest(self, *, probe_native: bool = False) -> SdkManifest:
+        """Capability snapshot for this adapter; never raises.
+
+        With an attached backend the backend is asked directly.  Without one,
+        ``probe_native=False`` only verifies platform + package import;
+        ``probe_native=True`` creates the in-process runtime, reads
+        ``is_available``/``metadata``/``list_tools_json`` and shuts it down
+        again (no daemon, no session).
+        """
+        return _build_manifest(
+            self._driver, self.name, probe_native=probe_native
+        )
+
+    @classmethod
+    def probe(cls, *, backend: Any = None, probe_native: bool = False) -> SdkManifest:
+        """Class-level manifest probe usable before any driver instance exists."""
+        return cls(backend=backend).manifest(probe_native=probe_native)
 
     # -- unified driver surface -----------------------------------------
     def _call_tool_sync(
@@ -186,6 +350,9 @@ class CuaDriverSdk(CuaDriver):
         arguments: dict[str, Any],
     ) -> dict[str, Any]:
         self._check_guard()
+        if self._unavailable_detail is not None:
+            raise CuaDriverError(CUA_DRIVER_UNAVAILABLE, self._unavailable_detail)
+        _run_coroutine(self._ensure_ready())
         names = (candidates,) if isinstance(candidates, str) else candidates
         available = {item.get("name") for item in _run_coroutine(self.tools())}
         name = next((candidate for candidate in names if candidate in available), None)
@@ -194,7 +361,15 @@ class CuaDriverSdk(CuaDriver):
                 CUA_DRIVER_UNSUPPORTED,
                 f"Cua Driver exposes none of {list(names)}.",
             )
-        result = _run_coroutine(self.call(name, arguments))
+        try:
+            result = _run_coroutine(self.call(name, arguments))
+        except CuaError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - third-party transport/schema
+            raise CuaDriverError(
+                CUA_DRIVER_FAILED,
+                f"Cua Driver tool {name!r} failed: {exc.__class__.__name__}: {exc}",
+            ) from exc
         self._check_guard()
         if result.get("is_error"):
             raise CuaDriverError(
@@ -268,7 +443,17 @@ class CuaDriverSdk(CuaDriver):
         horizontal: bool = False,
         **kwargs: Any,
     ) -> dict[str, Any]:
-        arguments: dict[str, Any] = {"amount": amount, "horizontal": horizontal, **kwargs}
+        direction = (
+            ("right" if amount < 0 else "left")
+            if horizontal
+            else ("down" if amount < 0 else "up")
+        )
+        arguments: dict[str, Any] = {
+            "amount": amount,
+            "horizontal": horizontal,
+            "direction": direction,
+            **kwargs,
+        }
         if x is not None:
             arguments["x"] = x
         if y is not None:
@@ -276,13 +461,15 @@ class CuaDriverSdk(CuaDriver):
         return self._call_tool_sync(("scroll", "mouse_scroll"), arguments)
 
     def type_text(self, *, text: str, **kwargs: Any) -> dict[str, Any]:
-        return self._call_tool_sync(("type_text", "type"), {"text": text})
+        return self._call_tool_sync(("type_text", "type"), {"text": text, **kwargs})
 
     def hotkey(self, *, keys: list[str] | tuple[str, ...], **kwargs: Any) -> dict[str, Any]:
-        return self._call_tool_sync(("hotkey", "press_keys"), {"keys": list(keys)})
+        return self._call_tool_sync(("hotkey", "press_keys"), {"keys": list(keys), **kwargs})
 
     def key(self, *, action: str, key: str, **kwargs: Any) -> dict[str, Any]:
-        return self._call_tool_sync(("press_key", "key"), {"action": action, "key": key})
+        return self._call_tool_sync(
+            ("press_key", "key"), {"action": action, "key": key, **kwargs}
+        )
 
     def window_list(self) -> list[dict[str, Any]]:
         result = self._call_tool_sync(("list_windows", "windows", "list_windows_v2"), {})
@@ -298,7 +485,8 @@ class CuaDriverSdk(CuaDriver):
 
     def focus_window(self, *, window_id: int) -> dict[str, Any]:
         return self._call_tool_sync(
-            ("focus_window", "activate_window"), {"window_id": int(window_id)}
+            ("focus_window", "activate_window", "bring_to_front"),
+            {"window_id": int(window_id)},
         )
 
     def window_action(
@@ -316,24 +504,37 @@ class CuaDriverSdk(CuaDriver):
         return self._call_tool_sync(("write_clipboard", "clipboard_write"), {"text": text})
 
     def release_input(self) -> dict[str, Any]:
-        released: dict[str, Any] = {"released_keys": [], "released_buttons": []}
+        """Release held input through every release tool the driver exposes.
+
+        The returned envelope always carries ``released_tools`` and
+        ``supports_release_input``.  A driver without a release tool reports an
+        empty list and ``False`` -- it must never pretend input was cleared.
+        """
+        released: dict[str, Any] = {
+            "released_keys": [],
+            "released_buttons": [],
+            "released_tools": [],
+            "supports_release_input": False,
+        }
         if self._driver is None and self._tools is None:
             return released
         try:
             available = {item.get("name") for item in _run_coroutine(self.tools())}
-        except (OSError, RuntimeError, ValueError):
+        except Exception as exc:  # noqa: BLE001 - release must never raise
+            released["detail"] = (
+                f"cua_driver release probe failed: {exc.__class__.__name__}: {exc}"
+            )
             return released
-        candidates = (
-            name
-            for name in ("release_input", "release_modifiers", "release_keys", "release_buttons")
-            if name in available
-        )
+        candidates = [
+            name for name in sdk_manifest.RELEASE_TOOL_NAMES if name in available
+        ]
+        released["supports_release_input"] = bool(candidates)
         for name in candidates:
             try:
                 _run_coroutine(self.call(name, {}))
-            except (OSError, RuntimeError, ValueError, CuaDriverError):
+            except Exception:  # noqa: BLE001, S112 - best-effort release
                 continue
-            released.setdefault("released_tools", []).append(name)
+            released["released_tools"].append(name)
         return released
 
     def interrupt(self) -> bool:
@@ -341,15 +542,148 @@ class CuaDriverSdk(CuaDriver):
             return False
         try:
             return bool(_run_coroutine(self.stop()))
-        except (OSError, RuntimeError, ValueError, CuaDriverError):
+        except Exception:  # noqa: BLE001 - best-effort cancellation
             return False
 
     def capabilities(self) -> dict[str, Any]:
+        tool_names = {item.get("name") for item in (self._tools or [])}
+        supports_release = any(
+            name in tool_names for name in sdk_manifest.RELEASE_TOOL_NAMES
+        )
         return {
             **super().capabilities(),
             "driver": self.name,
-            "platform": "mcp",
+            "platform": sdk_manifest.current_platform(),
+            "transport": "mcp",
+            "supports_release_input": bool(supports_release),
         }
+
+
+def _build_manifest(
+    backend: Any,
+    driver_name: str,
+    *,
+    probe_native: bool,
+) -> SdkManifest:
+    """Shared manifest implementation for instance/class probes (never raises)."""
+    platform = sdk_manifest.current_platform()
+    base_metadata: dict[str, Any] = {
+        "package": "cua_driver",
+        "client": driver_name,
+        "supported_platforms": sorted(sdk_manifest.SUPPORTED_PLATFORMS),
+    }
+    if platform not in sdk_manifest.SUPPORTED_PLATFORMS:
+        return SdkManifest.unavailable(
+            driver_name,
+            f"cua_driver does not support platform {platform!r}.",
+            platform=platform,
+            metadata=base_metadata,
+        )
+
+    transient = None
+    if backend is None and probe_native:
+        try:
+            backend = _create_native_driver()
+            transient = backend
+        except Exception as exc:  # noqa: BLE001 - third-party startup
+            return SdkManifest.unavailable(
+                driver_name,
+                f"cua_driver runtime failed to start: {exc.__class__.__name__}: {exc}",
+                platform=platform,
+                metadata=base_metadata,
+            )
+    try:
+        if backend is None:
+            try:
+                import cua_driver as package
+            except Exception as exc:  # noqa: BLE001 - import probe
+                return SdkManifest.unavailable(
+                    driver_name,
+                    f"cua_driver is not installed: {exc.__class__.__name__}: {exc}",
+                    platform=platform,
+                    metadata={**base_metadata, "import_error": str(exc)},
+                )
+            return SdkManifest(
+                driver=driver_name,
+                available=True,
+                platform=platform,
+                detail=(
+                    "cua_driver is importable; runtime availability is verified "
+                    "when cua_sdk is selected"
+                ),
+                metadata={
+                    **base_metadata,
+                    "version": getattr(package, "__version__", None),
+                    "verified": False,
+                },
+            )
+        return _manifest_for_backend(backend, driver_name, platform, base_metadata)
+    finally:
+        if transient is not None:
+            try:
+                _run_coroutine(transient.shutdown())
+            except Exception:  # noqa: BLE001, S110 - best-effort probe cleanup
+                pass
+
+
+def _manifest_for_backend(
+    backend: Any,
+    driver_name: str,
+    platform: str,
+    base_metadata: dict[str, Any],
+) -> SdkManifest:
+    manifest = SdkManifest(
+        driver=driver_name,
+        platform=platform,
+        metadata={**base_metadata, "verified": True},
+    )
+    reader = getattr(backend, "is_available", None)
+    if callable(reader):
+        try:
+            manifest.available = bool(reader())
+        except Exception as exc:  # noqa: BLE001 - third-party probe
+            manifest.detail = (
+                f"cua_driver availability probe failed: {exc.__class__.__name__}: {exc}"
+            )
+            return manifest
+    else:
+        manifest.available = True
+
+    if not manifest.available:
+        manifest.detail = "cua_driver reports is_available() == False on this host"
+        return manifest
+
+    tools_error = ""
+    try:
+        raw = _run_coroutine(backend.list_tools_json())
+        manifest.tools = sdk_manifest.tool_names(raw)
+    except Exception as exc:  # noqa: BLE001 - third-party inventory
+        tools_error = f"{exc.__class__.__name__}: {exc}"
+        manifest.tools = []
+
+    manifest.supports_release_input = any(
+        name in manifest.tools for name in sdk_manifest.RELEASE_TOOL_NAMES
+    )
+    manifest.supports_interrupt = any(
+        name in manifest.tools for name in sdk_manifest.STOP_TOOL_NAMES
+    )
+
+    metadata_reader = getattr(backend, "metadata", None)
+    if callable(metadata_reader):
+        try:
+            manifest.metadata.update(
+                sdk_manifest.metadata_to_dict(_run_coroutine(metadata_reader()))
+            )
+        except Exception as exc:  # noqa: BLE001 - third-party metadata
+            manifest.metadata["metadata_error"] = f"{exc.__class__.__name__}: {exc}"
+
+    if tools_error:
+        manifest.detail = f"cua_driver tool list is unavailable: {tools_error}"
+    elif manifest.tools:
+        manifest.detail = "cua_driver is available"
+    else:
+        manifest.detail = "cua_driver is available but exposes no tools"
+    return manifest
 
 
 __all__ = ["CuaDriverSdk"]

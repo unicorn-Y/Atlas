@@ -24,8 +24,10 @@ from pathlib import Path
 from typing import Any
 
 from .audit import AuditLog
+from .drivers import sdk_manifest
 from .drivers.base import CuaDriver
 from .drivers.fake import FakeCuaDriver
+from .drivers.sdk_manifest import SdkManifest
 from .drivers.windows import WindowsCuaDriver
 from .errors import (
     CUA_ACTION_BUSY,
@@ -65,10 +67,27 @@ WRITE_ACTIONS = frozenset(
 READ_ACTIONS = frozenset({"screenshot", "window_list", "read_clipboard"})
 DRIVER_METHODS = WRITE_ACTIONS | READ_ACTIONS
 
+#: Drivers whose transport is asynchronous (MCP/SDK). ``execute`` dispatches
+#: these through ``run_guarded_async`` + ``asyncio.to_thread`` so the SDK's
+#: blocking bridge never stalls the event loop; synchronous drivers keep the
+#: historical ``run_guarded`` path.
+ASYNC_DRIVERS = frozenset({"cua_sdk"})
+
 _BUSY_MESSAGE = (
     "A Computer Use action is already running for this run; "
     "wait for its result before sending another action."
 )
+
+
+def _sdk_factory(artifact_dir: Path | None) -> DriverFactory:
+    """Lazy ``cua_sdk`` factory: constructing it imports no native package."""
+
+    def factory() -> CuaDriver:
+        from .drivers.cua_driver_sdk import CuaDriverSdk
+
+        return CuaDriverSdk(artifact_dir=artifact_dir)
+
+    return factory
 
 
 @dataclass
@@ -138,6 +157,7 @@ class CuaService:
         clock: Callable[[], float] = time.time,
         audit_max_events: int = 1024,
         stop_grace_seconds: float = 2.0,
+        async_drivers: set[str] | None = None,
     ) -> None:
         self.permissions = PermissionStateMachine(
             mode=permission_mode,
@@ -151,13 +171,20 @@ class CuaService:
             factories["windows"] = lambda: WindowsCuaDriver(artifact_dir=artifact_dir)
         if "fake" not in factories:
             factories["fake"] = lambda: FakeCuaDriver(artifact_dir=artifact_dir)
+        if "cua_sdk" not in factories:
+            factories["cua_sdk"] = _sdk_factory(artifact_dir)
         self.leases = LeaseManager(factories)
         self.artifact_dir = artifact_dir
         self.clock = clock
         self.stop_grace_seconds = stop_grace_seconds
+        self.async_drivers = set(ASYNC_DRIVERS)
+        if async_drivers:
+            self.async_drivers.update(async_drivers)
         self._active: dict[str, ActiveAction] = {}
         self._baseline: set[tuple[str, str]] = set()
         self._lock = threading.RLock()
+        self._manifests: dict[str, dict[str, Any]] = {}
+        self._manifest_lock = threading.RLock()
         self._closed = False
 
     # ------------------------------------------------------------------
@@ -293,6 +320,14 @@ class CuaService:
         if not lease.released:
             lease.release()
 
+    def _release_busy_lease(self, lease: DriverLease) -> None:
+        """A conflicting action never ran, but still clear any held input state."""
+        try:
+            lease.driver.release_input()
+        except (OSError, RuntimeError, ValueError, CuaError):
+            pass
+        self._release_action_reference(lease)
+
     def _abort_lease(self, session_id: str, driver_name: str) -> None:
         self.leases.force_release(session_id, driver_name)
         with self._lock:
@@ -339,7 +374,7 @@ class CuaService:
         self._assert_idle(session_id)
         lease = self._action_lease(session_id, driver_name)
         if not lease.action_lock.acquire(blocking=False):
-            self._release_action_reference(lease)
+            self._release_busy_lease(lease)
             raise CuaDriverError(CUA_ACTION_BUSY, _BUSY_MESSAGE)
         active: ActiveAction | None = None
         previous_guard = lease.driver.guard
@@ -367,7 +402,7 @@ class CuaService:
             lease.driver.guard = previous_guard
             try:
                 lease.driver.release_input()
-            except (OSError, RuntimeError, ValueError):
+            except (OSError, RuntimeError, ValueError, CuaError):
                 pass
             if active is not None:
                 self._leave_action(active)
@@ -396,7 +431,7 @@ class CuaService:
         self._assert_idle(session_id)
         lease = self._action_lease(session_id, driver_name)
         if not lease.action_lock.acquire(blocking=False):
-            self._release_action_reference(lease)
+            self._release_busy_lease(lease)
             raise CuaDriverError(CUA_ACTION_BUSY, _BUSY_MESSAGE)
         active: ActiveAction | None = None
         previous_guard = lease.driver.guard
@@ -425,7 +460,7 @@ class CuaService:
             lease.driver.guard = previous_guard
             try:
                 lease.driver.release_input()
-            except (OSError, RuntimeError, ValueError):
+            except (OSError, RuntimeError, ValueError, CuaError):
                 pass
             if active is not None:
                 self._leave_action(active)
@@ -452,6 +487,34 @@ class CuaService:
             )
         payload = dict(params or {})
         write = action in WRITE_ACTIONS
+
+        if driver_name in self.async_drivers:
+            def _method(driver: CuaDriver, guard: Guard) -> Any:
+                guard()
+                method = getattr(driver, action, None)
+                if method is None:
+                    raise CuaDriverError(
+                        CUA_DRIVER_UNSUPPORTED,
+                        f"Driver {driver.name!r} does not implement {action}.",
+                    )
+                return method(**payload)
+
+            async def call_async(guard: Guard, driver: CuaDriver) -> Any:
+                # The SDK bridge is synchronous; run it off the event loop so a
+                # slow MCP call never blocks other sessions.
+                result = await asyncio.to_thread(_method, driver, guard)
+                guard()
+                return result
+
+            return await self.run_guarded_async(
+                session_id,
+                grant_id,
+                call_async,
+                action=action,
+                write=write,
+                window_id=window_id,
+                driver_name=driver_name,
+            )
 
         def call(guard: Guard, driver: CuaDriver) -> Any:
             guard()
@@ -566,9 +629,105 @@ class CuaService:
         self.leases.close_all()
 
     # ------------------------------------------------------------------
+    # Driver capability manifests
+    # ------------------------------------------------------------------
+    def driver_manifest(
+        self,
+        name: str,
+        *,
+        refresh: bool = False,
+        probe_native: bool = False,
+    ) -> dict[str, Any]:
+        """Capability manifest for one registered driver (structured, never raises).
+
+        ``probe_native`` asks the SDK adapter to create its in-process runtime
+        and read ``is_available``/``metadata``/``list_tools_json``; the default
+        probe stays cheap (platform + package import) so ``status()`` remains
+        side-effect free.
+        """
+        with self._manifest_lock:
+            cached = self._manifests.get(name)
+        if cached is not None and not refresh and not probe_native:
+            return dict(cached)
+        manifest = self._probe_manifest(name, probe_native=probe_native)
+        try:
+            payload = manifest.as_dict()
+        except Exception as exc:  # noqa: BLE001 - defensive: never leak a probe
+            payload = SdkManifest.unavailable(
+                name,
+                f"driver manifest serialisation failed: {exc.__class__.__name__}: {exc}",
+            ).as_dict()
+        with self._manifest_lock:
+            self._manifests[name] = payload
+        return dict(payload)
+
+    def driver_manifests(
+        self,
+        *,
+        refresh: bool = False,
+        probe_native: bool = False,
+    ) -> dict[str, dict[str, Any]]:
+        return {
+            name: self.driver_manifest(
+                name, refresh=refresh, probe_native=probe_native
+            )
+            for name in self.leases.drivers()
+        }
+
+    def _probe_manifest(self, name: str, *, probe_native: bool) -> SdkManifest:
+        platform = sdk_manifest.current_platform()
+        try:
+            if name == "cua_sdk":
+                factory = self.leases.factory(name)
+                if factory is not None:
+                    try:
+                        driver = factory()
+                    except Exception as exc:  # noqa: BLE001 - driver factories are third-party
+                        return SdkManifest.unavailable(
+                            name,
+                            f"cua_sdk driver failed to start: {exc.__class__.__name__}: {exc}",
+                            platform=platform,
+                        )
+                    probe = getattr(driver, "manifest", None)
+                    if callable(probe):
+                        result = probe(probe_native=probe_native)
+                        if isinstance(result, SdkManifest):
+                            return result
+                        if isinstance(result, dict):
+                            return SdkManifest.from_mapping(result, driver=name)
+                from .drivers.cua_driver_sdk import CuaDriverSdk
+
+                return CuaDriverSdk.probe(probe_native=probe_native)
+            if name not in self.leases.drivers():
+                return SdkManifest.unavailable(
+                    name,
+                    f"Computer Use driver {name!r} is not registered.",
+                    platform=platform,
+                )
+            native_windows_only = name == "windows"
+            available = not native_windows_only or platform == "win32"
+            return SdkManifest(
+                driver=name,
+                available=available,
+                platform=platform,
+                detail=(
+                    "registered driver does not publish a capability manifest"
+                    + ("" if available else "; this driver requires the win32 platform")
+                ),
+                metadata={"manifest": False, "requires_windows": native_windows_only},
+            )
+        except Exception as exc:  # noqa: BLE001 - probe must never leak
+            return SdkManifest.unavailable(
+                name,
+                f"driver manifest probe failed: {exc.__class__.__name__}: {exc}",
+                platform=platform,
+            )
+
+    # ------------------------------------------------------------------
     # Inspection
     # ------------------------------------------------------------------
     def status(self) -> dict[str, Any]:
+        manifests = self.driver_manifests()
         with self._lock:
             active = [item.as_dict() for item in self._active.values()]
             baseline = sorted(self._baseline)
@@ -576,6 +735,7 @@ class CuaService:
             "mode": self.permissions.mode,
             "manual_approval": bool(self.permissions.manual_approval),
             "drivers": self.leases.drivers(),
+            "driver_manifests": manifests,
             "leases": self.leases.active(),
             "session_leases": [list(key) for key in baseline],
             "active_actions": active,
@@ -589,6 +749,7 @@ class CuaService:
 
 
 __all__ = [
+    "ASYNC_DRIVERS",
     "ActionPermit",
     "ActiveAction",
     "CuaService",
