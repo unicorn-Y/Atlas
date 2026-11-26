@@ -32,9 +32,19 @@ never spawns a process itself.
 from __future__ import annotations
 
 import asyncio
+import json
+import os
 import re
-from collections.abc import Awaitable, Callable, Sequence
+import shutil
+import stat
+import sys
+import threading
+import time
+import uuid
+from collections.abc import Awaitable, Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +57,7 @@ from atlas.plugins.registry_plan import (
     normalize_registry,
     registry_plan,
 )
+from atlas.plugins.storage import validate_plugin_name
 
 _MAX_OUTPUT_CHARS = 4000
 _MAX_FAILURE_SUMMARY_CHARS = 500
@@ -377,12 +388,401 @@ def _path_flags() -> int:
     return re.IGNORECASE if os.name == "nt" else 0
 
 
+# ---------------------------------------------------------------------------
+# Bounded plugin import locks
+# ---------------------------------------------------------------------------
+#
+# A plugin import may load arbitrary code and can therefore hang (a module
+# doing a blocking call at import time). Callers that run on an event loop must
+# not wait forever for another thread's stuck import: they take a per-plugin
+# reentrant lock with a deadline, and give up with ``ImportLockTimeout``. The
+# reentrancy is what keeps a nested import of the same plugin (the plugin's own
+# module importing a sibling) from deadlocking against itself.
+
+
+class ImportLockTimeout(TimeoutError):  # noqa: N818 - public API name is fixed by HPACK-20
+    """The per-plugin import lock was not acquired before its deadline."""
+
+
+_IMPORT_LOCKS: dict[str, threading.RLock] = {}
+_IMPORT_LOCKS_GUARD = threading.Lock()
+
+
+@contextmanager
+def plugin_import_lock(name: str, *, timeout: float = 30.0) -> Iterator[None]:
+    """Serialise imports of one plugin, with a bounded cross-thread wait.
+
+    The same thread re-entering for the same name passes immediately (the lock
+    is reentrant); a different thread waits at most *timeout* seconds and then
+    raises :class:`ImportLockTimeout`. The lock table is guarded by one short
+    module lock, never held while waiting, so a slow plugin cannot block locks
+    of other names.
+    """
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("plugin import lock requires a non-empty plugin name")
+    lock_name = name.strip()
+    wait_seconds = float(timeout)
+    if wait_seconds <= 0:
+        raise ValueError("plugin import lock timeout must be positive")
+    with _IMPORT_LOCKS_GUARD:
+        lock = _IMPORT_LOCKS.setdefault(lock_name, threading.RLock())
+    if not lock.acquire(timeout=wait_seconds):
+        raise ImportLockTimeout(
+            f"timed out after {wait_seconds:g}s waiting for the plugin import lock of {lock_name!r}"
+        )
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+# ---------------------------------------------------------------------------
+# Generation publishing: stage, validate, swap, recover
+# ---------------------------------------------------------------------------
+#
+# An installed plugin is replaced by renaming a prepared directory over it. The
+# swap must never delete the live tree first: on Windows a reader's open handle
+# makes the rename fail, and the old install has to stay complete and readable
+# through that window. Each publish therefore renames the old tree to
+# ``.<name>.previous-<generation>`` and only then moves staging into place; a
+# failed second rename restores the old tree. The generation counter lives in
+# ``<parent>/.plugin-generations/<name>.json`` and is written atomically.
+
+GENERATIONS_DIRNAME = ".plugin-generations"
+
+_FS_RETRY_DELAYS = (0.05, 0.1, 0.2, 0.4, 0.8, 1.6, 2.0)
+_TRANSIENT_WINERRORS = frozenset({5, 32, 33})
+
+
+class PluginInstallRollback(RuntimeError):  # noqa: N818 - public API name is fixed by HPACK-20
+    """A publish refused or failed; the previous install is (still) in place."""
+
+    def __init__(self, message: str, *, reason: str | None = None) -> None:
+        super().__init__(message)
+        self.reason = reason or message
+
+
+@dataclass(frozen=True)
+class GenerationPublishResult:
+    """One successful generation swap and what it replaced."""
+
+    name: str
+    generation: int
+    path: str
+    previous_generation: int
+    rolled_back: bool
+    staging: str | None
+
+
+def _transient_fs_error(exc: OSError) -> bool:
+    """True when this OSError is a Windows lock that may clear on its own."""
+    if os.name != "nt":
+        return False
+    winerror = getattr(exc, "winerror", None)
+    if winerror is not None:
+        return int(winerror) in _TRANSIENT_WINERRORS
+    return isinstance(exc, PermissionError)
+
+
+def _retry_path_op(operation: Any) -> Any:
+    """Run a rename/replace, retrying transient Windows handle locks."""
+    for delay in _FS_RETRY_DELAYS:
+        try:
+            return operation()
+        except OSError as exc:
+            if not _transient_fs_error(exc):
+                raise
+            time.sleep(delay)
+    return operation()
+
+
+def _force_remove(function: Any, path: str, _exc: Any) -> None:
+    """rmtree error hook: clear a read-only bit and retry once, giving up quietly."""
+    try:
+        os.chmod(path, stat.S_IWRITE)
+    except OSError:
+        return
+    try:
+        function(path)
+    except OSError:
+        return
+
+
+def _remove_path_quiet(path: Path) -> bool:
+    """Best-effort removal of a file, symlink or tree; never raises OSError."""
+    try:
+        if path.is_symlink() or path.is_file():
+            path.unlink()
+        elif path.is_dir():
+            if sys.version_info >= (3, 12):
+                shutil.rmtree(path, onexc=_force_remove)
+            else:
+                shutil.rmtree(path, onerror=_force_remove)
+        else:
+            return False
+    except OSError:
+        return False
+    return True
+
+
+def _safe_name(name: str) -> str:
+    """Validate a plugin directory name with the storage module's one rule set."""
+    return validate_plugin_name(name)
+
+
+def _generation_file(target: Path) -> Path:
+    return target.parent / GENERATIONS_DIRNAME / f"{target.name}.json"
+
+
+def _read_generation(target: Path) -> int:
+    """The stored generation for *target*, or 0 when absent or unreadable."""
+    path = _generation_file(target)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return 0
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return 0
+    value = data.get("generation") if isinstance(data, dict) else None
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return 0
+
+
+def _write_generation(target: Path, generation: int) -> None:
+    """Atomically record the generation number next to the installed tree."""
+    directory = target.parent / GENERATIONS_DIRNAME
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"{target.name}.json"
+    temporary = directory / f".{target.name}.json.tmp-{uuid.uuid4().hex}"
+    payload = {
+        "name": target.name,
+        "generation": generation,
+        "updatedAt": datetime.now(UTC).isoformat(),
+    }
+    try:
+        temporary.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        _retry_path_op(lambda: temporary.replace(path))
+    finally:
+        if os.path.lexists(temporary):
+            _remove_path_quiet(temporary)
+
+
+def _assert_direct_child(path: Path, *, role: str) -> None:
+    """Refuse a path that is not exactly one safe segment under its parent."""
+    name = path.name
+    if not name or name in {".", ".."} or Path(name).name != name:
+        raise ValueError(f"{role} must name one directory segment: {str(path)!r}")
+    _safe_name(name)
+    resolved = path.resolve()
+    if resolved.parent != path.parent.resolve():
+        raise ValueError(f"{role} escapes its parent directory: {str(path)!r}")
+
+
+def _previous_dirs(parent: Path, name: str) -> list[tuple[int, Path]]:
+    """Numbered ``.<name>.previous-<n>`` trees, newest generation first."""
+    prefix = f".{name}.previous-"
+    try:
+        children = list(parent.iterdir())
+    except OSError:
+        return []
+    found: list[tuple[int, Path]] = []
+    for child in children:
+        if not child.name.startswith(prefix):
+            continue
+        suffix = child.name[len(prefix):]
+        if suffix.isdigit():
+            found.append((int(suffix), child))
+    return sorted(found, key=lambda item: item[0], reverse=True)
+
+
+def _safe_glob(parent: Path, pattern: str) -> list[Path]:
+    try:
+        return list(parent.glob(pattern))
+    except OSError:
+        return []
+
+
+def _cleanup_orphans(parent: Path, name: str) -> None:
+    """Remove staging/incoming leftovers of an interrupted publish for *name*.
+
+    Only interrupted-attempt names are touched; a live install's staging is
+    protected by the caller holding the plugin mutation/import lock. Never
+    enumerates other plugins' trees.
+    """
+    for pattern in (
+        f".{name}.incoming", f".{name}.staging-*", f".{name}.prepared-*",
+    ):
+        for path in _safe_glob(parent, pattern):
+            _remove_path_quiet(path)
+
+
+def _prune_previous(parent: Path, name: str, keep: int) -> list[str]:
+    """Keep the newest *keep* previous generations, delete older ones."""
+    limit = max(1, int(keep))
+    removed: list[str] = []
+    for _generation, path in _previous_dirs(parent, name)[limit:]:
+        if _remove_path_quiet(path):
+            removed.append(path.name)
+    return removed
+
+
+def publish_generation(
+    staging: Path, target: Path, *,
+    name: str,
+    validate: Callable[[Path], None] | None = None,
+    keep: int = 2,
+) -> GenerationPublishResult:
+    """Validate a staged plugin tree and swap it over *target* atomically.
+
+    *staging* must be an existing directory and a direct child of the target's
+    parent, so an install can never prepare bytes in one tree and publish them
+    into another. ``validate(staging)`` runs before the live tree is touched; on
+    failure (or when it raises), staging is removed and
+    :class:`PluginInstallRollback` is raised with the target unchanged.
+
+    Success renames the old target to ``.<name>.previous-<generation>``, moves
+    staging into place, and keeps at most *keep* previous trees. The generation
+    counter is recorded atomically before the swap (a failed swap can only skip
+    a number); if the second rename fails the old tree is renamed back and the
+    call raises a rollback error.
+    """
+    staging_path = Path(staging)
+    target_path = Path(target)
+    _safe_name(name)
+    if not staging_path.is_dir():
+        raise ValueError(f"staging directory does not exist: {staging_path}")
+    _assert_direct_child(target_path, role="generation target")
+    staging_resolved = staging_path.resolve()
+    target_resolved = target_path.resolve()
+    parent_resolved = target_path.parent.resolve()
+    if staging_resolved.parent != parent_resolved:
+        raise ValueError(
+            "staging directory must be a direct child of the target's parent directory"
+        )
+    if staging_resolved == target_resolved:
+        raise ValueError("staging and target directories must differ")
+
+    previous_generation = _read_generation(target_path)
+    generation = previous_generation + 1
+    moved_old = False
+    previous_path = target_path.parent / f".{name}.previous-{previous_generation}"
+    try:
+        if validate is not None:
+            try:
+                validate(staging_path)
+            except PluginInstallRollback:
+                raise
+            except (OSError, ValueError, RuntimeError, TypeError, KeyError, AttributeError) as exc:
+                raise PluginInstallRollback(
+                    f"staged plugin {name!r} failed validation: {exc}",
+                    reason=f"validation-failed: {type(exc).__name__}",
+                ) from exc
+        # Record the counter before the swap: if the swap then fails, the only
+        # damage is a skipped number, never a live tree that claims a generation
+        # it does not have. The counter file is written atomically.
+        try:
+            _write_generation(target_path, generation)
+        except OSError as exc:
+            raise PluginInstallRollback(
+                f"could not record generation {generation} for plugin {name!r}: {exc}",
+                reason="generation-write-failed",
+            ) from exc
+        try:
+            if os.path.lexists(previous_path):
+                if os.path.lexists(target_path):
+                    # An orphaned backup from a crashed attempt; the live tree
+                    # is authoritative, so the stale copy is redundant.
+                    _remove_path_quiet(previous_path)
+                else:
+                    raise PluginInstallRollback(
+                        f"cannot publish {name!r}: generation {previous_generation} is "
+                        f"already parked at {previous_path}",
+                        reason="generation-backup-conflict",
+                    )
+            if os.path.lexists(target_path):
+                _retry_path_op(lambda: target_path.replace(previous_path))
+                moved_old = True
+            _retry_path_op(lambda: staging_path.replace(target_path))
+        except OSError as exc:
+            if moved_old and os.path.lexists(previous_path):
+                try:
+                    _retry_path_op(lambda: previous_path.replace(target_path))
+                except OSError as restore_exc:
+                    raise PluginInstallRollback(
+                        f"publishing {name!r} failed ({exc}) and restoring the previous "
+                        f"generation failed ({restore_exc}); the previous tree is at "
+                        f"{previous_path}",
+                        reason="publish-and-restore-failed",
+                    ) from restore_exc
+            raise PluginInstallRollback(
+                f"publishing plugin {name!r} failed: {exc}",
+                reason="publish-failed",
+            ) from exc
+        _prune_previous(target_path.parent, name, keep)
+    finally:
+        if os.path.lexists(staging_path):
+            _remove_path_quiet(staging_path)
+    return GenerationPublishResult(
+        name=name,
+        generation=generation,
+        path=str(target_path),
+        previous_generation=previous_generation,
+        rolled_back=False,
+        staging=None,
+    )
+
+
+def recover_generation(target: Path, *, name: str) -> dict[str, Any]:
+    """Restore a crashed publish and clean interrupted-attempt leftovers.
+
+    If *target* is missing but ``.<name>.previous-<n>`` trees exist, the newest
+    is renamed back and reported. If the target is present, nothing is
+    restored. Both cases remove orphaned ``.<name>.incoming``/``.staging-*``
+    trees, and the call is idempotent. Run it at startup (or while holding the
+    plugin mutation lock) — it deletes staging trees it cannot tell apart from
+    a live attempt otherwise.
+    """
+    target_path = Path(target)
+    _safe_name(name)
+    parent = target_path.parent
+    _assert_direct_child(target_path, role="generation target")
+    if not parent.is_dir():
+        return {"name": name, "recovered": False, "generation": 0}
+    _cleanup_orphans(parent, name)
+    if os.path.lexists(target_path):
+        return {
+            "name": name,
+            "recovered": False,
+            "generation": _read_generation(target_path),
+        }
+    candidates = _previous_dirs(parent, name)
+    if not candidates:
+        return {"name": name, "recovered": False, "generation": 0}
+    generation, parked = candidates[0]
+    _retry_path_op(lambda: parked.replace(target_path))
+    return {
+        "name": name,
+        "recovered": True,
+        "generation": generation,
+        "restored_from": parked.name,
+    }
+
+
 __all__ = [
+    "GenerationPublishResult",
+    "ImportLockTimeout",
+    "PluginInstallRollback",
     "RegistryAttempt",
     "RegistryAttemptResult",
     "build_install_plan",
     "classify_registry_failure",
+    "plugin_import_lock",
+    "publish_generation",
     "raw_registry_urls",
+    "recover_generation",
     "redact_output",
     "run_registry_attempts",
 ]

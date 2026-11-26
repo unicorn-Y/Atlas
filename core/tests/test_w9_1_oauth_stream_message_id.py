@@ -198,7 +198,7 @@ def test_revoke_tokens_deletes_record(monkeypatch) -> None:
 async def test_legacy_file_token_storage_reads_but_never_writes_plaintext(
     tmp_path: Path, monkeypatch,
 ) -> None:
-    from atlas.tools.mcp_oauth import FileTokenStorage
+    from atlas.mcp.oauth.sdk_bridge import FileTokenStorage
 
     legacy = tmp_path / "srv.json"
     legacy.write_text(json.dumps({

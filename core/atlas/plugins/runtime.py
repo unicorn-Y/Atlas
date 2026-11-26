@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextvars
-from contextlib import contextmanager
 import dataclasses
 import functools
 import hashlib
@@ -22,6 +21,7 @@ import tempfile
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -45,13 +45,22 @@ from atlas.plugins.build_approval import (
     with_next_step,
 )
 from atlas.plugins.compatibility import ATLAS_VERSION, evaluate_plugin_compatibility
+from atlas.plugins.provider_kinds import (
+    PROVIDER_KINDS,
+    ProviderRegistry,
+    discover_provider_contributions,
+    parse_provider_declarations,
+)
 from atlas.plugins.registry_install import (
+    PluginInstallRollback,
     build_install_plan,
     classify_registry_failure,
+    publish_generation,
     redact_output,
     run_registry_attempts,
 )
 from atlas.plugins.registry_plan import RegistryPlan, attribute_failure
+from atlas.plugins.storage import validate_plugin_name
 from atlas.safety.approval_service import (
     ApprovalOutcome,
     ApprovalRequest,
@@ -69,6 +78,10 @@ _GIT_RETRY_DELAYS = (0.25, 0.6)
 #: directory swap is retried instead of failing the whole install immediately.
 _FS_RETRY_DELAYS = (0.05, 0.1, 0.2, 0.4, 0.8, 1.6, 2.0)
 _TRANSIENT_WINERRORS = frozenset({5, 32, 33})
+#: Validation errors that must not block an install: the loader filters these
+#: hook entries out rather than executing them, so they cannot make the package
+#: unusable. Everything else that ``validate`` calls an error does block.
+_STAGING_TOLERATED_CODES = frozenset({"hook_event_unknown"})
 _PLUGIN_MUTATION_OWNER: contextvars.ContextVar[object | None] = contextvars.ContextVar(
     "atlas_plugin_mutation_owner", default=None,
 )
@@ -191,6 +204,14 @@ def _inside(root: Path, value: str | Path) -> Path:
     resolved = path.resolve()
     resolved.relative_to(root.resolve())
     return resolved
+
+
+def _is_under(path: Path, base: Path) -> bool:
+    """True when *path* resolves inside *base*; an unresolvable path is not."""
+    try:
+        return path.resolve().is_relative_to(base.resolve())
+    except (OSError, ValueError):
+        return False
 
 
 def _expand_root(value: Any, root: Path) -> Any:
@@ -2065,6 +2086,7 @@ class PluginRuntime:
     def discover(self) -> list[dict[str, Any]]:
         """List available plugin bundles, preferring user-installed copies."""
         plugins: dict[str, dict[str, Any]] = {}
+        provider_rows = self._provider_kind_rows_by_root()
         for root in self._all_plugin_roots():
             manifest_path, base_manifest = _manifest(root)
             # Source records are keyed by plugin name; marketplace/git installs
@@ -2124,6 +2146,10 @@ class PluginRuntime:
                 "loaded": loaded,
                 "update_available": bool(source.get("update_available", False)) if isinstance(source, dict) else False,
                 "update_error": str(source.get("update_error") or "") if isinstance(source, dict) else "",
+                # Provider declarations projected for this plugin only. Each row
+                # answers "can this kind/id be selected right now", never "is the
+                # plugin enabled": the two switches are deliberately independent.
+                "provider_kinds": provider_rows.get(self._resolved_key(root), []),
             }
             plugin_info["capability_groups"] = self._capability_projection(
                 root, manifest, loaded_state=self._loaded.get(name) if enabled else None,
@@ -2131,6 +2157,81 @@ class PluginRuntime:
             )
             plugins[name] = plugin_info
         return list(plugins.values())
+
+    # --- provider kinds ----------------------------------------------------
+    #
+    # A provider kind (web/image/video/memory/context/cron) has exactly one
+    # active implementation. The selection is its own persisted key, never the
+    # ``enabled`` flag: enabling a plugin only loads its skills/commands/hooks,
+    # and a provider is chosen explicitly (or falls back to the built-in one).
+
+    @staticmethod
+    def _resolved_key(path: Path) -> str:
+        try:
+            return str(path.resolve())
+        except (OSError, ValueError):
+            return str(path)
+
+    def provider_registry(self) -> ProviderRegistry:
+        """A registry over the live plugin dirs and the persisted provider state."""
+        state = self._state.get("provider_kinds")
+        if not isinstance(state, dict):
+            state = {}
+            self._state["provider_kinds"] = state
+        # ``_save_state`` takes no argument; this adapter persists the shared
+        # dict it already holds (the registry mutates it in place).
+        return ProviderRegistry(
+            dirs=self._dirs,
+            bundled_dirs=self._bundled_dirs,
+            state=state,
+            persist=self._persist_provider_state,
+            skill_withdrawer=self._withdraw_provider_skills,
+        )
+
+    def _persist_provider_state(self, _state: dict[str, Any]) -> None:
+        """Persist provider state; the registry owns the same dict as ``_state``."""
+        self._save_state()
+
+    def _withdraw_provider_skills(self, provider_id: str) -> list[str]:
+        """Withdraw the skills a provider registered before it is switched away.
+
+        Attribution lives in ``state["provider_skills"]`` (provider id -> skill
+        names), the only durable record of which provider contributed what. The
+        actual unregistration stays with the normal plugin generation path, so
+        this only removes the bookkeeping and reports the names to the caller.
+        """
+        recorded = self._state.get("provider_skills")
+        if not isinstance(recorded, dict):
+            return []
+        entry = recorded.pop(provider_id, None)
+        if isinstance(entry, str) and entry.strip():
+            return [entry.strip()]
+        if isinstance(entry, list):
+            return [item.strip() for item in entry if isinstance(item, str) and item.strip()]
+        return []
+
+    def _provider_kind_rows_by_root(self) -> dict[str, list[dict[str, Any]]]:
+        """Per-plugin ``provider_kinds`` rows, keyed by resolved plugin root."""
+        rows: dict[str, list[dict[str, Any]]] = {}
+        registry = self.provider_registry()
+        for kind in PROVIDER_KINDS:
+            for contribution in registry.contributions(kind):
+                available, reason = registry.state_for(contribution)
+                rows.setdefault(self._resolved_key(Path(contribution.root)), []).append({
+                    "kind": contribution.kind,
+                    "id": contribution.provider_id,
+                    "available": available,
+                    "disabled_reason": reason,
+                })
+        return rows
+
+    def set_provider_active(self, kind: str, provider_id: str) -> dict[str, Any]:
+        """Select the active provider for one kind (explicit, never implicit)."""
+        return self.provider_registry().set_active(kind, provider_id)
+
+    def provider_kinds_snapshot(self) -> dict[str, Any]:
+        """Every provider kind with its contributions and selection."""
+        return self.provider_registry().snapshot()
 
     def put_config_layer(self, kind: str, name: str, rows: dict[str, Any]) -> None:
         """Persist a named profile/bundle or ordered row-id patch layer."""
@@ -2335,7 +2436,7 @@ class PluginRuntime:
         allowed = {"name", "version", "description", "displayName", "author", "homepage", "repository",
                    "license", "keywords", "metadata", "defaultEnabled", "skills", "commands", "agents",
                    "hooks", "mcpServers", "tools", "permissions", "outputStyles", "lspServers",
-                   "peerDependencies"}
+                   "peerDependencies", "providers", "provider"}
         for key in sorted(set(manifest) - allowed):
             add("warning", "unknown_field", f"字段 {key} 不在 Atlas 支持清单中，会被忽略。", key)
         for key in ("description", "displayName", "homepage", "repository", "license"):
@@ -2387,6 +2488,39 @@ class PluginRuntime:
             add("warning", "atlas_peer_exemption_active",
                 f"此插件版本已对 Atlas {ATLAS_VERSION} 启用精确版本兼容豁免。",
                 "peerDependencies")
+
+        # Provider declarations are one contribution among many: an unknown kind
+        # is only a warning (a newer plugin may declare one), while a malformed
+        # declaration for a known kind is an error the author must fix. A user
+        # provider shadowed by a bundled id is usable-looking but never
+        # selectable, so it is surfaced as a warning.
+        root_is_bundled = any(
+            _is_under(root, base) for base in self._bundled_dirs
+        )
+        provider_contributions, provider_problems = parse_provider_declarations(
+            manifest,
+            plugin=str(manifest.get("name") or root.name),
+            root=root,
+            manifest_path=manifest_path or root / "plugin.json",
+            bundled=root_is_bundled,
+            source="bundled" if root_is_bundled else "user",
+        )
+        for problem in provider_problems:
+            severity = "warning" if problem.get("code") == "unknown_kind" else "error"
+            add(severity, "provider_kind_invalid",
+                f"provider 声明无效：{problem.get('reason')}", "providers")
+        if not root_is_bundled and provider_contributions:
+            bundled_ids = {
+                (row.kind, row.provider_id)
+                for row in discover_provider_contributions(
+                    self._bundled_dirs, bundled_dirs=self._bundled_dirs,
+                )
+            }
+            for contribution in provider_contributions:
+                if (contribution.kind, contribution.provider_id) in bundled_ids:
+                    add("warning", "provider_shadowed",
+                        f"provider {contribution.kind}/{contribution.provider_id} 与内置 provider 同名，"
+                        "内置实现优先，此声明不可被选中。", "providers")
 
         for field in ("skills", "agents", "commands"):
             value = manifest.get(field)
@@ -3317,6 +3451,15 @@ class PluginRuntime:
 
     @_serializes_plugin_mutation(lambda self, source: self._mutation_name_for_source(source))
     def install_local(self, source: str | Path) -> dict[str, Any]:
+        """Install a local plugin through a validated generation swap.
+
+        The source is copied into a hidden staging directory next to the
+        installed target, validated there (manifest and components only — no
+        plugin code is imported), and only then renamed over the target. A bad
+        package leaves the previous generation byte-for-byte intact, and a
+        local patch layer is carried into staging before the swap so an upgrade
+        keeps the user's edits.
+        """
         source_root = self._plugin_root(Path(source))
         if source_root is None:
             raise ValueError(f"no plugin.json or plugin components found under {source}")
@@ -3326,10 +3469,72 @@ class PluginRuntime:
         # Installed layout convention: keep the source directory name; the
         # manifest name is only the plugin identity in state/discovery.
         target = self._installed_base() / source_root.name
-        self._copy_replace(source_root, target)
+        try:
+            validate_plugin_name(target.name)
+        except ValueError as exc:
+            raise ValueError(
+                f"plugin directory name {target.name!r} cannot be published: {exc}"
+            ) from exc
+        target.parent.mkdir(parents=True, exist_ok=True)
+        staging = target.parent / f".{target.name}.staging-{uuid.uuid4().hex[:12]}"
+        carried: dict[str, Any] | None = None
+        try:
+            self._copy_tree(source_root, staging, ignore=shutil.ignore_patterns(".git"))
+            if target.exists():
+                # Lift the patch layer out of the tree that is about to be
+                # replaced; ``_copy_replace`` used to do this inline.
+                carried = patch_layer.carry_over(target, staging)
+            published = publish_generation(
+                staging, target, name=target.name,
+                validate=lambda staged: self._validate_staged_plugin(
+                    staged, plugin_name=name,
+                ),
+            )
+        except PluginInstallRollback as exc:
+            raise ValueError(str(exc)) from exc
+        finally:
+            if staging.exists():
+                PluginRuntime._rmtree_quiet(staging)
+        if carried is not None and carried.get("had_patches"):
+            reapplied = patch_layer.reapply(target)
+            log.info(
+                "plugin.patches_carried",
+                path=str(target), carried=carried["carried"], applied=reapplied["count"],
+            )
         self._state.setdefault("sources", {})[name] = {"source": "local", "path": str(Path(source_root).resolve())}
         self._save_state()
-        return {"name": name, "path": str(target)}
+        return {
+            "name": name,
+            "path": str(target),
+            "generation": published.generation,
+        }
+
+    def _validate_staged_plugin(self, staging: Path, *, plugin_name: str) -> None:
+        """Refuse a staged generation that ``validate`` rejects.
+
+        ``plugin_name`` pins the identity to the one the install will record
+        (manifest name, falling back to the directory name): staging itself is
+        dot-prefixed and must never become the identity used in diagnostics or
+        the self-conflict check. Unsupported hook points/events are tolerated
+        here: the loader filters those entries out instead of executing them,
+        so they cannot make an otherwise installable package unusable. Every
+        other error blocks.
+        """
+        validation = self.validate(staging, source_record={"plugin_name": plugin_name})
+        blocking = [
+            item for item in validation.get("diagnostics", ())
+            if item.get("severity") == "error"
+            and item.get("code") not in _STAGING_TOLERATED_CODES
+        ]
+        if not blocking:
+            return
+        detail = "; ".join(
+            f"{item.get('code')}: {item.get('message')}" for item in blocking[:5]
+        )
+        raise PluginInstallRollback(
+            f"插件清单校验未通过，安装已回滚：{detail}",
+            reason="validation-failed",
+        )
 
     def add_marketplace(self, source: str | Path, *, name: str | None = None, ref: str | None = None) -> dict[str, Any]:
         """Register a marketplace after validating the catalog it ships.

@@ -1085,7 +1085,7 @@ class MCPClient:
     async def _connect_sse(self, cfg: MCPServerConfig,
                            handle: MCPServerHandle) -> None:
         """Set up SSE transport."""
-        from atlas.tools.mcp_oauth import oauth_provider
+        from atlas.mcp.oauth.sdk_bridge import oauth_provider
 
         oauth = oauth_provider(cfg.name, cfg.url, scope=cfg.oauth_scope)
         auth = await oauth.__aenter__()
@@ -1099,7 +1099,7 @@ class MCPClient:
         if not cfg.url:
             raise ValueError("Streamable HTTP MCP server requires a URL")
         from contextlib import asynccontextmanager
-        from atlas.tools.mcp_oauth import oauth_provider
+        from atlas.mcp.oauth.sdk_bridge import oauth_provider
         from mcp.client.streamable_http import (
             create_mcp_http_client, streamable_http_client,
         )
