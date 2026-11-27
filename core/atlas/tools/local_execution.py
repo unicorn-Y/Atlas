@@ -1127,6 +1127,30 @@ def _wait_reason(record: LocalProcess, *, timed_out: bool = False) -> str:
     return "stdin_read" if record.pty else "inferred_idle"
 
 
+def _unique_normalized_edit_match(content: str, requested: str) -> tuple[list[int], str | None]:
+    """Return line numbers and exact source block for a unique whitespace-only match."""
+    def normalized_lines(value: str) -> list[str]:
+        value = value.replace("\r\n", "\n").replace("\r", "\n")
+        return [line.expandtabs(4).strip() for line in value.splitlines()]
+
+    wanted = normalized_lines(requested)
+    if not wanted or not any(wanted):
+        return [], None
+    source_lines = content.splitlines(keepends=True)
+    source_keys = [line.rstrip("\r\n").expandtabs(4).strip() for line in source_lines]
+    starts = [index for index in range(len(source_keys) - len(wanted) + 1)
+              if source_keys[index:index + len(wanted)] == wanted]
+    if not starts:
+        return [], None
+    if len(starts) != 1:
+        return [index + 1 for index in starts], None
+    start = starts[0]
+    offsets = [0]
+    for line in source_lines:
+        offsets.append(offsets[-1] + len(line))
+    return [start + 1], content[offsets[start]:offsets[start + len(wanted)]]
+
+
 class LocalExecutionRuntime:
     """Owns only processes it starts and exposes arbitrary-path local tools."""
 
@@ -2037,19 +2061,47 @@ class LocalExecutionRuntime:
         if not old_string:
             raise ValueError("old_string is required (use local_file write for new files)")
         expected = self._require_current_observation(path, args)
-        outcome = fs_replace.edit_file(
-            path, old_string, new_string,
-            replace_all=replace_all,
-            encoding=_normalized_encoding(args.get("encoding")),
-            expected=expected,
-            workspace_root=workspace,
-        )
+        encoding = _normalized_encoding(args.get("encoding"))
+        fuzzy_match_lines: list[int] = []
+        try:
+            outcome = fs_replace.edit_file(
+                path, old_string, new_string,
+                replace_all=replace_all,
+                encoding=encoding,
+                expected=expected,
+                workspace_root=workspace,
+            )
+        except ValueError as exc:
+            if "old_string not found" not in str(exc) or replace_all:
+                raise
+            # Only retry when trimming line-edge whitespace and expanding tabs
+            # yields one contiguous match. Multiple matches are a hard refusal.
+            snapshot = fs_replace.read_for_edit(path, encoding)
+            fuzzy_match_lines, candidate = _unique_normalized_edit_match(snapshot.text, old_string)
+            if len(fuzzy_match_lines) > 1:
+                raise ValueError(
+                    "old_string only matches after whitespace normalization at multiple locations "
+                    f"(lines {', '.join(map(str, fuzzy_match_lines))}); add more context"
+                ) from exc
+            if candidate is None:
+                raise
+            outcome = fs_replace.edit_file(
+                path, candidate, new_string,
+                replace_all=False,
+                encoding=encoding,
+                expected=expected,
+                workspace_root=workspace,
+            )
         self._record_observation(path, args, outcome.version)
-        return {
+        result = {
             "path": str(path),
             "replacements": outcome.replacements,
             "size": outcome.bytes_written,
         }
+        if fuzzy_match_lines:
+            result["normalized_match"] = True
+            result["matched_line"] = fuzzy_match_lines[0]
+        return result
 
     def _edit_batch_operation(self, args: dict[str, Any]) -> dict[str, Any]:
         """Validate every target and replacement before atomically replacing files."""

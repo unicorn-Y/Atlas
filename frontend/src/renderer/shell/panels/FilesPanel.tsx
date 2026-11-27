@@ -183,6 +183,7 @@ export default function FilesPanel({ workspace, onChooseWorkspace, refreshKey, o
   // C6R: 订阅内部「打开文件」请求；定位行列并滚动到对应代码位置。
   const openRequest = useAtlasStore((state) => state.fileOpenRequest);
   const [highlightLine, setHighlightLine] = useState<number | null>(null);
+  const [highlightRanges, setHighlightRanges] = useState<Array<{ start: number; end: number }>>([]);
   const [highlightColumn, setHighlightColumn] = useState<number | null>(null);
   const codeRef = useRef<HTMLPreElement | null>(null);
   const contextMenuRef = useRef<HTMLDivElement | null>(null);
@@ -228,7 +229,7 @@ export default function FilesPanel({ workspace, onChooseWorkspace, refreshKey, o
       }
     }
     setFile((current) => current?.path === path ? current : null);
-    setMode('preview'); setVersion(null); setShowVersionDiff(false); setHighlightLine(null); setHighlightColumn(null); setPdfError(''); setLightbox(false); setError('');
+    setMode('preview'); setVersion(null); setShowVersionDiff(false); setHighlightLine(null); setHighlightColumn(null); setHighlightRanges([]); setPdfError(''); setLightbox(false); setError('');
   };
   const movePreviewHistory = (direction: -1 | 1) => {
     const nextIndex = previewHistoryIndex + direction;
@@ -379,6 +380,24 @@ export default function FilesPanel({ workspace, onChooseWorkspace, refreshKey, o
     setHighlightLine(openRequest.line);
     setHighlightColumn(openRequest.column);
   }, [openRequest]);
+  useEffect(() => {
+    const onRanges = (event: Event) => {
+      const detail = (event as CustomEvent<{ file?: string; ranges?: Array<{ start: number; end: number }> }>).detail;
+      if (!detail?.file || !Array.isArray(detail.ranges)) return;
+      const target = detail.file.replace(/\\/g, '/').replace(/^\.\//, '');
+      const current = (openRequest?.file ?? selected).replace(/\\/g, '/').replace(/^\.\//, '');
+      if (target !== current) return;
+      const ranges = detail.ranges.filter((range) => Number.isInteger(range.start) && Number.isInteger(range.end)
+        && range.start > 0 && range.end >= range.start);
+      if (!ranges.length) return;
+      setHighlightRanges(ranges);
+      setHighlightLine(ranges[0].start);
+      setHighlightColumn(null);
+      setMode(previewOnly ? 'preview' : 'code');
+    };
+    window.addEventListener('atlas:file-open-ranges', onRanges);
+    return () => window.removeEventListener('atlas:file-open-ranges', onRanges);
+  }, [openRequest, selected, previewOnly]);
   // 定位请求的行列：先垂直居中，再水平滚动到目标字符。
   useEffect(() => {
     if (!highlightLine) return;
@@ -753,7 +772,8 @@ export default function FilesPanel({ workspace, onChooseWorkspace, refreshKey, o
           {shown.content.split('\n').map((text, index) => {
             const line = index + 1;
             const targetColumn = line === highlightLine && highlightColumn ? Math.max(0, Math.min(text.length, highlightColumn - 1)) : null;
-            return <span key={line} data-line={line} className={cn(line === highlightLine && 'bg-brand-soft text-fg shadow-[inset_2px_0_0_var(--brand)]')}>
+            const rangeHit = highlightRanges.some((range) => line >= range.start && line <= range.end);
+            return <span key={line} data-line={line} className={cn((rangeHit || line === highlightLine) && 'bg-brand-soft text-fg shadow-[inset_2px_0_0_var(--brand)]')}>
               {targetColumn === null ? text : <>{text.slice(0, targetColumn)}<span data-column-target className="border-l-2 border-danger bg-danger-soft">{text.slice(targetColumn, targetColumn + 1) || '\u00a0'}</span>{text.slice(targetColumn + 1)}</>}{'\n'}
             </span>;
           })}

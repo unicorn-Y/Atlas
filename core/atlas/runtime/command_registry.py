@@ -22,6 +22,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+import threading
 
 SURFACE_CLI = "cli"
 SURFACE_ACP = "acp"
@@ -143,6 +144,25 @@ COMMAND_REGISTRY: tuple[CommandSpec, ...] = (
     _acp("shutdown", "Stop the app-server process."),
     _channel("stop", "Stop the sender's own run in this chat."),
 )
+
+
+# File-backed slash commands are added at runtime and are intentionally kept out of
+# the immutable built-in table. Consumers can use this revision to invalidate views.
+_dynamic_revision_lock = threading.Lock()
+_dynamic_revision = 0
+
+
+def refresh_dynamic_commands() -> int:
+    """Advance the revision after a user or project command changes on disk."""
+    global _dynamic_revision
+    with _dynamic_revision_lock:
+        _dynamic_revision += 1
+        return _dynamic_revision
+
+
+def dynamic_commands_revision() -> int:
+    with _dynamic_revision_lock:
+        return _dynamic_revision
 
 
 class RegistryError(ValueError):
@@ -269,8 +289,10 @@ __all__ = [
     "assert_valid_registry",
     "by_name",
     "completion_rows",
+    "dynamic_commands_revision",
     "help_rows",
     "iter_by_surface",
+    "refresh_dynamic_commands",
     "slack_commands",
     "surface_names",
     "telegram_commands",

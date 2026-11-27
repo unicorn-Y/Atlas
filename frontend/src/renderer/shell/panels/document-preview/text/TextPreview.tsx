@@ -34,6 +34,8 @@ import {
 export interface TextPreviewProps extends DocumentBodyProps {
   /** 每页行数，默认 {@link DEFAULT_PAGE_LINES}。 */
   readonly pageLines?: number;
+  /** 1 起、闭区间的多行定位范围。 */
+  readonly lineRanges?: readonly { readonly start: number; readonly end: number }[];
 }
 
 /**
@@ -41,7 +43,7 @@ export interface TextPreviewProps extends DocumentBodyProps {
  * @param props - 文档内容、高亮行与可选页大小。
  * @returns 带行号与页导航的文本视图。
  */
-export function TextPreview({ path, definition, content, highlightLine, onClose, onCiteToChat, pageLines = DEFAULT_PAGE_LINES }: TextPreviewProps): ReactNode {
+export function TextPreview({ path, definition, content, highlightLine, lineRanges = [], onClose, onCiteToChat, pageLines = DEFAULT_PAGE_LINES }: TextPreviewProps): ReactNode {
   const resolved = useMemo(() => resolveTextContent(content), [content]);
   const [wrap, setWrap] = useState(definition.wrap !== false);
   const [pageIndex, setPageIndex] = useState(() => pageIndexForLine(highlightLine ?? 1, pageLines));
@@ -70,7 +72,7 @@ export function TextPreview({ path, definition, content, highlightLine, onClose,
     if (row instanceof HTMLElement && typeof row.scrollIntoView === 'function') {
       row.scrollIntoView({ block: 'center' });
     }
-  }, [highlightLine, safePage, clipped.text]);
+  }, [highlightLine, lineRanges, safePage, clipped.text]);
 
   if (resolved.binary) {
     return <UnviewableBody path={path} reason={binaryNotice()} onClose={onClose} />;
@@ -112,7 +114,7 @@ export function TextPreview({ path, definition, content, highlightLine, onClose,
       : <pre ref={bodyRef} className="m-0 min-h-0 flex-1 overflow-auto bg-code py-2 font-mono text-[12px] leading-[1.6] text-fg-2">
         {page.text.split('\n').map((text, index) => {
           const number = page.offset + index;
-          const active = number === highlightLine;
+          const active = number === highlightLine || lineRanges.some((range) => number >= range.start && number <= range.end);
           return <div key={number} data-textpreview-row={number} className={cn('flex', active && 'bg-brand-soft')}>
             <span aria-hidden className="sticky left-0 shrink-0 select-none bg-code px-2 text-right text-fg-3" style={{ width: `${gutter + 2}ch` }}>{formatLineNumber(number, gutter)}</span>
             <span data-textpreview-line={number} className={cn('min-w-0 flex-1 pl-2 pr-4 text-fg-2', active && 'text-fg shadow-[inset_2px_0_0_var(--brand)]')}

@@ -88,6 +88,19 @@ export function DocumentPreview({ path, content, load, onClose, highlightLine, c
   const definitions = useDocumentPreviewDefinitions();
   const resolution = useMemo(() => resolveDocumentPreview(definitions, path), [definitions, path]);
   const contentState = useDocumentContent(content, load, path);
+  const [lineRanges, setLineRanges] = useState<readonly { start: number; end: number }[]>([]);
+  useEffect(() => {
+    const normalize = (value: string) => value.replace(/\\/g, '/').replace(/^\.\//, '');
+    const onRanges = (event: Event) => {
+      const detail = (event as CustomEvent<{ file?: string; ranges?: Array<{ start: number; end: number }> }>).detail;
+      if (!detail?.file || normalize(detail.file) !== normalize(path) || !Array.isArray(detail.ranges)) return;
+      const valid = detail.ranges.filter((range) => Number.isInteger(range.start) && Number.isInteger(range.end)
+        && range.start > 0 && range.end >= range.start);
+      setLineRanges(valid);
+    };
+    window.addEventListener('atlas:file-open-ranges', onRanges);
+    return () => window.removeEventListener('atlas:file-open-ranges', onRanges);
+  }, [path]);
 
   const unviewable = (reason: string, title?: string): ReactNode => (
     <UnviewableBody path={path} reason={reason} onClose={onClose} title={title} />
@@ -113,10 +126,11 @@ export function DocumentPreview({ path, content, load, onClose, highlightLine, c
       body = unviewable('没有可读取的内容。');
     } else {
       const Renderer = definition.renderer;
+      const rendererProps = { path, definition, content: contentState.content, highlightLine: lineRanges[0]?.start ?? highlightLine,
+        lineRanges, onClose, onCiteToChat, onOpenExternal };
       body = <PreviewErrorBoundary key={`${definition.id}:${path}`}
         fallback={(message) => unviewable(`预览渲染失败：${message}`, '渲染失败')}>
-        <Renderer path={path} definition={definition} content={contentState.content} highlightLine={highlightLine}
-          onClose={onClose} onCiteToChat={onCiteToChat} onOpenExternal={onOpenExternal} />
+        <Renderer {...rendererProps} />
       </PreviewErrorBoundary>;
     }
   }

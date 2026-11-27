@@ -1,4 +1,4 @@
-/** Manage only Atlas user-level Markdown slash commands; other sources stay read-only. */
+/** Manage Atlas user and project Markdown slash commands; other sources stay read-only. */
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { FileText, Plus, Save, Trash2 } from 'lucide-react';
 import { api } from '../../services/api';
@@ -22,15 +22,16 @@ type CommandDocument = {
   description: string;
   argument_hint: string;
   body: string;
-  source: 'atlas';
+  source: string;
 };
 type Draft = { name: string; description: string; argument_hint: string; body: string };
+type Scope = 'atlas-user' | 'atlas-project' | 'claude-project';
 
 const NAME = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$/;
 const blank = (): Draft => ({ name: '', description: '', argument_hint: '', body: '' });
-const sourceLabel = (source: string) => source === 'atlas' ? 'Atlas 用户' : source === 'claude-user' ? 'Claude 用户' : source === 'claude-project' ? 'Claude 项目' : source === 'agents-project' ? '项目 Agent' : source === 'recipe' ? '配方' : source.startsWith('plugin:') ? '插件' : source;
+const sourceLabel = (source: string) => source === 'atlas' ? 'Atlas 用户' : source === 'atlas-project' ? 'Atlas 项目' : source === 'claude-user' ? 'Claude 用户' : source === 'claude-project' ? 'Claude 项目' : source === 'agents-project' ? '项目 Agent' : source === 'recipe' ? '配方' : source.startsWith('plugin:') ? '插件' : source;
 
-/** Read/write Atlas user command Markdown, with all other discovered commands shown read-only. */
+/** Read/write Atlas user and project command Markdown, with external sources shown read-only. */
 export default function CustomCommandsPanel({ apiBaseUrl }: { apiBaseUrl: string }) {
   const alive = usePanelAlive();
   const workspace = useAtlasStore((state) => state.conversations.find((item) => item.id === state.activeConversationId)?.workspace);
@@ -38,13 +39,19 @@ export default function CustomCommandsPanel({ apiBaseUrl }: { apiBaseUrl: string
   const [selectedId, setSelectedId] = useState('');
   const [draft, setDraft] = useState<Draft | null>(null);
   const [isNew, setIsNew] = useState(false);
+  const [scope, setScope] = useState<Scope>('atlas-user');
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [deleteArmed, setDeleteArmed] = useState(false);
   const [query, setQuery] = useState('');
   const selected = commands.find((item) => item.id === selectedId) ?? null;
-  const manageable = Boolean(selected && selected.source === 'atlas' && NAME.test(selected.name));
+  const selectedScope: Scope | null = selected?.source === 'atlas' ? 'atlas-user' : selected?.source === 'atlas-project' ? 'atlas-project' : selected?.source === 'claude-project' ? 'claude-project' : null;
+  const manageable = Boolean(selected && selectedScope && NAME.test(selected.name));
+  const projectQuery = workspace ? `?${new URLSearchParams({ workspace })}` : '';
+  const documentPath = (target: Scope, name?: string) => target === 'atlas-user'
+    ? `/api/commands/atlas-user${name ? `/${encodeURIComponent(name)}` : ''}`
+    : `/api/commands/project/${target}${name ? `/${encodeURIComponent(name)}` : ''}${projectQuery}`;
   const field = 'h-9 rounded-[9px] bg-sunken px-3 text-[13px] text-fg outline-none shadow-[inset_0_0_0_1px_var(--line)] focus:shadow-[inset_0_0_0_1px_var(--brand)]';
   const area = cn(field, 'h-auto py-2 font-mono text-[12px] leading-[1.55]');
   const fail = (error: unknown) => setMessage({ ok: false, text: error instanceof Error ? error.message : String(error) });
@@ -64,16 +71,16 @@ export default function CustomCommandsPanel({ apiBaseUrl }: { apiBaseUrl: string
   useEffect(() => {
     setDeleteArmed(false);
     if (isNew) return;
-    if (!selected || selected.source !== 'atlas' || !NAME.test(selected.name)) { setDraft(null); return; }
+    if (!selected || !selectedScope || !NAME.test(selected.name)) { setDraft(null); return; }
     let current = true;
     setDraft(null);
     setBusy(true);
-    api<CommandDocument>(apiBaseUrl, `/api/commands/atlas-user/${encodeURIComponent(selected.name)}`)
+    api<CommandDocument>(apiBaseUrl, documentPath(selectedScope, selected.name))
       .then((document) => { if (current) setDraft({ name: document.name, description: document.description, argument_hint: document.argument_hint, body: document.body }); })
       .catch((error) => { if (current) fail(error); })
       .finally(() => { if (current) setBusy(false); });
     return () => { current = false; };
-  }, [apiBaseUrl, selectedId, commands, isNew]);
+  }, [apiBaseUrl, selectedId, commands, isNew, workspace]);
 
   const visible = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -89,10 +96,12 @@ export default function CustomCommandsPanel({ apiBaseUrl }: { apiBaseUrl: string
     if (!draft.body.trim()) { setMessage({ ok: false, text: '命令正文不能为空。' }); return; }
     setBusy(true);
     try {
+      const targetScope = isNew ? scope : selectedScope ?? scope;
+      if (targetScope !== 'atlas-user' && !workspace) { setMessage({ ok: false, text: '请先选择一个项目工作区，再创建或编辑项目命令。' }); return; }
       const payload = { ...(isNew ? { name } : {}), description: draft.description, argument_hint: draft.argument_hint, body: draft.body };
-      const saved = await api<CommandDocument>(apiBaseUrl, isNew ? '/api/commands/atlas-user' : `/api/commands/atlas-user/${encodeURIComponent(name)}`, { method: isNew ? 'POST' : 'PUT', json: payload });
+      const saved = await api<CommandDocument>(apiBaseUrl, documentPath(targetScope, isNew ? undefined : name), { method: isNew ? 'POST' : 'PUT', json: payload });
       setDraft({ name: saved.name, description: saved.description, argument_hint: saved.argument_hint, body: saved.body });
-      setIsNew(false); setSelectedId(saved.id); setMessage({ ok: true, text: 'Atlas 用户命令已保存。' });
+      setIsNew(false); setSelectedId(saved.id); setMessage({ ok: true, text: `${sourceLabel(saved.source)}命令已保存。` });
       await load();
       refreshChatCommands();
     } catch (error) { fail(error); }
@@ -104,21 +113,21 @@ export default function CustomCommandsPanel({ apiBaseUrl }: { apiBaseUrl: string
     if (!deleteArmed) { setDeleteArmed(true); return; }
     setBusy(true);
     try {
-      await api(apiBaseUrl, `/api/commands/atlas-user/${encodeURIComponent(selected.name)}`, { method: 'DELETE' });
+      await api(apiBaseUrl, documentPath(selectedScope!, selected.name), { method: 'DELETE' });
       const remaining = await load();
-      setSelectedId(remaining[0]?.id ?? ''); setDraft(null); setMessage({ ok: true, text: 'Atlas 用户命令已删除。' });
+      setSelectedId(remaining[0]?.id ?? ''); setDraft(null); setMessage({ ok: true, text: `${sourceLabel(selected.source)}命令已删除。` });
       refreshChatCommands();
     } catch (error) { fail(error); }
     finally { setBusy(false); setDeleteArmed(false); }
   };
 
   return <section className="grid gap-4" aria-label="自定义斜杠命令">
-    <header><h2 className="text-[15px] font-semibold text-fg">自定义斜杠命令</h2><p className="mt-1 text-[12.5px] text-fg-3">Atlas 命令保存到用户数据目录的 <code>commands/&lt;name&gt;.md</code>，可在聊天中用 <code>/{'{name}'}</code> 调用。项目、Claude 和插件命令仅在此列出，不会被写入或删除。</p></header>
+    <header><h2 className="text-[15px] font-semibold text-fg">自定义斜杠命令</h2><p className="mt-1 text-[12.5px] text-fg-3">支持管理 Atlas 用户命令，以及当前工作区中的 <code>.atlas/commands</code> 和 <code>.claude/commands</code> 命令。保存、删除后聊天输入框命令列表会即时刷新。</p></header>
     <div className="grid grid-cols-[220px_minmax(0,1fr)] gap-5">
       <nav className="grid content-start gap-2" aria-label="可用命令列表">
         <input aria-label="搜索命令" placeholder="搜索命令" value={query} onChange={(event) => setQuery(event.target.value)} className={field} />
         <div className="grid max-h-[28rem] content-start gap-1 overflow-auto">
-          {visible.map((command) => <button type="button" key={command.id} onClick={() => { setSelectedId(command.id); setIsNew(false); setMessage(null); }} aria-current={!isNew && selectedId === command.id}
+          {visible.map((command) => <button type="button" key={command.id} onClick={() => { setSelectedId(command.id); setIsNew(false); if (command.source === 'atlas') setScope('atlas-user'); else if (command.source === 'atlas-project' || command.source === 'claude-project') setScope(command.source); setMessage(null); }} aria-current={!isNew && selectedId === command.id}
             className={cn('rounded-lg px-2.5 py-2 text-left', !isNew && selectedId === command.id ? 'bg-selected text-fg' : 'text-fg-2 hover:bg-hover')}>
             <span className="flex items-center gap-1.5 text-[12.5px] font-medium"><FileText size={13} className="shrink-0 text-brand" /><span className="truncate">/{command.name}</span></span>
             <span className="mt-1 block truncate text-[10.5px] text-fg-3">{sourceLabel(command.source)}{command.argument_hint ? ` · ${command.argument_hint}` : ''}</span>
@@ -126,7 +135,8 @@ export default function CustomCommandsPanel({ apiBaseUrl }: { apiBaseUrl: string
           </button>)}
           {!visible.length && <p className="px-2 py-3 text-[11.5px] text-fg-3">{loading ? '正在读取命令…' : '没有找到命令。'}</p>}
         </div>
-        <Button variant="ghost" size="sm" className="justify-start" onClick={() => { setDraft(blank()); setSelectedId(''); setIsNew(true); setMessage(null); }}><Plus />新建 Atlas 命令</Button>
+        <label className="grid gap-1 px-1 text-[11px] text-fg-3">新命令保存范围<select aria-label="新命令保存范围" value={scope} onChange={(event) => setScope(event.target.value as Scope)} className={field}><option value="atlas-user">Atlas 用户</option><option value="atlas-project" disabled={!workspace}>Atlas 项目</option><option value="claude-project" disabled={!workspace}>Claude 项目</option></select></label>
+        <Button variant="ghost" size="sm" className="justify-start" onClick={() => { setDraft(blank()); setSelectedId(''); setIsNew(true); setMessage(null); }}><Plus />新建命令</Button>
       </nav>
 
       {draft ? <form onSubmit={(event) => void save(event)} className="grid content-start gap-3 text-[12.5px] text-fg-2">
@@ -136,8 +146,8 @@ export default function CustomCommandsPanel({ apiBaseUrl }: { apiBaseUrl: string
         </div>
         <label className="grid gap-1">说明（可选）<input value={draft.description} onChange={(event) => setDraft({ ...draft, description: event.target.value })} className={field} placeholder="告诉你这个命令做什么" /></label>
         <label className="grid gap-1">Markdown 命令正文 <small className="text-fg-3">支持 Claude 风格参数占位符，例如 $ARGUMENTS、$1 或 $FILE。</small><textarea required rows={16} value={draft.body} onChange={(event) => setDraft({ ...draft, body: event.target.value })} className={area} placeholder="检查 $ARGUMENTS，并给出简洁的结论。" /></label>
-        <div className="flex gap-2"><Button type="submit" variant="primary" disabled={busy}><Save />{busy ? '保存中…' : '保存命令'}</Button>{!isNew && manageable && <Button type="button" variant="danger" disabled={busy} onClick={() => void remove()}><Trash2 />{deleteArmed ? '再次点击确认删除' : '删除'}</Button>}</div>
-      </form> : <div className="grid min-h-48 place-items-center rounded-xl border border-dashed border-line px-4 text-center text-[12px] text-fg-3">{selected ? <>「/{selected.name}」来自 {sourceLabel(selected.source)}，在这里仅供查看。<br />可管理的 Atlas 用户命令只写入 Atlas 用户数据目录。</> : '选择一个 Atlas 用户命令，或新建命令。'}</div>}
+        <div className="flex gap-2"><Button type="submit" variant="primary" disabled={busy || (scope !== 'atlas-user' && !workspace)}><Save />{busy ? '保存中…' : '保存命令'}</Button>{!isNew && manageable && <Button type="button" variant="danger" disabled={busy} onClick={() => void remove()}><Trash2 />{deleteArmed ? '再次点击确认删除' : '删除'}</Button>}</div>
+      </form> : <div className="grid min-h-48 place-items-center rounded-xl border border-dashed border-line px-4 text-center text-[12px] text-fg-3">{selected ? <>「/{selected.name}」来自 {sourceLabel(selected.source)}。<br />可管理 Atlas 用户命令及当前工作区的 Atlas / Claude 项目命令。</> : '选择一个可管理的命令，或新建命令。'}</div>}
     </div>
     {message && <p role="status" className={cn('whitespace-pre-wrap text-[12px]', message.ok ? 'text-brand' : 'text-danger')}>{message.text}</p>}
   </section>;

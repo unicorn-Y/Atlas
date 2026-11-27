@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import os
 import re
 import secrets
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from datetime import UTC, datetime
@@ -21,8 +23,9 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 import structlog
+import yaml
 
 from atlas.api.skills_market_router import get_market
 
@@ -50,9 +53,165 @@ from atlas.skills.lifecycle import (
 
 from atlas.api.app_services import AppServices
 from atlas.api.dependencies import get_app_services
+from atlas.runtime.commands import _frontmatter, refresh_user_command_registry
 
 router = APIRouter()
 log = structlog.get_logger(__name__)
+
+
+class ProjectCommandPayload(BaseModel):
+    name: str | None = Field(default=None, max_length=63)
+    description: str = Field(default="", max_length=500)
+    argument_hint: str = Field(default="", max_length=200)
+    body: str = Field(min_length=1, max_length=100_000)
+
+
+_PROJECT_COMMAND_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,62}\Z")
+_PROJECT_COMMAND_DIRS = {"atlas-project": (".atlas", "commands"), "claude-project": (".claude", "commands")}
+
+
+def _project_command_path(workspace: str, source: str, name: str, *, create: bool = False) -> Path:
+    """Resolve a flat project command inside its selected workspace and reject symlinks."""
+    if source not in _PROJECT_COMMAND_DIRS:
+        raise HTTPException(status_code=422, detail="source must be atlas-project or claude-project")
+    if not _PROJECT_COMMAND_NAME.fullmatch(name):
+        raise HTTPException(status_code=422, detail="name must be a 1-63 character command slug")
+    root = Path(workspace).expanduser()
+    if root.is_symlink() or not root.exists() or not root.is_dir():
+        raise HTTPException(status_code=422, detail="workspace must be an existing directory")
+    command_root = root.joinpath(*_PROJECT_COMMAND_DIRS[source])
+    if any(
+        (root / Path(*_PROJECT_COMMAND_DIRS[source][:index])).is_symlink()
+        for index in range(1, len(_PROJECT_COMMAND_DIRS[source]) + 1)
+    ):
+        raise HTTPException(status_code=409, detail="Project commands directory cannot be a symbolic link")
+    if not command_root.exists() and create:
+        command_root.mkdir(parents=True, exist_ok=True)
+    if not command_root.exists():
+        raise HTTPException(status_code=404, detail="Project commands directory does not exist")
+    if not command_root.is_dir():
+        raise HTTPException(status_code=409, detail="Project commands path is not a directory")
+    target = command_root / f"{name}.md"
+    if target.is_symlink():
+        raise HTTPException(status_code=409, detail="Symbolic-link command files are not managed")
+    try:
+        if target.resolve(strict=False).parent != command_root.resolve(strict=True):
+            raise HTTPException(status_code=422, detail="Command path escapes the project directory")
+    except OSError as exc:
+        raise HTTPException(status_code=409, detail="Cannot safely resolve project command path") from exc
+    return target
+
+
+def _write_project_command(target: Path, metadata: dict[str, Any], body: str, *, create_only: bool) -> None:
+    document = (
+        f"---\n{yaml.safe_dump(metadata, allow_unicode=True, sort_keys=False)}---\n\n{body}"
+        + ("" if body.endswith("\n") else "\n")
+    )
+    temp: Path | None = None
+    try:
+        descriptor, raw = tempfile.mkstemp(prefix=f".{target.stem}-", suffix=".tmp", dir=target.parent)
+        temp = Path(raw)
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as stream:
+            stream.write(document)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if create_only:
+            os.link(temp, target)
+            temp.unlink()
+        else:
+            os.replace(temp, target)
+    except FileExistsError as exc:
+        raise HTTPException(status_code=409, detail="A project command already uses this name") from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Could not save project command: {exc}") from exc
+    finally:
+        if temp is not None and temp.exists():
+            temp.unlink(missing_ok=True)
+
+
+def _project_command_response(source: str, name: str, metadata: dict[str, Any], body: str) -> dict[str, Any]:
+    hint = metadata.get("argument-hint") or ""
+    if isinstance(hint, list):
+        hint = " ".join(str(item) for item in hint)
+    return {
+        "id": f"{source}:{name}",
+        "name": name,
+        "description": str(metadata.get("description") or "").strip(),
+        "argument_hint": str(hint).strip(),
+        "body": body,
+        "source": source,
+    }
+
+
+@router.get("/api/commands/project/{source}/{name}")
+async def get_project_command(
+    source: str, name: str, workspace: str = Query(..., min_length=1),
+) -> dict[str, Any]:
+    target = _project_command_path(workspace, source, name)
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="Project command not found")
+    try:
+        metadata, body = _frontmatter(target.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError, yaml.YAMLError) as exc:
+        raise HTTPException(status_code=422, detail="Existing command frontmatter cannot be safely edited") from exc
+    return _project_command_response(source, name, metadata, body)
+
+
+@router.post("/api/commands/project/{source}", status_code=201)
+async def create_project_command(
+    source: str, payload: ProjectCommandPayload, workspace: str = Query(..., min_length=1),
+) -> dict[str, Any]:
+    name = str(payload.name or "")
+    target = _project_command_path(workspace, source, name, create=True)
+    for item in target.parent.iterdir():
+        if item.suffix == ".md" and item.stem.casefold() == name.casefold():
+            raise HTTPException(status_code=409, detail="A project command already uses this name")
+    metadata = {}
+    if payload.description.strip():
+        metadata["description"] = payload.description.strip()
+    if payload.argument_hint.strip():
+        metadata["argument-hint"] = payload.argument_hint.strip()
+    _write_project_command(target, metadata, payload.body, create_only=True)
+    refresh_user_command_registry()
+    return _project_command_response(source, name, metadata, payload.body)
+
+
+@router.put("/api/commands/project/{source}/{name}")
+async def update_project_command(
+    source: str, name: str, payload: ProjectCommandPayload, workspace: str = Query(..., min_length=1),
+) -> dict[str, Any]:
+    if payload.name and payload.name != name:
+        raise HTTPException(status_code=422, detail="Command names are immutable during editing")
+    target = _project_command_path(workspace, source, name)
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="Project command not found")
+    try:
+        metadata, _ = _frontmatter(target.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError, yaml.YAMLError) as exc:
+        raise HTTPException(status_code=422, detail="Existing command frontmatter cannot be safely edited") from exc
+    for key, value in (("description", payload.description.strip()), ("argument-hint", payload.argument_hint.strip())):
+        if value:
+            metadata[key] = value
+        else:
+            metadata.pop(key, None)
+    _write_project_command(target, metadata, payload.body, create_only=False)
+    refresh_user_command_registry()
+    return _project_command_response(source, name, metadata, payload.body)
+
+
+@router.delete("/api/commands/project/{source}/{name}")
+async def delete_project_command(
+    source: str, name: str, workspace: str = Query(..., min_length=1),
+) -> dict[str, Any]:
+    target = _project_command_path(workspace, source, name)
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="Project command not found")
+    try:
+        target.unlink()
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Could not remove project command: {exc}") from exc
+    refresh_user_command_registry()
+    return {"id": f"{source}:{name}", "deleted": True}
 
 
 def _server() -> Any:

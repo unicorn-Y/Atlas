@@ -535,7 +535,7 @@ async def _execute_run_phases(
             # further.
             try:
                 degraded = await asyncio.wait_for(
-                    _merge_library_recall_resident(state.context), timeout=1.0,
+                    _merge_library_recall_resident(state.context, session_id=request.conversation_id), timeout=1.0,
                 )
             except TimeoutError:
                 degraded = state.context
@@ -833,7 +833,7 @@ async def _phase_plan(agent, state: _RunState) -> AsyncIterator[dict[str, Any]]:
         yield {"type": "plan_updated", "plan": plan_value, "resumed": False}
 
 
-async def _merge_library_recall(context: Any, message: str) -> Any:
+async def _merge_library_recall(context: Any, message: str, *, session_id: str | None = None) -> Any:
     """Memory library slot (docs/memory/PLAN-V1.md): resident + cued memories go first."""
     try:
         from atlas.memory.library import get_library
@@ -843,7 +843,7 @@ async def _merge_library_recall(context: Any, message: str) -> Any:
             return context
         if os.environ.get("ATLAS_DEBUG_MEMORY_CITATIONS") == "1":
             log.info("agent.memory_citation_recall_started", memory_root=str(library.store.root))
-        recall = await asyncio.to_thread(library.recall, message)
+        recall = await asyncio.to_thread(library.recall, message, session_id=session_id)
         if os.environ.get("ATLAS_DEBUG_MEMORY_CITATIONS") == "1":
             log.info(
                 "agent.memory_citation_recall_finished",
@@ -858,7 +858,7 @@ async def _merge_library_recall(context: Any, message: str) -> Any:
     return _apply_recall(context, recall, bundle_memory)
 
 
-async def _merge_library_recall_resident(context: Any) -> Any:
+async def _merge_library_recall_resident(context: Any, *, session_id: str | None = None) -> Any:
     """Degraded recall used when the full recall overruns the pre-model budget.
 
     Drops the corpus-wide work (index sync, IDF scan, cued search) and keeps the
@@ -871,7 +871,7 @@ async def _merge_library_recall_resident(context: Any) -> Any:
         library = get_library()
         if library is None:
             return context
-        recall = await asyncio.to_thread(library.recall_resident)
+        recall = await asyncio.to_thread(library.recall_resident, session_id=session_id)
         bundle_memory = await asyncio.to_thread(_loaded_bundle_memory, library)
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
             ImportError) as exc:
@@ -1086,7 +1086,9 @@ async def _phase_context(agent, state: _RunState) -> AsyncIterator[dict[str, Any
                         state.context["project_memories"] = project_memories
                         state.context["turn_recall"] = str(state.context.get("turn_recall") or "") + "\nProject memories (private to this project):\n" + "\n".join(f"- {row['text']}" for row in project_memories)
             if state.context["use_memories"] and not project_only:
-                state.context = await _merge_library_recall(state.context, state.message)
+                state.context = await _merge_library_recall(
+                    state.context, state.message, session_id=request.conversation_id,
+                )
         runtime.maintenance_context = {
             "project_state": state.plan.to_dict() if state.plan else None,
             "unresolved_work": [
