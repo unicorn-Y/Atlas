@@ -147,7 +147,12 @@ class CompletionEngine:
         *,
         directories_only: bool,
     ) -> CompletionResult:
-        raw = token[1:] if token.startswith("@") else token
+        reference = token.startswith("@")
+        raw_token = token[1:] if reference else token
+        quote = raw_token[0] if raw_token[:1] in {"'", '"'} else ""
+        raw = raw_token[1:] if quote else raw_token
+        if quote and raw.endswith(quote):
+            raw = raw[:-1]
         absolute = Path(raw).expanduser().is_absolute()
         directory, prefix = _split_path(raw, self.workspace)
         try:
@@ -172,6 +177,11 @@ class CompletionEngine:
             if directories_only and not is_dir:
                 continue
             text = _completion_text(entry, self.workspace, absolute, is_dir)
+            if reference:
+                text = "@" + (quote if quote else "") + text
+            if quote:
+                if not is_dir:
+                    text += quote
             display = name + (os.sep if is_dir else "")
             items.append(CompletionItem(text, display, "path"))
         texts = [item.text for item in items]
@@ -205,11 +215,21 @@ def apply_completion(editor: object, result: CompletionResult) -> bool:
 
 
 def _token_at(text: str, cursor: int) -> tuple[int, int, str]:
-    start = cursor
-    while start > 0 and not text[start - 1].isspace():
-        start -= 1
+    start = 0
+    quote = ""
+    for index, char in enumerate(text[:cursor]):
+        if char in {"'", '"'} and (index == 0 or text[index - 1] != "\\"):
+            quote = "" if quote == char else (char if not quote else quote)
+        elif char.isspace() and not quote:
+            start = index + 1
     end = cursor
-    while end < len(text) and not text[end].isspace():
+    quote = ""
+    while end < len(text):
+        char = text[end]
+        if char in {"'", '"'} and (end == 0 or text[end - 1] != "\\"):
+            quote = "" if quote == char else (char if not quote else quote)
+        elif char.isspace() and not quote:
+            break
         end += 1
     return start, end, text[start:end]
 

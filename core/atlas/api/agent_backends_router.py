@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
+import uuid
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Annotated, Any
@@ -37,6 +39,52 @@ class AgentSessionStartRequest(BaseModel):
 
 class AgentPromptRequest(BaseModel):
     prompt: str
+
+
+class AgentTaskRequest(BaseModel):
+    prompt: str
+    cwd: str | None = None
+
+
+def _task_store(host: Any) -> dict[str, dict[str, Any]]:
+    """Keep task state beside the app-owned backend host, never globally."""
+    tasks = getattr(host, "_atlas_external_tasks", None)
+    if tasks is None:
+        tasks = {}
+        setattr(host, "_atlas_external_tasks", tasks)
+    return tasks
+
+
+async def _consume_agent_task(host: Any, task: dict[str, Any]) -> None:
+    parts: list[str] = []
+    events: list[dict[str, Any]] = []
+    try:
+        async for event in host.events(task["session_id"]):
+            payload = {"type": event.type, **event.data}
+            if len(events) < 1000:
+                events.append(payload)
+            text = payload.get("text")
+            if isinstance(text, str):
+                parts.append(text)
+            if event.type == "error":
+                task["status"] = "failed"
+                task["error"] = str(payload.get("detail") or "External agent failed")
+        if task.get("status") not in {"failed", "cancelled"}:
+            task["status"] = "completed"
+    except asyncio.CancelledError:
+        task["status"] = "cancelled"
+        raise
+    except Exception as exc:  # noqa: BLE001 - persist a public task failure
+        task["status"] = "failed"
+        task["error"] = str(exc) or type(exc).__name__
+    finally:
+        task["events"] = events
+        task["result"] = "".join(parts)
+        task["updated_at"] = time.time()
+        try:
+            await host.close(task["session_id"])
+        except (KeyError, RuntimeError):
+            pass
 
 
 def _server() -> Any:
@@ -194,7 +242,93 @@ async def prompt_agent_backend(
             payload = {"type": event.type, **event.data}
             yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
-    return StreamingResponse(stream_events(), media_type="text/event-stream")
+    return StreamingResponse(
+        stream_events(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@router.post("/api/agent/backends/{name}/tasks", status_code=202)
+async def create_agent_backend_task(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    name: str, req: AgentTaskRequest,
+) -> dict[str, Any]:
+    """Start an external-agent turn and return a pollable task identifier."""
+    host = _service("agent_backend_host", services)
+    if host is None:
+        raise HTTPException(status_code=503, detail="Agent backend host is unavailable")
+    try:
+        session = await asyncio.wait_for(host.start(name, req.cwd), timeout=_SESSION_START_TIMEOUT)
+        await host.send(session.id, req.prompt)
+    except KeyError:
+        raise HTTPException(
+            status_code=404, detail=f"Agent backend or session not found: {name}"
+        ) from None
+    except (OSError, RuntimeError, TimeoutError, ValueError) as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Agent task failed to start: {type(exc).__name__}",
+        ) from None
+    task_id = f"agt_{uuid.uuid4().hex}"
+    task = {
+        "id": task_id, "backend": name, "session_id": session.id,
+        "status": "running", "created_at": time.time(), "updated_at": time.time(),
+        "result": "", "events": [], "error": None,
+    }
+    _task_store(host)[task_id] = task
+    task["worker"] = asyncio.create_task(_consume_agent_task(host, task))
+    return {key: task[key] for key in ("id", "backend", "session_id", "status", "created_at")}
+
+
+@router.get("/api/agent/tasks/{task_id}")
+async def get_agent_backend_task(
+    services: Annotated[AppServices, Depends(get_app_services)], task_id: str,
+) -> dict[str, Any]:
+    host = _service("agent_backend_host", services)
+    task = _task_store(host).get(task_id) if host is not None else None
+    if task is None:
+        raise HTTPException(status_code=404, detail="Agent task not found")
+    return {
+        key: value for key, value in task.items()
+        if key != "worker" and key not in {"result", "events"}
+    }
+
+
+@router.get("/api/agent/tasks/{task_id}/result")
+async def get_agent_backend_task_result(
+    services: Annotated[AppServices, Depends(get_app_services)], task_id: str,
+) -> dict[str, Any]:
+    host = _service("agent_backend_host", services)
+    task = _task_store(host).get(task_id) if host is not None else None
+    if task is None:
+        raise HTTPException(status_code=404, detail="Agent task not found")
+    if task["status"] == "running":
+        raise HTTPException(status_code=409, detail="Agent task is still running")
+    return {key: task[key] for key in ("id", "status", "result", "events", "error")}
+
+
+@router.post("/api/agent/tasks/{task_id}/cancel")
+async def cancel_agent_backend_task(
+    services: Annotated[AppServices, Depends(get_app_services)], task_id: str,
+) -> dict[str, Any]:
+    host = _service("agent_backend_host", services)
+    task = _task_store(host).get(task_id) if host is not None else None
+    if task is None:
+        raise HTTPException(status_code=404, detail="Agent task not found")
+    if task["status"] != "running":
+        return {"id": task_id, "status": task["status"]}
+    try:
+        await host.cancel(task["session_id"])
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Agent session not found") from None
+    task["status"] = "cancelled"
+    task["updated_at"] = time.time()
+    return {"id": task_id, "status": task["status"]}
 
 
 @router.post("/api/agent/sessions/{session_id}/cancel")

@@ -59,6 +59,10 @@ class KeyAction(StrEnum):
     UNDO = "undo"
     REDO = "redo"
     SELECT_ALL = "select_all"
+    PASTE_CLIPBOARD = "paste_clipboard"
+    TOGGLE_TOOL_OUTPUTS = "toggle_tool_outputs"
+    NEXT_TOOL_OUTPUT = "next_tool_output"
+    PREVIOUS_TOOL_OUTPUT = "previous_tool_output"
     CANCEL = "cancel"
     EOF = "eof"
     ESCAPE = "escape"
@@ -101,7 +105,9 @@ _CONTROL_KEYS: dict[str, KeyAction] = {
     "\x10": KeyAction.UP,
     "\x12": KeyAction.REDO,
     "\x15": KeyAction.KILL_TO_START,
+    "\x16": KeyAction.PASTE_CLIPBOARD,
     "\x17": KeyAction.DELETE_WORD_BACK,
+    "\x0f": KeyAction.TOGGLE_TOOL_OUTPUTS,
     "\x19": KeyAction.YANK,
     "\x1a": KeyAction.UNDO,
     "\x1f": KeyAction.UNDO,
@@ -120,6 +126,9 @@ _ALT_KEYS: dict[str, KeyAction] = {
     "\x08": KeyAction.DELETE_WORD_BACK,
     "\r": KeyAction.NEWLINE,
     "\n": KeyAction.NEWLINE,
+    "o": KeyAction.TOGGLE_TOOL_OUTPUTS,
+    "p": KeyAction.PREVIOUS_TOOL_OUTPUT,
+    "n": KeyAction.NEXT_TOOL_OUTPUT,
 }
 
 _TILDE_KEYS: dict[str, KeyAction] = {
@@ -369,6 +378,8 @@ class KeyDecoder:
             return KeyEvent(KeyAction.CANCEL)
         if code == 100 and ctrl:
             return KeyEvent(KeyAction.EOF)
+        if code == 118 and ctrl:
+            return KeyEvent(KeyAction.PASTE_CLIPBOARD)
         if code >= 32:
             return KeyEvent(KeyAction.TEXT, chr(code))
         return KeyEvent(KeyAction.ESCAPE)

@@ -27,6 +27,7 @@ __all__ = [
     "ApprovalRequest",
     "EventStreamRenderer",
     "ToolDisplay",
+    "TranscriptViews",
     "TurnState",
     "UsageTotals",
 ]
@@ -176,6 +177,51 @@ class TurnState:
         self.ended_at = None
 
 
+@dataclass(slots=True)
+class TranscriptViews:
+    """Independent in-memory transcripts for the main run and its subagents.
+
+    Switching the selected view only changes ``active_id``; buffers are never
+    drained or cleared, so callers can move between live subagent streams and
+    return to the main transcript without losing text.
+    """
+
+    main_id: str = "main"
+    active_id: str = "main"
+    buffers: dict[str, str] = field(default_factory=lambda: {"main": ""})
+    labels: dict[str, str] = field(default_factory=lambda: {"main": "主会话"})
+    statuses: dict[str, str] = field(default_factory=lambda: {"main": "running"})
+
+    @property
+    def active_text(self) -> str:
+        return self.buffers.get(self.active_id, "")
+
+    @property
+    def view_ids(self) -> tuple[str, ...]:
+        return (self.main_id, *(key for key in self.buffers if key != self.main_id))
+
+    def select_view(self, view_id: str) -> bool:
+        """Select a retained view; return False when the ID is unknown."""
+        if view_id not in self.buffers:
+            return False
+        self.active_id = view_id
+        return True
+
+    def append(self, text: str, *, view_id: str | None = None, label: str | None = None) -> None:
+        if not text:
+            return
+        key = str(view_id or self.main_id)
+        self.buffers.setdefault(key, "")
+        self.labels.setdefault(key, str(label or key))
+        self.statuses.setdefault(key, "running")
+        self.buffers[key] += text
+
+    def finish(self, view_id: str, status: str = "completed") -> None:
+        key = str(view_id)
+        if key in self.buffers:
+            self.statuses[key] = status
+
+
 class ApprovalBroker:
     """De-duplicating bridge between approval events and the user handler.
 
@@ -277,6 +323,7 @@ class EventStreamRenderer:
         self._last_status: str | None = None
         self._footer_printed = False
         self._cancelled_reported = False
+        self.transcripts = TranscriptViews()
 
     # -- public API ---------------------------------------------------------
 
@@ -291,6 +338,10 @@ class EventStreamRenderer:
     async def handle(self, event: Mapping[str, Any]) -> None:
         """Render one orchestrator event."""
         event_type = str(event.get("type") or "")
+        self._capture_transcript(event, event_type)
+        if event_type in {"subagent.started", "subagent.completed", "subagent.failed", "subagent.cancelled"}:
+            self._on_subagent_lifecycle(event, event_type)
+            return
         if event_type == "chunk":
             self._on_chunk(event)
         elif event_type == "tool_call":
@@ -368,6 +419,41 @@ class EventStreamRenderer:
             return
         self.writer.write(content)
         self.state.assistant_text += content
+
+    def _capture_transcript(self, event: Mapping[str, Any], event_type: str) -> None:
+        """Retain text from the main stream and explicitly tagged subagent events."""
+        view_id = _subagent_view_id(event)
+        if event_type in {"chunk", "message.delta", "text_delta"}:
+            content = event.get("content")
+            if content is None and isinstance(event.get("data"), Mapping):
+                content = event["data"].get("content")
+            if isinstance(content, str):
+                self.transcripts.append(content, view_id=view_id,
+                                        label=str(event.get("subagent_name") or view_id or "主会话"))
+        elif view_id and event_type in {"tool_call", "tool_result", "error", "approval_required"}:
+            name = str(event.get("name") or event.get("tool_name") or event_type)
+            text = str(event.get("content") or event.get("detail") or "")
+            line = f"\n[{event_type}] {name}"
+            if text:
+                line += f": {text}"
+            self.transcripts.append(line + "\n", view_id=view_id,
+                                    label=str(event.get("subagent_name") or view_id))
+
+    def _on_subagent_lifecycle(self, event: Mapping[str, Any], event_type: str) -> None:
+        view_id = _subagent_view_id(event)
+        if not view_id:
+            return
+        status = event_type.rsplit(".", 1)[-1]
+        self.transcripts.buffers.setdefault(view_id, "")
+        self.transcripts.labels.setdefault(view_id, str(event.get("subagent_name") or view_id))
+        self.transcripts.finish(view_id, status)
+        if self.show_notices:
+            label = self.transcripts.labels[view_id]
+            wording = {"completed": "已完成", "failed": "失败", "cancelled": "已取消", "started": "已启动"}.get(status, status)
+            self._notice(f"· 子代理 {label} {wording}")
+        if status in {"failed", "cancelled", "completed"}:
+            return
+        self.transcripts.statuses[view_id] = "running"
 
     def _on_tool_call(self, event: Mapping[str, Any]) -> None:
         if not self.show_tools:
@@ -574,6 +660,30 @@ def _mapping(value: Any) -> Mapping[str, Any]:
     if isinstance(value, Mapping):
         return dict(value)
     return {}
+
+
+def _subagent_view_id(event: Mapping[str, Any]) -> str | None:
+    """Extract a stable child-agent identifier from normalized event shapes."""
+    child_event = str(event.get("type") or "").startswith("subagent.")
+    for key in ("subagent_id", "agent_id", "child_session_id"):
+        value = event.get(key)
+        if value is not None and str(value).strip():
+            return str(value).strip()
+    if child_event or event.get("is_subagent") is True:
+        value = event.get("session_id")
+        if value is not None and str(value).strip():
+            return str(value).strip()
+    data = event.get("data")
+    if isinstance(data, Mapping):
+        for key in ("subagent_id", "agent_id", "child_session_id"):
+            value = data.get(key)
+            if value is not None and str(value).strip():
+                return str(value).strip()
+        if child_event or event.get("is_subagent") is True:
+            value = data.get("session_id")
+            if value is not None and str(value).strip():
+                return str(value).strip()
+    return None
 
 
 def _clip(text: str, limit: int) -> str:

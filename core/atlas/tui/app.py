@@ -15,10 +15,12 @@ conversation id and the transcript is reloaded from the state database.
 from __future__ import annotations
 
 import asyncio
+import base64
 import inspect
 import unicodedata
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import aclosing
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, TextIO
 
@@ -82,6 +84,12 @@ class AsyncReaderKeySource:
         return data if data else None
 
 
+@dataclass(frozen=True, slots=True)
+class _QueuedPrompt:
+    text: str
+    image_attachments: tuple[str, ...] = ()
+
+
 class AtlasTuiApp:
     """The long-lived interactive session object."""
 
@@ -124,6 +132,7 @@ class AtlasTuiApp:
         prompt: str = "You: ",
         max_history: int = 1000,
         color: bool | None = None,
+        clipboard_image_reader: Callable[[], Any] | None = None,
     ) -> None:
         self._orchestrator = orchestrator
         self._memory = memory
@@ -132,6 +141,10 @@ class AtlasTuiApp:
         self._close_memory = close_memory
         self._prompt = prompt
         self._multiline_submit = multiline_submit
+        self._clipboard_image_reader = clipboard_image_reader
+        self._pending_images: list[str] = []
+        self._tool_output_expanded = False
+        self._tool_output_index = 0
         self._cancel_grace_seconds = max(0.0, cancel_grace_seconds)
         self._workspace_trusted = workspace_trusted
         self._event_wrapper = event_wrapper
@@ -219,7 +232,10 @@ class AtlasTuiApp:
                     )
                 )
                 self._writer.line(
-                    self._writer.dim("输入 /help 查看命令；Ctrl-C 停止当前回合；Ctrl-D 退出。")
+                    self._writer.dim(
+                        "输入 /help 查看命令；Ctrl-C 停止回合；Ctrl-D 退出；"
+                        "Ctrl+V 粘贴图片；Ctrl+O 折叠工具输出，Alt+N/P 检查工具；Alt+Enter 换行。"
+                    )
                 )
                 if self._show_initial_preview:
                     self._print_initial_preview()
@@ -237,18 +253,24 @@ class AtlasTuiApp:
             item = await self._queue.get()
             if item is _EXIT_SENTINEL:
                 break
-            if not isinstance(item, str):
+            if isinstance(item, _QueuedPrompt):
+                text = item.text
+                images = item.image_attachments
+            elif isinstance(item, str):
+                text = item
+                images = ()
+            else:
                 continue
-            if is_exit_word(item):
+            if is_exit_word(text):
                 self._request_exit("word")
                 break
-            if item.startswith("/"):
-                handled = await dispatch_slash(self._slash_context, item, self._slash_handlers)
+            if text.startswith("/"):
+                handled = await dispatch_slash(self._slash_context, text, self._slash_handlers)
                 if self._exit_requested:
                     break
                 if handled:
                     continue
-            await self._run_turn(item)
+            await self._run_turn(text, image_attachments=images)
 
     # -- input pump ---------------------------------------------------------
 
@@ -295,6 +317,15 @@ class AtlasTuiApp:
             self._handle_eof()
         elif action == "escape":
             self._redraw()
+        elif action == "paste_clipboard":
+            self._paste_clipboard_image()
+        elif action == "toggle_tool_outputs":
+            self._tool_output_expanded = not self._tool_output_expanded
+            self._show_tool_output()
+        elif action == "next_tool_output":
+            self._move_tool_output(1)
+        elif action == "previous_tool_output":
+            self._move_tool_output(-1)
         else:
             self._redraw()
 
@@ -313,8 +344,71 @@ class AtlasTuiApp:
             self._writer.line(self._writer.dim(f"历史保存失败：{exc}"))
         if self._exit_requested:
             return
-        self._queue.put_nowait(text)
+        attachments = tuple(self._pending_images)
+        self._pending_images.clear()
+        self._queue.put_nowait(_QueuedPrompt(text, attachments))
+        if self._queue.qsize() > 0:
+            self._writer.line(self._writer.card("待发队列", f"{self._queue.qsize()} 条"))
         self._redraw()
+
+    def _paste_clipboard_image(self) -> None:
+        reader = self._clipboard_image_reader
+        if reader is None:
+            self._writer.line(self._writer.dim("剪贴板图片读取不可用"))
+            return
+        try:
+            image = reader()
+            if inspect.isawaitable(image):
+                self._writer.line(self._writer.dim("剪贴板图片读取函数必须同步返回"))
+                return
+            if isinstance(image, Mapping):
+                data = image.get("data")
+                mime = str(image.get("mime_type") or image.get("mime") or "image/png")
+                if isinstance(data, str) and data.startswith("data:image/"):
+                    data_url = data
+                elif isinstance(data, (bytes, bytearray)):
+                    data_url = f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
+                else:
+                    data_url = ""
+            elif isinstance(image, str) and image.startswith("data:image/"):
+                data_url = image
+            elif isinstance(image, (bytes, bytearray)):
+                data_url = f"data:image/png;base64,{base64.b64encode(image).decode('ascii')}"
+            else:
+                data_url = ""
+        except (OSError, RuntimeError, ValueError, TypeError) as exc:
+            self._writer.line(self._writer.dim(f"读取剪贴板图片失败：{exc}"))
+            return
+        if not data_url:
+            self._writer.line(self._writer.dim("剪贴板中没有可用图片"))
+            return
+        if len(self._pending_images) >= 4:
+            self._writer.line(self._writer.dim("每条消息最多附加 4 张图片"))
+            return
+        self._pending_images.append(data_url)
+        self._writer.line(self._writer.card("图片附件", f"已添加 {len(self._pending_images)} 张"))
+
+    def _move_tool_output(self, delta: int) -> None:
+        tools = self._renderer.state.tool_calls
+        if not tools:
+            self._writer.line(self._writer.dim("当前没有工具输出"))
+            return
+        self._tool_output_index = (self._tool_output_index + delta) % len(tools)
+        self._show_tool_output()
+
+    def _show_tool_output(self) -> None:
+        tools = self._renderer.state.tool_calls
+        if not tools:
+            self._writer.line(self._writer.dim("当前没有工具输出"))
+            return
+        self._tool_output_index %= len(tools)
+        tool = tools[self._tool_output_index]
+        mode = "展开" if self._tool_output_expanded else "折叠"
+        self._writer.line(self._writer.card(
+            f"工具检查 {self._tool_output_index + 1}/{len(tools)} · {mode}", tool.name
+        ))
+        if self._tool_output_expanded:
+            self._writer.line(tool.result_excerpt or "（无输出摘要）")
 
     def _complete(self) -> None:
         result = self._completion.complete(self._editor.text, self._editor.cursor)
@@ -374,7 +468,9 @@ class AtlasTuiApp:
 
     # -- turns --------------------------------------------------------------
 
-    async def _run_turn(self, user_text: str) -> None:
+    async def _run_turn(
+        self, user_text: str, *, image_attachments: Sequence[str] = ()
+    ) -> None:
         session = self._session
         conversation_id = session.conversation_id
         await self._save_title_hint(conversation_id, user_text)
@@ -394,7 +490,9 @@ class AtlasTuiApp:
         self._writer.write(self._writer.bold(f"{label} > "))
         self._renderer.begin_turn(session.model)
         try:
-            events = self._build_events(prompt, conversation_id, cancel_event)
+            events = self._build_events(
+                prompt, conversation_id, cancel_event, image_attachments=image_attachments
+            )
             await self._consume_turn(events, cancel_event)
         except asyncio.CancelledError:
             raise
@@ -411,7 +509,8 @@ class AtlasTuiApp:
         await self._notify_turn_end(status)
 
     def _build_events(
-        self, prompt: str, conversation_id: str, cancel_event: asyncio.Event
+        self, prompt: str, conversation_id: str, cancel_event: asyncio.Event,
+        *, image_attachments: Sequence[str] = (),
     ) -> AsyncIterator[dict[str, Any]]:
         kwargs: dict[str, Any] = {
             "cancel_event": cancel_event,
@@ -420,6 +519,8 @@ class AtlasTuiApp:
         }
         if self._session.model:
             kwargs["model"] = self._session.model
+        if image_attachments:
+            kwargs["image_attachments"] = list(image_attachments)
         if self._broker.has_handler:
             kwargs["approval_callback"] = self._broker.orchestrator_callback
         run = getattr(self._orchestrator, "run")
@@ -466,6 +567,11 @@ class AtlasTuiApp:
     async def _pump_events(self, events: AsyncIterator[dict[str, Any]]) -> None:
         async for event in events:
             if isinstance(event, Mapping):
+                event_type = str(event.get("type") or "")
+                if event_type == "plan_updated":
+                    self._writer.line(self._writer.card("工作流", "计划已更新"))
+                elif event_type == "run_todos":
+                    self._writer.line(self._writer.card("工作流", "待办已更新"))
                 await self._renderer.handle(event)
 
     # -- resume / persistence ----------------------------------------------
@@ -604,6 +710,7 @@ async def run_atlas_tui(
     prompt: str = "You: ",
     max_history: int = 1000,
     color: bool | None = None,
+    clipboard_image_reader: Callable[[], Any] | None = None,
 ) -> int:
     """Run the native Atlas TUI until exit, returning a process exit code.
 
@@ -655,6 +762,7 @@ async def run_atlas_tui(
         prompt=prompt,
         max_history=max_history,
         color=color,
+        clipboard_image_reader=clipboard_image_reader,
     )
     return await app.run()
 
