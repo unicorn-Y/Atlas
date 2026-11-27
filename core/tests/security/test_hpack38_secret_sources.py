@@ -31,6 +31,7 @@ from atlas.security.secret_sources import (
     KeychainVaultBackend,
     KeyringSecretSource,
     VaultBackendReadOnly,
+    VaultCorruptedError,
     classify_vault_login_request,
     clear_secret_sources,
     describe_secret_sources,
@@ -194,6 +195,23 @@ def test_file_vault_backend_atomic_write_and_permissions(tmp_path, monkeypatch):
     assert backend.delete("FIRST") is True
     assert backend.list_names() == ["SECOND"]
     assert SECRET not in redact_for_egress(SECRET)
+
+
+def test_corrupt_file_vault_preserves_original_and_creates_private_backup(tmp_path):
+    path = tmp_path / "vault.json"
+    original = b'{"broken":'
+    path.write_bytes(original)
+    backend = FileVaultBackend(path)
+
+    with pytest.raises(VaultCorruptedError):
+        backend.set("NEXT", "value")
+
+    assert path.read_bytes() == original
+    backups = list(tmp_path.glob("vault.json.corrupt.*.bak"))
+    assert len(backups) == 1
+    assert backups[0].read_bytes() == original
+    if os.name != "nt":
+        assert backups[0].stat().st_mode & 0o777 == 0o600
 
 
 def test_keychain_vault_backend_is_optional(monkeypatch):

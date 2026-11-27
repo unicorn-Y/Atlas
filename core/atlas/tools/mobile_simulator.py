@@ -226,9 +226,6 @@ def _screenshot_result(path: Path, *, device_key: str, device_id: str) -> dict[s
 
 
 def _tool_path(name: str) -> str | None:
-    found = shutil.which(name)
-    if found:
-        return found
     sdk = os.environ.get("ANDROID_SDK_ROOT") or os.environ.get("ANDROID_HOME")
     if sdk:
         base = Path(sdk)
@@ -243,7 +240,39 @@ def _tool_path(name: str) -> str | None:
         for candidate in candidates:
             if candidate.is_file():
                 return str(candidate)
-    return None
+
+    # shutil.which on Windows searches the current directory when the PATH
+    # argument is implicit. Build a sanitized absolute PATH instead, rejecting
+    # the active project and cwd even when PATH contains relative entries.
+    cwd = Path.cwd().resolve()
+    workspace_value = os.environ.get("ATLAS_WORKSPACE")
+    try:
+        workspace = Path(workspace_value).expanduser().resolve() if workspace_value else None
+    except (OSError, RuntimeError):
+        workspace = None
+
+    safe_entries: list[str] = []
+    for raw_entry in os.environ.get("PATH", "").split(os.pathsep):
+        if not raw_entry.strip() or raw_entry.strip() == ".":
+            continue
+        try:
+            resolved = Path(raw_entry).expanduser().resolve()
+        except (OSError, RuntimeError):
+            continue
+        if _path_is_within(resolved, cwd) or (workspace and _path_is_within(resolved, workspace)):
+            continue
+        safe_entries.append(str(resolved))
+    if not safe_entries:
+        return None
+    return shutil.which(name, path=os.pathsep.join(safe_entries))
+
+
+def _path_is_within(path: Path, root: Path) -> bool:
+    try:
+        path.relative_to(root)
+        return True
+    except ValueError:
+        return False
 
 
 def _timeout_seconds(arguments: dict[str, Any], default_ms: int) -> float:

@@ -745,14 +745,20 @@ class AtlasRuntime:
             router = getattr(self.model_manager, "model_router", None)
             if router is None:
                 raise RuntimeError("Atlas model router is unavailable for compaction")
-            model_id = str(self.model_manager.current_model)
-            models = self.model_manager.list_models()
-            model_config = next((item for item in models if item.get("id") == model_id), {})
             with SessionDB(db_path=self.home / "state.db") as db:
                 history = db.get_messages_as_conversation(
                     conversation_id, include_ancestors=True, include_row_ids=True,
                 )
                 session = db.get_session(conversation_id) or {}
+            models = self.model_manager.list_models()
+            # Manual compaction belongs to the conversation being compacted.
+            # Older sessions may not have a model recorded, so retain the
+            # current-model fallback for those rows.
+            session_model = str(session.get("model") or "").strip()
+            model_id = session_model if any(item.get("id") == session_model for item in models) else str(
+                self.model_manager.current_model
+            )
+            model_config = next((item for item in models if item.get("id") == model_id), {})
             if not history:
                 return {"compressed": False, "reason": "empty_session", "summary": ""}
 

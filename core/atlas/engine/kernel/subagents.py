@@ -362,7 +362,7 @@ class KernelWorkflowSubagentRunner:
             "pause_event": getattr(self._runtime, "pause_event", None),
             "approval_callback": getattr(self._runtime, "approval_callback", None),
             "tool_allow": getattr(self._runtime, "tool_allow", None),
-            "tool_deny": [*list(getattr(self._runtime, "tool_deny", []) or []), "workflow"],
+            "tool_deny": [*list(getattr(self._runtime, "tool_deny", []) or []), "workflow", "computer_*"],
             "permission_mode": getattr(self._runtime, "permission_mode", "full_access"),
             "allowed_paths": list(getattr(self._runtime, "allowed_paths", []) or []),
             "workspace_trusted": bool(getattr(self._runtime, "workspace_trusted", False)),

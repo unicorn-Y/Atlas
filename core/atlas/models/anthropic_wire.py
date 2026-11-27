@@ -40,6 +40,7 @@ TOOL_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _THINKING_TYPES = frozenset(("thinking", "redacted_thinking"))
 _CACHEABLE_TYPES = frozenset(("text", "tool_use"))
 _EMPTY_TEXT = "(empty)"
+_THINKING_REMOVED = "(Thinking removed)"
 _EMPTY_USER_TEXT = "(empty message)"
 _EMPTY_TOOL_OUTPUT = "(no output)"
 
@@ -634,11 +635,17 @@ def build_anthropic_payload(
     memory = options.get("signature_memory")
     if memory is not None and hasattr(memory, "filter_for_request"):
         for message in converted:
+            had_thinking = any(
+                isinstance(block, dict)
+                and str(block.get("type") or "") in _THINKING_TYPES
+                for block in message["content"]
+            )
             message["content"] = memory.filter_for_request(message["content"])
             if not message["content"]:
                 message["content"] = [
                     _text_block(
-                        _EMPTY_TEXT if message["role"] == "assistant" else _EMPTY_USER_TEXT
+                        _THINKING_REMOVED if message["role"] == "assistant" and had_thinking
+                        else _EMPTY_TEXT if message["role"] == "assistant" else _EMPTY_USER_TEXT
                     ),
                 ]
     explicit_system = options.get("system")

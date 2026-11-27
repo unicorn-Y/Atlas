@@ -217,6 +217,9 @@ class ProviderProfile:
     #: degrade to the lightest level instead of a 400.
     requires_reasoning: bool = False
     default_headers: dict[str, str] = field(default_factory=dict)
+    #: Optional canonical-to-wire parameter mapping. Each entry maps a source
+    #: name to a target key, or ``{"target": ..., "values": {...}}``.
+    parameter_mappings: dict[str, Any] = field(default_factory=dict)
     notes: str = ""
 
     def __post_init__(self) -> None:
@@ -280,6 +283,34 @@ class ProviderProfile:
         from atlas.models.reasoning_effort import clamp_effort as _clamp
 
         return _clamp(effort, self.supported_efforts(model_id), self.effort_overrides or None)
+
+    def apply_parameter_mappings(
+        self, parameters: dict[str, Any], *, source_values: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Apply declared canonical-to-wire mappings to a request parameter copy.
+
+        A mapping may be a target-key string or a table with ``target`` and an
+        optional ``values`` translation map. Absent source values are ignored.
+        """
+        result = dict(parameters)
+        sources = {**parameters, **(source_values or {})}
+        for source, spec in self.parameter_mappings.items():
+            target = spec if isinstance(spec, str) else (
+                spec.get("target") if isinstance(spec, dict) else None
+            )
+            if not isinstance(target, str) or not target.strip() or source not in sources:
+                continue
+            value = sources[source]
+            if isinstance(spec, dict):
+                translations = spec.get("values")
+                if isinstance(translations, dict):
+                    value = translations.get(str(value), value)
+            if value is None:
+                continue
+            result[target] = value
+            if target != source:
+                result.pop(source, None)
+        return result
 
     # -- request shaping (pure; no HTTP) ----------------------------------
     def build_extra_body(

@@ -858,12 +858,27 @@ def _compaction_snapshot_state(
     current = next((item for item in reversed(messages)
                     if item.get("role") == "user"
                     and item.get("kernel_message_id") == current_message_id), {})
+    reminders: list[Any] = []
+    for item in messages:
+        values = item.get("system_reminders")
+        if isinstance(values, list):
+            reminders.extend(copy.deepcopy(value) for value in values)
+        if item.get("system_reminder") is True:
+            reminders.append(copy.deepcopy(item.get("content", "")))
+    unique_reminders: list[Any] = []
+    seen_reminders: set[str] = set()
+    for reminder in reminders:
+        key = json.dumps(reminder, sort_keys=True, ensure_ascii=False, default=str)
+        if key not in seen_reminders:
+            seen_reminders.add(key)
+            unique_reminders.append(reminder)
     return {
         "plan": copy.deepcopy(plan),
         "todo": copy.deepcopy(todo),
         "open_tool_call_ids": sorted(set(open_tool_call_ids)),
         "turn_context_projection": copy.deepcopy(current.get("turn_context_projection", [])),
         "turn_context_ref_index": copy.deepcopy(current.get("turn_context_ref_index", [])),
+        "system_reminders": unique_reminders,
     }
 
 
@@ -1468,6 +1483,25 @@ class AtlasKernel:
                         items, workspace=reference_workspace,
                     )
                 result = build_prompt(identity=scrub(_live_system_prompt()), history=items, rules="")
+                # Compaction snapshots carry model-only reminders separately
+                # from transcript rows. Reattach them to each provider prompt
+                # without merging their structured payload into user history.
+                reminders = restored_snapshot_state.get("system_reminders")
+                if isinstance(reminders, list) and reminders:
+                    existing = {
+                        json.dumps(item.get("content"), sort_keys=True, ensure_ascii=False, default=str)
+                        for item in result.messages if item.get("system_reminder") is True
+                    }
+                    additions = []
+                    for reminder in reminders:
+                        content = reminder.get("content", reminder) if isinstance(reminder, dict) else reminder
+                        key = json.dumps(content, sort_keys=True, ensure_ascii=False, default=str)
+                        if key in existing:
+                            continue
+                        existing.add(key)
+                        additions.append({"role": "system", "content": content, "system_reminder": True})
+                    insert_at = 1 if result.messages and result.messages[0].get("role") == "system" else 0
+                    result.messages[insert_at:insert_at] = additions
                 _attach_turn_context(
                     result.messages, kernel_message_id, turn_context,
                     _turn_context_sections(request.volatile_context),
@@ -2359,7 +2393,7 @@ class AtlasKernel:
                 )
                 requested_output_limit = (
                     request.max_output_tokens or model_profile.max_output_tokens
-                    or configured_output_limit or 8192
+                    or configured_output_limit or 32_000
                 )
                 output_resolver = getattr(agent._model_mgr, "output_tokens_for_model", None)
                 if callable(output_resolver):
@@ -2847,6 +2881,15 @@ class AtlasKernel:
                 preparing_sent: dict[tuple[str, int], tuple[float, int]] = {}
                 active_attempt = 0
                 active_attempt_id = ""
+                streaming_prefetch: dict[str, tuple[str, asyncio.Task[ToolExecutionResult]]] = {}
+
+                async def stop_streaming_prefetch() -> None:
+                    stale = [entry[1] for entry in streaming_prefetch.values()]
+                    streaming_prefetch.clear()
+                    for task in stale:
+                        task.cancel()
+                    if stale:
+                        await asyncio.gather(*stale, return_exceptions=True)
 
                 async def flush_reasoning() -> None:
                     if reasoning_buffer:
@@ -2991,6 +3034,10 @@ class AtlasKernel:
                             state.streamed_refusal = ""
                             state.streamed_tool_calls.clear()
                             reasoning_buffer.clear()
+                        for call_id, (prefetch_attempt, task) in list(streaming_prefetch.items()):
+                            if not attempt_id or prefetch_attempt == attempt_id:
+                                task.cancel()
+                                streaming_prefetch.pop(call_id, None)
                         for key in [key for key in preparing_sent if key[0] == attempt_id]:
                             preparing_sent.pop(key, None)
                         await event_queue.put(emit(
@@ -3047,6 +3094,29 @@ class AtlasKernel:
                                     call_id=fragments.get("id", ""), name=name, chars=chars,
                                     preview=fragments.get("arguments", "")[-200:],
                                 ))
+                            # Only start after arguments form a complete JSON
+                            # object. Writes, approval modes, and any run with
+                            # lifecycle hooks remain on the ordinary dispatch path.
+                            call_id = fragments.get("id", "")
+                            raw_args = fragments.get("arguments", "")
+                            try:
+                                args = json.loads(raw_args) if raw_args else None
+                            except (ValueError, TypeError):
+                                args = None
+                            if (call_id and isinstance(args, dict)
+                                    and call_id not in streaming_prefetch
+                                    and request.lifecycle_hook_callback is None
+                                    and str(getattr(runtime, "permission_mode", "full_access")) == "full_access"
+                                    and call_id not in bad_tool_args
+                                    and runtime_tool_allowed(runtime, name)):
+                                wire_call = {"id": call_id, "function": {
+                                    "name": name, "arguments": json.dumps(args, ensure_ascii=False),
+                                }}
+                                if scheduler.supports_parallel(wire_call):
+                                    task = asyncio.create_task(scheduler._execute(wire_call))
+                                    streaming_prefetch[call_id] = (
+                                        str(event.get("attempt_id") or active_attempt_id), task,
+                                    )
 
                 async def on_attempt(event: dict[str, Any]) -> None:
                     if event.get("fallback"):
@@ -3104,6 +3174,14 @@ class AtlasKernel:
                 model_interrupted_by_steer = False
                 response: ModelCallResult | None = None
                 while True:
+                    # A retry starts a fresh provider attempt; abandoned
+                    # speculative reads must not leak across attempt history.
+                    if streaming_prefetch:
+                        stale = [entry[1] for entry in streaming_prefetch.values()]
+                        streaming_prefetch.clear()
+                        for task in stale:
+                            task.cancel()
+                        await asyncio.gather(*stale, return_exceptions=True)
                     if state.phase == RunPhase.AWAITING_MODEL_RESPONSE:
                         transition(RunPhase.STREAMING)
                     partial_response_text.clear()
@@ -3248,9 +3326,11 @@ class AtlasKernel:
                             if await recover_output_limit(partial, "provider_error"):
                                 finish_step(StepEndReason.RETRIED)
                                 continue
+                            await stop_streaming_prefetch()
                             raise stream_error
                         if (stream_error.category != "context_window_exceeded"
                                 or overflow_retry_used):
+                            await stop_streaming_prefetch()
                             raise stream_error
                         overflow_retry_used = True
                         surface_before = compaction_surface(messages)
@@ -3258,6 +3338,7 @@ class AtlasKernel:
                         compaction = await prepare_compaction(force=True)
                         if (compaction.method == "none"
                                 or compaction_surface(messages) == surface_before):
+                            await stop_streaming_prefetch()
                             raise stream_error
                         finish_step(StepEndReason.RETRIED)
                         yield emit("run.compaction.progress", data=compaction.stats_event_data(
@@ -3276,6 +3357,7 @@ class AtlasKernel:
                                context_retry=True)
                         continue
                     if response is None:
+                        await stop_streaming_prefetch()
                         raise ModelCallError("Model stream ended without a response", category="stream")
                     finish_step(StepEndReason.TOOL_CALLS if response.tool_calls
                                 else StepEndReason.RESPONSE)
@@ -3475,6 +3557,20 @@ class AtlasKernel:
                     break
 
                 calls = response.tool_calls
+                batch_prefetch = {
+                    str(call.get("id") or ""): streaming_prefetch[str(call.get("id") or "")][1]
+                    for call in calls
+                    if str(call.get("id") or "") in streaming_prefetch
+                }
+                unused_prefetch = [task for call_id, (_attempt, task) in streaming_prefetch.items()
+                                   if call_id not in batch_prefetch]
+                streaming_prefetch.clear()
+                for task in unused_prefetch:
+                    task.cancel()
+                if unused_prefetch:
+                    await asyncio.gather(*unused_prefetch, return_exceptions=True)
+                if not calls and batch_prefetch:
+                    await asyncio.gather(*batch_prefetch.values(), return_exceptions=True)
                 for call in calls:
                     diag = call.get("arg_diag") if isinstance(call.get("arg_diag"), dict) else {}
                     if call.get("arg_error"):
@@ -3687,7 +3783,9 @@ class AtlasKernel:
                         ))
                     return result_events
 
-                tool_task = asyncio.create_task(scheduler.run(tool_calls_wire))
+                tool_task = asyncio.create_task(scheduler.run(
+                    tool_calls_wire, prefetched=batch_prefetch,
+                ))
                 queue_get = asyncio.create_task(event_queue.get())
                 try:
                     while not tool_task.done() or not event_queue.empty():
