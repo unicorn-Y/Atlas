@@ -613,6 +613,14 @@ def apply_key(editor: LineEditor, event: KeyEvent) -> str | None:
     if action is KeyAction.SELECT_ALL:
         editor.select_all()
         return None
+    if action is KeyAction.PASTE_CLIPBOARD:
+        return "paste_clipboard"
+    if action is KeyAction.TOGGLE_TOOL_OUTPUTS:
+        return "toggle_tool_outputs"
+    if action is KeyAction.NEXT_TOOL_OUTPUT:
+        return "next_tool_output"
+    if action is KeyAction.PREVIOUS_TOOL_OUTPUT:
+        return "previous_tool_output"
     if action is KeyAction.UP:
         return "history_prev"
     if action is KeyAction.DOWN:

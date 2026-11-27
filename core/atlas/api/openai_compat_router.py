@@ -695,8 +695,17 @@ def _sse_response(generator: AsyncIterator[str]) -> StreamingResponse:
     return StreamingResponse(
         generator,
         media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
     )
+
+
+def _openai_error(message: str, *, code: str = "runner_error") -> dict[str, Any]:
+    """Use the common OpenAI error envelope for JSON and SSE failures."""
+    return {"error": {"message": message, "type": "server_error", "param": None, "code": code}}
 
 
 def _chat_payload(
@@ -769,7 +778,7 @@ def _response_payload(
         "previous_response_id": previous_response_id,
     }
     if error is not None:
-        payload["error"] = {"code": "runner_error", "message": str(error)}
+        payload.update(_openai_error(str(error)))
     return payload
 
 
@@ -947,7 +956,7 @@ def create_openai_compat_router(
     ) -> None:
         response_store.settle(
             scope, key, response_id, status=status,
-            payload={"error": {"message": message, "type": "runner_error"}},
+            payload=_openai_error(message),
             http_status=http_status, model=model, prompt=prompt, turn=turn,
             turn_start_index=turn_start_index, conversation_id=conversation_id,
             run_id=run_id,
@@ -1001,7 +1010,7 @@ def create_openai_compat_router(
             raise
         except Exception as exc:  # noqa: BLE001 - stream errors become an error frame
             failure_message = redact_for_egress(str(exc) or type(exc).__name__)
-            yield _sse_frame({"error": {"message": failure_message, "type": "runner_error"}})
+            yield _sse_frame(_openai_error(failure_message))
             yield "data: [DONE]\n\n"
         finally:
             if not settled:
@@ -1017,9 +1026,7 @@ def create_openai_compat_router(
         if not isinstance(payload, Mapping):
             payload = {}
         if str(stored.get("status")) != "completed":
-            yield _sse_frame({"error": {
-                "message": _error_message(payload), "type": "runner_error",
-            }})
+            yield _sse_frame(_openai_error(_error_message(payload)))
             yield "data: [DONE]\n\n"
             return
         response_id = str(payload.get("id") or stored.get("response_id") or "")

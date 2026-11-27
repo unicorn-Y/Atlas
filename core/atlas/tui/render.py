@@ -82,3 +82,8 @@ class StreamWriter:
     def bold(self, text: str) -> str:
         """Bold styling shortcut."""
         return self.style(text, "bold")
+
+    def card(self, title: str, detail: str = "") -> str:
+        """Format a compact single-line status card for queue/workflow state."""
+        body = f" {title} " + (f"· {detail} " if detail else "")
+        return self.dim(f"[{body.strip()}]")

@@ -213,6 +213,123 @@ async def conversation_outline(
     return await asyncio.to_thread(build_outline, conversation_id, messages)
 
 
+def _memory(services: AppServices) -> Any:
+    memory = services.memory
+    if memory is None:
+        raise HTTPException(status_code=503, detail="会话存储服务尚未就绪")
+    return memory
+
+
+def _session_summary(row: dict[str, Any]) -> dict[str, Any]:
+    """Stable, compact session shape for external control clients."""
+    return {
+        "id": str(row.get("id") or ""),
+        "title": str(row.get("title") or ""),
+        "created_at": str(row.get("created_at") or ""),
+        "updated_at": str(row.get("updated_at") or ""),
+        "workspace": str(row.get("workspace") or ""),
+        "archived": bool(row.get("archived", False)),
+        "pinned": bool(row.get("pinned", False)),
+        "parent_session_id": row.get("parent_conversation_id"),
+    }
+
+
+@router.post("/api/control/sessions")
+async def create_control_session(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    request: dict[str, Any],
+) -> dict[str, Any]:
+    """Create a conversation through Atlas' canonical memory service."""
+    title = str(request.get("title") or "New Conversation").strip()[:200]
+    memory = _memory(services)
+    session_id = await memory.create_conversation(title or "New Conversation")
+    workspace = request.get("workspace")
+    if isinstance(workspace, str) and workspace.strip():
+        await memory.update_conversation(session_id, workspace=workspace.strip())
+    row = await memory.get_conversation(session_id)
+    return {"ok": True, "session": _session_summary(row or {"id": session_id, "title": title})}
+
+
+@router.patch("/api/control/sessions/{session_id}")
+async def rename_control_session(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    session_id: str,
+    request: dict[str, Any],
+) -> dict[str, Any]:
+    title = request.get("title")
+    if not isinstance(title, str) or not title.strip():
+        raise HTTPException(status_code=422, detail="title must be a non-empty string")
+    title = title.strip()[:200]
+    memory = _memory(services)
+    if not await memory.update_conversation_title(session_id, title):
+        raise HTTPException(status_code=404, detail="会话不存在")
+    row = await memory.get_conversation(session_id)
+    return {"ok": True, "session": _session_summary(row or {"id": session_id, "title": title})}
+
+
+@router.get("/api/control/projects")
+async def list_control_projects(
+    services: Annotated[AppServices, Depends(get_app_services)],
+) -> dict[str, Any]:
+    projects = services.projects
+    if projects is None:
+        raise HTTPException(status_code=503, detail="项目服务尚未就绪")
+    rows = await projects.list_projects()
+    return {"projects": [item.to_dict() for item in rows]}
+
+
+@router.post("/api/control/session-control")
+async def session_control(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    request: dict[str, Any],
+) -> dict[str, Any]:
+    """Structured session-control primitive backed by existing session services.
+
+    Supported operations are list/read/create/fork/rename/archive/pin. The
+    request always returns an ``ok``, ``action`` and result envelope so clients
+    can consume it without parsing route-specific response variants.
+    """
+    action = str(request.get("action") or "").strip().lower()
+    memory = _memory(services)
+    if action == "list":
+        try:
+            limit = min(200, max(1, int(request.get("limit", 50))))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail="limit must be an integer") from exc
+        rows = await memory.list_conversations(limit=limit)
+        return {"ok": True, "action": action, "sessions": [_session_summary(row) for row in rows]}
+    if action == "create":
+        result = await create_control_session(services, request)
+        return {"ok": True, "action": action, **result}
+    session_id = str(request.get("session_id") or "").strip()
+    if not session_id:
+        raise HTTPException(status_code=422, detail="session_id is required")
+    if action == "read":
+        row = await memory.get_conversation(session_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="会话不存在")
+        return {"ok": True, "action": action, "session": _session_summary(row)}
+    if action == "fork":
+        row = await memory.fork_conversation_metadata(session_id, title=request.get("title"))
+        if row is None:
+            raise HTTPException(status_code=404, detail="会话不存在")
+        return {"ok": True, "action": action, "session": _session_summary(row)}
+    if action == "rename":
+        result = await rename_control_session(services, session_id, request)
+        return {"ok": True, "action": action, **result}
+    if action in {"archive", "pin"}:
+        found = await memory.update_conversation(
+            session_id,
+            archived=bool(request.get("value", True)) if action == "archive" else None,
+            pinned=bool(request.get("value", True)) if action == "pin" else None,
+        )
+        if not found:
+            raise HTTPException(status_code=404, detail="会话不存在")
+        row = await memory.get_conversation(session_id)
+        return {"ok": True, "action": action, "session": _session_summary(row or {"id": session_id})}
+    raise HTTPException(status_code=422, detail="unsupported session control action")
+
+
 def build_export_response(
     conversation_id: str,
     messages: list[dict[str, Any]],

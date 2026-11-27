@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -14,6 +15,7 @@ from atlas.config import DATA_ROOT
 
 router = APIRouter()
 _BOARD_PATH = DATA_ROOT / "data" / "conversation-triage-board.json"
+_STUCK_AFTER_SECONDS = 10 * 60
 
 
 class BoardItem(BaseModel):
@@ -69,6 +71,49 @@ async def get_triage(services: Annotated[AppServices, Depends(get_app_services)]
             "category": category,
         })
     return {"items": items}
+
+
+@router.get("/api/triage/monitoring")
+async def get_triage_monitoring(
+    services: Annotated[AppServices, Depends(get_app_services)],
+) -> dict[str, Any]:
+    """Return a compact, independent summary of active runtime work."""
+    manager = services.runtime_mgr
+    activity = await manager.conversation_activity(limit=500) if manager is not None else {"items": []}
+    items = activity.get("items", [])
+    now = time.time()
+    running: list[dict[str, Any]] = []
+    blocked: list[dict[str, Any]] = []
+    failed: list[dict[str, Any]] = []
+    stuck: list[dict[str, Any]] = []
+    for row in items:
+        status = str(row.get("status") or "")
+        updated = row.get("updated_at")
+        age = max(0.0, now - float(updated)) if isinstance(updated, (int, float)) else 0.0
+        if status in {"running", "planning"}:
+            running.append(row)
+            if age >= _STUCK_AFTER_SECONDS:
+                stuck.append({**row, "age_seconds": int(age), "alert": "stale_running"})
+        elif status == "waiting":
+            blocked.append(row)
+        elif status in {"failed", "error"}:
+            failed.append(row)
+    return {
+        "generated_at": now,
+        "threshold_seconds": _STUCK_AFTER_SECONDS,
+        "counts": {
+            "running": len(running),
+            "blocked_pending_approval": len(blocked),
+            "failed_retry": len(failed),
+            "stuck_alert": len(stuck),
+        },
+        "items": {
+            "running": running,
+            "blocked_pending_approval": blocked,
+            "failed_retry": failed,
+            "stuck_alert": stuck,
+        },
+    }
 
 
 @router.put("/api/triage")
