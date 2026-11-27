@@ -23,7 +23,9 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Protocol, runtime_checkable
 
@@ -39,12 +41,17 @@ __all__ = [
     "KeychainVaultBackend",
     "VaultBackend",
     "VaultBackendReadOnly",
+    "VaultCorruptedError",
     "resolve_vault_secret",
 ]
 
 
 class VaultBackendReadOnly(PermissionError):
     """Raised by a read-only backend's ``set``/``delete``."""
+
+
+class VaultCorruptedError(ValueError):
+    """Raised when an existing file vault cannot be safely decoded."""
 
 
 @runtime_checkable
@@ -151,12 +158,25 @@ class FileVaultBackend:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             return {}
-        except (OSError, ValueError):
-            logger.warning("vault file %s is unreadable; treating it as empty", self.path)
-            return {}
+        except (OSError, ValueError) as exc:
+            self._backup_corrupt_file()
+            raise VaultCorruptedError(f"vault file {self.path} is unreadable or invalid") from exc
         if not isinstance(raw, dict):
-            return {}
+            self._backup_corrupt_file()
+            raise VaultCorruptedError(f"vault file {self.path} must contain a JSON object")
         return {str(k): str(v) for k, v in raw.items() if isinstance(v, (str, int, float))}
+
+    def _backup_corrupt_file(self) -> None:
+        """Best-effort preserve the original bytes before refusing a write."""
+        if not self.path.exists():
+            return
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+        backup = self.path.with_name(f"{self.path.name}.corrupt.{stamp}.bak")
+        try:
+            shutil.copy2(self.path, backup)
+            _secure_file(backup, 0o600)
+        except OSError:
+            logger.warning("could not back up corrupt vault file %s", self.path, exc_info=True)
 
     def _write(self, values: dict[str, str]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)

@@ -987,7 +987,16 @@ class ToolScheduler:
                 results.append(_failed_result(call, item))
         return results, False
 
-    async def run(self, calls: list[dict[str, Any]]) -> list[ToolExecutionResult]:
+    async def run(
+        self, calls: list[dict[str, Any]], *,
+        prefetched: dict[str, Any] | None = None,
+    ) -> list[ToolExecutionResult]:
+        # A model may declare dependencies on earlier calls by id. Keep the
+        # original order stable among otherwise independent calls; when any
+        # dependency is present, flush the read group before each dependent
+        # call so it cannot race its prerequisite.
+        original_calls = list(calls)
+        calls, dependency_ids = _order_dependent_calls(calls)
         results_by_index: dict[int, ToolExecutionResult] = {}
         cancelled_indices: set[int] = set()
         reads: list[tuple[int, dict[str, Any]]] = []
@@ -1013,6 +1022,29 @@ class ToolScheduler:
         try:
             async with self._batch_lock:
                 for index, call in enumerate(calls):
+                    call_id = _call_identity(call)[0]
+                    prefetched_item = (prefetched or {}).get(call_id)
+                    if prefetched_item is not None:
+                        if await flush():
+                            break
+                        try:
+                            result = await prefetched_item if isinstance(prefetched_item, Awaitable) else prefetched_item
+                            if not isinstance(result, ToolExecutionResult):
+                                result = _failed_result(call, RuntimeError("prefetched tool call lost its result"))
+                        except asyncio.CancelledError:
+                            cancelled_indices.add(index)
+                            result = _cancelled_result(call, started=True)
+                            cancellation_requested = True
+                        except (OSError, ValueError, TypeError, KeyError, AttributeError,
+                                RuntimeError, ImportError, AssertionError, TimeoutError) as exc:
+                            result = _failed_result(call, exc)
+                        results_by_index[index] = result
+                        if index in cancelled_indices:
+                            break
+                        continue
+                    if str(call.get("id") or call.get("call_id") or "") in dependency_ids:
+                        if await flush():
+                            break
                     try:
                         parallel = self.supports_parallel(call)
                     except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
@@ -1047,9 +1079,56 @@ class ToolScheduler:
                     call, started=index in cancelled_indices
                 )
         ordered = [results_by_index[index] for index in range(len(calls))]
+        if calls != original_calls:
+            by_call_id = {item.call_id: item for item in ordered}
+            ordered = [
+                by_call_id.get(_call_identity(call)[0], ordered[index])
+                for index, call in enumerate(original_calls)
+            ]
         return _apply_batch_verdict(ordered, cancellation_requested=(
             cancellation_requested or bool(cancelled_indices)
         ))
+
+
+def _order_dependent_calls(
+    calls: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], set[str]]:
+    """Stable topological ordering for explicit ``dependsOn`` tool-call ids.
+
+    Unknown dependency ids are ignored for forward compatibility. A cyclic
+    declaration is treated as malformed and leaves calls in model order, which
+    preserves the scheduler's existing dispatch/error contract.
+    """
+    if not calls:
+        return calls, set()
+    by_id = {
+        str(call.get("id") or call.get("call_id") or ""): call
+        for call in calls if isinstance(call, dict)
+    }
+    dependencies: dict[str, set[str]] = {}
+    for call_id, call in by_id.items():
+        raw = call.get("dependsOn", call.get("depends_on"))
+        if raw is None and isinstance(call.get("function"), dict):
+            raw = call["function"].get("dependsOn", call["function"].get("depends_on"))
+        if raw is None and isinstance(call.get("arguments"), dict):
+            raw = call["arguments"].get("dependsOn", call["arguments"].get("depends_on"))
+        if isinstance(raw, str):
+            raw = [raw]
+        dependencies[call_id] = {
+            str(item) for item in raw if isinstance(item, (str, int))
+        } & by_id.keys() if isinstance(raw, (list, tuple, set)) else set()
+    ordered: list[dict[str, Any]] = []
+    pending = list(by_id)
+    resolved: set[str] = set()
+    while pending:
+        ready = [item for item in pending if dependencies[item] <= resolved]
+        if not ready:
+            return calls, set()
+        for item in ready:
+            ordered.append(by_id[item])
+            resolved.add(item)
+            pending.remove(item)
+    return ordered, {item for item, deps in dependencies.items() if deps}
 
 
 def _failed_result(call: Any, exc: BaseException | None) -> ToolExecutionResult:

@@ -114,6 +114,10 @@ class CustomModelRequest(BaseModel):
     price: dict[str, Any] | None = None
 
 
+class CustomModelsBatchRequest(BaseModel):
+    models: list[CustomModelRequest]
+
+
 class ConnectionTestRequest(BaseModel):
     model: str | None = None
 
@@ -194,6 +198,8 @@ async def select_model(
 
         model_mgr = _atlas_server.model_mgr
     assert model_mgr is not None
+    if str(req.model).strip() == str(model_mgr.current_model):
+        return {"status": "unchanged", "model": model_mgr.current_model}
     try:
         model_mgr.select(req.model)
     except ValueError as e:
@@ -395,6 +401,43 @@ async def add_custom_model(
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return _configuration_payload(_resolved_model_mgr(services))
+
+
+@router.post("/api/models/custom/batch")
+async def add_custom_models_batch(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    req: CustomModelsBatchRequest,
+) -> dict[str, Any]:
+    """Add a validated set of catalog models in one request."""
+    model_mgr = _resolved_model_mgr(services)
+    if not req.models:
+        raise HTTPException(status_code=400, detail="models must contain at least one model")
+    ids = [item.id.strip() for item in req.models]
+    if any(not item for item in ids) or len(set(ids)) != len(ids):
+        raise HTTPException(status_code=400, detail="model ids must be non-empty and unique")
+    existing = {str(item.get("id")) for item in model_mgr.list_models()}
+    duplicate = next((item for item in ids if item in existing), None)
+    if duplicate:
+        raise HTTPException(status_code=409, detail=f"model already exists: {duplicate}")
+    try:
+        for item in req.models:
+            if not item.provider.strip() or not item.litellm_model.strip():
+                raise ValueError(f"model {item.id!r} requires provider and litellm_model")
+            model_mgr.add_model({
+                "id": item.id.strip(), "name": item.name.strip() or item.id.strip(),
+                "provider": item.provider.strip(), "litellm_model": item.litellm_model.strip(),
+                "category": "custom",
+                **({"native_model": item.native_model.strip()} if item.native_model else {}),
+                **({"atlas_provider": item.atlas_provider.strip()} if item.atlas_provider else {}),
+                **({"capabilities": item.capabilities} if item.capabilities else {}),
+                **({"prompt_cache": item.prompt_cache} if item.prompt_cache else {}),
+                **({"prompt_cache_ttl": item.prompt_cache_ttl} if item.prompt_cache_ttl else {}),
+                **({"max_output_tokens": item.max_output_tokens} if item.max_output_tokens else {}),
+                **({"price": item.price} if item.price else {}),
+            })
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return _configuration_payload(model_mgr)
 
 
 # NOTE: PUT/DELETE /api/models/custom/{model_id} live in ``atlas.models.routes``

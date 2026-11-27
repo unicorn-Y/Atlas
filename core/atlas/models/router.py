@@ -60,6 +60,38 @@ _AUX_EXECUTOR: Any | None = None
 _NATIVE_API_MODES = frozenset({"codex_responses", "bedrock_converse", "gemini_native"})
 
 
+class ModelGatewayBusinessError(RuntimeError):
+    """A relay reported an application error despite returning HTTP 200."""
+
+    def __init__(self, message: str, *, retry_after: str | None = None,
+                 request_id: str | None = None) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
+        self.request_id = request_id
+
+
+def _business_error(data: Any, headers: Any = None) -> ModelGatewayBusinessError | None:
+    if not isinstance(data, dict):
+        return None
+    code = data.get("code", data.get("error_code"))
+    failed = data.get("success") is False or (
+        code not in (None, "", 0, "0", False)
+        and str(code).strip().lower() not in {"ok", "success"}
+    ) or data.get("error") not in (None, False, "", {})
+    if not failed:
+        return None
+    error = data.get("error")
+    message = error.get("message") if isinstance(error, dict) else error
+    message = message or data.get("message") or data.get("msg") or f"gateway business error ({code})"
+    get = getattr(headers, "get", lambda _key, _default=None: None)
+    request_id = get("x-request-id") or get("request-id") or get("trace-id")
+    if request_id:
+        message = f"{message} (request id: {request_id})"
+    return ModelGatewayBusinessError(
+        str(message), retry_after=get("retry-after"), request_id=request_id,
+    )
+
+
 def _provider_semaphore(route: Any) -> threading.BoundedSemaphore:
     """Queue provider requests at the configured upstream concurrency limit."""
     from atlas.config import get_config
@@ -1033,9 +1065,17 @@ def _openai_wire_messages(route: RouteSpec, messages: list[dict[str, Any]]) -> l
             message = {**message, "tool_calls": rebuilt}
         repaired.append(message)
     memory = _rejected_carrier_memory()
-    return memory.filter_messages(
+    filtered = memory.filter_messages(
         repaired, route.provider, route.base_url, route.wire_model or route.model,
     )
+    for message in filtered:
+        if (message.get("role") == "assistant" and not message.get("tool_calls")
+                and not message.get("content")
+                and any(key in message for key in ("reasoning", "reasoning_content", "reasoning_details"))):
+            message["content"] = "(Thinking removed)"
+            for key in ("reasoning", "reasoning_content", "reasoning_details"):
+                message.pop(key, None)
+    return filtered
 
 
 def _openai_payload(route: RouteSpec, messages: list[dict[str, Any]], kwargs: dict[str, Any]) -> dict[str, Any]:
@@ -1072,6 +1112,12 @@ def _openai_payload(route: RouteSpec, messages: list[dict[str, Any]], kwargs: di
     extra = kwargs.get("extra_body")
     if isinstance(extra, dict):
         payload.update(extra)
+    if profile is not None and profile.parameter_mappings:
+        reasoning = kwargs.get("reasoning_config")
+        payload = profile.apply_parameter_mappings(payload, source_values={
+            "reasoning_effort": reasoning.get("effort") if isinstance(reasoning, dict) else None,
+            "max_output_tokens": kwargs.get("max_output_tokens", kwargs.get("max_tokens")),
+        })
     # Model capability gates apply to the final wire payload as well as the
     # standard arguments; provider-specific extra_body must not re-enable tools.
     if route.capabilities.get("supports_tools") is False:
@@ -1935,6 +1981,15 @@ def _post_completion(
                     event = json.loads(line[6:])
                 except ValueError:
                     continue
+                business_error = _business_error(event, response.headers)
+                if event.get("type") == "error" or business_error is not None:
+                    raise business_error or ModelGatewayBusinessError(
+                        str((event.get("error") or {}).get("message")
+                            if isinstance(event.get("error"), dict) else event.get("error") or event),
+                        retry_after=response.headers.get("retry-after"),
+                        request_id=(response.headers.get("x-request-id")
+                                    or response.headers.get("request-id")),
+                    )
                 kind = event.get("type")
                 if kind == "content_block_delta":
                     delta = event.get("delta") or {}
@@ -1988,6 +2043,10 @@ def _post_completion(
             )
         else:
             data = response.json()
+        if isinstance(data, dict):
+            business_error = _business_error(data, response.headers)
+            if business_error is not None:
+                raise business_error
     if route.api_mode == "anthropic_messages" and isinstance(data, dict) and "content" in data:
         from types import SimpleNamespace
 
@@ -2121,6 +2180,15 @@ def _stream_completion(
                         item = json.loads(event)
                     except ValueError:
                         continue
+                    business_error = _business_error(item, response.headers)
+                    if item.get("type") == "error" or business_error is not None:
+                        raise business_error or ModelGatewayBusinessError(
+                            str((item.get("error") or {}).get("message")
+                                if isinstance(item.get("error"), dict) else item.get("error") or item),
+                            retry_after=response.headers.get("retry-after"),
+                            request_id=(response.headers.get("x-request-id")
+                                        or response.headers.get("request-id")),
+                        )
                     kind = item.get("type")
                     if kind == "message_start":
                         usage = (item.get("message") or {}).get("usage", {})
@@ -2238,9 +2306,19 @@ def _stream_completion(
                     if data == "[DONE]":
                         break
                     try:
-                        yield json.loads(data)
+                        item = json.loads(data)
                     except ValueError:
                         continue
+                    business_error = _business_error(item, response.headers)
+                    if item.get("type") == "error" or business_error is not None:
+                        raise business_error or ModelGatewayBusinessError(
+                            str((item.get("error") or {}).get("message")
+                                if isinstance(item.get("error"), dict) else item.get("error") or item),
+                            retry_after=response.headers.get("retry-after"),
+                            request_id=(response.headers.get("x-request-id")
+                                        or response.headers.get("request-id")),
+                        )
+                    yield item
         finally:
             try:
                 response.close()

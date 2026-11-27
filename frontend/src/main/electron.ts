@@ -31,12 +31,14 @@ import { PermissionGate, ShortcutRegistry, TrayController, type ShortcutRegistra
 import {
   appSenderPolicy,
   appWindowNavigationPolicy,
+  applyDesktopNetworkPolicy,
   assertTrustedAppSender as assertTrustedSenderEvent,
   attachWindowNavigationGuard,
   auxiliaryWindowNavigationPolicy,
   createAppTrustPolicy,
   createBackendTokenGuard,
   installWebviewPolicy,
+  isRunnablePath,
   isTrustedAppUrl,
   isTrustedAuxiliaryPageUrl,
   type IpcSenderPolicy,
@@ -671,6 +673,7 @@ function toggleTaskHud(): boolean {
     alwaysOnTop: true, hasShadow: false,
     webPreferences: { preload: path.join(here, '../preload/index.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
+  win.setContentProtection?.(true);
   taskHudWindow = win;
   win.setAlwaysOnTop(true, 'floating');
   guardAuxiliaryPage(win, 'task-hud.html');
@@ -2280,11 +2283,6 @@ ipcMain.handle('dialog:open-directory', async (event, defaultPath?: unknown) => 
   }
   return selected;
 });
-// Anything Windows would execute on double-click. Opening these from the renderer would let a
-// compromised page run programs, so they are shown in Explorer instead. Scripts and disk images
-// are included even though they are not always double-click-executed: .py/.sh are run by their
-// handlers, .iso/.img/.msix/.appx can auto-run, and .chm/.scf/.inf/.library-ms are loader tricks.
-const RUNNABLE = /\.(exe|com|bat|cmd|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|msi|msp|scr|lnk|url|hta|cpl|jar|reg|appref-ms|py|pyw|sh|chm|iso|img|msix|appx|scf|inf|library-ms)$/i;
 const savedScreenRecordings = new Set<string>();
 // HTTPS-only link opening with explicit host/port/query support. Parsing with URL keeps
 // `https://example.com:8443/path?q=1` working without the old regex's port/query holes.
@@ -2389,7 +2387,7 @@ ipcMain.handle('shell:open-path', async (event, target?: unknown) => {
   // UNC paths make Explorer contact an attacker-controlled SMB host (NTLM leak / remote
   // code execution via search connectors). Refuse them outright.
   if (hostPath.startsWith('\\\\') || hostPath.startsWith('//')) return 'invalid path';
-  if (RUNNABLE.test(hostPath)) { shell.showItemInFolder(hostPath); return 'revealed'; }
+  if (isRunnablePath(hostPath)) { shell.showItemInFolder(hostPath); return 'revealed'; }
   const error = await shell.openPath(hostPath);
   return error || 'opened';
 });
@@ -2512,6 +2510,14 @@ ipcMain.handle('skill-center:token', (event) => {
   return process.env.ATLAS_SKILL_CENTER_TOKEN;
 });
 
+const onSessionCreated = app.on as unknown as (
+  event: 'session-created',
+  listener: (createdSession: unknown) => void,
+) => void;
+onSessionCreated.call(app, 'session-created', (createdSession) => {
+  applyDesktopNetworkPolicy(createdSession as Parameters<typeof applyDesktopNetworkPolicy>[0]);
+});
+
 app.whenReady().then(async () => {
   if (!hasSingleInstanceLock) return;
   if (process.versions.electron && process.platform === 'win32') {
@@ -2569,6 +2575,7 @@ app.whenReady().then(async () => {
   prepareSharedApiToken();
   attachBackendToken();
   lockDownWebviews();
+  applyDesktopNetworkPolicy(session.defaultSession as Parameters<typeof applyDesktopNetworkPolicy>[0]);
   // PDF CJK assets must be served before the first renderer navigates; the
   // redirect keeps the existing file:// asset URLs working.
   registerPdfAssetProtocol();

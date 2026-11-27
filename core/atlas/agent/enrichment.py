@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from fnmatch import fnmatchcase
 import ast
 import contextlib
 import json
@@ -362,9 +363,9 @@ class AtlasToolBridge:
         tool_allow: list[str] | None = None, tool_deny: list[str] | None = None,
         read_only: bool = False, workspace: str | None = None,
     ) -> dict[str, Any]:
-        if tool_allow is not None and name not in tool_allow:
+        if tool_allow is not None and not any(fnmatchcase(name, pattern) for pattern in tool_allow):
             raise PermissionError(f"Tool '{name}' is not allowed by the active profile")
-        if name in (tool_deny or []):
+        if any(fnmatchcase(name, pattern) for pattern in (tool_deny or [])):
             raise PermissionError(f"Tool '{name}' is denied by the active profile")
         if read_only and (
             name not in {"local_file", "coding.repo_map", "coding.ast_grep.run"}

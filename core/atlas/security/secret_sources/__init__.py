@@ -29,6 +29,7 @@ from atlas.security.secret_sources.vault_backends import (
     KeychainVaultBackend,
     VaultBackend,
     VaultBackendReadOnly,
+    VaultCorruptedError,
     resolve_vault_secret,
 )
 from atlas.security.secret_sources.vault_login_classifier import (
@@ -49,6 +50,7 @@ __all__ = [
     "SecretSource",
     "VaultBackend",
     "VaultBackendReadOnly",
+    "VaultCorruptedError",
     "classify_vault_login_request",
     "clear_secret_sources",
     "describe_secret_sources",

@@ -757,7 +757,9 @@ class AgentOrchestrator:
         child_depth = int(options.get("depth", 0))
         child_agent_type = str(options.get("agent_type", "general"))
         max_spawn_depth = int(options.get("max_spawn_depth", 4))
-        delegate_denials = []
+        # Child agents run in the background and must never take control of the
+        # host desktop, regardless of their role or permission preset.
+        delegate_denials = ["computer_*"]
         if child_role != "orchestrator" or child_depth >= max_spawn_depth:
             delegate_denials.extend(["delegate_task", "delegate_parallel"])
         if child_role == "leaf":

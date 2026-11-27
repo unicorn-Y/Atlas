@@ -78,3 +78,6 @@ export {
   sanitizeWebPreferences,
   sanitizeWebviewParams,
 } from './webviewPolicy.js';
+
+export { isRunnablePath } from './executableOpenGuard.js';
+export { applyDesktopNetworkPolicy, buildDesktopProxyConfig } from './desktopNetworkPolicy.js';
