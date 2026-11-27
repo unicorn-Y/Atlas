@@ -3,9 +3,49 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from typing import Any
 
 from .types import WorkflowGraph, WorkflowNode
+
+
+def node_cache_fingerprint(graph: WorkflowGraph, node: WorkflowNode) -> str:
+    """Stable content key for safe cross-run reuse of explicitly cacheable nodes.
+
+    The key deliberately includes workspace and effective model. Script edits
+    that change a node's prompt/dependencies therefore miss the old cache.
+    """
+    value = {
+        "workspace": graph.workspace,
+        "model": node.model or graph.model,
+        "goal": node.goal,
+        "context": node.context,
+        "prompt": node.prompt,
+        "depends_on": sorted(node.depends_on),
+        "files": sorted(node.files),
+    }
+    encoded = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def downstream_node_ids(graph: WorkflowGraph, node_id: str) -> set[str]:
+    """Return transitive successors, used to invalidate cache after workspace writes."""
+    children: dict[str, set[str]] = {node.id: set() for node in graph.nodes}
+    for node in graph.nodes:
+        for parent in node.depends_on:
+            children.setdefault(parent, set()).add(node.id)
+    for edge in graph.edges:
+        children.setdefault(edge.from_node, set()).add(edge.to_node)
+    found: set[str] = set()
+    pending = list(children.get(node_id, ()))
+    while pending:
+        current = pending.pop()
+        if current in found:
+            continue
+        found.add(current)
+        pending.extend(children.get(current, ()))
+    return found
 
 
 def reconcile_for_resume(

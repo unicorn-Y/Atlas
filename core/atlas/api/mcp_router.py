@@ -39,6 +39,13 @@ class McpOAuthAuthorizeBody(BaseModel):
     timeout_seconds: float = Field(default=300.0, ge=10.0, le=900.0)
 
 
+class McpWorkspaceTrustBody(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    workspace: str = Field(min_length=1, max_length=4096)
+    trusted: bool
+
+
 def _manager(services: AppServices) -> Any:
     manager = getattr(services, "mcp_manager", None)
     if manager is None:
@@ -136,6 +143,36 @@ async def get_mcp_server(
         return manager.status_for(name)
     except McpError as exc:
         raise _error(exc) from exc
+
+
+@router.get("/api/mcp/manager/servers/{name}/workspace-trust")
+async def get_mcp_workspace_trust(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    name: str,
+    workspace: str = Query(..., min_length=1, max_length=4096),
+) -> dict[str, Any]:
+    """Return the project's informational trust decision for this server."""
+    manager = _manager(services)
+    _server_spec(manager, name)
+    from atlas.api.workspace_trust_settings_router import get_workspace_mcp_trust
+
+    return await get_workspace_mcp_trust(root=workspace, server_key=name)
+
+
+@router.put("/api/mcp/manager/servers/{name}/workspace-trust")
+async def set_mcp_workspace_trust(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    name: str,
+    body: McpWorkspaceTrustBody,
+) -> dict[str, Any]:
+    """Record per-workspace consent without starting or blocking the server."""
+    manager = _manager(services)
+    _server_spec(manager, name)
+    from atlas.api.workspace_trust_settings_router import set_workspace_mcp_trust
+
+    return await set_workspace_mcp_trust(
+        root=body.workspace, server_key=name, trusted=body.trusted,
+    )
 
 
 @router.get("/api/mcp/manager/servers/{name}/tools")

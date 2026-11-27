@@ -13,6 +13,7 @@ import asyncio
 import json
 import sqlite3
 import time
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 import structlog
@@ -108,6 +109,7 @@ class TriggerSpec(BaseModel):
     event_path: str = ""
     event_glob: str = ""
     event_debounce: float = 2.0
+    after_minutes: float | None = Field(default=None, ge=0.01, le=525600)
 
 
 class PayloadSpec(BaseModel):
@@ -264,6 +266,20 @@ def _not_found(automation_id: str) -> HTTPException:
     return HTTPException(status_code=404, detail=f"automation 不存在: {automation_id}")
 
 
+def _materialize_relative_delay(trigger: dict[str, Any]) -> dict[str, Any]:
+    """Convert the API's relative delay into the scheduler's absolute date rule."""
+    result = dict(trigger)
+    minutes = result.pop("after_minutes", None)
+    if minutes is None:
+        return result
+    if result.get("kind") != "date":
+        raise HTTPException(status_code=422, detail="after_minutes 仅适用于一次性 date 自动化")
+    if result.get("at"):
+        raise HTTPException(status_code=422, detail="after_minutes 与 trigger.at 不能同时指定")
+    result["at"] = (datetime.now(UTC) + timedelta(minutes=float(minutes))).isoformat()
+    return result
+
+
 # ---------------------------------------------------------------------------
 # CRUD
 # ---------------------------------------------------------------------------
@@ -313,7 +329,9 @@ async def global_resume() -> dict[str, Any]:
 @automation_router.post("")
 async def create_automation(body: AutomationCreate) -> dict[str, Any]:
     engine = _engine()
-    record = normalize_record(body.model_dump())
+    payload = body.model_dump()
+    payload["trigger"] = _materialize_relative_delay(payload["trigger"])
+    record = normalize_record(payload)
     if engine._global_pause_active():
         record["state"]["paused_reason"] = "global-emergency"
     record["name"] = record["name"] or record["id"]
@@ -343,6 +361,8 @@ async def patch_automation(automation_id: str, body: AutomationPatch) -> dict[st
     if record is None:
         raise _not_found(automation_id)
     updates = body.model_dump(exclude_none=True, exclude_unset=True)
+    if isinstance(updates.get("trigger"), dict):
+        updates["trigger"] = _materialize_relative_delay(updates["trigger"])
     for section in ("trigger", "payload", "delivery", "policy"):
         if section in updates and isinstance(updates[section], dict):
             updates[section] = {**record[section], **updates[section]}

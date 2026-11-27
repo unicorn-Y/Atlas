@@ -184,6 +184,7 @@ class InProcessHandle:
             "parent_scope_id": scope.parent_scope_id,
             "agent_type": scope.agent_type,
             "agent_role": scope.role,
+            "memory_namespace": scope.memory_namespace,
             "depth": scope.depth,
             "tool_deny": sorted(scope.tool_deny),
             "subagent_provider": self.provider_id,

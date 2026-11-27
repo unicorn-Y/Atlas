@@ -11,9 +11,14 @@ re-dispatch a node whose side effect is already durably committed.
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from collections.abc import Callable
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+import time
 from typing import Any
 from uuid import uuid4
+from weakref import WeakKeyDictionary
 
 from .graph import (
     blocked_nodes,
@@ -22,11 +27,114 @@ from .graph import (
     validate_graph,
 )
 from .journal import WorkflowJournal
-from .lifecycle import activate_node, fail_node, reconcile_for_resume
+from .lifecycle import (
+    activate_node, downstream_node_ids, fail_node, node_cache_fingerprint,
+    reconcile_for_resume,
+)
 from .node_runner import run_workflow_node
 from .observe import WorkflowObserver
 from .planner import PlannerCallback, expand_collection
 from .types import NodeResult, SubagentRunner, WorkflowGraph, WorkflowNode, WorkflowResult
+
+
+@dataclass
+class _ModelBucket:
+    active: int = 0
+    capacity: int = 1
+    successes: int = 0
+    cooldown_until: float = 0.0
+    run_queues: dict[str, deque[object]] = field(default_factory=dict)
+    round_robin: deque[str] = field(default_factory=deque)
+
+
+class _ModelRequestGovernor:
+    """Process-wide per-model admission with round-robin fairness across runs."""
+
+    def __init__(self) -> None:
+        self._condition = asyncio.Condition()
+        self._buckets: dict[str, _ModelBucket] = {}
+
+    @asynccontextmanager
+    async def slot(self, model: str, workflow_id: str):
+        token = object()
+        key = model.strip().casefold() or "default"
+        acquired = False
+        async with self._condition:
+            # The global provider bucket is independent of each run's local
+            # max_parallel ceiling. Local scheduling still enforces that
+            # compatibility contract before requests reach this shared gate.
+            bucket = self._buckets.setdefault(key, _ModelBucket(capacity=4))
+            queue = bucket.run_queues.setdefault(workflow_id, deque())
+            if not queue:
+                bucket.round_robin.append(workflow_id)
+            queue.append(token)
+            try:
+                while True:
+                    cooldown = bucket.cooldown_until - time.monotonic()
+                    is_turn = bool(bucket.round_robin and bucket.round_robin[0] == workflow_id
+                                   and bucket.run_queues.get(workflow_id)
+                                   and bucket.run_queues[workflow_id][0] is token)
+                    if is_turn and bucket.active < bucket.capacity and cooldown <= 0:
+                        bucket.run_queues[workflow_id].popleft()
+                        bucket.round_robin.popleft()
+                        if bucket.run_queues[workflow_id]:
+                            bucket.round_robin.append(workflow_id)
+                        else:
+                            del bucket.run_queues[workflow_id]
+                        bucket.active += 1
+                        acquired = True
+                        break
+                    try:
+                        await asyncio.wait_for(self._condition.wait(), timeout=max(0.05, cooldown) if cooldown > 0 else None)
+                    except asyncio.TimeoutError:
+                        pass
+            except BaseException:
+                queue = bucket.run_queues.get(workflow_id)
+                if queue and token in queue:
+                    queue.remove(token)
+                    if not queue:
+                        bucket.run_queues.pop(workflow_id, None)
+                        try:
+                            bucket.round_robin.remove(workflow_id)
+                        except ValueError:
+                            pass
+                self._condition.notify_all()
+                raise
+        success = False
+        try:
+            yield
+            success = True
+        finally:
+            async with self._condition:
+                bucket.active = max(0, bucket.active - 1)
+                if success:
+                    bucket.successes += 1
+                    if bucket.successes >= max(4, bucket.capacity * 2):
+                        bucket.capacity = min(16, bucket.capacity + 1)
+                        bucket.successes = 0
+                self._condition.notify_all()
+
+    async def throttle(self, model: str, *, retry_after: float = 30.0) -> None:
+        async with self._condition:
+            bucket = self._buckets.get(model.strip().casefold() or "default")
+            if bucket is not None:
+                bucket.capacity = max(1, bucket.capacity // 2)
+                bucket.successes = 0
+                bucket.cooldown_until = max(bucket.cooldown_until, time.monotonic() + max(0.1, retry_after))
+                self._condition.notify_all()
+
+
+_MODEL_GOVERNORS: WeakKeyDictionary[Any, _ModelRequestGovernor] = WeakKeyDictionary()
+
+
+def _model_governor() -> _ModelRequestGovernor:
+    """Keep asyncio synchronization objects scoped to their owning event loop."""
+    loop = asyncio.get_running_loop()
+    governor = _MODEL_GOVERNORS.get(loop)
+    if governor is None:
+        governor = _ModelRequestGovernor()
+        _MODEL_GOVERNORS[loop] = governor
+    return governor
 
 
 async def run_workflow(
@@ -140,7 +248,7 @@ async def _run_workflow_impl(
         pause_now = store.pause_requested(workflow_id)
         if pause_now or threshold_reached:
             if active:
-                await _collect_completed(active, current, observer, committed)
+                await _collect_completed(active, current, observer, committed, store)
                 continue
             reason = "requested" if pause_now else "failure_threshold"
             return await _pause_result(current, observer, reason)
@@ -175,6 +283,8 @@ async def _run_workflow_impl(
             continue
         if await _adopt_committed(ready, current, observer, committed):
             continue
+        if await _adopt_cached(ready, current, observer, store):
+            continue
         await _emit_phases(ready, current, observer, emitted_phases)
         dispatched = 0
         for node in ready:
@@ -202,7 +312,7 @@ async def _run_workflow_impl(
             continue
 
         if active:
-            outcomes = await _collect_completed(active, current, observer, committed)
+            outcomes = await _collect_completed(active, current, observer, committed, store)
             for _, success in outcomes:
                 consecutive_failures = 0 if success else consecutive_failures + 1
                 if consecutive_failures >= current.failure_threshold:
@@ -290,6 +400,43 @@ async def _adopt_committed(
     return adopted
 
 
+async def _adopt_cached(
+    ready: list[WorkflowNode],
+    graph: WorkflowGraph,
+    observer: WorkflowObserver,
+    store: WorkflowJournal,
+) -> bool:
+    """Reuse a side-effect-free result previously marked cacheable by its runner."""
+    adopted = False
+    for node in ready:
+        key = node_cache_fingerprint(graph, node)
+        cached = store.cached_node(graph.workspace, key)
+        if cached is None:
+            continue
+        node.status = "completed"
+        node.output = cached.get("output")
+        node.error = None
+        metadata = dict(cached.get("metadata") or {})
+        metadata["cache_reused"] = True
+        node.metadata = metadata
+        commit = {
+            "node_id": node.id,
+            "idempotency_key": node.idempotency_key,
+            "attempt": node.attempts,
+            "output": node.output,
+            "metadata": metadata,
+        }
+        await observer.emit(
+            graph, "node_completed", node_id=node.id,
+            message=f"Node reused from workflow cache: {node.title or node.id}",
+            payload={"metadata": metadata, "cache_reused": True,
+                     "idempotency_key": node.idempotency_key},
+            status="running", node_commit=commit,
+        )
+        adopted = True
+    return adopted
+
+
 async def _emit_phases(
     ready: list[WorkflowNode],
     graph: WorkflowGraph,
@@ -323,6 +470,7 @@ async def _collect_completed(
     graph: WorkflowGraph,
     observer: WorkflowObserver,
     committed: dict[str, dict[str, Any]],
+    store: WorkflowJournal,
 ) -> list[tuple[str, bool]]:
     done, _ = await asyncio.wait(active.values(), return_when=asyncio.FIRST_COMPLETED)
     outcomes: list[tuple[str, bool]] = []
@@ -360,6 +508,17 @@ async def _collect_completed(
             node.error = None
             node.output = result.response
             node.metadata = dict(result.metadata or {})
+            if node.metadata.get("workspace_write"):
+                descendants = downstream_node_ids(graph, node.id)
+                store.invalidate_node_cache(
+                    graph.workspace,
+                    {node_cache_fingerprint(graph, item) for item in graph.nodes if item.id in descendants},
+                )
+            else:
+                store.cache_node(
+                    graph.workspace, node_cache_fingerprint(graph, node),
+                    result.response, node.metadata,
+                )
             commit = {
                 "node_id": node.id,
                 "idempotency_key": node.idempotency_key,
@@ -394,12 +553,20 @@ async def _run_node(
     runner: SubagentRunner,
 ) -> tuple[float, NodeResult | None, Exception | None]:
     loop = asyncio.get_running_loop()
+    model = node.model or graph.model or "default"
     try:
-        return loop.time(), await run_workflow_node(graph, node, runner), None
+        async with _model_governor().slot(model, graph.workflow_id or ""):
+            result = await run_workflow_node(graph, node, runner)
+        return loop.time(), result, None
     except (
         OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
         ImportError, AssertionError,
     ) as exc:
+        message = str(exc).casefold()
+        if "429" in message or "rate limit" in message or "too many requests" in message:
+            await _model_governor().throttle(model)
+        elif any(marker in message for marker in ("timeout", "temporarily", "unavailable", "reset")):
+            await _model_governor().throttle(model, retry_after=2.0)
         return loop.time(), None, exc
 
 

@@ -51,7 +51,19 @@ const blank = (): ReviewedHook => ({ id: '', event: 'run.completed', command: ''
 
 /** Your own commands at points in a run; they get the event as JSON on stdin. Claude Code settings and plugin hooks show up here too. */
 export default function HooksPanel() {
-  const workspace = useAtlasStore((state) => state.conversations.find((item) => item.id === state.activeConversationId)?.workspace);
+  const workspace = useAtlasStore((state) => {
+    const activeWorkspace = state.conversations.find((item) => item.id === state.activeConversationId)?.workspace;
+    // A pending rule-trust interaction identifies its own project. Use that
+    // scope while it is waiting so review controls open against the right
+    // workspace even when the user navigated to settings from elsewhere.
+    const pending = state.runs.flatMap((run) => {
+      if (run.status !== 'waiting') return [];
+      const event = [...run.events].reverse().find((item) => item.type === 'rules.trust_required');
+      const root = event?.data.root;
+      return typeof root === 'string' && root ? [{ root, at: event.timestamp }] : [];
+    }).sort((left, right) => right.at.localeCompare(left.at))[0];
+    return pending?.root ?? activeWorkspace;
+  });
   const [hooks, setHooks] = useState<ReviewedHook[]>([]);
   const [logs, setLogs] = useState<HookLog[]>([]);
   const [draft, setDraft] = useState<ReviewedHook | null>(null);
