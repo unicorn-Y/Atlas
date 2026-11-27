@@ -12,6 +12,15 @@ import { BROWSER_FAILURE_GUIDE, classifyBrowserFailure, type BrowserFailureKind 
 
 /** Must match BROWSER_PARTITION in the Electron main process: pages here never share the app's session. */
 const PARTITION = 'persist:atlas-browser';
+/** Keep a bounded working set of live Chromium guests and restore older tabs from their last URL. */
+const MAX_LIVE_WEBVIEWS = 6;
+const SITE_PERMISSION_QUERY = `(() => {
+  const names = ['microphone', 'camera', 'notifications', 'geolocation', 'clipboard-read', 'clipboard-write'];
+  return Promise.all(names.map(async (name) => {
+    try { const result = await navigator.permissions.query({ name }); return [name, result.state]; }
+    catch { return [name, 'unsupported']; }
+  })).then((rows) => ({ origin: location.origin, permissions: Object.fromEntries(rows) }));
+})()`;
 const USER_RECORDER_INSTALL = `(() => {
   if (window.__atlasUserRecorder) return true;
   const key = '__atlas_browser_steps';
@@ -90,6 +99,8 @@ interface BrowserTab {
   address: string;
   title: string;
   zoom: number;
+  /** Used for LRU guest residency; a suspended guest is re-created at its current URL on demand. */
+  lastActivatedAt: number;
 }
 
 function tabTitle(url: string): string {
@@ -246,13 +257,19 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
     // Never seed a <webview> with file:/javascript:/data: even if a stale or hostile
     // caller supplied one; an empty initialUrl renders the blank tab instead.
     const initialUrl = isWebviewUrl(url) ? url : '';
-    return [{ id: 0, initialUrl, url: initialUrl, address: initialUrl, title: tabTitle(initialUrl), zoom: 1 }];
+    return [{ id: 0, initialUrl, url: initialUrl, address: initialUrl, title: tabTitle(initialUrl), zoom: 1, lastActivatedAt: Date.now() }];
   });
   const [activeTabId, setActiveTabId] = useState(0);
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
+  const liveWebviewTabIds = new Set(tabs
+    .filter((tab) => tab.initialUrl)
+    .sort((left, right) => right.lastActivatedAt - left.lastActivatedAt)
+    .slice(0, MAX_LIVE_WEBVIEWS)
+    .map((tab) => tab.id));
   const [loadingTabs, setLoadingTabs] = useState<Set<number>>(() => new Set());
   const [loadErrors, setLoadErrors] = useState<Record<number, { code: number; description: string; kind: BrowserFailureKind }>>({});
   const [nav, setNav] = useState({ back: false, forward: false });
+  const [sitePermissions, setSitePermissions] = useState<{ origin: string; permissions: Record<string, string> } | null>(null);
   const [picking, setPicking] = useState<'' | 'element' | 'region'>('');
   const [pendingPick, setPendingPick] = useState<PickedElement | null>(null);
   const [annotation, setAnnotation] = useState('');
@@ -335,6 +352,11 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
     const zoomGesture = (event: Event) => zoomGestureRef.current(id, event);
     const ready = () => {
       readyWebviewsRef.current.add(id);
+      void view.executeJavaScript<{ origin: string; permissions: Record<string, string> }>(SITE_PERMISSION_QUERY)
+        .then((result) => {
+          if (activeTabIdRef.current === id && result?.origin) setSitePermissions(result);
+        })
+        .catch(() => undefined);
       if (activeTabIdRef.current !== id) return;
       try { window.atlasDesktop?.setBrowserAddressShortcutWebContents?.(view.getWebContentsId()); } catch { /* guest not initialized yet */ }
       setNav(safeNavigation(view));
@@ -552,6 +574,18 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
       setNav(safeNavigation(view));
     }
   }, [activeTabId, activeTab?.id]);
+  useEffect(() => {
+    let cancelled = false;
+    const currentUrl = activeTab?.url ?? '';
+    if (!/^https?:/i.test(currentUrl)) { setSitePermissions(null); return; }
+    setSitePermissions(null);
+    const view = viewRefs.current.get(activeTabId);
+    if (!view || !readyWebviewsRef.current.has(activeTabId)) return;
+    void view.executeJavaScript<{ origin: string; permissions: Record<string, string> }>(SITE_PERMISSION_QUERY)
+      .then((result) => { if (!cancelled && result?.origin) setSitePermissions(result); })
+      .catch(() => { if (!cancelled) setSitePermissions(null); });
+    return () => { cancelled = true; };
+  }, [activeTabId, activeTab?.url]);
 
   const go = (event?: FormEvent) => {
     event?.preventDefault();
@@ -562,6 +596,9 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
     if (!tab) return;
     activeTabIdRef.current = id;
     setActiveTabId(id);
+    const lastActivatedAt = Date.now();
+    tabsRef.current = tabsRef.current.map((item) => item.id === id ? { ...item, lastActivatedAt } : item);
+    setTabs(tabsRef.current);
     setPendingPick(null);
     setAnnotation('');
     const view = viewRefs.current.get(id);
@@ -570,7 +607,7 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
   };
   const addTab = () => {
     const id = nextTabIdRef.current++;
-    const tab: BrowserTab = { id, initialUrl: '', url: '', address: '', title: '新标签页', zoom: 1 };
+    const tab: BrowserTab = { id, initialUrl: '', url: '', address: '', title: '新标签页', zoom: 1, lastActivatedAt: Date.now() };
     const next = [...tabsRef.current, tab];
     tabsRef.current = next;
     activeTabIdRef.current = id;
@@ -594,7 +631,7 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
     let next = current.filter((tab) => tab.id !== id);
     if (!next.length) {
       const blankId = nextTabIdRef.current++;
-      next = [{ id: blankId, initialUrl: '', url: '', address: '', title: '新标签页', zoom: 1 }];
+      next = [{ id: blankId, initialUrl: '', url: '', address: '', title: '新标签页', zoom: 1, lastActivatedAt: Date.now() }];
     }
     tabsRef.current = next;
     setTabs(next);
@@ -604,6 +641,10 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
     setLoadingTabs((previous) => { const loading = new Set(previous); loading.delete(id); return loading; });
     const target = next[Math.min(index, next.length - 1)];
     if (closingActive) {
+      const lastActivatedAt = Date.now();
+      next = next.map((tab) => tab.id === target.id ? { ...tab, lastActivatedAt } : tab);
+      tabsRef.current = next;
+      setTabs(next);
       activeTabIdRef.current = target.id;
       setActiveTabId(target.id);
       setPendingPick(null);
@@ -754,6 +795,8 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
     });
     return () => { unsubscribe?.(); window.atlasDesktop?.setBrowserAddressShortcutWebContents?.(null); };
   }, [activeTabId, activeTab?.id]);
+  const activeOrigin = (() => { try { return activeTab?.url ? new URL(activeTab.url).origin : ''; } catch { return ''; } })();
+  const hasActiveOriginPermissions = Boolean(activeOrigin && sitePermissions?.origin === activeOrigin);
   return <div className="flex h-full min-h-0 flex-col gap-2">
     <div className="flex min-w-0 items-center gap-1 border-b border-line" aria-label="浏览器标签">
       <div role="tablist" aria-label="浏览器标签页" className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-1">
@@ -761,9 +804,10 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
           const selected = tab.id === activeTabId;
           return <div key={tab.id} role="presentation" className={cn('flex h-7 max-w-52 shrink-0 items-center rounded-lg', selected ? 'bg-selected text-fg' : 'text-fg-3 hover:bg-hover')}>
             <button ref={getTabButtonRef(tab.id)} type="button" role="tab" id={`browser-tab-${tab.id}`} aria-selected={selected} aria-controls="browser-tabpanel" tabIndex={selected ? 0 : -1}
-              aria-label={`${tab.title}${tab.url ? `，${tab.url}` : ''}`} title={tab.url || tab.title} onClick={() => activateTab(tab.id)} onKeyDown={(event) => onTabKeyDown(event, index)}
+              aria-label={`${tab.title}${tab.url ? `，${tab.url}` : ''}${tab.initialUrl && !liveWebviewTabIds.has(tab.id) ? '，已休眠，切换时恢复' : ''}`} title={`${tab.url || tab.title}${tab.initialUrl && !liveWebviewTabIds.has(tab.id) ? ' · 已休眠，切换时恢复' : ''}`} onClick={() => activateTab(tab.id)} onKeyDown={(event) => onTabKeyDown(event, index)}
               className="h-full min-w-0 truncate rounded-l-lg px-2 text-left text-[11.5px] outline-none focus-visible:ring-2 focus-visible:ring-brand">
-              {loadingTabs.has(tab.id) && <span aria-label="正在加载" className="mr-1 inline-block size-1.5 animate-pulse rounded-full bg-brand align-middle" />}{tab.title}
+              {loadingTabs.has(tab.id) && <span aria-label="正在加载" className="mr-1 inline-block size-1.5 animate-pulse rounded-full bg-brand align-middle" />}
+              {tab.initialUrl && !liveWebviewTabIds.has(tab.id) && <span aria-hidden="true" className="mr-1 text-fg-3">◌</span>}{tab.title}
             </button>
             <button type="button" aria-label={`关闭标签：${tab.title}`} title="关闭标签" onClick={() => closeTab(tab.id)} onKeyDown={(event) => onTabKeyDown(event, index)}
               className="grid size-6 shrink-0 place-items-center rounded-r-lg text-fg-3 hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"><X size={11} /></button>
@@ -772,6 +816,9 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
       </div>
       <button type="button" aria-label="新建浏览器标签" title="新建标签（Ctrl/⌘+T）" onClick={addTab} onKeyDown={(event) => onTabKeyDown(event, tabs.length - 1)}
         className="grid size-7 shrink-0 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"><Plus size={14} /></button>
+    </div>
+    <div role="status" aria-label="标签接管状态" className="shrink-0 rounded-lg bg-sunken px-2.5 py-1 text-[10.5px] text-fg-3">
+      当前标签由你控制 · Agent 使用独立浏览器会话，尚未接管此标签
     </div>
     <form onSubmit={go} className="flex items-center gap-1">
       <button type="button" aria-label="后退" disabled={!nav.back || Boolean(localFile)} onClick={() => activeView?.goBack()} className={button}><ArrowLeft size={15} /></button>
@@ -823,6 +870,25 @@ ${current}`);
       })}
       {size && <span className="ml-auto tabular-nums text-fg-3">{size.width} × {size.height}{scale < 1 ? ` · ${Math.round(scale * 100)}%` : ''}</span>}
     </div>}
+    {activeTab?.url && /^https?:/i.test(activeTab.url) && !localFile && <details className="shrink-0 rounded-lg border border-line bg-panel px-2.5 py-1.5 text-[11.5px] text-fg-2">
+      <summary className="cursor-pointer select-none">站点权限 · {hasActiveOriginPermissions ? '已读取' : '读取中'}</summary>
+      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
+        {['microphone', 'camera', 'notifications', 'geolocation', 'clipboard-read', 'clipboard-write'].map((name) => {
+          const labels: Record<string, string> = { microphone: '麦克风', camera: '摄像头', notifications: '通知', geolocation: '定位', 'clipboard-read': '读取剪贴板', 'clipboard-write': '写入剪贴板' };
+          const states: Record<string, string> = { granted: '已允许', denied: '已阻止', prompt: '按需询问', unsupported: '浏览器不支持' };
+          const state = hasActiveOriginPermissions ? sitePermissions?.permissions[name] ?? 'unknown' : 'unknown';
+          return <span key={name}>{labels[name]}：{states[state] ?? (state === 'unknown' ? '未知' : state)}</span>;
+        })}
+        <button type="button" onClick={() => {
+          const view = viewRefs.current.get(activeTabId);
+          if (!view || !readyWebviewsRef.current.has(activeTabId)) return;
+          void view.executeJavaScript<{ origin: string; permissions: Record<string, string> }>(SITE_PERMISSION_QUERY)
+            .then((result) => { if (result?.origin) setSitePermissions(result); })
+            .catch(() => setSitePermissions(null));
+        }} className="rounded px-1.5 py-0.5 text-brand hover:bg-hover">重新读取</button>
+      </div>
+      <p className="mb-0 mt-1 text-[10.5px] text-fg-3">此版本只读取网页权限状态；授权策略和重置入口需桌面权限桥接支持。</p>
+    </details>}
     {localFile && localFileUrl
       ? <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl bg-white shadow-[inset_0_0_0_1px_var(--line)]" aria-label={`本地文档预览：${localFile.name}`}>
         <div className="flex h-8 shrink-0 items-center gap-2 border-b border-line px-3 text-[12px] text-fg-2">
@@ -851,11 +917,11 @@ ${current}`);
           <div className="flex flex-wrap gap-2"><button type="button" onClick={() => { setLoadErrors((previous) => { const next = { ...previous }; delete next[activeTabId]; return next; }); activeView?.reload(); }} className="rounded-lg bg-brand-soft px-3 py-1.5 text-[12px] text-fg">重试</button><button type="button" onClick={() => void window.atlasDesktop?.openExternal?.('ms-settings:network-proxy')} className="rounded-lg px-3 py-1.5 text-[12px] text-fg-2 hover:bg-hover">打开系统代理设置</button></div>
         </section>}
         {/* Other device sizes render at full size and are scaled to fit, so the page lays out as it would there. */}
-        {tabs.filter((tab) => tab.initialUrl).map((tab) => {
+        {tabs.filter((tab) => tab.initialUrl && liveWebviewTabIds.has(tab.id)).map((tab) => {
           const selected = tab.id === activeTabId;
           return <div key={tab.id} aria-hidden={!selected} className={cn('absolute inset-0 min-h-0 flex', selected ? 'visible' : 'invisible pointer-events-none', size && 'items-start justify-center')}>
             <div style={size ? { width: size.width * scale, height: size.height * scale } : undefined} className={cn(!size && 'flex min-h-0 flex-1', size && 'relative shrink-0')}>
-              <webview ref={getWebviewRef(tab.id)} src={tab.initialUrl} partition={PARTITION} plugins="true"
+              <webview ref={getWebviewRef(tab.id)} src={tab.url || tab.initialUrl} partition={PARTITION} plugins="true"
             style={size ? { width: size.width, height: size.height, transform: `scale(${scale})`, transformOrigin: 'top left', position: 'absolute', left: 0, top: 0 } : undefined}
             className={cn('overflow-hidden rounded-xl bg-white shadow-[inset_0_0_0_1px_var(--line)]', !size && 'min-h-0 flex-1')} />
             </div>

@@ -105,6 +105,20 @@ export const ancestorPaths = (file: string): string[] => {
   return out;
 };
 
+/** Compress already-loaded one-child directory chains, keeping the real leaf path. */
+export const collapsedDirectoryChain = (entry: WorkspaceEntry, dirs: Record<string, WorkspaceEntry[]>): WorkspaceEntry[] => {
+  if (entry.type !== 'dir') return [entry];
+  const chain = [entry];
+  let cursor = entry;
+  while (true) {
+    const children = dirs[cursor.path] ?? [];
+    if (children.length !== 1 || children[0].type !== 'dir') break;
+    cursor = children[0];
+    chain.push(cursor);
+  }
+  return chain;
+}
+
 export default function FilesPanel({ workspace, onChooseWorkspace, refreshKey, onPreview, runEvents = [], onShowChanges, previewOnly = false, previewPath = '', initialFilePath = '', onCiteToChat, onToast }: {
   workspace?: string | null; onChooseWorkspace: () => void; refreshKey: string; onPreview: (url: string) => void;
   runEvents?: AgentEvent[]; onShowChanges?: () => void;
@@ -122,6 +136,8 @@ export default function FilesPanel({ workspace, onChooseWorkspace, refreshKey, o
     return () => { releaseDocuments(); releaseText(); };
   }, []);
   const [dirs, setDirs] = useState<Record<string, WorkspaceEntry[]>>({});
+  const workspaceRef = useRef(workspace);
+  workspaceRef.current = workspace;
   const [expanded, setExpanded] = useState<string[]>([]);
   const [loading, setLoading] = useState<string[]>([]);
   const [fileQuery, setFileQuery] = useState('');
@@ -176,10 +192,11 @@ export default function FilesPanel({ workspace, onChooseWorkspace, refreshKey, o
     setLoading((current) => [...current, path]);
     try {
       const entries = await backend.getWorkspaceTree(workspace, path);
+      if (workspaceRef.current !== workspace) return;
       setDirs((current) => ({ ...current, [path]: [...entries].sort((a, b) => a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'dir' ? -1 : 1) }));
       setError('');
-    } catch (exc) { setError(exc instanceof Error ? exc.message : String(exc)); }
-    finally { setLoading((current) => current.filter((item) => item !== path)); }
+    } catch (exc) { if (workspaceRef.current === workspace) setError(exc instanceof Error ? exc.message : String(exc)); }
+    finally { if (workspaceRef.current === workspace) setLoading((current) => current.filter((item) => item !== path)); }
   }, [workspace]);
 
   // A new directory or a finished run: reload the open folders so new files and git marks show up.
@@ -191,6 +208,7 @@ export default function FilesPanel({ workspace, onChooseWorkspace, refreshKey, o
   }, [workspace, refreshKey, load]);
   useEffect(() => {
     setExpanded([]); setSelected(''); setFile(null); setDraft(''); setEditing(false); setSaveConflict(false); setTabs([]); setRecentlyClosed([]); setShowClosedTabs(false); setPreviewHistory([]); setPreviewHistoryIndex(-1);
+    setLoading([]);
     setFileQuery(''); setSearchResults([]); setSearchError('');
     setContextMenu(null); setLightbox(false); setPdfError('');
   }, [workspace]);
@@ -480,28 +498,35 @@ export default function FilesPanel({ workspace, onChooseWorkspace, refreshKey, o
   if (!workspace) return <Empty title="还没有选工作目录" body="选一个文件夹，Atlas 的命令和文件操作都会在里面进行，这里也能直接浏览。"
     icon={<FolderOpen size={22} />} action={<Button variant="primary" onClick={onChooseWorkspace}><FolderOpen />选择文件夹</Button>} />;
 
-  const toggle = (entry: WorkspaceEntry) => {
+  const toggle = (entry: WorkspaceEntry, chain = [entry]) => {
     if (entry.type === 'file') { selectFile(entry.path); return; }
-    if (expanded.includes(entry.path)) { setExpanded((current) => current.filter((item) => item !== entry.path)); return; }
-    setExpanded((current) => [...current, entry.path]);
-    if (!dirs[entry.path]) void load(entry.path);
+    const paths = chain.map((item) => item.path);
+    if (paths.some((item) => expanded.includes(item))) {
+      setExpanded((current) => current.filter((item) => !paths.includes(item)));
+      return;
+    }
+    setExpanded((current) => [...new Set([...current, ...paths])]);
+    chain.forEach((item) => { if (!dirs[item.path]) void load(item.path); });
   };
   const rows = (path: string, depth: number): JSX.Element[] => (dirs[path] ?? []).flatMap((entry) => {
-    const open = expanded.includes(entry.path);
+    const chain = collapsedDirectoryChain(entry, dirs);
+    const displayEntry = chain.at(-1) ?? entry;
+    const chainPaths = chain.map((item) => item.path);
+    const open = chainPaths.some((item) => expanded.includes(item));
     const git = entry.git ? GIT[entry.git] ?? { label: entry.git, tone: 'text-fg-3' } : null;
-    const row = <button key={entry.path} role="treeitem" aria-level={depth + 1} aria-selected={selected === entry.path}
-      aria-expanded={entry.type === 'dir' ? open : undefined} onContextMenu={(event) => openContextMenu(event, entry.path, entry.type === 'dir')}
-      onClick={() => toggle(entry)} title={entry.path}
-      className={cn('flex w-full items-center gap-1.5 rounded-md py-[3px] pr-2 text-left text-[12.5px] hover:bg-hover', selected === entry.path ? 'bg-selected text-fg' : 'text-fg-2')}
+    const row = <button key={entry.path} role="treeitem" aria-level={depth + 1} aria-selected={selected === displayEntry.path}
+      aria-expanded={entry.type === 'dir' ? open : undefined} onContextMenu={(event) => openContextMenu(event, displayEntry.path, entry.type === 'dir')}
+      onClick={() => toggle(displayEntry, chain)} title={displayEntry.path}
+      className={cn('flex w-full items-center gap-1.5 rounded-md py-[3px] pr-2 text-left text-[12.5px] hover:bg-hover', selected === displayEntry.path ? 'bg-selected text-fg' : 'text-fg-2')}
       style={{ paddingLeft: 6 + depth * 14 }}>
       {entry.type === 'dir'
         ? <><ChevronRight size={12} className={cn('shrink-0 text-fg-3 transition-transform', open && 'rotate-90')} />{open ? <FolderOpen size={14} className="shrink-0 text-brand" /> : <Folder size={14} className="shrink-0 text-brand" />}</>
         : <><span className="w-3 shrink-0" /><File size={14} className="shrink-0 text-fg-3" /></>}
-      <span className="min-w-0 flex-1 truncate">{entry.name}</span>
-      {loading.includes(entry.path) && <LoaderCircle size={12} className="spin shrink-0 text-fg-3" />}
+      <span className="min-w-0 flex-1 truncate">{chain.length > 1 ? chain.map((item) => item.name).join('/') : entry.name}</span>
+      {chain.some((item) => loading.includes(item.path)) && <LoaderCircle size={12} className="spin shrink-0 text-fg-3" />}
       {git && <span className={cn('shrink-0 font-mono text-[11px]', git.tone)}>{git.label}</span>}
     </button>;
-    return open ? [row, ...rows(entry.path, depth + 1)] : [row];
+    return open ? [row, ...rows(displayEntry.path, depth + chain.length)] : [row];
   });
 
   const restore = async () => {

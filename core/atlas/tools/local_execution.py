@@ -16,6 +16,7 @@ import base64
 import codecs
 import copy
 import glob as glob_module
+import hashlib
 import functools
 import json
 import math
@@ -492,6 +493,11 @@ def _read_text(item: dict[str, Any]) -> str:
     if "error" in item:
         return f"== {path}\nerror: {item['error']}"
     size = f"{item.get('total_size', item.get('size', 0))} bytes"
+    if item.get("already_read_unchanged"):
+        hint = str(item.get("dedup_hint") or "Unchanged content was already read in this conversation.")
+        fingerprint = str(item.get("sha256") or "")
+        digest = f" SHA-256: {fingerprint}." if fingerprint else ""
+        return f"== {path} ({size}; unchanged read deduplicated)\n{hint}{digest}"
     if item.get("encoding") == "base64":
         return f"== {path} (binary, {size}, base64)\n{item.get('content', '')}"
     notes = [size]
@@ -863,6 +869,12 @@ LOCAL_TOOLS = [
             "byte_offset": {"type": "integer", "minimum": 0},
             "byte_limit": {"type": "integer", "minimum": 1, "maximum": _MAX_READ_PAGE_BYTES},
             "binary": {"type": "boolean"},
+            "dedupe_unchanged": {"type": "boolean", "default": False,
+                                 "description": "For complete reads, return a fingerprint and a short already-read hint instead of repeating unchanged content."},
+            "pdf_pages": {"type": "array", "items": {"type": "integer", "minimum": 1}, "maxItems": 8,
+                          "description": "Read selected 1-based pages of a PDF (up to 8 per call)."},
+            "pdf_multimodal": {"type": "boolean", "default": False,
+                               "description": "Include extractable PDF page images in the native image multimodal envelope when supported; text remains available as fallback."},
             "recursive": {"type": "boolean"},
             "pattern": {"type": "string"},
             "query": {"type": "string"},
@@ -1127,6 +1139,7 @@ class LocalExecutionRuntime:
         # Session-scoped read/modify versions live in atlas.fs (single
         # implementation shared with the patch engine and the editor facade).
         self._observations = fs_observation.ObservationPolicy()
+        self._read_fingerprints: dict[tuple[str, str, str], tuple[str, str]] = {}
 
     @staticmethod
     def _file_version(path: Path) -> dict[str, Any]:
@@ -1375,6 +1388,8 @@ class LocalExecutionRuntime:
                     self._file_operation, args,
                     cancel_check=(cancel_event.is_set if cancel_event is not None else None),
                 )
+                if data.get("_multimodal"):
+                    return {"data": data, "content": data["content"], "is_error": False}
                 return {
                     "data": data,
                     "content": [{"type": "text", "text": _file_result_text(args, data)}],
@@ -2200,6 +2215,8 @@ class LocalExecutionRuntime:
                 raise FileNotFoundError(f"File not found: {path}")
             version_before = self._file_version(path)
             total_size = path.stat().st_size if path.is_file() else 0
+            if path.is_file() and path.suffix.casefold() == ".pdf":
+                return self._read_pdf(path, args, version_before, total_size)
             if args.get("byte_offset") is not None or args.get("byte_limit") is not None:
                 if not path.is_file():
                     raise ValueError("Byte-range reads require a file")
@@ -2283,6 +2300,21 @@ class LocalExecutionRuntime:
                 "truncated": truncated,
                 "complete": complete,
             }
+            if complete and args.get("dedupe_unchanged"):
+                fingerprint = hashlib.sha256(raw).hexdigest()
+                identity = self._observation_identity(path, args)
+                read_key = (identity[0], identity[1], f"text:{encoding}")
+                version_key = json.dumps(version_after, sort_keys=True, separators=(",", ":"))
+                previous = self._read_fingerprints.get(read_key)
+                result["sha256"] = fingerprint
+                result["already_read_unchanged"] = previous == (fingerprint, version_key)
+                if previous == (fingerprint, version_key):
+                    result["content"] = ""
+                    result["dedup_hint"] = "This exact file content was already read in this conversation and has not changed; reuse the prior observation unless you need to inspect it again."
+                else:
+                    self._read_fingerprints[read_key] = (fingerprint, version_key)
+                    if len(self._read_fingerprints) > 512:
+                        self._read_fingerprints.pop(next(iter(self._read_fingerprints)))
             if args.get("byte_offset") is not None or args.get("byte_limit") is not None:
                 result.update({"byte_offset": byte_offset, "next_byte_offset": next_offset})
             elif args.get("offset") is not None or args.get("limit") is not None:
@@ -2405,6 +2437,55 @@ class LocalExecutionRuntime:
                 "modified_at": datetime.fromtimestamp(stat.st_mtime, UTC).isoformat(),
             }
         raise ValueError(f"Unsupported file action: {action}")
+
+    def _read_pdf(self, path: Path, args: dict[str, Any], version_before: dict[str, Any], total_size: int) -> dict[str, Any]:
+        """Extract selected PDF pages, optionally returning embedded page images multimodally."""
+        requested = args.get("pdf_pages")
+        if requested is not None:
+            if (not isinstance(requested, list) or len(requested) == 0 or len(requested) > 8
+                    or any(isinstance(page, bool) or not isinstance(page, int) or page < 1 for page in requested)
+                    or len(set(requested)) != len(requested)):
+                raise ValueError("pdf_pages must be a non-empty list of unique 1-based page numbers (maximum 8)")
+        from pypdf import PdfReader
+
+        reader = PdfReader(str(path), strict=False)
+        page_numbers = requested if requested is not None else list(range(1, min(len(reader.pages), 8) + 1))
+        invalid = [number for number in page_numbers if number > len(reader.pages)]
+        if invalid:
+            raise ValueError(f"PDF page numbers out of range: {invalid}; document has {len(reader.pages)} pages")
+        page_results: list[dict[str, Any]] = []
+        image_parts: list[dict[str, Any]] = []
+        for number in page_numbers:
+            page = reader.pages[number - 1]
+            text = page.extract_text() or ""
+            page_results.append({"page": number, "text": text})
+            if args.get("pdf_multimodal"):
+                try:
+                    for image in page.images:
+                        image_data = image.data
+                        ext = Path(image.name).suffix.casefold().lstrip(".")
+                        mime = {"jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "webp": "image/webp"}.get(ext)
+                        if mime is not None and image_data:
+                            image_parts.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{base64.b64encode(image_data).decode('ascii')}"}})
+                except Exception:
+                    # Unsupported/malformed embedded images must leave text extraction usable.
+                    pass
+        version_after = self._file_version(path)
+        if version_before != version_after:
+            raise RuntimeError(f"File changed while being observed: {path}")
+        self._record_observation(path, args, version_after)
+        text = "\n\n".join(f"[PDF page {page['page']}]\n{page['text']}" for page in page_results)
+        result: dict[str, Any] = {
+            "path": str(path), "size": len(text.encode("utf-8")), "total_size": total_size,
+            "content": text, "encoding": "utf-8", "truncated": len(reader.pages) > len(page_numbers),
+            "complete": len(page_numbers) == len(reader.pages), "total_pages": len(reader.pages),
+            "pages": page_results, "page_numbers": page_numbers,
+        }
+        if args.get("pdf_multimodal") and image_parts:
+            result["_multimodal"] = True
+            result["text_summary"] = f"PDF {path.name}: extracted {len(page_numbers)} page(s), with {len(image_parts)} embedded image(s)."
+            result["content"] = [{"type": "text", "text": result["text_summary"] + "\n\n" + text}, *image_parts]
+        return result
 
     async def _git_operation(
         self,

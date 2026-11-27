@@ -44,11 +44,31 @@ export interface OfficeTextLine {
   readonly level: number;
 }
 
+/** A selectable PPTX shape with a stable location and text fingerprint. */
+export interface OfficeSlideElement {
+  readonly id: string;
+  readonly kind: 'shape' | 'table' | 'graphic';
+  readonly text: string;
+  readonly fingerprint: string;
+}
+
 /** 一页幻灯片。 */
 export interface OfficeSlide {
   readonly number: number;
   readonly title: string;
   readonly lines: readonly OfficeTextLine[];
+  readonly elements: readonly OfficeSlideElement[];
+  readonly fingerprint: string;
+}
+
+function textFingerprint(text: string): string {
+  // Stable compact drift marker. It is an identity hint, not a cryptographic digest.
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `fnv1a32:${(hash >>> 0).toString(16).padStart(8, '0')}`;
 }
 
 /** PPTX / ODP 演示文稿预览。 */
@@ -213,6 +233,7 @@ function wordTable(xml: string, budget: Budget): OfficeTableBlock {
  */
 export function parsePptxSlideXml(xml: string, number: number, budget: Budget = budgetOf(DEFAULT_OFFICE_LIMITS)): OfficeSlide {
   const lines: OfficeTextLine[] = [];
+  const elements: OfficeSlideElement[] = [];
   let placeholderTitle = '';
   for (const paragraph of xml.matchAll(/<\w+:p(?=[\s/>])[^>]*>[\s\S]*?<\/\w+:p>/g)) {
     const body = paragraph[0];
@@ -232,7 +253,19 @@ export function parsePptxSlideXml(xml: string, number: number, budget: Budget = 
   }
   for (const match of xml.matchAll(/<(?:\w+:)?(?:latin|ea|cs)\b[^>]*?typeface="([^"]+)"/g)) addFont(budget, match[1]);
   const title = placeholderTitle.length > 0 ? placeholderTitle : lines[0]?.text ?? `幻灯片 ${number}`;
-  return { number, title, lines };
+  let fallbackIndex = 0;
+  for (const match of xml.matchAll(/<(\w+):(sp|graphicFrame|pic|cxnSp)(?=[\s/>])[^>]*>[\s\S]*?<\/\1:\2>/g)) {
+    const body = match[0];
+    const text = [...body.matchAll(/<(\w+):t(?=[\s/>])[^>]*>([\s\S]*?)<\/\1:t>/g)]
+      .map((part) => decodeXmlEntities(part[2] ?? '').trim()).filter(Boolean).join(' ');
+    if (!text) continue;
+    const id = /<(?:\w+:)?cNvPr\b[^>]*\bid="(\d+)"/.exec(body)?.[1] ?? String(++fallbackIndex);
+    const tag = match[2];
+    const kind: OfficeSlideElement['kind'] = tag === 'graphicFrame' ? 'table' : tag === 'pic' ? 'graphic' : 'shape';
+    elements.push({ id, kind, text: text.slice(0, 8_000), fingerprint: textFingerprint(text) });
+  }
+  const joined = lines.map((line) => line.text).join('\n');
+  return { number, title, lines, elements: elements.slice(0, 500), fingerprint: textFingerprint(joined) };
 }
 
 function linePush(lines: OfficeTextLine[], line: OfficeTextLine): void {
@@ -312,7 +345,7 @@ export function parseOdpXml(xml: string, limits: OfficeLimits = DEFAULT_OFFICE_L
       lines.push({ text: taken, level: 0 });
     }
     if (lines.length === 0) continue;
-    slides.push({ number: slides.length + 1, title: lines[0].text, lines });
+    slides.push({ number: slides.length + 1, title: lines[0].text, lines, elements: [], fingerprint: textFingerprint(lines.map((line) => line.text).join('\n')) });
   }
   for (const match of xml.matchAll(/svg:font-family="([^"]+)"/g)) addFont(budget, match[1].replace(/^['"]|['"]$/g, ''));
   return { kind: 'presentation', slides, fonts: [...budget.fonts].sort(), truncated: budget.truncated, charCount: budget.chars };
