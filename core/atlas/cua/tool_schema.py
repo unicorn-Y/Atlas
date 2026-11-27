@@ -106,7 +106,8 @@ COMPUTER_TOOLS = [
     ),
     _tool(
         "computer_mouse",
-        "Control the real Windows mouse in virtual desktop screenshot coordinates.",
+        "Control the real Windows mouse in virtual desktop screenshot coordinates. Include the "
+        "latest frame_id to reject stale coordinates.",
         {
             "action": {
                 "type": "string",
@@ -132,6 +133,7 @@ COMPUTER_TOOLS = [
             "from_y": {"type": "integer"},
             "window_id": {"type": "integer", "minimum": 1},
             "pid": {"type": "integer", "minimum": 1},
+            "frame_id": {"type": "integer", "minimum": 1},
             "snapshot_id": {"type": "string"},
             "element_index": {"type": "integer", "minimum": 0},
             "element_token": {"type": "string"},
@@ -148,6 +150,7 @@ COMPUTER_TOOLS = [
         {
             "action": {"type": "string", "enum": ["type", "press", "down", "up", "hotkey"]},
             "text": {"type": "string"},
+            "method": {"type": "string", "enum": ["keys", "paste"]},
             "key": {"type": "string"},
             "keys": {"type": "array", "items": {"type": "string"}},
             "window_id": {"type": "integer", "minimum": 1},

@@ -51,6 +51,7 @@ from .errors import (
     CuaPermissionError,
 )
 from .leases import DriverFactory, DriverLease, LeaseManager
+from .observation import Frame, FrameRegistry
 from .permissions import (
     VALID_SCOPES,
     Grant,
@@ -66,10 +67,12 @@ from .service import (
     ActiveAction,
     CuaService,
 )
+from .settler import ActionSettler
 from .tool_schema import COMPUTER_TOOLS
 
 __all__ = [
     "AuditLog",
+    "ActionSettler",
     "ActionPermit",
     "ActiveAction",
     "COMPUTER_TOOLS",
@@ -101,6 +104,8 @@ __all__ = [
     "DriverFactory",
     "DriverLease",
     "FakeCuaDriver",
+    "Frame",
+    "FrameRegistry",
     "Grant",
     "LeaseManager",
     "Monitor",

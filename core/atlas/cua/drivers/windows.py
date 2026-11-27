@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from ..coordinates import Monitor, MonitorTopology, PhysicalRect, ScreenshotMapping
-from ..errors import CUA_REQUIRES_WINDOWS, CuaError
+from ..errors import CUA_CANCELLED, CUA_REQUIRES_WINDOWS, CuaDriverError, CuaError
 from .base import CuaDriver
 
 
@@ -156,6 +156,7 @@ class WindowsCuaDriver(CuaDriver):
         *,
         artifact_dir: Path | None = None,
         guard=None,
+        input_release_timeout_seconds: float = 2.0,
     ) -> None:
         super().__init__(
             artifact_dir=artifact_dir or Path("data") / "computer-use",
@@ -166,6 +167,8 @@ class WindowsCuaDriver(CuaDriver):
         self._state_lock = threading.RLock()
         self._held_keys: set[int] = set()
         self._held_buttons: set[str] = set()
+        self._input_release_timeout = min(10.0, max(.2, float(input_release_timeout_seconds)))
+        self._input_release_timer: threading.Timer | None = None
         self._topology: MonitorTopology | None = None
         self._shcore: Any = None
         self.user32: Any = None
@@ -371,22 +374,49 @@ class WindowsCuaDriver(CuaDriver):
         if os.name != "nt" or self.user32 is None:
             return {"released_keys": [], "released_buttons": []}
         with self._state_lock:
+            timer, self._input_release_timer = self._input_release_timer, None
             keys = sorted(self._held_keys)
             buttons = sorted(self._held_buttons)
-            self._held_keys.clear()
-            self._held_buttons.clear()
+        if timer is not None and timer is not threading.current_thread():
+            timer.cancel()
+        failed_keys: list[int] = []
         if keys:
             try:
                 self._send_key_events([(key, 0x0002, 0) for key in keys], check=False)
             except (OSError, RuntimeError, ValueError):
-                pass
+                failed_keys = keys
+        failed_buttons: list[str] = []
         for button in buttons:
             up = _BUTTON_FLAGS[button][1]
             try:
                 self._send_mouse_events([(up, 0, 0, 0)], check=False)
             except (OSError, RuntimeError, ValueError):
-                pass
-        return {"released_keys": keys, "released_buttons": buttons}
+                failed_buttons.append(button)
+        if failed_keys or failed_buttons:
+            with self._state_lock:
+                self._held_keys.update(failed_keys)
+                self._held_buttons.update(failed_buttons)
+            self._schedule_input_release()
+        return {
+            "released_keys": [key for key in keys if key not in failed_keys],
+            "released_buttons": [button for button in buttons if button not in failed_buttons],
+        }
+
+    def _schedule_input_release(self) -> None:
+        """Last-resort release watchdog if action cleanup itself is interrupted."""
+        with self._state_lock:
+            if not self._held_keys and not self._held_buttons:
+                timer, self._input_release_timer = self._input_release_timer, None
+                if timer is not None:
+                    timer.cancel()
+                return
+            timer = self._input_release_timer
+            if timer is not None:
+                timer.cancel()
+            timer = threading.Timer(self._input_release_timeout, self.release_input)
+            timer.daemon = True
+            self._input_release_timer = timer
+            timer.start()
 
     def interrupt(self) -> bool:
         super().interrupt()
@@ -401,6 +431,10 @@ class WindowsCuaDriver(CuaDriver):
             self.release_input()
         except (OSError, RuntimeError, ValueError):
             pass
+        with self._state_lock:
+            timer, self._input_release_timer = self._input_release_timer, None
+        if timer is not None:
+            timer.cancel()
 
     # ------------------------------------------------------------------
     # Unified driver surface
@@ -891,6 +925,7 @@ class WindowsCuaDriver(CuaDriver):
                 if up_button is not None:
                     self._held_buttons.discard(up_button)
             inputs_list.append(_INPUT(type=0, mi=_MOUSEINPUT(x, y, mouse_data, flags, 0, None)))
+        self._schedule_input_release()
         inputs = (_INPUT * len(inputs_list))(*inputs_list)
         if self.user32.SendInput(len(inputs), inputs, ctypes.sizeof(_INPUT)) != len(inputs):
             raise ctypes.WinError(ctypes.get_last_error())
@@ -903,19 +938,79 @@ class WindowsCuaDriver(CuaDriver):
         action = args["action"]
         if action == "type":
             text = str(args.get("text", ""))
-            for char in text:
-                codepoint = ord(char)
-                units = (
-                    [codepoint]
-                    if codepoint <= 0xFFFF
-                    else [
-                        0xD800 + ((codepoint - 0x10000) >> 10),
-                        0xDC00 + ((codepoint - 0x10000) & 0x3FF),
-                    ]
-                )
-                for unit in units:
-                    self._send_key(0, 0x0004, unit)
-                    self._send_key(0, 0x0006, unit)
+            if str(args.get("method", "keys")).lower() == "paste":
+                original = self.clipboard({"action": "read"}).get("data", {}).get("text", "")
+                sent = False
+                paste_error: BaseException | None = None
+                try:
+                    self.clipboard({"action": "write", "text": text})
+                    self._check_guard()
+                    sent = True
+                    self.keyboard({"action": "hotkey", "keys": ["CTRL", "V"]})
+                except Exception as exc:  # noqa: BLE001 - preserve delivery evidence
+                    if sent:
+                        paste_error = CuaDriverError(
+                            CUA_CANCELLED,
+                            "Paste was interrupted after dispatch; inspect the target before "
+                            "retrying.",
+                            details={"possibly_sent": True},
+                        )
+                        paste_error.__cause__ = exc
+                    else:
+                        paste_error = exc
+                try:
+                    # Always return the user's text clipboard to its prior value.
+                    self.clipboard({"action": "write", "text": original})
+                except Exception as restore_error:  # noqa: BLE001 - report restore failure
+                    if paste_error is None:
+                        paste_error = CuaDriverError(
+                            CUA_CANCELLED,
+                            "Paste completed, but the original clipboard could not be restored.",
+                            details={"possibly_sent": sent, "clipboard_restored": False},
+                        )
+                        paste_error.__cause__ = restore_error
+                    elif isinstance(paste_error, CuaError):
+                        paste_error.details["clipboard_restored"] = False
+                        paste_error.details["clipboard_restore_error"] = str(restore_error)
+                    else:
+                        wrapped = CuaDriverError(
+                            CUA_CANCELLED,
+                            f"Text input failed and clipboard restoration failed: {paste_error}",
+                            details={"possibly_sent": sent, "clipboard_restored": False,
+                                     "clipboard_restore_error": str(restore_error)},
+                        )
+                        wrapped.__cause__ = paste_error
+                        paste_error = wrapped
+                if paste_error is not None:
+                    raise paste_error
+                return self._success({"action": "type", "method": "paste",
+                                      "text_length": len(text), "clipboard_restored": True,
+                                      "possibly_sent": False})
+            sent = False
+            try:
+                for char in text:
+                    codepoint = ord(char)
+                    units = (
+                        [codepoint]
+                        if codepoint <= 0xFFFF
+                        else [
+                            0xD800 + ((codepoint - 0x10000) >> 10),
+                            0xDC00 + ((codepoint - 0x10000) & 0x3FF),
+                        ]
+                    )
+                    for unit in units:
+                        sent = True
+                        self._send_key(0, 0x0004, unit)
+                        self._send_key(0, 0x0006, unit)
+            except BaseException as exc:
+                if sent:
+                    raise CuaDriverError(
+                        CUA_CANCELLED,
+                        "Text input was interrupted after dispatch; inspect the target before "
+                        "retrying.",
+                        details={"possibly_sent": True},
+                    ) from exc
+                raise
         elif action in {"press", "down", "up"}:
             key = str(args.get("key", "")).upper()
             vk = self._key_code(key)
@@ -979,6 +1074,7 @@ class WindowsCuaDriver(CuaDriver):
                     self._held_keys.discard(vk)
                 else:
                     self._held_keys.add(vk)
+        self._schedule_input_release()
         inputs = (_INPUT * len(events))(
             *[
                 _INPUT(type=1, ki=_KEYBDINPUT(vk, scan, flags, 0, None))

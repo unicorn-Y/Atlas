@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -29,6 +30,7 @@ import structlog
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
+from atlas.config import load_user_settings, save_user_settings
 from atlas.memory.library import MemoryLibrary, get_library
 from atlas.memory.library.store import Entry
 
@@ -39,6 +41,7 @@ _dream_task: asyncio.Task[Any] | None = None
 #: module flag so a second lifespan (tests build several apps in one process)
 #: does not spawn a second dream loop or a second embedding worker.
 _services_started = False
+_DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 
 def _lib() -> MemoryLibrary:
@@ -82,6 +85,58 @@ class Aliases(BaseModel):
 
 class Revert(BaseModel):
     sha: str
+
+
+class DeviceMemorySettings(BaseModel):
+    device_id: str
+    enabled: bool
+
+
+def _device_settings_map() -> dict[str, Any]:
+    settings = load_user_settings()
+    raw = settings.get("memory_library_devices", {})
+    return raw if isinstance(raw, dict) else {}
+
+
+def _validate_device_id(device_id: str) -> str:
+    value = str(device_id or "").strip()
+    if not _DEVICE_ID_RE.fullmatch(value):
+        raise HTTPException(
+            400,
+            "device_id 必须为 1-64 位字母、数字、点、下划线或连字符，且以字母或数字开头",
+        )
+    return value
+
+
+@router.get("/settings/device")
+async def get_device_memory_settings(device_id: str) -> dict[str, Any]:
+    """Read a device override without borrowing another device's value."""
+    device_id = _validate_device_id(device_id)
+    from atlas.config import get_config
+
+    defaults = bool(get_config().get("memory.library.enabled", True))
+    override = _device_settings_map().get(device_id, {})
+    if not isinstance(override, dict):
+        override = {}
+    return {"device_id": device_id, "enabled": bool(override.get("enabled", defaults)),
+            "default_enabled": defaults, "is_overridden": "enabled" in override}
+
+
+@router.put("/settings/device")
+async def put_device_memory_settings(body: DeviceMemorySettings) -> dict[str, Any]:
+    """Persist only this device's explicit memory enabled override."""
+    device_id = _validate_device_id(body.device_id)
+    settings = load_user_settings()
+    devices = settings.get("memory_library_devices")
+    if not isinstance(devices, dict):
+        devices = {}
+    previous = devices.get(device_id)
+    device_settings = dict(previous) if isinstance(previous, dict) else {}
+    device_settings["enabled"] = bool(body.enabled)
+    devices[device_id] = device_settings
+    settings["memory_library_devices"] = devices
+    save_user_settings(settings)
+    return {"device_id": device_id, "enabled": bool(body.enabled), "is_overridden": True}
 
 
 @router.get("/today")
