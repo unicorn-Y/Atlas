@@ -773,8 +773,8 @@ export default function Sidebar(props: SidebarProps) {
       className={cn('group relative flex cursor-grab items-center rounded-md', current ? 'bg-selected' : 'hover:bg-hover')} data-current={current || undefined}>
       {selectionMode && <input type="checkbox" aria-label={'选择 ' + conversation.title} checked={selectedIds.includes(conversation.id)}
         onChange={() => toggleSelected(conversation.id)} className="ml-2 accent-[var(--brand)]" />}
-      <button title={conversation.title} aria-current={current ? 'page' : undefined}
-        aria-label={conversation.title + (waiting ? `，${waitingLabel}` : running ? '，正在运行' : failed ? '，运行失败' : completed ? '，已完成' : '') + (unread ? '，有新结果' : '') + (queued ? `，${queued} 条待发送` : '')}
+      <button title={displayTitle(conversation.title)} aria-current={current ? 'page' : undefined}
+        aria-label={displayTitle(conversation.title) + (waiting ? `，${waitingLabel}` : running ? '，正在运行' : failed ? '，运行失败' : completed ? '，已完成' : '') + (unread ? '，有新结果' : '') + (queued ? `，${queued} 条待发送` : '')}
         disabled={props.loadingConversationId === conversation.id}
         onClick={(event) => { if (Date.now() < suppressTouchClickUntil.current) { event.preventDefault(); return; } selectionMode ? toggleSelected(conversation.id) : props.onOpenConversation(conversation); }}
         onDoubleClick={() => setEditing({ id: conversation.id, title: conversation.title })}

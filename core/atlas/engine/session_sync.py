@@ -28,6 +28,7 @@ import os
 import re
 import sqlite3
 import tempfile
+import uuid
 import shutil
 import threading
 from collections import OrderedDict
@@ -1852,6 +1853,30 @@ def fork_session_through_turn(
         )
         if not result.get("ok") or result.get("imported") != 1:
             raise RuntimeError(f"Atlas session fork failed: {result.get('errors', result)}")
+
+
+def copy_goal_state(home: str | Path, source_id: str, fork_id: str) -> bool:
+    """Copy goal context to a branch without inheriting the parent's authority.
+
+    A branch gets an independent goal identity and full planning progress, but
+    automatic continuation is disarmed until the user explicitly resumes it.
+    """
+    from dataclasses import replace
+    from atlas.engine.goals import GoalManager
+
+    source = GoalManager(source_id, home=home).state
+    if source is None:
+        return False
+    target = GoalManager(fork_id, home=home)
+    if target.state is not None:
+        return False
+    target._state = replace(
+        source, goal_id=uuid.uuid4().hex, revision=0, armed=False, owner="", armed_at=0.0,
+    )
+    target._base_revision = 0
+    target._base_goal_id = None
+    target._save()
+    return True
 
 
 def _has_open_turn(messages: list[dict[str, Any]]) -> bool:

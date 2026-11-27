@@ -136,8 +136,14 @@ async def test_preview_overflow_drops_before_evicting_state() -> None:
         assert hub.stats()["dropped"] == 1
         release.set()
         await _wait_until(lambda: len(ws.sent) == 2)
-        contents = [frame["data"]["content"] for frame in ws.sent]
-        assert contents == ["0", "1"]
+        contents = [
+            frame["data"]["content"] for frame in ws.sent
+            if frame.get("event") == "message.delta"
+        ]
+        # Reserving capacity for the control frame may evict one already queued
+        # preview; the missing sequence is recovered from the run event log.
+        assert contents == ["1"]
+        assert any(frame.get("control") == "resync_required" for frame in ws.sent)
     finally:
         hub.detach("conn-drop")
         await asyncio.sleep(0)
@@ -156,10 +162,13 @@ async def test_terminal_event_is_delivered_from_a_full_queue() -> None:
         assert hub.queue_depth("conn-terminal") == 3  # oldest preview evicted
         release.set()
         await _wait_until(lambda: len(ws.sent) == 3)
-        events = [frame.get("event") for frame in ws.sent]
+        events = [frame.get("event") for frame in ws.sent if frame.get("type") == "agent_event"]
         assert events[-1] == "run.completed"
-        assert events == ["message.delta", "message.delta", "run.completed"]
-        assert hub.stats()["evicted"] == 1
+        assert events == ["message.delta", "run.completed"]
+        assert any(frame.get("control") == "resync_required" for frame in ws.sent)
+        # One preview made room for the terminal frame and another for the
+        # explicit resync control frame.
+        assert hub.stats()["evicted"] == 2
     finally:
         hub.detach("conn-terminal")
         await asyncio.sleep(0)

@@ -19,6 +19,7 @@ import { cancelRoutedSpeech, speakRouted } from './services/speechPlayback';
 import { getSelectedInputStream } from './services/audioDevices';
 import { dropItemCount, hasFileDropPayload, isBlockedFileDropTarget, readDroppedItems } from './services/fileDrop';
 import { loadStagedAttachment, stageAttachment, type StagedAttachment } from './services/attachmentStaging';
+import { listPendingCommands, recordPendingCommand, settlePendingCommand, type PendingCommand } from './services/pendingCommandLedger';
 import { quotedMessageIds, readComposerDraft, serializeMentionContext, writeComposerDraft } from './services/composerDraft';
 import { appendCitation } from './shell/panels/document-preview/document/citation';
 import { PendingApprovalDock } from './components/ConversationActivity';
@@ -1090,6 +1091,14 @@ function AppContent() {
   };
 
   const activeConversation = store.conversations.find((item) => item.id === store.activeConversationId);
+  const [pendingRecoveries, setPendingRecoveries] = useState<PendingCommand[]>([]);
+  const ledgerWorkspace = activeConversation?.workspace || '(no-workspace)';
+  useEffect(() => {
+    const refresh = () => setPendingRecoveries(listPendingCommands(ledgerWorkspace));
+    refresh();
+    window.addEventListener('atlas:pending-command-ledger-updated', refresh);
+    return () => window.removeEventListener('atlas:pending-command-ledger-updated', refresh);
+  }, [ledgerWorkspace, store.activeConversationId, store.connected]);
   const focusedLayout = focusMode || tuiFullscreen;
   useEffect(() => {
     const syncFullscreen = (enabled: boolean) => { setTuiFullscreen(enabled); setPref('tui-fullscreen', String(enabled)); };
@@ -1729,6 +1738,12 @@ function AppContent() {
   const submitImpl = async (fromHome: boolean, immediate = false, inputOverride?: string) => {
     const submittedInput = inputOverride ?? input;
     if (!submittedInput.trim() && !attachments.length && !files.length && !mentions.length) return;
+    const heldItems = store.queue[store.activeConversationId] ?? [];
+    if (store.queuePaused[store.activeConversationId] && heldItems.length) {
+      const choice = window.prompt(`此会话有 ${heldItems.length} 条暂停中的队列消息。输入 keep 保留，clear 清空，cancel 取消本次发送。`, 'keep');
+      if (!choice || !['keep', 'clear'].includes(choice.trim().toLowerCase())) return;
+      if (choice.trim().toLowerCase() === 'clear') heldItems.forEach((item) => store.removeQueued(store.activeConversationId, item.id));
+    }
     if (!fromHome && submittedInput.trim() === '/title' && activeConversation) {
       setInput(''); writeDraft(store.activeConversationId, '');
       generateConversationTitle(activeConversation.id);
@@ -3385,7 +3400,18 @@ function AppContent() {
       { id: 'agent-picker', label: '/agent', hint: '打开 Agent 快捷导航；用上下键选择并回车跳转', run: () => { go('agents'); window.setTimeout(() => window.dispatchEvent(new Event('atlas:open-agent-picker')), 0); } },
     { id: 'ps', label: '/ps', hint: '查看后台进程和最近输出', run: () => showInspectorTab('processes') },
     { id: 'stop', label: '/stop', hint: '停止后台进程；不带编号时停止当前运行', takesArgument: true, run: (id: string) => { if (!id.trim()) store.stopTask(); else void backend.killProcess(id.trim()).then(() => setToast('后台进程已停止')).catch((error) => setToast(String(error))); } },
-    { id: 'goal', label: '/goal', hint: '设置、查看、暂停、恢复、管理子目标（subgoal add/done）或清除目标', takesArgument: true, run: (command: string) => { if (!activeConversation) { setToast('先打开一个对话再设置目标'); return; } void backend.runConversationGoalCommand(activeConversation.id, command).then((result) => { setConversationGoal(result.goal as typeof conversationGoal); setToast(result.output); if (result.prompt) void store.sendMessage(result.prompt); }).catch((error) => setToast(error instanceof Error ? error.message : String(error))); } },
+    { id: 'goal', label: '/goal', hint: '设置、查看、暂停、恢复、管理子目标（subgoal add/done）或清除目标', takesArgument: true, run: (command: string) => {
+      if (!activeConversation) { setToast('先打开一个对话再设置目标'); return; }
+      const workspace = activeConversation.workspace || '(no-workspace)';
+      const commandId = crypto.randomUUID();
+      recordPendingCommand({ commandId, workspace, kind: 'retention', summary: command, payload: { conversationId: activeConversation.id, content: `/goal ${command}` } });
+      void backend.runConversationGoalCommand(activeConversation.id, command).then((result) => {
+        settlePendingCommand(workspace, commandId);
+        setConversationGoal(result.goal as typeof conversationGoal);
+        setToast(result.output);
+        if (result.prompt) void store.sendMessage(result.prompt);
+      }).catch((error) => setToast(error instanceof Error ? error.message : String(error)));
+    } },
     { id: 'copy', label: '/copy', hint: '复制最近回复；/copy N 按当前消息序号复制；/copy file <路径> 复制最近读取的文件内容', takesArgument: true, argumentHint: 'N | file <路径>', run: (argument: string) => {
       const requested = argument.trim();
       const ordered = [...messages];
@@ -3843,8 +3869,12 @@ function AppContent() {
   const updateGoal = async (command: string) => {
     const id = store.activeConversationId;
     if (!id) return;
+    const workspace = store.conversations.find((item) => item.id === id)?.workspace || '(no-workspace)';
+    const commandId = crypto.randomUUID();
+    recordPendingCommand({ commandId, workspace, kind: 'retention', summary: command, payload: { conversationId: id, content: `/goal ${command}` } });
     try {
       const result = await api<{ goal: typeof conversationGoal }>(store.apiBaseUrl, `/api/conversations/${encodeURIComponent(id)}/goal`, { method: 'POST', json: { command } });
+      settlePendingCommand(workspace, commandId);
       setConversationGoal(result.goal);
     } catch (error) { notify(error instanceof Error ? error.message : '目标操作失败'); }
   };
@@ -3897,7 +3927,8 @@ function AppContent() {
   const todoStrip = todoSource && <TodoPanel key={store.activeConversationId} todos={todoSource.todos} revisionKey={`${todoSource.runId}:${todoSource.revision}`}
     running={Boolean(activeRun && !runDone)} onSubmit={(todos) => store.submitTodos(store.activeConversationId, todos)} />;
   const queueStrip = <ConversationQueuePanel key={store.activeConversationId} conversationId={store.activeConversationId} items={conversationQueue}
-    paused={queuePaused} running={Boolean(activeRun && !runDone)} onResume={() => store.resumeQueue(store.activeConversationId)}
+    paused={queuePaused} pauseReason={store.queuePauseReason[store.activeConversationId]} running={Boolean(activeRun && !runDone)} onResume={() => store.resumeQueue(store.activeConversationId)} onPause={() => store.pauseQueue(store.activeConversationId)}
+    editingItem={store.queueEditDrafts[store.activeConversationId]} onCancelEdit={() => store.cancelQueueEdit(store.activeConversationId)}
     onEdit={(item) => { const taken = store.takeQueued(store.activeConversationId, item.id); if (taken) {
       setInput(taken.content); setAttachments(taken.attachments);
       setFiles(taken.files.map((file) => ({ ...file, size: Math.floor(file.data_base64.length * 3 / 4) })));
@@ -3907,7 +3938,17 @@ function AppContent() {
     onSendNow={(id) => store.sendQueuedNow(store.activeConversationId, id)} onRemove={(id) => store.removeQueued(store.activeConversationId, id)}
     onRestore={(item, index) => store.restoreQueued(store.activeConversationId, item, index)}
     onMove={(itemId, beforeId) => store.moveQueued(store.activeConversationId, itemId, beforeId)}
-    onSteer={(id) => store.steerQueued(store.activeConversationId, id)} />;
+    onSteer={(id) => store.steerQueued(store.activeConversationId, id)} models={store.models}
+    onBulkEdit={(model, permissionMode, runMode) => store.editQueuedSettings(store.activeConversationId, model, permissionMode, runMode)} />;
+  const pendingRecoveryStrip = pendingRecoveries.length > 0 && <section aria-label="未确认送达的消息" className="mb-2 rounded-xl border border-line bg-sunken px-3 py-2 text-[12px] text-fg-2">
+    <div className="font-medium">发现 {pendingRecoveries.length} 条未收到送达确认的操作</div>
+    <div className="mt-1 grid gap-1">{pendingRecoveries.map((entry) => <div key={entry.commandId} className="flex items-center gap-2">
+      <span className="min-w-0 flex-1 truncate" title={entry.summary}>{entry.kind === 'approval' ? '审批操作（不会自动重放）' : entry.summary || '待确认输入'}</span>
+      {entry.kind !== 'approval' && typeof entry.payload?.content === 'string' && <button type="button" onClick={() => setInput(entry.payload?.content as string)} className="rounded-md px-2 py-1 hover:bg-hover">找回到输入框</button>}
+      <button type="button" onClick={() => { settlePendingCommand(ledgerWorkspace, entry.commandId); setPendingRecoveries(listPendingCommands(ledgerWorkspace)); }} className="rounded-md px-2 py-1 hover:bg-hover">标记已处理</button>
+    </div>)}</div>
+    <div className="mt-1 text-[11px] text-fg-3">待确认输入仅会放回输入框供你检查；审批记录不会自动重放。</div>
+  </section>;
   const retryNote = activeRun?.status === 'failed' && store.runPrompts[activeRun.id] && !working && <div className="mt-3 flex items-center gap-3 text-[13px] text-fg-2">
     这次没有完成。<Button size="sm" variant="secondary" aria-label="重试上一次失败的运行" onClick={() => store.retryRun(activeRun.id)}><RotateCcw />重试</Button>
   </div>;
@@ -4145,7 +4186,7 @@ function AppContent() {
               footerNote={<>{retryNote}{pageErrorNote}</>} /></div>
             <div className="border-t border-line/50 px-3 pt-2.5 pb-5 @min-[520px]:px-8">
               <div className={cn('mx-auto w-[min(760px,100%)]', focusedLayout && 'pt-2')}>
-                {!focusedLayout && <ErrorBoundary label="面板" compact><Suspense fallback={<BlockLoading label="面板" />}>{queueStrip}{todoStrip}</Suspense></ErrorBoundary>}
+                {!focusedLayout && <ErrorBoundary label="面板" compact><Suspense fallback={<BlockLoading label="面板" />}>{pendingRecoveryStrip}{queueStrip}{todoStrip}</Suspense></ErrorBoundary>}
                 <ApprovalDockGate store={store}>
                   <Composer {...composerBase} variant="dock" onSubmit={() => void submit(false)} placeholder={activeRun && !runDone
                     ? store.followUpMode === 'queue' ? '补充消息将在当前任务结束后发送…' : store.followUpMode === 'redirect' ? '补充消息以调整当前任务方向…' : '补充消息将在当前步骤结束后发送…'
