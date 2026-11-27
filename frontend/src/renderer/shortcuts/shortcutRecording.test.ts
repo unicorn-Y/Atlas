@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { defaultBindings, type ShortcutBindings } from '../services/shortcuts';
-import { captureShortcut, isSystemReservedCombo, shortcutActionLabel } from './shortcutRecording';
+import { captureShortcut, isSystemReservedCombo, shortcutActionLabel, transferShortcutBinding } from './shortcutRecording';
 
 type KeyInit = {
   key: string;
@@ -83,7 +83,7 @@ describe('captureShortcut cancel / clear / ignore', () => {
   });
 });
 
-describe('captureShortcut conflict rejection', () => {
+describe('captureShortcut conflict handling', () => {
   it('keeps the recorder open when the combo is already on the edited row', () => {
     expect(captureShortcut(
       key({ key: 'k', ctrlKey: true }),
@@ -102,14 +102,17 @@ describe('captureShortcut conflict rejection', () => {
     if (outcome.kind === 'rejected') expect(outcome.message).toContain('已经有 Ctrl+K');
   });
 
-  it('names the action that already owns the chord', () => {
+  it('offers confirmed transfer from the action that already owns the chord', () => {
     const outcome = captureShortcut(
       key({ key: 'k', ctrlKey: true }),
       { action: 'newTask', bindingIndex: 0 },
       defaultBindings(),
     );
-    expect(outcome).toMatchObject({ kind: 'rejected' });
-    if (outcome.kind === 'rejected') expect(outcome.message).toContain(shortcutActionLabel('palette'));
+    expect(outcome).toEqual({ kind: 'transfer', combo: 'Ctrl+K', target: { action: 'newTask', bindingIndex: 0 }, from: 'palette' });
+    const next = transferShortcutBinding({ action: 'newTask', bindingIndex: 0 }, 'Ctrl+K', 'palette', defaultBindings());
+    expect(next.palette).toEqual([]);
+    expect(next.newTask).toEqual(['Ctrl+K']);
+    expect(shortcutActionLabel('palette')).toBe('搜索与命令');
   });
 
   it('rejects OS-reserved chords with a system-specific message', () => {

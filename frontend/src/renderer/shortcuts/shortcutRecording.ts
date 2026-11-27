@@ -40,7 +40,22 @@ export type ShortcutCapture =
   /** The same combo is already on the edited row: no write, close the recorder. */
   | { readonly kind: 'unchanged' }
   | { readonly kind: 'rejected'; readonly message: string }
+  | { readonly kind: 'transfer'; readonly combo: string; readonly target: ShortcutCaptureTarget; readonly from: ShortcutAction }
   | { readonly kind: 'accepted'; readonly combo: string; readonly bindings: ShortcutBindings; readonly edit: ShortcutEdit };
+
+/** Transfer a chord only after the user confirms the conflict prompt. */
+export function transferShortcutBinding(
+  target: ShortcutCaptureTarget, combo: string, from: ShortcutAction, bindings: ShortcutBindings,
+): ShortcutBindings {
+  const signature = shortcutSignature(combo);
+  const next = { ...bindings };
+  next[from] = bindings[from].filter((candidate) => shortcutSignature(candidate) !== signature);
+  const own = [...bindings[target.action]];
+  if (target.bindingIndex === null) own.push(combo);
+  else own[target.bindingIndex] = combo;
+  next[target.action] = own;
+  return next;
+}
 
 export function shortcutActionLabel(action: ShortcutAction): string {
   return SHORTCUTS.find((item) => item.action === action)?.label ?? action;
@@ -112,15 +127,10 @@ export function captureShortcut(
   if (isSystemReservedCombo(combo)) {
     return { kind: 'rejected', message: `${combo} 是系统保留快捷键，无法分配给 Atlas` };
   }
-  const conflicting = findShortcutConflict(target.action, combo, bindings);
-  if (conflicting) {
-    return {
-      kind: 'rejected',
-      message: `${combo} 已分配给「${shortcutActionLabel(conflicting)}」，请换一组按键`,
-    };
-  }
   const rejection = shortcutRejection(combo);
   if (rejection) return { kind: 'rejected', message: rejection };
+  const conflicting = findShortcutConflict(target.action, combo, bindings);
+  if (conflicting) return { kind: 'transfer', combo, target, from: conflicting };
 
   const next = [...current];
   if (target.bindingIndex === null) next.push(combo);

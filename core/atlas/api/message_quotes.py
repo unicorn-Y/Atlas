@@ -18,12 +18,15 @@ __all__ = [
     "MAX_QUOTED_MESSAGES",
     "MAX_QUOTE_CHARS",
     "build_quote_block",
+    "build_annotation_block",
     "inject_quoted_messages",
     "resolve_quoted_messages",
 ]
 
 MAX_QUOTED_MESSAGES = 5
 MAX_QUOTE_CHARS = 4000
+MAX_ANNOTATIONS = 20
+MAX_ANNOTATION_CHARS = 1200
 
 
 def normalize_ids(ids: Any) -> list[str]:
@@ -123,3 +126,50 @@ def inject_quoted_messages(
         return content
     body = str(content or "")
     return f"{block}\n\n[本轮用户消息]\n{body}" if body else f"{block}\n\n请基于以上引用回答。"
+
+
+def normalize_annotations(annotations: Any) -> list[dict[str, Any]]:
+    """Validate a bounded list of message selections and their comments.
+
+    The offsets are character offsets in the canonical message text.  Invalid
+    ranges are discarded instead of being silently attached to a different
+    part of the message.
+    """
+    if not isinstance(annotations, (list, tuple)):
+        return []
+    result: list[dict[str, Any]] = []
+    for item in annotations[:MAX_ANNOTATIONS]:
+        if not isinstance(item, dict):
+            continue
+        message_id = item.get("message_id")
+        selected = item.get("text")
+        comment = item.get("comment", "")
+        start, end = item.get("start"), item.get("end")
+        if not isinstance(message_id, str) or not message_id.strip():
+            continue
+        if not isinstance(selected, str) or not selected.strip():
+            continue
+        if not isinstance(comment, str):
+            continue
+        if not isinstance(start, int) or not isinstance(end, int) or start < 0 or end <= start:
+            continue
+        result.append({
+            "message_id": message_id.strip(), "text": selected.strip()[:MAX_ANNOTATION_CHARS],
+            "comment": comment.strip()[:MAX_ANNOTATION_CHARS], "start": start, "end": end,
+        })
+    return result
+
+
+def build_annotation_block(annotations: Any) -> str:
+    """Render annotated selections for a single, consolidated main-chat reply."""
+    normalized = normalize_annotations(annotations)
+    if not normalized:
+        return ""
+    lines = ["[正文批注 — 请一次性根据以下选区及评论修订] "]
+    for index, item in enumerate(normalized, 1):
+        lines.extend((
+            f"--- 批注 {index} · 消息 {item['message_id']} · 字符 {item['start']}-{item['end']} ---",
+            f"> {item['text']}",
+            f"评论：{item['comment']}" if item["comment"] else "评论：（未填写）",
+        ))
+    return "\n".join(lines)
