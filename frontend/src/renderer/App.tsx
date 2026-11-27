@@ -916,7 +916,7 @@ function AppContent() {
   const [files, setFiles] = useState<Array<RunFile & { size: number }>>([]);
   const [screenRecorderOpen, setScreenRecorderOpen] = useState(false);
   const [attachmentProgress, setAttachmentProgress] = useState('');
-  const [failedAttachmentReads, setFailedAttachmentReads] = useState<File[]>([]);
+  const [failedAttachmentReads, setFailedAttachmentReads] = useState<Array<{ id: string; file: File }>>([]);
   const attachmentReadsRef = useRef(0);
   const [editing, setEditing] = useState<{ id: string; original: string } | null>(null);
   const editingDraftRef = useRef<{ text: string; attachments: string[]; files: Array<RunFile & { size: number }>; mentions: MentionItem[] } | null>(null);
@@ -1917,7 +1917,7 @@ function AppContent() {
         setFiles((current) => [...current, ...read.map((item) => item.file)]);
         setStagedAttachments((current) => [...current, ...read.map((item) => item.staged)]);
       }
-      if (failed.length) { setFailedAttachmentReads((current) => [...current, ...failed]); setToast(`读取 ${failed.length} 个文件失败，可重试`); }
+      if (failed.length) { setFailedAttachmentReads((current) => [...current, ...failed.map((file) => ({ id: crypto.randomUUID(), file }))]); setToast(`读取 ${failed.length} 个文件失败，可重试`); }
     }).finally(() => {
       attachmentReadsRef.current = Math.max(0, attachmentReadsRef.current - picked.length);
       readOperation.finish();
@@ -1950,7 +1950,7 @@ function AppContent() {
         setAttachments((current) => [...current, ...images.map((item) => item.dataUrl)].slice(0, 4));
         setStagedAttachments((current) => [...current, ...images.map((item) => item.staged)]);
       }
-      if (failed.length) { setFailedAttachmentReads((current) => [...current, ...failed]); setToast(`读取 ${failed.length} 张图片失败，可重试`); }
+      if (failed.length) { setFailedAttachmentReads((current) => [...current, ...failed.map((file) => ({ id: crypto.randomUUID(), file }))]); setToast(`读取 ${failed.length} 张图片失败，可重试`); }
     }).finally(() => {
       attachmentReadsRef.current = Math.max(0, attachmentReadsRef.current - selected.length);
       readOperation.finish();
@@ -1962,9 +1962,31 @@ function AppContent() {
     const retry = failedAttachmentReads;
     setFailedAttachmentReads([]);
     const imageTypes = ['image/png', 'image/jpeg', 'image/webp'];
-    addDocuments(retry.filter((file) => !imageTypes.includes(file.type)));
-    addImages(retry.filter((file) => imageTypes.includes(file.type)));
+    addDocuments(retry.map(({ file }) => file).filter((file) => !imageTypes.includes(file.type)));
+    addImages(retry.map(({ file }) => file).filter((file) => imageTypes.includes(file.type)));
   };
+  const retryAttachment = (id: string) => {
+    const item = failedAttachmentReads.find((entry) => entry.id === id);
+    if (!item) return;
+    if (['image/png', 'image/jpeg', 'image/webp'].includes(item.file.type)) {
+      const queuedBytes = attachments.reduce((sum, image) => sum + Math.max(0, Math.floor((image.length - image.indexOf(',') - 1) * 3 / 4)), 0);
+      if (attachments.length >= 4 || item.file.size > 4 * 1024 * 1024 || queuedBytes + item.file.size > 8 * 1024 * 1024) {
+        setToast('当前图片附件数量或大小已达上限；删除其他图片后可重试');
+        return;
+      }
+      setFailedAttachmentReads((current) => current.filter((entry) => entry.id !== id));
+      addImages([item.file]);
+      return;
+    }
+    const queuedBytes = files.reduce((sum, file) => sum + file.size, 0);
+    if (item.file.size > 10 * 1024 * 1024 || queuedBytes + item.file.size > 20 * 1024 * 1024) {
+      setToast('当前文件附件大小已达上限；删除其他文件后可重试');
+      return;
+    }
+    setFailedAttachmentReads((current) => current.filter((entry) => entry.id !== id));
+    addDocuments([item.file]);
+  };
+  const cancelFailedAttachment = (id: string) => setFailedAttachmentReads((current) => current.filter((entry) => entry.id !== id));
   const addRecentScreenshots = (screenshots: RecentScreenshot[]) => {
     const available = Math.max(0, 4 - attachments.length);
     if (!available) { setToast('每条消息最多 4 张图片'); return; }
@@ -3669,7 +3691,10 @@ function AppContent() {
   const composerBase = {
     value: input, onChange: setInput, attachments, onPickImages: addFiles, onPickFolders: addFolderReferences, listening, onToggleMic: () => { void toggleSpeechInput(); },
     speechInputMode, onStartMic: () => { void toggleSpeechInput(true); }, onStopMic: () => { void stopSpeechInput(); },
-    attachmentProgress, failedAttachmentCount: failedAttachmentReads.length, onRetryFailedAttachments: retryFailedAttachments, onCancelAttachmentUpload: cancelAttachmentUpload,
+    attachmentProgress, failedAttachmentCount: failedAttachmentReads.length,
+    failedAttachments: failedAttachmentReads.map(({ id, file }) => ({ id, name: file.name })),
+    onRetryAttachment: retryAttachment, onCancelAttachment: cancelFailedAttachment,
+    onRetryFailedAttachments: retryFailedAttachments, onCancelAttachmentUpload: cancelAttachmentUpload,
     onEnhancePrompt: enhancePrompt, onRefineLastAnswer: messages.some((message) => message.role === 'assistant') ? refineLastAnswer : undefined,
     onAttachDrawing: attachDrawing, contextKey: store.activeConversationId,
     onExternalEditor: () => {

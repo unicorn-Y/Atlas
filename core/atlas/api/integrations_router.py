@@ -117,7 +117,12 @@ async def list_idle_tasks() -> dict[str, Any]:
 async def add_idle_task(req: dict[str, Any]) -> dict[str, Any]:
     import uuid
     try:
-        return _idle_queue().add(str(req.get("id") or uuid.uuid4().hex), str(req.get("prompt") or ""), str(req.get("workspace") or ""))
+        return _idle_queue().add(
+            str(req.get("id") or uuid.uuid4().hex), str(req.get("prompt") or ""),
+            str(req.get("workspace") or ""),
+            execution_model=str(req.get("execution_model") or ""),
+            execution_reasoning_effort=str(req.get("execution_reasoning_effort") or ""),
+        )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

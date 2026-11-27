@@ -100,6 +100,36 @@ async def list_plugins(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+@router.get("/api/plugins/effective")
+async def effective_plugins(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    workspace: str | None = Query(default=None),
+) -> dict[str, Any]:
+    """Return only plugins enabled for the requested session workspace."""
+    plugin_runtime = _service("plugin_runtime", services)
+    if plugin_runtime is None:
+        return {"plugins": []}
+    try:
+        return {"plugins": plugin_runtime.get_effective_plugins(workspace)}
+    except PluginStorageError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/api/plugins/active-tools")
+async def active_plugin_tools(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    workspace: str | None = Query(default=None),
+) -> dict[str, Any]:
+    """Return loaded plugin contributions visible to a workspace session."""
+    plugin_runtime = _service("plugin_runtime", services)
+    if plugin_runtime is None:
+        return {"tools": []}
+    try:
+        return {"tools": plugin_runtime.get_active_tools(workspace)}
+    except PluginStorageError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 @router.get("/api/plugins/references")
 async def plugin_references(
     services: Annotated[AppServices, Depends(get_app_services)],

@@ -1255,13 +1255,27 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                     await _handle_run_start("idle-task", {
                         "run_id": run_id, "conversation_id": conversation_id,
                         "content": str(item["prompt"]), "workspace": str(item.get("workspace") or "") or None,
+                        "model": str(item.get("execution_model") or "").strip() or None,
+                        "reasoning_effort": str(item.get("execution_reasoning_effort") or "").strip() or None,
                         "source": "idle-queue",
                     }, manager)
                     deadline = asyncio.get_running_loop().time() + 86400
                     while asyncio.get_running_loop().time() < deadline:
                         run = manager.runs.get(run_id)
                         if run is None or run.status in {"completed", "failed", "cancelled"}:
-                            queue.set_status(str(item["id"]), "completed" if run and run.status == "completed" else "failed", run_id)
+                            terminal_status = (
+                                "completed" if run and run.status == "completed" else
+                                "cancelled" if run and run.status == "cancelled" else "failed"
+                            )
+                            queue.set_status(str(item["id"]), terminal_status, run_id)
+                            break
+                        # Idle work relinquishes control as soon as local input
+                        # resumes. The temporary model applies only to this run;
+                        # cancelling it leaves the foreground model untouched.
+                        active_input = seconds_since_input()
+                        if active_input is not None and active_input < 2:
+                            run.cancel_event.set()
+                            queue.set_status(str(item["id"]), "cancelled", run_id)
                             break
                         await asyncio.sleep(2)
                     else:

@@ -748,6 +748,43 @@ class AgentOrchestrator:
             tool_allow=options.get("tool_allow"), tool_deny=options.get("tool_deny"),
             persona=options.get("persona"),
         )
+        # Agent definitions own their memory namespace. Load only the selected
+        # agent's explicitly configured scope, and keep this summary local to
+        # the child prompt (it is not copied into the parent conversation).
+        memory_scope = str(options.get("memory_scope", options.get("memory", "none")) or "none")
+        agent_name = str(options.get("agent_name") or options.get("agent_type") or "").strip()
+        try:
+            if memory_scope == "none" and agent_name:
+                from atlas.config import DATA_ROOT
+                from atlas.agent.definitions import list_agent_types
+
+                definition = next((item for item in list_agent_types(
+                    DATA_ROOT, Path(cwd).expanduser() if cwd else None,
+                    bool(options.get("workspace_trusted", False)),
+                ) if item.get("name") == agent_name), None)
+                if definition:
+                    memory_scope = str(definition.get("memory") or "none")
+                    agent_name = str(definition.get("name") or agent_name)
+            if memory_scope != "none" and agent_name:
+                from atlas.agent.definitions import memory_summary
+
+                def read_child_memory() -> str:
+                    from atlas.memory.library import get_library
+
+                    return memory_summary(
+                        get_library(), agent_name, memory_scope, workspace=cwd,
+                    )
+
+                summary = await asyncio.to_thread(read_child_memory)
+                if summary.strip():
+                    worker_prompt += (
+                        "\n\nPrivate memory summary for this agent (reference context):\n"
+                        + summary.strip()
+                    )
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, ImportError):
+            # Memory is optional context; an unavailable library must not block
+            # a delegated task or inject an empty/noisy section.
+            pass
         status = "completed"
         prompt = worker_prompt
         stop_continuations = 0

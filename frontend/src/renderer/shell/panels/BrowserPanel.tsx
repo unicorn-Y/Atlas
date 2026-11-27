@@ -10,6 +10,15 @@ import { isImeComposing, isSubmitEnter } from '../../ui/inputModality';
 import { Empty } from './Empty';
 import { BROWSER_FAILURE_GUIDE, classifyBrowserFailure, type BrowserFailureKind } from './browserErrors';
 
+declare global {
+  interface Window {
+    atlasBrowserDesktop?: {
+      getSitePermissions(origin: string): Promise<{ origin: string | null; permissions: Record<string, boolean> }>;
+      setSitePermission(origin: string, permission: string, enabled: boolean): Promise<{ ok: boolean; permissions?: Record<string, boolean> }>;
+    };
+  }
+}
+
 /** Must match BROWSER_PARTITION in the Electron main process: pages here never share the app's session. */
 const PARTITION = 'persist:atlas-browser';
 /** Keep a bounded working set of live Chromium guests and restore older tabs from their last URL. */
@@ -114,6 +123,92 @@ function sameWorkspace(left: string, right: string): boolean {
     return /^[a-z]:\//i.test(normalized) ? normalized.toLowerCase() : normalized;
   };
   return normalizeWorkspace(left) === normalizeWorkspace(right);
+}
+
+type UserTabCommand = { command_id: string; tab_id: string; action: string; payload: Record<string, unknown> };
+async function executeUserTabCommand(view: WebviewElement, command: UserTabCommand, refMaps: Map<string, string[]>): Promise<Record<string, unknown>> {
+  const payload = command.payload;
+  switch (command.action) {
+    case 'navigate': {
+      const target = typeof payload.url === 'string' ? payload.url : '';
+      let parsed: URL;
+      try { parsed = new URL(target); } catch { throw new Error('Invalid browser URL'); }
+      if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.username || parsed.password) throw new Error('Only credential-free HTTP(S) navigation is allowed');
+      await view.loadURL(target);
+      refMaps.delete(command.tab_id);
+      const page = await view.executeJavaScript<{ title: string }>('({ title: document.title })');
+      return { success: true, url: view.getURL(), title: page.title };
+    }
+    case 'snapshot': {
+      const bodyLimit = payload.full === true ? 40000 : 12000;
+      const snapshot = await view.executeJavaScript<{ snapshot: string; refs: string[]; element_count: number }>(`(() => {
+        const nodes = [...document.querySelectorAll('a,button,input,textarea,select,[role="button"],[role="link"]')]
+          .filter((el) => el.getClientRects().length && !el.disabled).slice(0, 120);
+        const selectorFor = (el) => {
+          if (el.id) return '#' + CSS.escape(el.id);
+          const parts = [];
+          for (let node = el; node && node.nodeType === 1 && parts.length < 8; node = node.parentElement) {
+            let part = node.tagName.toLowerCase();
+            const siblings = node.parentElement ? [...node.parentElement.children].filter((sibling) => sibling.tagName === node.tagName) : [];
+            if (siblings.length > 1) part += ':nth-of-type(' + (siblings.indexOf(node) + 1) + ')';
+            parts.unshift(part);
+            if (node.id) { parts[0] = '#' + CSS.escape(node.id); break; }
+          }
+          return parts.join(' > ');
+        };
+        const refs = nodes.map(selectorFor);
+        const rows = nodes.map((el, i) => {
+          const label = (el.getAttribute('aria-label') || el.getAttribute('title') || el.innerText || el.value || el.placeholder || el.textContent || el.tagName)
+            .replace(/\\s+/g, ' ').trim().slice(0, 180);
+          return '[@e' + (i + 1) + '] ' + el.tagName.toLowerCase() + (label ? ' ' + label : '');
+        });
+        const body = (document.body?.innerText || '').replace(/\\n{3,}/g, '\\n\\n').slice(0, ${bodyLimit});
+        return { snapshot: (document.title ? '# ' + document.title + '\\n' : '') + location.href + '\\n\\n' + rows.join('\\n') + '\\n\\n' + body, refs, element_count: nodes.length };
+      })()`);
+      refMaps.set(command.tab_id, snapshot.refs);
+      return { success: true, snapshot: snapshot.snapshot, element_count: snapshot.element_count };
+    }
+    case 'click':
+    case 'type': {
+      const ref = typeof payload.ref === 'string' ? payload.ref : '';
+      const index = Number(ref.replace(/^@?e/, '')) - 1;
+      const selector = refMaps.get(command.tab_id)?.[index];
+      if (!Number.isInteger(index) || index < 0 || index >= 120 || !selector) throw new Error('Invalid or stale element reference; take a fresh snapshot');
+      const result = await view.executeJavaScript<{ ok: boolean; error?: string; label?: string }>(`(() => {
+        const el = document.querySelector(${JSON.stringify(selector)});
+        if (!el || !el.getClientRects().length || el.disabled) return { ok: false, error: 'Element reference is stale; take a fresh snapshot' };
+        if (${JSON.stringify(command.action)} === 'click') { el.click(); return { ok: true }; }
+        if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement || el.isContentEditable)) return { ok: false, error: 'Target is not an editable field' };
+        const value = ${JSON.stringify(typeof payload.text === 'string' ? payload.text.slice(0, 12000) : '')};
+        if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+          const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value')?.set;
+          setter?.call(el, value);
+        } else el.textContent = value;
+        el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true }));
+        return { ok: true };
+      })()`);
+      if (!result.ok) throw new Error(result.error || 'Browser action failed');
+      refMaps.delete(command.tab_id);
+      return command.action === 'click' ? { success: true, clicked: ref } : { success: true, typed: true, element: ref };
+    }
+    case 'scroll': {
+      const direction = payload.direction === 'up' ? -500 : 500;
+      await view.executeJavaScript(`window.scrollBy({ top: ${direction}, behavior: 'smooth' }); true`);
+      return { success: true, scrolled: payload.direction };
+    }
+    case 'back':
+      if (!view.canGoBack()) return { success: false, error: 'No previous page in history' };
+      view.goBack();
+      refMaps.delete(command.tab_id);
+      return { success: true, url: view.getURL() };
+    case 'press': {
+      const key = typeof payload.key === 'string' ? payload.key : '';
+      if (!['Enter', 'Tab', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Backspace', 'Delete'].includes(key)) throw new Error('Unsupported key');
+      const ok = await view.executeJavaScript(`(() => { const target = document.activeElement || document.body; target.dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(key)}, bubbles: true })); target.dispatchEvent(new KeyboardEvent('keyup', { key: ${JSON.stringify(key)}, bubbles: true })); return true; })()`);
+      return { success: Boolean(ok), pressed: key };
+    }
+    default: throw new Error('Unsupported browser action');
+  }
 }
 
 // Runs inside the page: highlight what the pointer is over, resolve with the clicked element, Escape cancels.
@@ -261,6 +356,7 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
   });
   const [activeTabId, setActiveTabId] = useState(0);
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
+  const activeOrigin = (() => { try { return activeTab?.url ? new URL(activeTab.url).origin : ''; } catch { return ''; } })();
   const liveWebviewTabIds = new Set(tabs
     .filter((tab) => tab.initialUrl)
     .sort((left, right) => right.lastActivatedAt - left.lastActivatedAt)
@@ -270,6 +366,13 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
   const [loadErrors, setLoadErrors] = useState<Record<number, { code: number; description: string; kind: BrowserFailureKind }>>({});
   const [nav, setNav] = useState({ back: false, forward: false });
   const [sitePermissions, setSitePermissions] = useState<{ origin: string; permissions: Record<string, string> } | null>(null);
+  const [siteGrants, setSiteGrants] = useState<Record<string, boolean>>({});
+  const [claimedTabs, setClaimedTabs] = useState<Record<number, boolean>>({});
+  const panelIdRef = useRef<string>(`browser-panel-${Math.random().toString(36).slice(2)}`);
+  const commandPollBusyRef = useRef(false);
+  const userTabElementRefs = useRef(new Map<string, string[]>());
+  const locallyReleasedTabIdsRef = useRef(new Set<string>());
+  const activeUserCommandRef = useRef<{ tab_id: string; command_id: string } | null>(null);
   const [picking, setPicking] = useState<'' | 'element' | 'region'>('');
   const [pendingPick, setPendingPick] = useState<PickedElement | null>(null);
   const [annotation, setAnnotation] = useState('');
@@ -309,7 +412,7 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
       for (const [name, listener] of existing.listeners) existing.view.removeEventListener(name, listener);
       boundViewRefs.current.delete(id);
     }
-    if (!node) { viewRefs.current.delete(id); readyWebviewsRef.current.delete(id); return; }
+    if (!node) { viewRefs.current.delete(id); readyWebviewsRef.current.delete(id); userTabElementRefs.current.delete(`${panelIdRef.current}:${id}`); return; }
     const view = node as WebviewElement;
     viewRefs.current.set(id, view);
     const sync = () => {
@@ -587,6 +690,106 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
     return () => { cancelled = true; };
   }, [activeTabId, activeTab?.url]);
 
+  useEffect(() => {
+    if (!apiBaseUrl) return;
+    const panelId = panelIdRef.current;
+    const sync = async () => {
+      try {
+        const result = await api<{ tabs: Array<{ tab_id: string; agent_claimed: boolean }> }>(apiBaseUrl, '/api/browser/user-tabs');
+        if (cancelled) return;
+        const prefix = `${panelId}:`;
+        const states: Record<number, boolean> = {};
+        for (const item of result.tabs) {
+          if (!item.tab_id.startsWith(prefix)) continue;
+          const id = Number(item.tab_id.slice(prefix.length));
+          if (Number.isInteger(id)) {
+            states[id] = item.agent_claimed;
+            if (item.agent_claimed) locallyReleasedTabIdsRef.current.delete(item.tab_id);
+          }
+        }
+        setClaimedTabs(states);
+      } catch { /* the backend may still be starting */ }
+    };
+    let cancelled = false;
+    const timer = window.setInterval(() => { void sync(); }, 700);
+    void sync();
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [apiBaseUrl]);
+
+  useEffect(() => {
+    if (!apiBaseUrl) return;
+    let stopped = false;
+    let timer = 0;
+    const poll = async () => {
+      if (stopped || commandPollBusyRef.current) return;
+      commandPollBusyRef.current = true;
+      try {
+        const panelId = panelIdRef.current;
+        const command = await api<UserTabCommand | null>(apiBaseUrl,
+          `/api/browser/user-tabs/panel/${encodeURIComponent(panelId)}/commands/next`);
+        if (!command) return;
+        if (locallyReleasedTabIdsRef.current.has(command.tab_id)) {
+          await api(apiBaseUrl, `/api/browser/user-tabs/commands/${encodeURIComponent(command.command_id)}/result`, {
+            method: 'POST', json: { success: false, error: 'User reclaimed browser tab' },
+          }).catch(() => undefined);
+          return;
+        }
+        const prefix = `${panelId}:`;
+        const localId = command.tab_id.startsWith(prefix) ? Number(command.tab_id.slice(prefix.length)) : NaN;
+        const view = Number.isInteger(localId) ? viewRefs.current.get(localId) : undefined;
+        if (!view || !readyWebviewsRef.current.has(localId)) {
+          await api(apiBaseUrl, `/api/browser/user-tabs/commands/${encodeURIComponent(command.command_id)}/result`, {
+            method: 'POST', json: { success: false, error: 'Claimed tab is no longer available' },
+          }).catch(() => undefined);
+          return;
+        }
+        activeUserCommandRef.current = { tab_id: command.tab_id, command_id: command.command_id };
+        try {
+          const result = await executeUserTabCommand(view, command, userTabElementRefs.current);
+          if (locallyReleasedTabIdsRef.current.has(command.tab_id)) throw new Error('User reclaimed browser tab');
+          await api(apiBaseUrl, `/api/browser/user-tabs/commands/${encodeURIComponent(command.command_id)}/result`, {
+            method: 'POST', json: { success: result.success !== false, result, error: typeof result.error === 'string' ? result.error : '' },
+          });
+        } catch (error) {
+          await api(apiBaseUrl, `/api/browser/user-tabs/commands/${encodeURIComponent(command.command_id)}/result`, {
+            method: 'POST', json: { success: false, error: String(error).slice(0, 2000) },
+          }).catch(() => undefined);
+        } finally {
+          if (activeUserCommandRef.current?.command_id === command.command_id) activeUserCommandRef.current = null;
+        }
+      } catch { /* backend startup or transient loopback failure */ }
+      finally {
+        commandPollBusyRef.current = false;
+        if (!stopped) timer = window.setTimeout(() => { void poll(); }, 250);
+      }
+    };
+    void poll();
+    return () => { stopped = true; window.clearTimeout(timer); };
+  }, [apiBaseUrl]);
+
+  useEffect(() => {
+    if (!apiBaseUrl) return;
+    const payload = tabs.map((tab) => ({ panel_id: panelIdRef.current, tab_id: String(tab.id), url: tab.url, title: tab.title }));
+    void api(apiBaseUrl, '/api/browser/user-tabs', { method: 'PUT', json: payload }).catch(() => undefined);
+  }, [apiBaseUrl, tabs]);
+
+  useEffect(() => {
+    if (!apiBaseUrl) return;
+    const panelId = panelIdRef.current;
+    return () => { void api(apiBaseUrl, `/api/browser/user-tabs/panel/${encodeURIComponent(panelId)}`, { method: 'DELETE' }).catch(() => undefined); };
+  }, [apiBaseUrl]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!activeOrigin) { setSiteGrants({}); return; }
+    const bridge = window.atlasBrowserDesktop;
+    if (!bridge) { setSiteGrants({}); return; }
+    void bridge.getSitePermissions(activeOrigin).then((result) => {
+      if (!cancelled && result.origin === activeOrigin) setSiteGrants(result.permissions ?? {});
+    }).catch(() => { if (!cancelled) setSiteGrants({}); });
+    return () => { cancelled = true; };
+  }, [activeOrigin]);
+
   const go = (event?: FormEvent) => {
     event?.preventDefault();
     if (activeTab) navigateTabRef.current(activeTab.id, activeTab.address);
@@ -795,7 +998,6 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
     });
     return () => { unsubscribe?.(); window.atlasDesktop?.setBrowserAddressShortcutWebContents?.(null); };
   }, [activeTabId, activeTab?.id]);
-  const activeOrigin = (() => { try { return activeTab?.url ? new URL(activeTab.url).origin : ''; } catch { return ''; } })();
   const hasActiveOriginPermissions = Boolean(activeOrigin && sitePermissions?.origin === activeOrigin);
   return <div className="flex h-full min-h-0 flex-col gap-2">
     <div className="flex min-w-0 items-center gap-1 border-b border-line" aria-label="浏览器标签">
@@ -817,8 +1019,22 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
       <button type="button" aria-label="新建浏览器标签" title="新建标签（Ctrl/⌘+T）" onClick={addTab} onKeyDown={(event) => onTabKeyDown(event, tabs.length - 1)}
         className="grid size-7 shrink-0 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"><Plus size={14} /></button>
     </div>
-    <div role="status" aria-label="标签接管状态" className="shrink-0 rounded-lg bg-sunken px-2.5 py-1 text-[10.5px] text-fg-3">
-      当前标签由你控制 · Agent 使用独立浏览器会话，尚未接管此标签
+    <div role="status" aria-label="标签接管状态" className={cn('flex shrink-0 items-center gap-2 rounded-lg px-2.5 py-1 text-[10.5px]', claimedTabs[activeTabId] ? 'bg-brand-soft text-fg' : 'bg-sunken text-fg-3')}>
+      <span className="min-w-0 flex-1">{claimedTabs[activeTabId] ? 'Agent 已接管此标签。你可以随时收回控制权。' : '当前标签由你控制 · Agent 尚未接管此标签'}</span>
+      {claimedTabs[activeTabId] && <button type="button" onClick={() => {
+        const id = `${panelIdRef.current}:${activeTabId}`;
+        locallyReleasedTabIdsRef.current.add(id);
+        setClaimedTabs((previous) => ({ ...previous, [activeTabId]: false }));
+        if (activeUserCommandRef.current?.tab_id === id) viewRefs.current.get(activeTabId)?.stop();
+        if (!apiBaseUrl) return;
+        void api(apiBaseUrl, `/api/browser/user-tabs/${encodeURIComponent(id)}/release`, { method: 'POST' })
+          .then(() => setClaimedTabs((previous) => ({ ...previous, [activeTabId]: false })))
+          .catch((error) => {
+            locallyReleasedTabIdsRef.current.delete(id);
+            setClaimedTabs((previous) => ({ ...previous, [activeTabId]: true }));
+            onToast(`无法收回标签控制权：${String(error)}`);
+          });
+      }} className="shrink-0 rounded-md bg-surface px-2 py-1 text-fg hover:bg-hover">收回控制权</button>}
     </div>
     <form onSubmit={go} className="flex items-center gap-1">
       <button type="button" aria-label="后退" disabled={!nav.back || Boolean(localFile)} onClick={() => activeView?.goBack()} className={button}><ArrowLeft size={15} /></button>
@@ -873,11 +1089,18 @@ ${current}`);
     {activeTab?.url && /^https?:/i.test(activeTab.url) && !localFile && <details className="shrink-0 rounded-lg border border-line bg-panel px-2.5 py-1.5 text-[11.5px] text-fg-2">
       <summary className="cursor-pointer select-none">站点权限 · {hasActiveOriginPermissions ? '已读取' : '读取中'}</summary>
       <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
-        {['microphone', 'camera', 'notifications', 'geolocation', 'clipboard-read', 'clipboard-write'].map((name) => {
-          const labels: Record<string, string> = { microphone: '麦克风', camera: '摄像头', notifications: '通知', geolocation: '定位', 'clipboard-read': '读取剪贴板', 'clipboard-write': '写入剪贴板' };
-          const states: Record<string, string> = { granted: '已允许', denied: '已阻止', prompt: '按需询问', unsupported: '浏览器不支持' };
-          const state = hasActiveOriginPermissions ? sitePermissions?.permissions[name] ?? 'unknown' : 'unknown';
-          return <span key={name}>{labels[name]}：{states[state] ?? (state === 'unknown' ? '未知' : state)}</span>;
+        {['notifications', 'geolocation', 'clipboard-read', 'clipboard-write', 'media'].map((name) => {
+          const labels: Record<string, string> = { notifications: '通知', geolocation: '定位', 'clipboard-read': '读取剪贴板', 'clipboard-write': '写入剪贴板', media: '麦克风与摄像头' };
+          const state = siteGrants[name] ? '已允许' : '默认拒绝';
+          return <span key={name} className="inline-flex items-center gap-1.5">{labels[name]}：{state}
+            <button type="button" onClick={() => {
+              if (!activeOrigin || !window.atlasBrowserDesktop) return;
+              const enabled = !siteGrants[name];
+              void window.atlasBrowserDesktop.setSitePermission(activeOrigin, name, enabled).then((result) => {
+                if (result.ok) setSiteGrants(result.permissions ?? {});
+              }).catch((error) => onToast(`更新站点权限失败：${String(error)}`));
+            }} className="rounded px-1.5 py-0.5 text-brand hover:bg-hover">{siteGrants[name] ? '撤销' : '允许'}</button>
+          </span>;
         })}
         <button type="button" onClick={() => {
           const view = viewRefs.current.get(activeTabId);
@@ -887,7 +1110,7 @@ ${current}`);
             .catch(() => setSitePermissions(null));
         }} className="rounded px-1.5 py-0.5 text-brand hover:bg-hover">重新读取</button>
       </div>
-      <p className="mb-0 mt-1 text-[10.5px] text-fg-3">此版本只读取网页权限状态；授权策略和重置入口需桌面权限桥接支持。</p>
+      <p className="mb-0 mt-1 text-[10.5px] text-fg-3">按来源保存授权；未明确允许的权限都会被拒绝。</p>
     </details>}
     {localFile && localFileUrl
       ? <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl bg-white shadow-[inset_0_0_0_1px_var(--line)]" aria-label={`本地文档预览：${localFile.name}`}>

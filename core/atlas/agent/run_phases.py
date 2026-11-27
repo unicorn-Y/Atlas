@@ -361,7 +361,7 @@ async def _apply_agent_preset_capabilities(agent, request: RunRequest, runtime) 
                             "enabled_contributions", None)
     if callable(contributions):
         try:
-            for contribution in contributions():
+            for contribution in contributions(workspace=request.workspace):
                 plugin_name = str(contribution.get("name") or "")
                 if not plugin_name:
                     continue
