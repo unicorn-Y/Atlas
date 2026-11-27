@@ -16,6 +16,7 @@ from typing import Any, TypeVar
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from atlas.config import get_config
+from atlas.channels.topic_collaboration import get_topic_collaboration_engine
 from atlas.groups import DispatcherNotBound, GroupOrchestrator, TurnConflict
 from atlas.groups.store import GroupService, GroupStore
 from atlas.origin_guard import TOKEN_HEADER, is_trusted
@@ -25,6 +26,7 @@ T = TypeVar("T")
 
 _service: GroupService | None = None
 _orchestrator: GroupOrchestrator | None = None
+_topic_resource_reader: Callable[[dict[str, Any]], Any] | None = None
 
 
 def _require_trusted_origin(request: Request) -> None:
@@ -73,6 +75,12 @@ def set_group_orchestrator(orchestrator: GroupOrchestrator | None) -> None:
     """Swap the orchestrator singleton (real dispatcher at integration; tests)."""
     global _orchestrator
     _orchestrator = orchestrator
+
+
+def set_topic_resource_reader(reader: Callable[[dict[str, Any]], Any] | None) -> None:
+    """Bind the host's authorized resource reader for topic-scoped reads."""
+    global _topic_resource_reader
+    _topic_resource_reader = reader
 
 
 def _call(fn: Callable[[], T]) -> T:
@@ -195,10 +203,70 @@ async def run_turn(group_id: str, req: dict[str, Any]) -> dict[str, Any]:
     return report.to_dict()
 
 
+# -- channel topic collaboration ---------------------------------------------
+
+
+@router.post("/topics/history")
+async def prepare_topic_history(req: dict[str, Any]) -> dict[str, Any]:
+    """Prepare (but do not acknowledge) an incremental topic-history attachment."""
+    key = str(req.get("topic_key") or "").strip()
+    if not key:
+        raise HTTPException(status_code=422, detail="topic_key is required")
+    try:
+        return get_topic_collaboration_engine().prepare_history(key, limit=req.get("limit", 200))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post("/topics/history/ack")
+async def acknowledge_topic_history(req: dict[str, Any]) -> dict[str, Any]:
+    """Commit the history watermark only after the consumer confirms success."""
+    key, request_id = str(req.get("topic_key") or ""), str(req.get("request_id") or "")
+    if not key or not request_id:
+        raise HTTPException(status_code=422, detail="topic_key and request_id are required")
+    try:
+        cursor = get_topic_collaboration_engine().ack_history(
+            key, request_id, consumed=bool(req.get("consumed")),
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"topic_key": key, "cursor": cursor, "consumed": bool(req.get("consumed"))}
+
+
+@router.post("/topics/resources/{resource_id}/read")
+async def read_topic_resource(resource_id: str, req: dict[str, Any]) -> dict[str, Any]:
+    if _topic_resource_reader is None:
+        raise HTTPException(status_code=503, detail="topic resource reader is not configured")
+    topic = str(req.get("topic_key") or "")
+    request_id, task_id = str(req.get("request_id") or ""), str(req.get("task_id") or "")
+    if not topic or not request_id or not task_id:
+        raise HTTPException(status_code=422, detail="topic_key, request_id and task_id are required")
+    try:
+        result = await get_topic_collaboration_engine().read_resource(
+            topic=topic, resource_id=resource_id, request_id=request_id, task_id=task_id,
+            reader=_topic_resource_reader,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"request_id": request_id, "task_id": task_id, "resource": result}
+
+
+@router.post("/topics/resources/cancel")
+async def cancel_topic_resource(req: dict[str, Any]) -> dict[str, Any]:
+    request_id, task_id = str(req.get("request_id") or ""), str(req.get("task_id") or "")
+    if not request_id or not task_id:
+        raise HTTPException(status_code=422, detail="request_id and task_id are required")
+    cancelled = get_topic_collaboration_engine().cancel_resource_read(request_id, task_id)
+    return {"request_id": request_id, "task_id": task_id, "cancelled": cancelled}
+
+
 __all__ = [
     "get_group_orchestrator",
     "get_group_service",
     "router",
     "set_group_orchestrator",
     "set_group_service",
+    "set_topic_resource_reader",
 ]

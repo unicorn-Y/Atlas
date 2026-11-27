@@ -131,6 +131,44 @@ async def whatsapp_pairing_reset() -> dict[str, Any]:
     return {"ok": True, "state": "pairing", "message": "已解除本机设备会话，正在生成新的配对码"}
 
 
+@router.get("/wechat-personal/login", dependencies=[Depends(_require_trusted_origin)])
+async def wechat_personal_login_status() -> dict[str, Any]:
+    """Return the local QR login state without exposing transport credentials."""
+    manager = get_channel_manager()
+    adapter = manager.adapters.get("wechat_personal")
+    status = getattr(adapter, "login_status", None)
+    if callable(status):
+        return status()
+    enabled = bool((manager.configs.get("wechat_personal") or {}).get("enabled"))
+    return {"state": "starting" if enabled else "not_running", "qr": "", "expires_at": None,
+            "error": "个人微信渠道尚未启动" if enabled else "请先启用个人微信渠道"}
+
+
+@router.post("/wechat-personal/start", dependencies=[Depends(_require_trusted_origin)])
+async def wechat_personal_start() -> dict[str, Any]:
+    """Enable the configured personal WeChat adapter and begin QR login."""
+    manager = get_channel_manager()
+    if "wechat_personal" not in manager.registry:
+        raise HTTPException(status_code=404, detail="个人微信适配器尚未注册")
+    config = dict(manager.configs.get("wechat_personal") or {})
+    manager.configure("wechat_personal", {**config, "enabled": True})
+    await manager._reconcile_channel("wechat_personal", force=True)
+    await asyncio.sleep(0)
+    return {"ok": True, **await wechat_personal_login_status()}
+
+
+@router.post("/wechat-personal/stop", dependencies=[Depends(_require_trusted_origin)])
+async def wechat_personal_stop() -> dict[str, Any]:
+    """Disable the personal WeChat adapter and close its local transport."""
+    manager = get_channel_manager()
+    if "wechat_personal" not in manager.registry:
+        raise HTTPException(status_code=404, detail="个人微信适配器尚未注册")
+    config = dict(manager.configs.get("wechat_personal") or {})
+    manager.configure("wechat_personal", {**config, "enabled": False})
+    await manager._reconcile_channel("wechat_personal", force=True)
+    return {"ok": True, "state": "stopped", "qr": "", "expires_at": None, "error": ""}
+
+
 @router.get("/dependencies/status", dependencies=[Depends(_require_trusted_origin)])
 async def channel_dependency_install_status() -> dict[str, Any]:
     """Return progress for the optional SDK installer without exposing credentials."""

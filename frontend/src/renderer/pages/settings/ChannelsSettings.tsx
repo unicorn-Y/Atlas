@@ -47,6 +47,7 @@ type ChannelPolicy = {
   require_mention: boolean;
 };
 type ChannelStatusWithPolicy = ChannelStatusRow & { policy?: ChannelPolicy };
+type WebhookBotHealth = Record<string, { accepted: number; failed: number; last_error: string; last_delivery_at: number | null }>;
 type ManualDelivery = { idempotency_key: string; channel: string; target: string; status: string; attempts: number; next_retry_at?: number | null; message: string };
 type ChannelCatalogRow = { id: string; label: string; status: string; registered: boolean; inbound: boolean; outbound: boolean; attachments: boolean; groups: boolean; mentions: boolean; dependency?: string | null; credentials: string[]; setup: string; docs: string };
 type WhatsAppPairing = { state: string; qr: string; error: string };
@@ -85,6 +86,7 @@ export default function ChannelsSettings({ apiBaseUrl, onToast }: { apiBaseUrl: 
   const [slackOAuth, setSlackOAuth] = useState({ clientId: '', clientSecret: '', redirectUri: '', secretConfigured: false, authorizeUrl: '' });
   const [whatsappPairing, setWhatsAppPairing] = useState<WhatsAppPairing>({ state: 'not_running', qr: '', error: '' });
   const [whatsappQrData, setWhatsAppQrData] = useState('');
+  const [webhookBots, setWebhookBots] = useState<WebhookBotHealth>({});
 
   useEffect(() => {
     void api<{ client_id: string; client_secret_configured: boolean; redirect_uri: string }>(apiBaseUrl, '/api/channels/slack/oauth/config')
@@ -116,6 +118,7 @@ export default function ChannelsSettings({ apiBaseUrl, onToast }: { apiBaseUrl: 
         return next;
       });
       setDispatcher(status.dispatcher_connected ?? null);
+      void api<{ bots: WebhookBotHealth }>(apiBaseUrl, '/api/webhooks/bots/status').then((value) => setWebhookBots(value.bots ?? {})).catch(() => setWebhookBots({}));
       setDegraded('');
       setEnabled((current) => ({ ...Object.fromEntries(status.channels.map((row) => [row.name, row.enabled])), ...current }));
       await reloadSessionLinks();
@@ -191,6 +194,7 @@ export default function ChannelsSettings({ apiBaseUrl, onToast }: { apiBaseUrl: 
       const wasEnabled = rowFor(name)?.enabled ?? false;
       const willEnable = enabled[name] ?? false;
       const config: Record<string, unknown> = { enabled: enabled[name] ?? false };
+      if (name === 'feishu' && values.feishu?.topic_collaboration !== undefined) config.topic_collaboration = values.feishu.topic_collaboration === 'true';
       let credentialsChanged = false;
       let channelRestarted = false;
       if (!willEnable) {
@@ -352,6 +356,10 @@ export default function ChannelsSettings({ apiBaseUrl, onToast }: { apiBaseUrl: 
           {row.counts && <span className="shrink-0 tabular-nums text-fg-3">收 {row.counts.received ?? 0} / 发 {row.counts.delivered ?? 0}{row.counts.dropped ? ` / 丢 ${row.counts.dropped}` : ''}</span>}
         </div>)}
       </div>
+      <div className="mt-2.5 rounded-lg border border-line px-3 py-2">
+        <b className="text-[11.5px] text-fg">多 Bot Webhook 投递</b>
+        <div className="mt-1 grid gap-1">{Object.entries(webhookBots).map(([bot, health]) => <div key={bot} className="flex flex-wrap gap-x-2 text-[10.5px] text-fg-3"><code className="text-fg-2">{bot}</code><span>成功 {health.accepted} · 失败 {health.failed}</span>{health.last_delivery_at && <span>最近 {new Date(health.last_delivery_at * 1000).toLocaleString()}</span>}{health.last_error && <span className="text-danger">最近错误：{health.last_error}</span>}</div>)}{!Object.keys(webhookBots).length && <span className="text-[10.5px] text-fg-3">尚无独立 Bot Webhook 投递记录</span>}</div>
+      </div>
     </section>
 
     <section aria-label="支持平台目录" className="rounded-xl px-4 py-3.5 shadow-[inset_0_0_0_1px_var(--line)]">
@@ -367,6 +375,10 @@ export default function ChannelsSettings({ apiBaseUrl, onToast }: { apiBaseUrl: 
           <div className="flex flex-wrap items-center gap-2"><b className="text-[12px] text-fg">设备配对</b><span className="text-[11px] text-fg-3">{whatsappPairing.state === 'connected' ? '已连接' : whatsappPairing.state === 'pairing' ? '等待扫码' : whatsappPairing.state === 'not_running' ? '启用 WhatsApp 后开始' : whatsappPairing.state}</span><span className="flex-1" /><Button size="sm" variant="ghost" disabled={!enabled.whatsapp} onClick={() => void loadWhatsAppPairing()}><RefreshCw size={12} />刷新状态</Button><Button size="sm" variant="ghost" disabled={!enabled.whatsapp || busyChannel === '__whatsapp-reset'} onClick={() => { setBusyChannel('__whatsapp-reset'); void api(apiBaseUrl, '/api/channels/whatsapp/pairing/reset', { method: 'POST' }).then(async () => { await reload(); await loadWhatsAppPairing(); onToast('WhatsApp 本机会话已解除，正在生成新二维码'); }).catch((error) => onToast(`无法重新配对：${error instanceof Error ? error.message : String(error)}`)).finally(() => setBusyChannel('')); }}>解除会话并重新配对</Button></div>
           {whatsappPairing.qr && <div className="mt-2 flex flex-wrap items-center gap-3"><div className="rounded bg-white p-2">{whatsappQrData ? <img src={whatsappQrData} alt="WhatsApp 配对二维码" width={240} height={240} /> : <span className="block p-8 text-[11px] text-black">正在生成二维码…</span>}</div><div className="max-w-sm text-[11.5px] leading-5 text-fg-3">在手机 WhatsApp 中打开 <b>已关联设备 → 关联设备</b>，扫描二维码。二维码仅用于当前本机配对，扫码后会自动消失。{whatsappPairing.error && <p className="mb-0 mt-2 text-danger">{whatsappPairing.error}</p>}</div></div>}
           {!whatsappPairing.qr && whatsappPairing.error && <p className="mb-0 mt-2 whitespace-pre-wrap text-[11px] text-danger">{whatsappPairing.error}</p>}
+        </div>}
+        {(item.id === 'wechat_personal' || item.id === 'wechat-personal') && <div className="mt-3 rounded-lg border border-line bg-panel p-3">
+          <b className="text-[12px] text-fg">个人微信</b>
+          <p className="mb-0 mt-1 text-[11.5px] text-fg-3">启用个人微信适配器后，在 Gateway 状态查看扫码登录、连接和重连状态；联系人与群组白名单在渠道访问策略中设置。</p>
         </div>}
       </article>)}</div>
     </section>
@@ -385,6 +397,7 @@ export default function ChannelsSettings({ apiBaseUrl, onToast }: { apiBaseUrl: 
           </label>
         </header>
         <div className="mt-2.5 grid gap-2">
+          {name === 'feishu' && <label className="flex items-start gap-2 text-[12.5px] text-fg-2"><input type="checkbox" checked={values.feishu?.topic_collaboration === 'true'} onChange={(event) => setValue('feishu', 'topic_collaboration', event.target.checked ? 'true' : 'false')} />启用群组话题协作（按话题保留上下文并处理增量历史）</label>}
           {fields.map((spec) => <div key={spec.key} className="grid gap-1 text-[12.5px] text-fg-2">
             <label htmlFor={`${name}-${spec.key}`}>
               {spec.label}{spec.secret && <small className="ml-1.5 text-fg-3">保存在系统凭据库，不会回显</small>}
