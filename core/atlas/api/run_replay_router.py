@@ -112,6 +112,18 @@ async def get_run_replay(run_id: str, timeline_limit: int = 500) -> dict[str, An
         raise HTTPException(status_code=404, detail="运行归档不存在") from exc
     items = await asyncio.to_thread(replay, run)
     keep = max(0, min(2000, timeline_limit))
+    model_trace = [
+        {
+            "model": call.model,
+            "provider": call.provider,
+            "duration_ms": call.duration_ms,
+            "ttft_ms": call.first_token_ms,
+            "attempt": call.attempt,
+        }
+        for call in run.model_calls if call.phase == "post"
+    ]
+    retry_count = sum(1 for error in run.errors if error.get("retry") is True)
+    error_categories = sorted({str(error.get("category"))[:80] for error in run.errors if error.get("category")})
     return {
         "run_id": run.id,
         "files": list(run.paths),
@@ -126,6 +138,13 @@ async def get_run_replay(run_id: str, timeline_limit: int = 500) -> dict[str, An
         "bad_lines": run.bad_lines,
         "truncated": run.truncated,
         "summary": summarize(run),
+        "model_trace_summary": {
+            "requests": model_trace,
+            "retry_count": retry_count,
+            "error_categories": error_categories,
+            "local_only": True,
+            "secrets_included": False,
+        },
         "timeline_count": len(items),
         "timeline_truncated": len(items) > keep,
         "timeline": [

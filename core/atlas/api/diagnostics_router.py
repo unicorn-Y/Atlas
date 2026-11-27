@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import importlib.util
 import os
+import re
 import sqlite3
 import sys
 import shutil
@@ -27,6 +28,45 @@ from atlas.config import CONFIG_PATH, DATA_ROOT, USER_SETTINGS_PATH
 from atlas.diagnostic_alerts import record_alert, _read as read_alerts
 
 router = APIRouter()
+
+
+def _trace_redact(value: Any, key: str = "") -> Any:
+    if any(part in key.casefold() for part in ("key", "token", "secret", "password", "authorization", "credential")):
+        return "（已隐藏）"
+    if isinstance(value, dict):
+        return {str(name): _trace_redact(item, str(name)) for name, item in list(value.items())[:80]}
+    if isinstance(value, (list, tuple)):
+        return [_trace_redact(item, key) for item in value[:80]]
+    if isinstance(value, str):
+        value = re.sub(r"(?i)\bBearer\s+[^\s,;]+", "Bearer （已隐藏）", value)
+        value = re.sub(r"\b(?:sk-ant-[A-Za-z0-9_-]{12,}|sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9_]{20,})\b", "（已隐藏凭据）", value)
+        value = re.sub(r"(?i)([?&](?:api[_-]?key|access[_-]?token|token|secret|password|authorization)=)[^&#\s]+", r"\1（已隐藏）", value)
+        value = re.sub(r"(?i)(https?://)[^/@\s:]+:[^/@\s]+@", r"\1（已隐藏）@", value)
+        return value[:1200]
+    return value if value is None or isinstance(value, (int, float, bool)) else str(value)[:1200]
+
+
+@router.get("/api/diagnostics/model-traces")
+async def get_model_trace_diagnostics(q: str = "", limit: int = 100) -> dict[str, Any]:
+    """Local model request metadata with credentials removed."""
+    from atlas.diagnostic_store import list_model_requests
+    rows = list_model_requests(q, max(1, min(200, limit)))
+    from atlas.run_replay import RunNotFoundError, load_run
+    metrics: dict[str, tuple[int | None, int]] = {}
+    for run_id in {str(row.get("run_id") or "") for row in rows if row.get("run_id")}:
+        try:
+            run = load_run(run_id)
+            values = [call.first_token_ms for call in run.model_calls if call.first_token_ms is not None]
+            retry_count = sum(1 for event in run.errors if event.get("retry") is True)
+            metrics[run_id] = (values[0] if len(values) == 1 else None, retry_count)
+        except (RunNotFoundError, OSError, ValueError, TypeError, KeyError):
+            metrics[run_id] = (None, 0)
+    traces = []
+    for row in rows:
+        safe = _trace_redact(row)
+        ttft_ms, retries = metrics.get(str(row.get("run_id") or ""), (None, 0))
+        traces.append({**safe, "ttft_ms": ttft_ms, "total_duration_ms": row.get("duration_ms"), "retry_count": retries})
+    return {"traces": traces, "local_only": True, "secrets_included": False}
 log = structlog.get_logger(__name__)
 
 

@@ -58,17 +58,32 @@ function selectionRangeWithin(root: HTMLElement | null): Range | null {
   return range.cloneRange();
 }
 
-function localFileTarget(href: string): { file: string; line: number | null; column: number | null } | null {
+export interface FileLineRange { start: number; end: number }
+export interface ParsedFileTarget { file: string; line: number | null; column: number | null; ranges: FileLineRange[] }
+
+export function parseLocalFileTarget(href: string): ParsedFileTarget | null {
   if (!href || href.startsWith('#') || /^(?:https?:|mailto:|tel:|data:|javascript:)/i.test(href)
     || (/^[a-z][a-z\d+.-]*:/i.test(href) && !/^[a-z]:[\\/]/i.test(href) && !/^file:/i.test(href))) return null;
 
   let target = href;
   let line: number | null = null;
   let column: number | null = null;
-  const lineFragment = target.match(/#(?:L|line=)(\d+)(?:C(\d+))?$/i);
+  let ranges: FileLineRange[] = [];
+  const lineFragment = target.match(/#L(\d+)(?:-L?(\d+))?(?:,L?(\d+)(?:-L?(\d+))?)*$/i);
   if (lineFragment) {
     line = Number(lineFragment[1]);
-    if (lineFragment[2]) column = Number(lineFragment[2]);
+    const specs = lineFragment[0].slice(2).split(',');
+    ranges = specs.map((spec) => {
+      const match = /^L?(\d+)(?:-L?(\d+))?$/i.exec(spec);
+      return match ? { start: Number(match[1]), end: Number(match[2] ?? match[1]) } : null;
+    }).filter((range): range is FileLineRange => Boolean(range));
+  } else {
+    const legacyFragment = target.match(/#(?:L|line=)(\d+)(?:C(\d+))?$/i);
+    if (legacyFragment) {
+      line = Number(legacyFragment[1]);
+      if (legacyFragment[2]) column = Number(legacyFragment[2]);
+      ranges = [{ start: line, end: line }];
+    }
   }
   target = target.replace(/#.*$/, '');
 
@@ -89,20 +104,30 @@ function localFileTarget(href: string): { file: string; line: number | null; col
     try { target = decodeURIComponent(target); } catch { return null; }
   }
 
-  const locationSuffix = target.match(/:(\d+)(?::(\d+))?$/);
+  const rangeSuffix = target.match(/:(\d+-\d+(?:,\d+(?:-\d+)?)*)$/);
+  if (line === null && rangeSuffix && rangeSuffix.index !== 1) {
+    ranges = rangeSuffix[1].split(',').map((part) => {
+      const [start, end] = part.split('-').map(Number);
+      return { start, end: end ?? start };
+    });
+    line = ranges[0]?.start ?? null;
+  }
+  const locationSuffix = rangeSuffix ? null : target.match(/:(\d+)(?::(\d+))?$/);
   if (line === null && locationSuffix && locationSuffix.index !== 1) {
     line = Number(locationSuffix[1]);
     if (locationSuffix[2]) column = Number(locationSuffix[2]);
   }
   if (locationSuffix && locationSuffix.index !== 1) target = target.slice(0, locationSuffix.index);
+  else if (rangeSuffix && rangeSuffix.index !== 1) target = target.slice(0, rangeSuffix.index);
 
   target = target.replace(/\\/g, '/').replace(/^\.\//, '');
   if (!target || target.split('/').some((part) => part === '..')) return null;
-  return { file: target, line, column };
+  if (line !== null && !ranges.length) ranges = [{ start: line, end: line }];
+  return { file: target, line, column, ranges };
 }
 
-function workspaceFileTarget(href: string): { file: string; line: number | null; column: number | null } | null {
-  const target = localFileTarget(href);
+export function workspaceFileTarget(href: string): ParsedFileTarget | null {
+  const target = parseLocalFileTarget(href);
   if (!target) return null;
 
   const state = useAtlasStore.getState();
@@ -122,13 +147,16 @@ function workspaceFileTarget(href: string): { file: string; line: number | null;
     file = absolute.slice(normalizedRoot.length + 1);
   }
   if (!file || file.startsWith('/') || file.split('/').some((part) => part === '..')) return null;
-  return { file, line: target.line, column: target.column };
+  return { file, line: target.line, column: target.column, ranges: target.ranges };
 }
 
 function openWorkspaceFile(href: string): boolean {
   const target = workspaceFileTarget(href);
   if (!target) return false;
   useAtlasStore.getState().requestFileOpen(target.file, target.line, target.column);
+  if (target.ranges.length > 1 || target.ranges.some((range) => range.start !== range.end)) {
+    window.dispatchEvent(new CustomEvent('atlas:file-open-ranges', { detail: { file: target.file, ranges: target.ranges } }));
+  }
   return true;
 }
 

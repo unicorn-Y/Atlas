@@ -232,6 +232,29 @@ function StepTrack({ steps, live, runId, store, onCancelSubtask }: { steps: Step
   const startedAt = steps[0]?.startedAt;
   const endedAt = steps.reduce<string | undefined>((latest, step) => (step.endedAt && (!latest || step.endedAt > latest) ? step.endedAt : latest), undefined);
   const summary = summarizeSteps(steps, running);
+  const stages: Step[][] = [];
+  for (const step of steps) {
+    const readOnly = !step.subtaskId && ['file-read', 'search', 'web', 'browser'].includes(step.category);
+    const previous = stages.at(-1);
+    const previousReadOnly = previous?.[0] && !previous[0].subtaskId && ['file-read', 'search', 'web', 'browser'].includes(previous[0].category);
+    if (readOnly && previousReadOnly && previous?.[0].category === step.category) previous.push(step);
+    else stages.push([step]);
+  }
+  const renderStage = (stage: Step[]) => {
+    if (stage.length < 2) {
+      const step = stage[0];
+      return step.subtaskId
+        ? <SubtaskRow key={step.id} step={step} live={live} runId={runId} store={store} onCancelSubtask={onCancelSubtask} />
+        : <StepLine key={step.id} step={step} live={live} runId={runId} />;
+    }
+    const label = stage[0].category === 'file-read' ? '读取阶段' : stage[0].category === 'search' ? '搜索阶段' : '网页浏览阶段';
+    return <li key={`stage-${stage[0].id}`} className="my-1 rounded-lg bg-sunken/60 px-1.5 py-1">
+      <details open={running}>
+        <summary className="cursor-pointer px-1 py-0.5 text-[11.5px] text-fg-3">{label} · {stage.length} 项{stage.some((step) => step.state === 'running') && live ? ' · 进行中' : ''}</summary>
+        <ol className="m-0 list-none border-l border-line pl-1">{stage.map((step) => <StepLine key={step.id} step={step} live={live} runId={runId} />)}</ol>
+      </details>
+    </li>;
+  };
   return <div className="my-2 overflow-hidden rounded-xl bg-card ring-1 ring-line shadow-[inset_0_1px_0_var(--surface-edge)]">
     {foldable && <button type="button" onClick={() => setOpen(!expanded)} aria-expanded={expanded}
       className="pressable flex h-9 min-h-9 w-full max-w-full items-center gap-2 px-3 text-left text-[12.5px] text-fg-2 hover:bg-hover hover:text-fg">
@@ -244,9 +267,7 @@ function StepTrack({ steps, live, runId, store, onCancelSubtask }: { steps: Step
       <ChevronRight size={13} className={cn('shrink-0 text-fg-3 transition-transform duration-150 ease-[var(--ease-out)]', expanded && 'rotate-90')} />
     </button>}
     {expanded && <ol className={cn('m-0 list-none p-0 px-2 py-1.5', foldable && 'border-t border-line bg-sunken/50')} aria-label="Atlas 的步骤">
-      {steps.map((step) => step.subtaskId
-        ? <SubtaskRow key={step.id} step={step} live={live} runId={runId} store={store} onCancelSubtask={onCancelSubtask} />
-        : <StepLine key={step.id} step={step} live={live} runId={runId} />)}
+      {stages.map(renderStage)}
     </ol>}
   </div>;
 }

@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import uuid
 from datetime import UTC, datetime
@@ -68,6 +69,65 @@ _TRAJECTORY_ID_PREFIX = "traj_"
 _TRAJECTORY_ID_MAX = 72
 
 _lock = threading.RLock()
+
+_DIAGNOSTIC_FIELDS = frozenset({"summary", "checks", "model_traces", "storage", "app_info"})
+_FEEDBACK_CHANNELS = frozenset({"off", "github", "custom"})
+
+
+def _diagnostics_preferences_path() -> Path:
+    from atlas import config
+    return Path(config.DATA_ROOT) / "data" / "feedback-diagnostics-preferences.json"
+
+
+def _read_diagnostics_preferences() -> dict[str, Any]:
+    path = _diagnostics_preferences_path()
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        value = {}
+    if not isinstance(value, dict):
+        value = {}
+    fields = value.get("diagnostic_fields", ["summary", "checks"])
+    if not isinstance(fields, list):
+        fields = ["summary", "checks"]
+    return {
+        "channel": value.get("channel") if isinstance(value.get("channel"), str) and value.get("channel") in _FEEDBACK_CHANNELS else "off",
+        "custom_url": value.get("custom_url", "") if isinstance(value.get("custom_url", ""), str) else "",
+        "diagnostic_fields": sorted({field for field in fields if isinstance(field, str) and field in _DIAGNOSTIC_FIELDS}),
+        "local_export_enabled": value.get("local_export_enabled", True) is True,
+        "network_upload_enabled": False,
+    }
+
+
+@router.get("/diagnostics-preferences")
+async def get_diagnostics_preferences() -> dict[str, Any]:
+    return _read_diagnostics_preferences()
+
+
+@router.put("/diagnostics-preferences")
+async def put_diagnostics_preferences(request: dict[str, Any]) -> dict[str, Any]:
+    channel = request.get("channel", "off")
+    fields = request.get("diagnostic_fields", ["summary", "checks"])
+    custom_url = request.get("custom_url", "")
+    if not isinstance(channel, str) or channel not in _FEEDBACK_CHANNELS or not isinstance(fields, list):
+        raise HTTPException(status_code=422, detail="反馈偏好无效。")
+    if any(not isinstance(field, str) or field not in _DIAGNOSTIC_FIELDS for field in fields):
+        raise HTTPException(status_code=422, detail="诊断导出字段无效。")
+    if not isinstance(custom_url, str) or len(custom_url) > 1000:
+        raise HTTPException(status_code=422, detail="自定义反馈地址无效。")
+    if custom_url and not re.fullmatch(r"https://[^\s]+", custom_url.strip(), flags=re.IGNORECASE):
+        raise HTTPException(status_code=422, detail="自定义反馈地址必须使用 HTTPS。")
+    payload = {
+        "channel": channel,
+        "custom_url": custom_url.strip() if channel == "custom" else "",
+        "diagnostic_fields": sorted(set(fields)),
+        "local_export_enabled": request.get("local_export_enabled", True) is True,
+        "network_upload_enabled": False,
+    }
+    path = _diagnostics_preferences_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_io.atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+    return _read_diagnostics_preferences()
 
 
 def _path() -> Path:
