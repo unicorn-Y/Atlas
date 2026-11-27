@@ -7,6 +7,7 @@ import type { AgentEvent, AgentRun, AgentRunStatus } from '../../types/runtime';
 import type { Artifact } from '../../types/artifact';
 import { applyRuntimeEvent, isRuntimeEvent, MAX_RUN_EVENTS, normalizeRuntimeEvent, trimRunEvents } from '../services/runtimeEvents';
 import { createEventBuffer } from '../services/eventBuffer';
+import { api } from '../services/api';
 import { recordPendingCommand, settlePendingCommand } from '../services/pendingCommandLedger';
 import { notificationIsSilent, shouldNotify, type NotificationKind } from '../services/notificationsSettings';
 import { createPersistentSlice, type PersistentSlice } from './persistentSlice';
@@ -412,6 +413,7 @@ function readFollowUpMode(): FollowUpMode {
 const LEGACY_PINNED = 'atlas.conversations.pinned';
 const LEGACY_ARCHIVED = 'atlas.conversations.archived';
 const DRAFT_WORKSPACE = 'atlas.conversations.draft-workspace';
+const DRAFT_ID = 'atlas.conversations.draft-id';
 const CONVERSATION_MODELS = 'atlas.conversations.models';
 
 const flags = (conversations: ConversationSummary[]) => ({
@@ -613,10 +615,12 @@ export const useAtlasStore = create<AtlasState>((set, get) => {
 
     beginConversationDraft: (workspace) => {
       const nextWorkspace = workspace === undefined ? get().draftWorkspace : workspace;
+      storageSet(DRAFT_ID, null);
       storageSet(DRAFT_WORKSPACE, nextWorkspace);
       set({ activeConversationId: '', activeRunId: null, loadingMessagesConversationId: null, paused: false, error: null, errorDetail: null, draftWorkspace: nextWorkspace });
     },
     setDraftWorkspace: (workspace) => {
+      storageSet(DRAFT_ID, null);
       storageSet(DRAFT_WORKSPACE, workspace);
       set({ draftWorkspace: workspace });
     },
@@ -626,13 +630,30 @@ export const useAtlasStore = create<AtlasState>((set, get) => {
       try {
         const previousId = get().activeConversationId;
         if (previousId) await backend.summarizeConversationBranch(previousId).catch(() => undefined);
-        const draftWorkspace = get().draftWorkspace;
-        let conversation = await backend.createConversation(title);
-        if (draftWorkspace) {
-          await backend.updateConversation(conversation.id, { workspace: draftWorkspace });
-          conversation = { ...conversation, workspace: draftWorkspace };
+        let draftWorkspace = get().draftWorkspace;
+        if (!draftWorkspace) {
+          // A blank draft used to inherit a transient backend cwd on first send.
+          // Give it a stable, per-draft directory and persist it before creating
+          // the conversation so retries and repeated sends keep the same scope.
+          let draftId = storageGet(DRAFT_ID);
+          if (!draftId) {
+            draftId = crypto.randomUUID();
+            storageSet(DRAFT_ID, draftId);
+          }
+          const allocated = await api<{ workspace_path: string }>(
+            backend.apiBaseUrl,
+            `/api/projects/draft-workspaces/${encodeURIComponent(draftId)}`,
+            { method: 'POST' },
+          );
+          draftWorkspace = allocated.workspace_path;
+          storageSet(DRAFT_WORKSPACE, draftWorkspace);
+          set({ draftWorkspace });
         }
+        let conversation = await backend.createConversation(title);
+        await backend.updateConversation(conversation.id, { workspace: draftWorkspace });
+        conversation = { ...conversation, workspace: draftWorkspace };
         storageSet(DRAFT_WORKSPACE, null);
+        storageSet(DRAFT_ID, null);
         set((state) => ({
           conversations: [conversation, ...state.conversations.filter((item) => item.id !== conversation.id)],
           conversationMessages: { ...state.conversationMessages, [conversation.id]: [] },

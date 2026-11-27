@@ -40,6 +40,10 @@ _MODEL_PREFERENCE_KEYS = frozenset({
     "subagent_default_model",
 })
 _MAX_DOCUMENT_BYTES = 64 * 1024
+_SYNC_CATEGORIES = (
+    "credential_summaries", "model_endpoints", "skills", "plugins",
+    "custom_commands", "preferences",
+)
 
 
 class SettingsDocument(BaseModel):
@@ -62,6 +66,23 @@ class ImportApplyRequest(BaseModel):
 
     document: SettingsDocument
     preview_hash: str = Field(min_length=64, max_length=64)
+
+
+class SyncCompareRequest(BaseModel):
+    """A target's safe snapshot, used to compare items before transfer."""
+    model_config = ConfigDict(extra="forbid")
+
+    target: dict[str, list[dict[str, Any]]] = Field(default_factory=dict)
+
+
+class SyncExportRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    categories: list[Literal[
+        "credential_summaries", "model_endpoints", "skills", "plugins",
+        "custom_commands", "preferences",
+    ]] = Field(min_length=1, max_length=6)
+    item_ids: list[str] | None = Field(default=None, max_length=500)
 
 
 def _server() -> Any:
@@ -183,6 +204,90 @@ def _normalized_document(document: SettingsDocument, model_ids: set[str]) -> dic
     return _validate_settings(document.settings, model_ids)
 
 
+def _safe_sync_snapshot(services: AppServices) -> dict[str, list[dict[str, Any]]]:
+    """Build a metadata-only inventory. Secret values and extension source are never exported."""
+    settings = load_user_settings()
+    model_ids = _model_ids(_resolved_model_mgr(services))
+    result: dict[str, list[dict[str, Any]]] = {name: [] for name in _SYNC_CATEGORIES}
+
+    # Credential rows intentionally expose only whether a provider has entries.
+    providers = settings.get("providers", {})
+    if isinstance(providers, dict):
+        for provider, value in providers.items():
+            if not isinstance(value, dict):
+                continue
+            keys = value.get("keys", [])
+            count = len(keys) if isinstance(keys, list) else 0
+            if count:
+                result["credential_summaries"].append({
+                    "id": str(provider), "version": "1",
+                    "content": {"configured_count": count},
+                })
+
+    # Model endpoint identity is useful for comparison, but credentials and
+    # auth headers live in credential storage and are never read here.
+    custom_models = settings.get("custom_models", [])
+    if isinstance(custom_models, list):
+        for model in custom_models:
+            if not isinstance(model, dict):
+                continue
+            model_id = str(model.get("id") or "").strip()
+            if not model_id:
+                continue
+            content = {key: model[key] for key in ("name", "model", "provider", "base_url", "enabled")
+                       if key in model and isinstance(model[key], (str, bool, int, float, type(None)))}
+            result["model_endpoints"].append({"id": model_id, "version": "1", "content": content})
+
+    # Extension inventories carry names and versions only. Executable plugin
+    # contents, skill bodies and arbitrary command text stay on their device.
+    try:
+        from atlas.skills import SkillManager
+        for skill in SkillManager().list_skills():
+            name = str(getattr(skill, "name", "") or "")
+            if name:
+                result["skills"].append({"id": name, "version": str(getattr(skill, "version", "1") or "1"), "content": {}})
+    except (OSError, RuntimeError, ImportError):
+        pass
+    runtime = getattr(services, "plugin_runtime", None)
+    if runtime is not None:
+        try:
+            for plugin in runtime.discover():
+                name = str(plugin.get("name") or "")
+                if name:
+                    result["plugins"].append({"id": name, "version": str(plugin.get("version") or "1"),
+                                               "content": {"enabled": bool(plugin.get("enabled", True))}})
+                for command in plugin.get("commands", []) if isinstance(plugin.get("commands"), list) else []:
+                    command_name = str(command)
+                    if name and command_name:
+                        result["custom_commands"].append({
+                            "id": f"{name}/{command_name}", "version": str(plugin.get("version") or "1"), "content": {},
+                        })
+        except (OSError, RuntimeError, TypeError, AttributeError):
+            pass
+
+    safe_preferences = _current_safe_settings(settings, model_ids)
+    result["preferences"] = [
+        {"id": key, "version": "1", "content": {"value": value}}
+        for key, value in sorted(safe_preferences.items())
+    ]
+    return result
+
+
+def _item_status(source: dict[str, Any], target: dict[str, Any] | None) -> str:
+    if target is None:
+        return "new"
+    source_version, target_version = str(source.get("version", "1")), str(target.get("version", "1"))
+    if source_version != target_version:
+        try:
+            if tuple(int(part) for part in source_version.split(".")) > tuple(int(part) for part in target_version.split(".")):
+                return "upgrade"
+        except ValueError:
+            pass
+    if source.get("content") != target.get("content"):
+        return "different"
+    return "same"
+
+
 @router.get("/api/settings/export")
 async def export_settings(
     services: Annotated[AppServices, Depends(get_app_services)],
@@ -196,6 +301,56 @@ async def export_settings(
         "exported_at": datetime.now(timezone.utc).isoformat(),
         "settings": settings,
     }
+
+
+@router.get("/api/settings/sync/snapshot")
+async def sync_snapshot(services: Annotated[AppServices, Depends(get_app_services)]) -> dict[str, Any]:
+    """Return six category inventories with secret material omitted."""
+    return {"format": "atlas-sync", "version": 1, "categories": _safe_sync_snapshot(services)}
+
+
+@router.post("/api/settings/sync/compare")
+async def compare_sync_snapshot(
+    req: SyncCompareRequest,
+    services: Annotated[AppServices, Depends(get_app_services)],
+) -> dict[str, Any]:
+    source = _safe_sync_snapshot(services)
+    changes: dict[str, list[dict[str, Any]]] = {}
+    for category in _SYNC_CATEGORIES:
+        target_rows = req.target.get(category, [])
+        target_by_id = {str(row.get("id")): row for row in target_rows if isinstance(row, dict) and row.get("id")}
+        rows = []
+        for item in source[category]:
+            rows.append({"id": item["id"], "version": item["version"],
+                         "status": _item_status(item, target_by_id.get(item["id"]))})
+        changes[category] = rows
+    return {"format": "atlas-sync", "version": 1, "changes": changes}
+
+
+@router.post("/api/settings/sync/export")
+async def export_sync_selection(
+    req: SyncExportRequest,
+    services: Annotated[AppServices, Depends(get_app_services)],
+) -> dict[str, Any]:
+    """Export selected category rows. This inventory never contains secret values or extension source."""
+    snapshot = _safe_sync_snapshot(services)
+    wanted = set(req.item_ids) if req.item_ids is not None else None
+    categories = {
+        category: [row for row in snapshot[category] if wanted is None or f"{category}:{row['id']}" in wanted]
+        for category in dict.fromkeys(req.categories)
+    }
+    encoded = json.dumps(categories, ensure_ascii=False, separators=(",", ":"))
+    if len(encoded.encode("utf-8")) > _MAX_DOCUMENT_BYTES:
+        raise HTTPException(status_code=413, detail="同步清单超过 64 KiB")
+    if list(dict.fromkeys(req.categories)) == ["preferences"]:
+        settings = {row["id"]: row["content"]["value"] for row in categories["preferences"]}
+        return {
+            "format": _FORMAT,
+            "version": _VERSION,
+            "exported_at": datetime.now(timezone.utc).isoformat(),
+            "settings": settings,
+        }
+    return {"format": "atlas-sync", "version": 1, "categories": categories}
 
 
 @router.post("/api/settings/import/preview")

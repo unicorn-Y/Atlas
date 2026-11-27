@@ -866,6 +866,18 @@ async def list_devices(
 ) -> dict[str, Any]:
     registry = _registry_for(services)
     devices = await asyncio.to_thread(registry.list_devices)
+    now = time.time()
+    for device in devices:
+        presence = device.get("presence") or {}
+        last_seen = float(presence.get("last_seen") or 0.0)
+        age = round(max(0.0, now - last_seen), 1) if last_seen > 0 else None
+        device["heartbeat_age_seconds"] = age
+        device["freshness"] = (
+            "fresh" if age is not None and age <= 30
+            else "stale" if device.get("online") and age is not None
+            else "offline" if last_seen > 0
+            else "never_seen"
+        )
     return {"devices": devices, "self": SELF_DEVICE_ID}
 
 

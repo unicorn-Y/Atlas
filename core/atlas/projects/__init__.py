@@ -48,7 +48,9 @@ class Project:
     updated_at: str = ""
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        value = asdict(self)
+        value["additional_roots"] = list(self.workspace_paths)
+        return value
 
 
 def _row_to_project(row: aiosqlite.Row) -> Project:
@@ -60,6 +62,15 @@ def _row_to_project(row: aiosqlite.Row) -> Project:
         except (TypeError, ValueError):
             record[key] = []
     return Project(**record)
+
+
+def _project_host(workspace_path: str) -> tuple[str, str]:
+    """Return the immutable host identity encoded by a project's primary root."""
+    value = str(workspace_path or "").strip()
+    if not value.startswith("ssh://"):
+        return ("local", "")
+    authority = value[6:].split("/", 1)[0].strip().lower()
+    return ("ssh", authority)
 
 
 class ProjectStore:
@@ -174,14 +185,24 @@ class ProjectStore:
         db = self._require_db()
         if not str(name).strip():
             raise ValueError("project name must not be empty")
+        workspace_path = str(workspace_path or "")
+        additional_roots = list(dict.fromkeys(str(item) for item in (workspace_paths or []) if str(item)))
+        remote_root = workspace_path if workspace_path.startswith("ssh://") else ""
+        remote_roots = [item for item in additional_roots if item.startswith("ssh://")]
+        if remote_root and additional_roots:
+            raise ValueError("remote projects support exactly one workspace root")
+        if remote_roots and (len(additional_roots) != 1 or workspace_path):
+            raise ValueError("remote projects support exactly one workspace root")
+        if workspace_path and remote_roots and not remote_root:
+            raise ValueError("project workspace roots must use the same host")
         existing = await self.get_by_name(str(name))
         if existing is not None:
             raise ValueError(f"project already exists: {name}")
         project = Project(
             project_id=str(uuid.uuid4()),
             name=str(name).strip(),
-            workspace_path=str(workspace_path or ""),
-            workspace_paths=list(dict.fromkeys(str(item) for item in (workspace_paths or []) if str(item))),
+            workspace_path=workspace_path,
+            workspace_paths=additional_roots,
             repo_url=str(repo_url or ""),
             current_goal=str(current_goal or ""),
             color=str(color or ""), default_model=str(default_model or ""),
@@ -230,12 +251,35 @@ class ProjectStore:
 
     async def update_project(self, project_id: str, **fields: Any) -> Project | None:
         db = self._require_db()
+        if "additional_roots" in fields:
+            if "workspace_paths" in fields:
+                raise ValueError("provide either additional_roots or workspace_paths, not both")
+            fields["workspace_paths"] = fields.pop("additional_roots")
         allowed = {
             "name", "workspace_path", "workspace_paths", "repo_url", "status", "current_goal",
             "current_state", "active_task_ids", "memory_refs", "skill_refs", "color", "icon",
             "default_model", "default_preset_id", "pinned", "memory_scope",
         }
         updates = {key: value for key, value in fields.items() if key in allowed}
+        current = await self.get(project_id)
+        if current is None:
+            return None
+        if "workspace_path" in updates:
+            old_host = _project_host(current.workspace_path)
+            new_host = _project_host(str(updates["workspace_path"] or ""))
+            if old_host != new_host:
+                raise ValueError("project host is immutable")
+        proposed_path = str(updates.get("workspace_path", current.workspace_path) or "")
+        proposed_roots = updates.get("workspace_paths", current.workspace_paths)
+        proposed_roots = list(dict.fromkeys(str(item) for item in (proposed_roots or []) if str(item)))
+        if proposed_path.startswith("ssh://"):
+            if proposed_roots:
+                raise ValueError("remote projects support exactly one workspace root")
+        elif any(item.startswith("ssh://") for item in proposed_roots):
+            if proposed_path or len(proposed_roots) != 1:
+                raise ValueError("remote projects support exactly one workspace root")
+        if any(item.startswith("ssh://") for item in proposed_roots) and proposed_path:
+            raise ValueError("project workspace roots must use the same host")
         if "name" in updates:
             name = str(updates["name"]).strip()
             if not name:
@@ -262,7 +306,7 @@ class ProjectStore:
             if key in updates:
                 updates[key] = json.dumps(list(updates[key] or []))
         if "workspace_paths" in updates:
-            updates["workspace_paths"] = json.dumps(list(dict.fromkeys(str(item) for item in (updates["workspace_paths"] or []) if str(item))))
+            updates["workspace_paths"] = json.dumps(proposed_roots)
         if not updates:
             return await self.get(project_id)
         assignments = ", ".join(f"{key} = ?" for key in updates)

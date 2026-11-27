@@ -259,6 +259,7 @@ export default function Sidebar(props: SidebarProps) {
   const [confirmProjectArchive, setConfirmProjectArchive] = useState('');
   const [details, setDetails] = useState<ConversationSummary | null>(null);
   const [groupEditor, setGroupEditor] = useState<{ id: string | null; name: string } | null>(null);
+  const groupEditorInputRef = useRef<HTMLInputElement>(null);
   const [userPageEditor, setUserPageEditor] = useState<{ id: string | null; title: string } | null>(null);
   const [userPageDelete, setUserPageDelete] = useState<UserSidebarPageDefinition | null>(null);
   const [menuOpenKey, setMenuOpenKey] = useState('');
@@ -270,6 +271,18 @@ export default function Sidebar(props: SidebarProps) {
   const dragged = useRef<Dragged | null>(null);
   const longPress = useRef<{ timer: ReturnType<typeof setTimeout>; x: number; y: number; key: string } | null>(null);
   const suppressTouchClickUntil = useRef(0);
+
+  useEffect(() => {
+    if (!groupEditor) return;
+    // Radix closes the context menu and restores focus to its trigger. Relay
+    // focus after that close cycle so the rename field reliably owns typing.
+    const frame = requestAnimationFrame(() => {
+      const input = groupEditorInputRef.current;
+      input?.focus({ preventScroll: true });
+      input?.select();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [groupEditor]);
 
   useEffect(() => {
     let stale = false;
@@ -1354,7 +1367,7 @@ export default function Sidebar(props: SidebarProps) {
       <form onSubmit={(event) => { event.preventDefault(); createCustomGroup(); }}>
         <h2 className="m-0 text-[16px] font-semibold text-heading">{groupEditor?.id ? '重命名自定义分组' : '新建自定义分组'}</h2>
         <label className="mt-4 grid gap-1.5 text-[12px] text-fg-2">分组名称
-          <input autoFocus required maxLength={48} value={groupEditor?.name ?? ''} onChange={(event) => setGroupEditor((current) => current ? { ...current, name: event.target.value } : current)}
+          <input ref={groupEditorInputRef} required maxLength={48} value={groupEditor?.name ?? ''} onChange={(event) => setGroupEditor((current) => current ? { ...current, name: event.target.value } : current)}
             className="h-9 rounded-lg bg-sunken px-3 text-[13px] text-fg outline-none focus-visible:ring-1 focus-visible:ring-brand" />
         </label>
         <div className="mt-4 flex justify-end gap-2">

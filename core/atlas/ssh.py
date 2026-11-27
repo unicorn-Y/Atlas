@@ -606,6 +606,29 @@ class SSHWorkspaceManager:
                 user = value
         return result
 
+    async def workspace_identity(self, workspace: str, *, verify_online: bool = True) -> dict[str, Any]:
+        """Resolve an SSH workspace into its host identity and path.
+
+        The host identity is derived from the frozen SSH authority (including
+        effective config and key fingerprints), while the path stays a
+        separate value. If an online check is requested, a failed connection
+        is surfaced as an explicit offline error; callers must not reinterpret
+        the remote path as a local filesystem path.
+        """
+        alias, path = self.parse_workspace(workspace)
+        authority = await self.resolve_authority(alias)
+        if verify_online:
+            try:
+                conn = await self._connect(alias, expected_authority_id=authority.id)
+                if callable(getattr(conn.client, "is_closed", None)) and conn.client.is_closed():
+                    raise ConnectionError("SSH connection is closed")
+            except Exception as exc:
+                raise ConnectionError(f"SSH workspace is offline: {alias}") from exc
+        return {
+            "workspaceKey": {"host_type": "ssh", "host_id": authority.id},
+            "workspacePath": path,
+        }
+
     @staticmethod
     def parse_workspace(uri: str) -> tuple[str, str]:
         parsed = urlsplit(uri)
