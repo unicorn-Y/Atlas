@@ -29,6 +29,9 @@ from __future__ import annotations
 import os
 import re
 import stat
+import hashlib
+import json
+import threading
 from pathlib import Path
 
 __all__ = [
@@ -37,6 +40,10 @@ __all__ = [
     "plugin_db_path",
     "plugin_storage_usage",
     "validate_plugin_name",
+    "normalize_workspace_identity",
+    "plugin_config_options",
+    "preview_plugin_config_options",
+    "write_plugin_config_options",
 ]
 
 #: One directory segment. Deliberately stricter than "no separator": the name
@@ -48,6 +55,7 @@ _WINDOWS_RESERVED = frozenset(
     | {f"LPT{index}" for index in range(1, 10)}
 )
 _PATH_SEPARATORS = ("/", "\\")
+_CONFIG_LOCK = threading.RLock()
 
 
 class PluginStorageError(ValueError):
@@ -82,6 +90,115 @@ def validate_plugin_name(name: str) -> str:
     return name
 
 
+def normalize_workspace_identity(workspace: str | Path) -> str:
+    """Canonicalize a workspace path for stable, private per-workspace keys."""
+    if not isinstance(workspace, (str, Path)) or not str(workspace).strip():
+        raise PluginStorageError("workspace must be a non-empty path")
+    raw = str(workspace).strip()
+    # normcase is case-insensitive on Windows and stable on POSIX. resolve
+    # normalizes dot segments without requiring the workspace to exist.
+    try:
+        return os.path.normcase(str(Path(raw).expanduser().resolve(strict=False)))
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise PluginStorageError("workspace path is invalid") from exc
+
+
+def _config_path(name: str, scope: str, workspace: str | Path | None) -> Path:
+    name = validate_plugin_name(name)
+    if scope not in {"user", "workspace"}:
+        raise PluginStorageError("scope must be 'user' or 'workspace'")
+    if scope == "workspace":
+        if workspace is None:
+            raise PluginStorageError("workspace is required for workspace-scoped plugin options")
+        identity = normalize_workspace_identity(workspace)
+        key = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+        directory = _default_data_root().parent / "plugin-private-config" / "workspace" / key
+    else:
+        directory = _default_data_root().parent / "plugin-private-config" / "user"
+    # Plugin names are validated path segments; workspace paths are represented
+    # only by a digest and never appear in a filename or response.
+    return directory / f"{name}.json"
+
+
+def _read_options(path: Path) -> dict[str, object]:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, json.JSONDecodeError) as exc:
+        raise PluginStorageError(f"could not read private plugin options: {type(exc).__name__}") from exc
+    if not isinstance(value, dict) or any(not isinstance(key, str) for key in value):
+        raise PluginStorageError("private plugin options file must contain an object")
+    return value
+
+
+def plugin_config_options(
+    name: str, *, scope: str = "user", workspace: str | Path | None = None,
+) -> dict[str, object]:
+    """Read the private options object for one plugin and scope."""
+    path = _config_path(name, scope, workspace)
+    with _CONFIG_LOCK:
+        return _read_options(path)
+
+
+def preview_plugin_config_options(
+    name: str, *, scope: str = "user", workspace: str | Path | None = None,
+    options: object = None, clear_option_keys: object = None,
+) -> dict[str, object]:
+    """Validate and preview an options patch without changing any file."""
+    if options is None:
+        options = {}
+    if not isinstance(options, dict) or any(not isinstance(key, str) or not key for key in options):
+        raise PluginStorageError("options must be an object with non-empty string keys")
+    try:
+        json.dumps(options, ensure_ascii=False, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise PluginStorageError("options must contain JSON-compatible values") from exc
+    if clear_option_keys is None:
+        clear_option_keys = []
+    if not isinstance(clear_option_keys, list) or any(not isinstance(key, str) or not key for key in clear_option_keys):
+        raise PluginStorageError("clearOptionKeys must be a list of non-empty strings")
+    path = _config_path(name, scope, workspace)
+    with _CONFIG_LOCK:
+        current = _read_options(path)
+        updated = dict(current)
+        for key in clear_option_keys:
+            updated.pop(key, None)
+        updated.update(options)
+    workspace_key = None
+    if scope == "workspace":
+        identity = normalize_workspace_identity(workspace)
+        workspace_key = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+    return {
+        "name": name, "scope": scope, "workspaceKey": workspace_key,
+        "options": updated, "changed": updated != current,
+        "setOptionKeys": sorted(options), "clearedOptionKeys": sorted(set(clear_option_keys)),
+        "dryRun": True,
+    }
+
+
+def write_plugin_config_options(
+    name: str, *, scope: str = "user", workspace: str | Path | None = None,
+    options: object = None, clear_option_keys: object = None,
+) -> dict[str, object]:
+    """Atomically persist a validated options patch in the private store."""
+    preview = preview_plugin_config_options(
+        name, scope=scope, workspace=workspace, options=options,
+        clear_option_keys=clear_option_keys,
+    )
+    if not preview["changed"]:
+        return {**preview, "dryRun": False}
+    path = _config_path(name, scope, workspace)
+    payload = json.dumps(preview["options"], ensure_ascii=False, indent=2, allow_nan=False)
+    with _CONFIG_LOCK:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_suffix(f".{os.getpid()}.tmp")
+        try:
+            temporary.write_text(payload, encoding="utf-8")
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+    return {**preview, "dryRun": False}
 def _default_data_root() -> Path:
     """The live ``<data root>/plugin-data``; resolved on every call, never cached."""
     from atlas.config import DATA_ROOT

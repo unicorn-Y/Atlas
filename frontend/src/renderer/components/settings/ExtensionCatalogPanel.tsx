@@ -26,6 +26,7 @@ type Resource = {
   toggle?: 'plugin' | 'skill' | 'source';
   enabled?: boolean;
   toggleDisabled?: boolean;
+  enabledInherited?: boolean;
 };
 type PackageSource = ExtensionPackageSource & {
   runtime_supported?: boolean;
@@ -34,10 +35,10 @@ type PackageSource = ExtensionPackageSource & {
   runtime_source_managed?: boolean;
 };
 type SkillMarketSource = { name: string; enabled: boolean; kind: string };
+type Project = { project_id: string; name: string; workspace_path?: string };
 type SkillInstall = Record<string, unknown> & { name?: string; scope?: string; status?: string; source?: string; origin_kind?: string };
 const kindLabels: Record<PackageResourceKind, string> = { extension: '扩展', skill: '技能', prompt: '提示词', theme: '主题' };
 const clineMarketplace = 'https://github.com/cline/marketplace';
-const projectScopeReason = '项目级扩展加载不可用：PluginRuntime 与 Skill Market source registry 由当前进程共享，尚无按会话工作区隔离的加载接口。';
 
 /** Catalog rows show real lifecycle state. Safe skill catalogs use the existing Skill Market; plugin toggles call PluginRuntime. */
 export default function ExtensionCatalogPanel({ apiBaseUrl, onToast }: { apiBaseUrl: string; onToast?: (text: string) => void }) {
@@ -49,11 +50,27 @@ export default function ExtensionCatalogPanel({ apiBaseUrl, onToast }: { apiBase
   const [busy, setBusy] = useState(false);
   const [lastLoaded, setLastLoaded] = useState('');
   const [resetArmed, setResetArmed] = useState(false);
+  const [scope, setScope] = useState<'user' | 'workspace'>('user');
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [workspace, setWorkspace] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    void api<{ projects: Project[] }>(apiBaseUrl, '/api/projects').then((data) => {
+      if (!active) return;
+      const available = (data.projects ?? []).filter((item) => item.workspace_path);
+      setProjects(available);
+      setWorkspace((current) => current || available[0]?.workspace_path || '');
+    }).catch((error) => {
+      if (active) setErrors((current) => [...current, `项目列表：${error instanceof Error ? error.message : String(error)}`]);
+    });
+    return () => { active = false; };
+  }, [apiBaseUrl]);
 
   const load = async (announce = false) => {
     setBusy(true);
     const [pluginsResult, skillsResult, installedResult, skillSourcesResult, sourcesResult] = await Promise.allSettled([
-      api<{ plugins: Record<string, unknown>[] }>(apiBaseUrl, '/api/plugins'),
+      api<{ plugins: Record<string, unknown>[] }>(apiBaseUrl, `/api/plugins${scope === 'workspace' && workspace ? `?workspace=${encodeURIComponent(workspace)}` : ''}`),
       api<{ skills: Record<string, unknown>[] }>(apiBaseUrl, '/api/skills'),
       api<{ skills: SkillInstall[] }>(apiBaseUrl, '/api/skills/market/installed'),
       api<{ sources: SkillMarketSource[] }>(apiBaseUrl, '/api/skills/market/sources'),
@@ -80,10 +97,13 @@ export default function ExtensionCatalogPanel({ apiBaseUrl, onToast }: { apiBase
         rows.push({
           id: `plugin:${name}`, name: String(item.display_name ?? name), description: String(item.description ?? ''),
           kind: 'extension', source: String(item.source ?? item.path ?? 'Atlas PluginRuntime'),
-          scope: '用户 · PluginRuntime 进程级加载', state: String(item.loaded ? '已加载' : enabled ? '已启用' : '已停用'),
-          details: item.version ? `版本 ${String(item.version)}${item.manifest ? ` · ${String(item.manifest)}` : ''}` : String(item.manifest ?? ''),
+          scope: scope === 'workspace' ? `项目 · ${item.enabled_inherited === false ? '项目覆盖' : '继承用户设置'}` : '用户 · PluginRuntime',
+          state: String(item.loaded ? '进程已加载' : enabled ? '已启用' : '已停用'),
+          details: [item.version ? `版本 ${String(item.version)}${item.manifest ? ` · ${String(item.manifest)}` : ''}` : String(item.manifest ?? ''), scope === 'workspace' && item.enabled_inherited === false ? '此工作区已覆盖用户级开关。' : ''].filter(Boolean).join(' · '),
           version: item.version === undefined ? undefined : String(item.version),
           toggle: 'plugin', enabled,
+          toggleDisabled: scope === 'workspace' && !workspace,
+          enabledInherited: item.enabled_inherited !== false,
         });
       }
     } else nextErrors.push(`扩展目录：${pluginsResult.reason instanceof Error ? pluginsResult.reason.message : String(pluginsResult.reason)}`);
@@ -133,7 +153,7 @@ export default function ExtensionCatalogPanel({ apiBaseUrl, onToast }: { apiBase
     setResources(rows); setErrors(nextErrors); setLastLoaded(new Date().toLocaleTimeString()); setBusy(false);
     if (announce) onToast?.(nextErrors.length ? `扩展目录已刷新，${nextErrors.length} 项读取失败` : `扩展目录已刷新（${rows.length} 项）`);
   };
-  useEffect(() => { void load(); }, [alive, apiBaseUrl]);
+  useEffect(() => { void load(); }, [alive, apiBaseUrl, scope, workspace]);
 
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -148,7 +168,9 @@ export default function ExtensionCatalogPanel({ apiBaseUrl, onToast }: { apiBase
     try {
       if (item.toggle === 'plugin') {
         const name = item.id.slice('plugin:'.length);
-        await api(apiBaseUrl, `/api/plugins/${encodeURIComponent(name)}/enabled`, { method: 'POST', json: { enabled: !item.enabled } });
+        await api(apiBaseUrl, `/api/plugins/${encodeURIComponent(name)}/enabled`, {
+          method: 'POST', json: { enabled: !item.enabled, scope, ...(scope === 'workspace' ? { workspace } : {}) },
+        });
       } else if (item.toggle === 'skill') {
         const name = item.id.slice('skill:'.length);
         await api(apiBaseUrl, `/api/skills/market/${encodeURIComponent(name)}/enabled`, { method: 'PATCH', json: { enabled: !item.enabled } });
@@ -156,6 +178,18 @@ export default function ExtensionCatalogPanel({ apiBaseUrl, onToast }: { apiBase
         const sourceId = item.id.slice('source:'.length, item.id.lastIndexOf(':'));
         await api(apiBaseUrl, `/api/extension-packages/${encodeURIComponent(sourceId)}/enabled`, { method: 'POST', json: { enabled: !item.enabled } });
       }
+      await load();
+    } catch (error) {
+      setErrors((current) => [...current, error instanceof Error ? error.message : String(error)]);
+      setBusy(false);
+    }
+  };
+
+  const restorePluginInheritance = async (item: Resource) => {
+    const name = item.id.slice('plugin:'.length);
+    setBusy(true);
+    try {
+      await api(apiBaseUrl, `/api/plugins/${encodeURIComponent(name)}/enabled?workspace=${encodeURIComponent(workspace)}`, { method: 'DELETE' });
       await load();
     } catch (error) {
       setErrors((current) => [...current, error instanceof Error ? error.message : String(error)]);
@@ -181,7 +215,19 @@ export default function ExtensionCatalogPanel({ apiBaseUrl, onToast }: { apiBase
 
     <section className="grid gap-2 rounded-xl bg-sunken p-3 shadow-[inset_0_0_0_1px_var(--line)]">
       <div className="flex flex-wrap items-center justify-between gap-3"><div className="flex items-center gap-2"><PackageSearch size={17} className="text-brand" /><div><p className="text-[12.5px] font-medium text-fg">Cline Marketplace</p><p className="text-[11px] text-fg-3">GitHub catalog reference · 不可直接作为 Atlas 插件加载源</p></div></div><a href={clineMarketplace} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 text-[12px] text-brand hover:underline">查看目录仓库<ExternalLink size={13} /></a></div>
-      <p className="text-[11.5px] leading-relaxed text-fg-3">项目作用域当前不可选。Atlas 插件加载与扩展注册表是进程级共享；若将项目开关写成有效状态，会影响其他工作区。技能市场已安装到项目目录的技能显示其实际安装范围，但现有运行时只使用配置的默认工作区。</p>
+      <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-fg-2">
+        <label className="flex items-center gap-1.5">插件开关范围
+          <select aria-label="插件开关范围" value={scope} onChange={(event) => setScope(event.target.value as 'user' | 'workspace')} className={control}>
+            <option value="user">用户</option><option value="workspace">当前项目</option>
+          </select>
+        </label>
+        {scope === 'workspace' && <label className="flex items-center gap-1.5">项目
+          <select aria-label="插件项目" value={workspace} onChange={(event) => setWorkspace(event.target.value)} className={control}>
+            <option value="">选择项目…</option>{projects.map((project) => <option key={project.project_id} value={project.workspace_path}>{project.name || project.workspace_path}</option>)}
+          </select>
+        </label>}
+      </div>
+      <p className="text-[11.5px] leading-relaxed text-fg-3">项目开关作为独立覆盖保存；清除覆盖后会继承用户设置。实际插件贡献仍由当前进程按用户级配置加载。</p>
     </section>
 
     <div className="flex flex-wrap gap-2"><select aria-label="资源类型筛选" value={kind} onChange={(event) => setKind(event.target.value as CatalogKind)} className={control}><option value="all">所有类型</option>{Object.entries(kindLabels).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select><input aria-label="搜索目录" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="搜索名称、说明或来源" className={cn(control, 'min-w-60 flex-1')} /><span className="self-center text-[11px] text-fg-3">{filtered.length} 项{lastLoaded && ` · ${lastLoaded} 更新`}</span></div>
@@ -189,7 +235,7 @@ export default function ExtensionCatalogPanel({ apiBaseUrl, onToast }: { apiBase
     {errors.length > 0 && <div role="status" className="grid gap-1 rounded-lg bg-danger-soft p-2.5 text-[11.5px] text-danger">{errors.map((error, index) => <p key={`${index}-${error}`}>{error}</p>)}</div>}
     {filtered.length ? <div className="grid gap-2">{filtered.map((item) => <article key={item.id} className="grid grid-cols-[minmax(0,1fr)_auto] gap-3 rounded-xl bg-sunken p-3 shadow-[inset_0_0_0_1px_var(--line)]">
       <div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><h3 className="truncate text-[13px] font-medium text-fg">{item.name}</h3><span className="rounded-md bg-sunken px-1.5 py-0.5 text-[10px] text-fg-3">{kindLabels[item.kind]}</span>{item.kind === 'extension' && <span className="rounded-md bg-sunken px-1.5 py-0.5 font-mono text-[10px] text-fg-2">版本 {item.version || '未声明'}</span>}<span className="text-[10px] text-fg-3">{item.scope} · {item.state}</span></div><p className="mt-1 text-[11.5px] text-fg-3">{item.description || '—'}</p><p className="mt-1 truncate font-mono text-[10.5px] text-fg-3" title={item.source}>{item.source}</p>{item.details && <p className="mt-1 text-[10.5px] leading-relaxed text-fg-3">{item.details}</p>}</div>
-      {item.toggle ? <Button size="sm" variant={item.enabled ? 'primary' : 'ghost'} disabled={busy || item.toggleDisabled} title={item.toggleDisabled ? projectScopeReason : undefined} onClick={() => void toggle(item)}>{item.enabled ? <ToggleRight /> : <ToggleLeft />}{item.toggleDisabled ? '项目范围不可切换' : item.enabled ? '停用' : '启用'}</Button> : <span className="self-center text-[10px] uppercase tracking-wide text-fg-3">{item.id.startsWith('source:') ? 'metadata' : 'local'}</span>}
+      {item.toggle ? <div className="flex items-center gap-1"><Button size="sm" variant={item.enabled ? 'primary' : 'ghost'} disabled={busy || item.toggleDisabled} onClick={() => void toggle(item)}>{item.enabled ? <ToggleRight /> : <ToggleLeft />}{item.enabled ? '停用' : '启用'}</Button>{scope === 'workspace' && item.enabledInherited === false && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void restorePluginInheritance(item)}>恢复继承</Button>}</div> : <span className="self-center text-[10px] uppercase tracking-wide text-fg-3">{item.id.startsWith('source:') ? 'metadata' : 'local'}</span>}
       {item.kind === 'extension' && <PluginVersionPanel apiBaseUrl={apiBaseUrl} name={item.id.slice('plugin:'.length)} version={item.version ?? ''} onInstalled={load} />}
     </article>)}</div> : <div className="grid min-h-32 place-items-center rounded-xl border border-dashed border-line text-[12px] text-fg-3">{busy ? '正在读取目录…' : '没有符合筛选条件的资源。'}</div>}
   </section>;

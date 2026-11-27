@@ -419,13 +419,33 @@ class GoalCycleRunner:
                 self._goal_api.evaluate, session, last_text, self._judge
             )
             last_decision = dict(decision or {})
+            # Keep the verifier's complete, bounded decision available to the
+            # caller while deriving continuation from the persisted status.
+            # A stale/malformed `should_continue=True` must never restart a
+            # goal that the manager has already marked done or paused.
+            reported_verdict = str(last_decision.get("verdict") or "")
+            reported_status = str(last_decision.get("status") or "")
+            effective_continue = bool(last_decision.get("should_continue")) and reported_status == "active"
+            effective_verdict = reported_verdict
+            if reported_status == "done":
+                effective_verdict = "done"
+            elif reported_status == "paused" and reported_verdict not in {"blocked", "budget_exhausted"}:
+                effective_verdict = "paused"
+            verification = {
+                "verdict": effective_verdict,
+                "judge_verdict": reported_verdict,
+                "reason": str(last_decision.get("reason") or "")[:1000],
+                "status": reported_status,
+                "should_continue": effective_continue,
+            }
             if self._record_events:
                 await asyncio.to_thread(
                     self._goal_api.record, session, "goal.evaluated",
                     {
-                        "verdict": last_decision.get("verdict"),
-                        "reason": last_decision.get("reason", ""),
-                        "status": last_decision.get("status"),
+                        **verification,
+                        "planning_turn": bool(last_decision.get("planning_turn")),
+                        "plan_attempts": last_decision.get("plan_attempts"),
+                        "milestones": last_decision.get("milestones"),
                     },
                     run_tag or None,
                 )
@@ -440,18 +460,21 @@ class GoalCycleRunner:
                         },
                         run_tag or None,
                     )
-            if last_decision.get("verdict") == "blocked":
+            if effective_verdict == "blocked":
                 return self._result(
                     task_id, session, run_tag, ok=True, text=last_text, turns=turns,
                     verdict="blocked", reason=str(last_decision.get("reason") or ""),
                     status=str(last_decision.get("status") or "paused"),
+                    verification=verification,
                 )
-            if not last_decision.get("should_continue"):
+            effective_status = reported_status
+            if not effective_continue:
                 return self._result(
                     task_id, session, run_tag, ok=True, text=last_text, turns=turns,
-                    verdict=str(last_decision.get("verdict") or "stopped"),
+                    verdict=effective_verdict,
                     reason=str(last_decision.get("reason") or ""),
-                    status=str(last_decision.get("status") or ""),
+                    status=effective_status,
+                    verification=verification,
                 )
             prompt = str(last_decision.get("continuation_prompt") or objective)
 
@@ -464,6 +487,7 @@ class GoalCycleRunner:
             task_id, session, run_tag, ok=True, text=last_text, turns=turns,
             verdict="cycle_cap", reason=f"cycle stopped after {turns} turns",
             status=str(last_decision.get("status") or "active"),
+            verification=verification if turns else None,
         )
 
     @staticmethod
@@ -480,6 +504,7 @@ class GoalCycleRunner:
         reason: str = "",
         status: str = "",
         error: str = "",
+        verification: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         return {
             "ok": ok,
@@ -493,4 +518,5 @@ class GoalCycleRunner:
             "reason": reason,
             "status": status,
             "error": error,
+            "verification": dict(verification) if verification is not None else None,
         }

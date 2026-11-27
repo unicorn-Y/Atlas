@@ -466,7 +466,26 @@ class PluginHostManager:
 
     def _child_env(self, token: str) -> dict[str, str]:
         env = dict(os.environ)
-        env.update({str(key): str(value) for key, value in self._env.items()})
+        # Network egress is configured by the host, never inherited implicitly
+        # from a developer shell. In particular an explicitly blank host value
+        # means direct/no-proxy operation instead of falling through to a shell
+        # proxy or CA bundle.
+        network_keys = {
+            "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+            "requests_ca_bundle", "curl_ca_bundle", "ssl_cert_file", "ssl_cert_dir",
+            "git_ssl_cainfo", "node_extra_ca_certs",
+        }
+        for key in list(env):
+            if key.casefold() in network_keys:
+                env.pop(key, None)
+        for key, value in self._env.items():
+            normalized_key = str(key)
+            if normalized_key.casefold() in network_keys:
+                text_value = str(value).strip()
+                if text_value:
+                    env[normalized_key] = text_value
+                continue
+            env[normalized_key] = str(value)
         env[auth.TOKEN_ENV] = token
         prefix = str(_CORE_DIR)
         parts = [part for part in env.get("PYTHONPATH", "").split(os.pathsep) if part]

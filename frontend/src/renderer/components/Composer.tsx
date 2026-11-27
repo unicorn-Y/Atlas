@@ -172,34 +172,44 @@ export function selectedSkillCalls(value: string, commands: readonly SlashComman
   });
 }
 
-/** 已发送消息的召回历史（像终端的 ↑ 一样）；全局共用一份，localStorage 持久化最近 50 条。 */
+/** 已发送消息的召回历史；默认按工作区隔离，可通过偏好切回全局历史。 */
 const HISTORY_KEY = 'atlas.composer-history';
 const SLASH_HISTORY_KEY = 'atlas.slash-command-history';
 const HISTORY_LIMIT = 50;
-function readHistory(): string[] {
+const historyKey = (base: string, workspace: string) => workspace ? `${base}.workspace.${encodeURIComponent(workspace.trim())}` : base;
+function useGlobalHistory(): boolean {
+  try { return localStorage.getItem('atlas.composer-history-scope') === 'global'; } catch { return false; }
+}
+function readHistory(workspace = ''): string[] {
   try {
-    const parsed: unknown = JSON.parse(localStorage.getItem(HISTORY_KEY) ?? '[]');
+    const scoped = historyKey(HISTORY_KEY, workspace);
+    const saved = localStorage.getItem(scoped);
+    const parsed: unknown = JSON.parse(saved ?? (workspace && !useGlobalHistory() ? '[]' : localStorage.getItem(HISTORY_KEY) ?? '[]'));
     return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string' && item.trim().length > 0).slice(-HISTORY_LIMIT) : [];
   } catch { return []; }
 }
-function appendHistory(text: string): string[] {
+function appendHistory(text: string, workspace = ''): string[] {
   const trimmed = text.trim();
-  if (!trimmed) return readHistory();
-  const next = [...readHistory().filter((item) => item !== trimmed), trimmed].slice(-HISTORY_LIMIT);
-  try { localStorage.setItem(HISTORY_KEY, JSON.stringify(next)); } catch { /* storage unavailable */ }
+  if (!trimmed) return readHistory(workspace);
+  const key = useGlobalHistory() ? HISTORY_KEY : historyKey(HISTORY_KEY, workspace);
+  const next = [...readHistory(workspace).filter((item) => item !== trimmed), trimmed].slice(-HISTORY_LIMIT);
+  try { localStorage.setItem(key, JSON.stringify(next)); } catch { /* storage unavailable */ }
   return next;
 }
-function readSlashHistory(): string[] {
+function readSlashHistory(workspace = ''): string[] {
   try {
-    const parsed: unknown = JSON.parse(localStorage.getItem(SLASH_HISTORY_KEY) ?? '[]');
+    const scoped = historyKey(SLASH_HISTORY_KEY, workspace);
+    const saved = localStorage.getItem(scoped);
+    const parsed: unknown = JSON.parse(saved ?? (workspace && !useGlobalHistory() ? '[]' : localStorage.getItem(SLASH_HISTORY_KEY) ?? '[]'));
     return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string' && item.startsWith('/') && item.trim().length > 1).slice(-HISTORY_LIMIT) : [];
   } catch { return []; }
 }
-function appendSlashHistory(text: string): string[] {
+function appendSlashHistory(text: string, workspace = ''): string[] {
   const value = text.trim();
-  if (!value.startsWith('/') || value.length < 2) return readSlashHistory();
-  const next = [...readSlashHistory().filter((item) => item !== value), value].slice(-HISTORY_LIMIT);
-  try { localStorage.setItem(SLASH_HISTORY_KEY, JSON.stringify(next)); } catch { /* storage unavailable */ }
+  if (!value.startsWith('/') || value.length < 2) return readSlashHistory(workspace);
+  const key = useGlobalHistory() ? SLASH_HISTORY_KEY : historyKey(SLASH_HISTORY_KEY, workspace);
+  const next = [...readSlashHistory(workspace).filter((item) => item !== value), value].slice(-HISTORY_LIMIT);
+  try { localStorage.setItem(key, JSON.stringify(next)); } catch { /* storage unavailable */ }
   return next;
 }
 function commandFrequency(history: readonly string[]): Record<string, number> {
@@ -256,6 +266,9 @@ interface ComposerProps {
   failedAttachmentCount?: number;
   onRetryFailedAttachments?: () => void;
   onCancelAttachmentUpload?: () => void;
+  failedAttachments?: Array<{ id: string; name: string }>;
+  onRetryAttachment?: (id: string) => void;
+  onCancelAttachment?: (id: string) => void;
   /** Extra toolbar controls next to the attach button (working directory, plan mode). */
   tools?: ReactNode;
   onEnhancePrompt?: (text: string) => Promise<string>;
@@ -272,17 +285,25 @@ interface ComposerProps {
   onDeleteRecentScreenshot?: (id: string) => void;
 }
 
-export function ComposerAttachmentStatus({ progress, failedCount = 0, onCancel, onRetry }: {
+export function ComposerAttachmentStatus({ progress, failedCount = 0, failedAttachments = [], onCancel, onRetry, onRetryAttachment, onCancelAttachment }: {
   progress?: string;
   failedCount?: number;
+  failedAttachments?: Array<{ id: string; name: string }>;
   onCancel?: () => void;
   onRetry?: () => void;
+  onRetryAttachment?: (id: string) => void;
+  onCancelAttachment?: (id: string) => void;
 }) {
-  if (!progress && failedCount <= 0) return null;
+  if (!progress && failedCount <= 0 && !failedAttachments.length) return null;
   return <div className="mt-2 flex items-center gap-2 text-[12px] tabular-nums text-fg-3" role="status" aria-live="polite">
     {progress && <span>{progress}</span>}
     {progress && onCancel && <button type="button" onClick={onCancel} className="text-brand hover:underline">取消</button>}
-    {failedCount > 0 && <><span>{failedCount} 个附件读取失败</span><button type="button" onClick={onRetry} className="inline-flex items-center gap-1 text-brand hover:underline"><RotateCcw size={12} />重试</button></>}
+    {failedCount > 0 && !failedAttachments.length && <><span>{failedCount} 个附件读取失败</span><button type="button" onClick={onRetry} className="inline-flex items-center gap-1 text-brand hover:underline"><RotateCcw size={12} />重试</button></>}
+    {failedAttachments.map((file) => <span key={file.id} className="inline-flex items-center gap-1.5 rounded bg-sunken px-1.5 py-1">
+      <span className="max-w-36 truncate" title={file.name}>{file.name} 读取失败</span>
+      {onRetryAttachment && <button type="button" aria-label={`重试 ${file.name}`} onClick={() => onRetryAttachment(file.id)} className="text-brand hover:underline">重试</button>}
+      {onCancelAttachment && <button type="button" aria-label={`取消 ${file.name}`} onClick={() => onCancelAttachment(file.id)} className="text-fg-3 hover:underline">取消</button>}
+    </span>)}
   </div>;
 }
 
@@ -380,7 +401,9 @@ export default function Composer(props: ComposerProps) {
   const fileRef = useRef<HTMLInputElement>(null);
   const intent = guessIntent(props.value);
   const current = props.models.find((item) => item.id === props.model);
-  const canSend = Boolean(props.value.trim() || props.attachments.length || props.files?.length || props.mentions?.length);
+  const attachmentBlocked = Boolean(props.attachmentProgress || (props.failedAttachmentCount ?? 0) > 0);
+  const canSend = !attachmentBlocked && Boolean(props.value.trim() || props.attachments.length || props.files?.length || props.mentions?.length);
+  const storeWorkspaceRoot = useAtlasStore((state) => props.workspaceRoot ?? composerWorkspaceRoot(state));
   // 连接状态这类重要提示优先显示；意图提示只在它后面补位，不把它挤掉。
   const hint = props.listening ? '正在听你说…' : props.status || intent?.note || '';
 
@@ -395,7 +418,12 @@ export default function Composer(props: ComposerProps) {
   const vimAnchor = useRef(0);
   const vimRegister = useRef('');
   const vimUndo = useRef<string[]>([]);
-  useEffect(() => { historyRef.current = readHistory(); slashHistoryRef.current = readSlashHistory(); }, []);
+  useEffect(() => {
+    historyRef.current = readHistory(storeWorkspaceRoot);
+    slashHistoryRef.current = readSlashHistory(storeWorkspaceRoot);
+    setHistoryIndex(null);
+    setSlashHistoryIndex(null);
+  }, [storeWorkspaceRoot]);
   useEffect(() => {
     const refresh = () => setShowShortcutHints(readShortcutHints());
     window.addEventListener('atlas:shortcut-hints', refresh);
@@ -474,7 +502,6 @@ export default function Composer(props: ComposerProps) {
   const suggestionsDismissed = composing || dismissedSuggestions === props.value;
   const commandMatches = suggestionsDismissed ? [] : matchSlashCommands(props.value, registeredCommands, slashFrequency);
   const parsedMention = composerMentionAt(props.value, Math.min(caret ?? props.value.length, props.value.length), composing);
-  const storeWorkspaceRoot = useAtlasStore((state) => props.workspaceRoot ?? composerWorkspaceRoot(state));
   const builtInMentionFinder = useMemo(
     () => storeWorkspaceRoot
       ? (trigger: '@' | '#', query: string, signal?: AbortSignal): Promise<MentionItem[]> =>
@@ -592,7 +619,7 @@ export default function Composer(props: ComposerProps) {
   const runCommand = (command: SlashCommand) => {
     if (command.disabledReason) return;
     const argument = props.value.replace(/^\/\S*\s?/, '');
-    slashHistoryRef.current = appendSlashHistory(`${command.label}${argument ? ` ${argument}` : ''}`);
+    slashHistoryRef.current = appendSlashHistory(`${command.label}${argument ? ` ${argument}` : ''}`, storeWorkspaceRoot);
     setSlashHistoryIndex(null);
     props.onChange('');
     command.run(argument);
@@ -638,7 +665,7 @@ export default function Composer(props: ComposerProps) {
         setShellConfirmation(shellCommand.slice(1).trim());
         return;
       }
-      historyRef.current = appendHistory(props.value);
+      historyRef.current = appendHistory(props.value, storeWorkspaceRoot);
       setHistoryIndex(null);
       props.onSubmit();
     }
@@ -928,8 +955,9 @@ export default function Composer(props: ComposerProps) {
         <button type="button" aria-label={`移除 ${file.name}`} onClick={() => props.onRemoveFile?.(index)} className="grid size-5 place-items-center rounded-md hover:bg-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand"><X size={12} /></button>
       </span>)}
     </div>}
-    <ComposerAttachmentStatus progress={props.attachmentProgress} failedCount={props.failedAttachmentCount}
-      onCancel={props.onCancelAttachmentUpload} onRetry={props.onRetryFailedAttachments} />
+    <ComposerAttachmentStatus progress={props.attachmentProgress} failedCount={props.failedAttachmentCount} failedAttachments={props.failedAttachments}
+      onCancel={props.onCancelAttachmentUpload} onRetry={props.onRetryFailedAttachments}
+      onRetryAttachment={props.onRetryAttachment} onCancelAttachment={props.onCancelAttachment} />
     <input ref={fileRef} hidden type="file" multiple onChange={(event) => { props.onPickImages(event.target.files); event.currentTarget.value = ''; }} />
 
     <div className={cn('@container flex items-center gap-2', hero ? 'mt-3' : 'mt-2')}>
@@ -1037,7 +1065,7 @@ export default function Composer(props: ComposerProps) {
           <CircleHelp size={16} className="shrink-0" aria-hidden />
         </button>
       </Tip>
-      <button type="submit" aria-label="发送消息" disabled={!canSend}
+      <button type="submit" aria-label="发送消息" title={attachmentBlocked ? '请等待附件处理完成，或先重试/移除失败附件' : undefined} disabled={!canSend}
         onMouseDown={(event) => event.preventDefault()}
         className="primary-fill pressable grid size-8 shrink-0 place-items-center rounded-lg hover:brightness-110 disabled:opacity-25">
         <ArrowUp size={16} strokeWidth={2.3} className="shrink-0" />
