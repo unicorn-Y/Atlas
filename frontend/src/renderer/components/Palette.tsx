@@ -7,6 +7,39 @@ import { cn } from '../ui/cn';
 import { dispatchEscapeLayer, ESCAPE_PRIORITY, isTopEscapeLayer, pushEscapeLayer } from '../ui/escapeLayers';
 import { isImeComposing, isSubmitEnter } from '../ui/inputModality';
 
+export type PaletteSearchScope = 'commands' | 'conversations' | 'workspaces' | 'settings' | 'all';
+const HISTORY_KEY = 'atlas.palette.search-history';
+
+export function parsePaletteQuery(value: string): { query: string; scope: PaletteSearchScope } {
+  const trimmed = value.trimStart();
+  const prefix = trimmed[0];
+  const scope = prefix === '>' ? 'commands' : prefix === '#' ? 'conversations' : prefix === '@' ? 'workspaces' : 'all';
+  return { query: scope === 'all' ? value.trim() : trimmed.slice(1).trim(), scope };
+}
+
+export function readPaletteSearchHistory(storage: Pick<Storage, 'getItem'> = localStorage, key = HISTORY_KEY): string[] {
+  try {
+    const value: unknown = JSON.parse(storage.getItem(key) ?? '[]');
+    return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string').slice(0, 20) : [];
+  } catch { return []; }
+}
+
+export function rememberPaletteSearch(query: string, storage: Pick<Storage, 'getItem' | 'setItem'> = localStorage, key = HISTORY_KEY) {
+  const normalized = query.trim();
+  if (normalized.length < 2) return;
+  const history = readPaletteSearchHistory(storage, key).filter((item) => item.toLocaleLowerCase() !== normalized.toLocaleLowerCase());
+  try { storage.setItem(key, JSON.stringify([normalized, ...history].slice(0, 20))); } catch { /* storage unavailable */ }
+}
+
+function itemMatchesScope(item: PaletteItem, scope: PaletteSearchScope): boolean {
+  const group = item.group.toLocaleLowerCase();
+  if (scope === 'all') return true;
+  if (scope === 'commands') return !/conversation|session|task|对话|会话|任务|消息内容|工作区文件/.test(group);
+  if (scope === 'conversations') return /conversation|session|task|对话|会话|任务|最近|消息内容/.test(group);
+  if (scope === 'workspaces') return /workspace|project|工作区|项目|file|文件/.test(group);
+  return /setting|设置/.test(group);
+}
+
 export interface PaletteItem {
   id: string;
   group: string;
@@ -28,6 +61,8 @@ export default function Palette({ items, open, onClose, search }: {
   const [query, setQuery] = useState('');
   const [cursor, setCursor] = useState(0);
   const [found, setFound] = useState<PaletteItem[]>([]);
+  const [history, setHistory] = useState<string[]>([]);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [pageStack, setPageStack] = useState<Array<{ page: NonNullable<PaletteItem['page']> }>>([]);
   const pageStackRef = useRef(pageStack);
   pageStackRef.current = pageStack;
@@ -36,26 +71,28 @@ export default function Palette({ items, open, onClose, search }: {
   const inputRef = useRef<HTMLInputElement>(null);
   const currentPage = pageStack.at(-1)?.page;
   const sourceItems = currentPage ? currentPage.items() : items;
+  const parsedQuery = parsePaletteQuery(query);
   const results = useMemo(() => {
-    const q = query.trim();
+    const q = parsedQuery.query;
+    const scopedItems = sourceItems.filter((item) => itemMatchesScope(item, parsedQuery.scope));
     // 与 `/` 菜单同一套模糊打分：前缀 > 子串 > 子序列，按分数排序。
-    const matched = q ? sourceItems.map((item, index) => ({ item, index, rank: fuzzyScore(q, `${item.label} ${item.hint ?? ''}`) }))
+    const matched = q ? scopedItems.map((item, index) => ({ item, index, rank: fuzzyScore(q, `${item.label} ${item.hint ?? ''}`) }))
         .filter((entry) => entry.rank >= 0)
         .sort((a, b) => b.rank - a.rank || a.index - b.index)
         .slice(0, 40).map((entry) => entry.item)
-      : sourceItems;
-    return [...matched, ...(pageStack.length ? [] : found)];
-  }, [sourceItems, query, found, pageStack.length]);
+      : scopedItems;
+    return [...matched, ...(pageStack.length ? [] : found.filter((item) => itemMatchesScope(item, parsedQuery.scope)))];
+  }, [sourceItems, parsedQuery.query, parsedQuery.scope, found, pageStack.length]);
   useEffect(() => {
-    const q = query.trim();
+    const q = parsedQuery.query;
     setFound([]);
     if (!search || pageStack.length || q.length < 2) return;
     let stale = false;
     const timer = window.setTimeout(() => { void search(q).then((hits) => { if (!stale) setFound(hits); }).catch(() => undefined); }, 250);
     return () => { stale = true; window.clearTimeout(timer); };
-  }, [query, search, pageStack.length]);
+  }, [query, parsedQuery.query, search, pageStack.length]);
   useEffect(() => setCursor(0), [query, pageStack]);
-  useEffect(() => { if (!open) { setQuery(''); setPageStack([]); } }, [open]);
+  useEffect(() => { if (open) setHistory(readPaletteSearchHistory()); else { setQuery(''); setPageStack([]); } }, [open]);
   useEffect(() => { inputRef.current?.focus(); }, [pageStack]);
   useEffect(() => {
     if (!open) return;
@@ -70,7 +107,7 @@ export default function Palette({ items, open, onClose, search }: {
     const page = item.page;
     if (page) { setQuery(''); setFound([]); setPageStack((stack) => [...stack, { page }]); return; }
     if (!item.run) return;
-    if (!item.keepOpen) onClose();
+    if (!item.keepOpen) { rememberPaletteSearch(query); onClose(); }
     (alt && item.runAlt ? item.runAlt : item.run)();
   };
   const dismissPage = () => {
@@ -92,7 +129,7 @@ export default function Palette({ items, open, onClose, search }: {
   return <Dialog open={open} onOpenChange={(next) => { if (!next) onClose(); }} onEscapeKeyDown={handleEscape} label="搜索与命令" align="top" className="w-[min(620px,calc(100vw-32px))]">
     <label className="flex h-14 items-center gap-3 px-5 text-fg-3 shadow-[inset_0_-1px_0_var(--line)]">
       <Search size={18} />
-      <input ref={inputRef} autoFocus value={query} placeholder="搜索对话、页面或命令" aria-label="搜索对话、页面或命令"
+      <input ref={inputRef} autoFocus value={query} placeholder="搜索对话、页面或命令（> 命令 · # 会话 · @ 工作区）" aria-label="搜索对话、页面或命令"
         className="min-w-0 flex-1 border-0 bg-transparent text-[15px] text-fg outline-none placeholder:text-fg-3"
         onChange={(event) => setQuery(event.target.value)}
         onKeyDown={(event) => {
@@ -101,6 +138,10 @@ export default function Palette({ items, open, onClose, search }: {
           else if (isSubmitEnter(event)) { event.preventDefault(); choose(results[cursor], event.altKey); }
         }} />
     </label>
+    {!currentPage && !query.trim() && history.length > 0 && <section className="border-b border-line px-4 py-2" aria-label="最近搜索">
+      <div className="flex items-center gap-2"><button type="button" aria-expanded={historyOpen} onClick={() => setHistoryOpen((value) => !value)} className="text-[11.5px] text-fg-3">最近搜索 {historyOpen ? '收起' : '展开'}</button>{historyOpen && <button type="button" onClick={() => { try { localStorage.removeItem(HISTORY_KEY); } catch { /* storage unavailable */ } setHistory([]); }} className="ml-auto text-[11.5px] text-fg-3">清空</button>}</div>
+      {historyOpen && <div className="mt-1.5 flex flex-wrap gap-1.5">{history.map((entry) => <button key={entry} type="button" onClick={() => setQuery(entry)} className="max-w-full truncate rounded-full bg-sunken px-2.5 py-1 text-[11px] text-fg-2 hover:bg-hover">{entry}</button>)}</div>}
+    </section>}
     {currentPage && <div className="px-3 py-2 text-[12px] text-fg-3">{currentPage.title}</div>}
     <div className="max-h-[52vh] overflow-auto p-1.5" role="listbox" ref={listRef}>
       {results.map((item, index) => {

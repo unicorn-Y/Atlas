@@ -11,7 +11,7 @@ import { Kbd } from '../ui/Kbd';
 import { cn } from '../ui/cn';
 import { KeybindingsConflictNotice, actionLabel } from './KeybindingsConflictNotice';
 import { bindingIssues, collectBindingConflicts, describeBindingIssue } from './bindingConflicts';
-import { captureShortcut } from './shortcutRecording';
+import { captureShortcut, shortcutActionLabel, transferShortcutBinding } from './shortcutRecording';
 import { useKeybindings } from './useKeybindings';
 import { referenceShortcutLabel } from './referenceKeys';
 
@@ -51,6 +51,7 @@ export function ShortcutReference({
     update, reloadFromFile, retrySave, chooseResolution, applyResolutions,
   } = useKeybindings(apiBaseUrl);
   const [recording, setRecording] = useState<RecordingTarget | null>(null);
+  const [pendingTransfer, setPendingTransfer] = useState<Extract<ReturnType<typeof captureShortcut>, { kind: 'transfer' }> | null>(null);
   const [query, setQuery] = useState('');
   const searchRef = useRef<HTMLInputElement>(null);
   const dialogRef = useRef<HTMLElement>(null);
@@ -106,6 +107,10 @@ export function ShortcutReference({
       case 'rejected':
         setNote(outcome.message);
         return;
+      case 'transfer':
+        setPendingTransfer(outcome);
+        setNote(`${outcome.combo} 已分配给「${shortcutActionLabel(outcome.from)}」`);
+        return;
       case 'accepted':
         update(outcome.bindings, outcome.edit);
         setRecording(null);
@@ -118,7 +123,7 @@ export function ShortcutReference({
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
-      if (recording) setRecording(null);
+      if (recording) { setRecording(null); setPendingTransfer(null); }
       else onClose();
       return;
     }
@@ -210,7 +215,7 @@ export function ShortcutReference({
                         type="button"
                         data-shortcut-recorder={active ? '' : undefined}
                         data-reference-recording={active ? 'true' : undefined}
-                        onClick={() => { setRecording(active ? null : target); setNote(''); }}
+                        onClick={() => { setPendingTransfer(null); setRecording(active ? null : target); setNote(''); }}
                         onKeyDown={(event) => { if (active) record(target, event); }}
                         onBlur={() => { if (active) setRecording(null); }}
                         aria-label={`修改「${item.label}」的第 ${index + 1} 组快捷键`}
@@ -239,7 +244,7 @@ export function ShortcutReference({
                   <button
                     type="button"
                     data-shortcut-recorder={recording?.action === item.action && recording.bindingIndex === null ? '' : undefined}
-                    onClick={() => { setRecording(recording?.action === item.action && recording.bindingIndex === null ? null : { action: item.action, bindingIndex: null }); setNote(''); }}
+                    onClick={() => { setPendingTransfer(null); setRecording(recording?.action === item.action && recording.bindingIndex === null ? null : { action: item.action, bindingIndex: null }); setNote(''); }}
                     onKeyDown={(event) => { if (recording?.action === item.action && recording.bindingIndex === null) record({ action: item.action, bindingIndex: null }, event); }}
                     onBlur={() => { if (recording?.action === item.action && recording.bindingIndex === null) setRecording(null); }}
                     aria-label={`为「${item.label}」添加快捷键`}
@@ -264,10 +269,21 @@ export function ShortcutReference({
       <footer className="flex flex-wrap items-center gap-2 border-t border-line px-4 py-2.5 text-[11.5px] text-fg-3">
         <span role="status" className="min-w-0 flex-1">{note || '点按键开始录入。Esc 取消，Backspace 或 Delete 清除当前绑定。'}</span>
         {conflicts.length > 0 && <span data-reference-conflict-summary className="text-danger">{conflicts.length} 项快捷键冲突</span>}
+        {pendingTransfer && <button
+          type="button"
+          onClick={() => {
+            const next = transferShortcutBinding(pendingTransfer.target, pendingTransfer.combo, pendingTransfer.from, bindings);
+            update(next, { kind: 'reset-all', defaults: next });
+            setPendingTransfer(null);
+            setRecording(null);
+            setNote(`已将 ${pendingTransfer.combo} 从「${shortcutActionLabel(pendingTransfer.from)}」转移到「${shortcutActionLabel(pendingTransfer.target.action)}」`);
+          }}
+          className="rounded-md bg-danger-soft px-2 py-1 text-danger hover:bg-danger/15"
+        >确认转移绑定</button>}
         {recording && <button
           type="button"
           data-cancel-recording
-          onClick={() => { setRecording(null); setNote('已取消录入'); }}
+          onClick={() => { setRecording(null); setPendingTransfer(null); setNote('已取消录入'); }}
           className="text-fg-2 hover:text-fg"
         >取消录入</button>}
         {changed && <button

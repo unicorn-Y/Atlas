@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
-import { Columns2, Download, FileText, FolderOpen, GitBranch, GitMerge, LayoutGrid, Minimize2, PanelRight, Trash2, X } from 'lucide-react';
+import { Columns2, Download, FileText, FolderOpen, GitBranch, GitMerge, LayoutGrid, Minimize2, PanelRight, Plus, Trash2, X } from 'lucide-react';
 import type { ConversationMessage, WorktreeInfo } from '@atlas/backend-adapter';
 import type { AgentEvent, AgentRun } from '../../types/runtime';
 import type { Artifact } from '../../types/artifact';
@@ -57,18 +57,18 @@ function commandForConversation(command: { id: string; text: string } | null, co
 // Diffs, file trees and a shell need room; the reading tabs keep the narrow column.
 const WIDE: InspectorTab[] = ['changes', 'rollout', 'android', 'files', 'treemap', 'preview', 'canvas', 'specs', 'terminal', 'browser', 'stats', 'approvals'];
 const WIDTH_KEY = 'atlas.preference.inspector-width';
-const readWidth = (conversationId: string) => { try { const value = Number(localStorage.getItem(`${WIDTH_KEY}.${encodeURIComponent(conversationId)}`)); return value >= 180 ? value : null; } catch { return null; } };
+const readWidth = (owner: string) => { try { const value = Number(localStorage.getItem(`${WIDTH_KEY}.${encodeURIComponent(owner)}`)); return value >= 180 ? value : null; } catch { return null; } };
 const widthLimits = () => {
   const min = Math.min(300, Math.max(180, window.innerWidth * 0.38));
   return { min, max: Math.max(min, Math.min(window.innerWidth * 0.62, Math.max(220, window.innerWidth * 0.82))) };
 };
 
 /** Drag the panel's left edge to set its width (kept on this machine); double-click goes back to automatic. */
-function useResizableWidth(conversationId: string) {
-  const key = `${WIDTH_KEY}.${encodeURIComponent(conversationId)}`;
-  const [width, setWidth] = useState<number | null>(() => readWidth(conversationId));
+function useResizableWidth(owner: string) {
+  const key = `${WIDTH_KEY}.${encodeURIComponent(owner)}`;
+  const [width, setWidth] = useState<number | null>(() => readWidth(owner));
   const [dragging, setDragging] = useState(false);
-  useEffect(() => { setWidth(readWidth(conversationId)); }, [conversationId]);
+  useEffect(() => { setWidth(readWidth(owner)); }, [owner]);
   useEffect(() => {
     const clamp = () => setWidth((current) => {
       if (current === null) return null;
@@ -115,6 +115,23 @@ function useResizableWidth(conversationId: string) {
   };
   const reset = () => { setWidth(null); try { localStorage.removeItem(key); } catch { /* storage unavailable */ } };
   return { width, dragging, start, reset, resizeByKeyboard };
+}
+
+const TAB_BAR_KEY = 'atlas.preference.inspector-tabs';
+type InspectorTabBarState = { order: string[]; closed: string[] };
+function readTabBar(owner: string, available: readonly string[]): InspectorTabBarState {
+  const fallback = { order: [...available], closed: [] };
+  try {
+    const value = JSON.parse(localStorage.getItem(`${TAB_BAR_KEY}.${encodeURIComponent(owner)}`) ?? 'null') as Partial<InspectorTabBarState> | null;
+    if (!value || !Array.isArray(value.order) || !Array.isArray(value.closed)) return fallback;
+    const order = [...new Set(value.order.filter((id): id is string => typeof id === 'string' && available.includes(id)))];
+    for (const id of available) if (!order.includes(id)) order.push(id);
+    const closed = [...new Set(value.closed.filter((id): id is string => typeof id === 'string' && available.includes(id)))];
+    return { order, closed };
+  } catch { return fallback; }
+}
+function writeTabBar(owner: string, value: InspectorTabBarState) {
+  try { localStorage.setItem(`${TAB_BAR_KEY}.${encodeURIComponent(owner)}`, JSON.stringify(value)); } catch { /* preference storage is optional */ }
 }
 
 export default function Inspector({ tab, onTab, onClose, fullScreenDiff = false, onFullScreenDiffChange, run, canvasEvents, artifacts, conversationTitle, modelName, tools, skills, activeSkills, capabilities, apiBaseUrl, connected, onToast, workspace, onChooseWorkspace, browserUrl, onBrowserUrl, browserSuggestions, onPick, terminalCommand, onSendToAtlas, onCiteToChat, onPreview, conversationId, worktree, onWorktreeChanged, onAsk, previewPath = '', username = '' }: {
@@ -196,7 +213,9 @@ export default function Inspector({ tab, onTab, onClose, fullScreenDiff = false,
     window.addEventListener('pointerup', stop, { once: true });
   };
 
-  const resize = useResizableWidth(conversationId);
+  // Side-panel tab and width preferences follow the workspace across its conversations.
+  const memoryOwner = workspace?.trim() || worktree?.path || conversationId;
+  const resize = useResizableWidth(memoryOwner);
   const tabs: Array<[InspectorTab, string]> = composeInspectorTabs([
     ['overview', '任务概览'], ['artifacts', `产物${artifacts.length ? ` ${artifacts.length}` : ''}`], ['deliverables', '交付物'], ['activity', '步骤'], ['trajectory', '轨迹'], ['stats', '统计'], ['goals', '计划目标'], ['approvals', '审批审计'], ['changes', '改动'], ['rollout', '运行记录'], ['android', 'Android'], ['files', '文件'], ['treemap', '树图'], ['preview', '预览'], ['canvas', '画布'], ['specs', '规格'], ['terminal', '终端'], ['browser', '浏览器'], ['context', '上下文'], ['history', '会话检查'], ['processes', '进程'], ['dashboard', '看板'],
   ], listInspectorTabs());
@@ -204,20 +223,29 @@ export default function Inspector({ tab, onTab, onClose, fullScreenDiff = false,
   const validLayoutTabs = useMemo(() => new Set(tabIds.split('|')), [tabIds]);
   useEffect(() => {
     const viewport = { width: window.innerWidth, height: window.innerHeight };
-    const snapshot = layoutPersistence.activate(conversationId, validLayoutTabs, viewport);
+    const snapshot = layoutPersistence.activate(memoryOwner, validLayoutTabs, viewport);
     const { layout } = snapshot;
     onTabRef.current(layout.tab);
     setSplitTab(layout.splitTab);
     setFloating(layout.floating);
     setFloatPosition(layout.floatPosition);
     setLoadedLayout(snapshot);
-  }, [conversationId, layoutPersistence, validLayoutTabs]);
+  }, [memoryOwner, layoutPersistence, validLayoutTabs]);
   useEffect(() => {
-    if (!loadedLayout || loadedLayout.conversationId !== conversationId) return;
+    if (!loadedLayout || loadedLayout.conversationId !== memoryOwner) return;
     layoutPersistence.persist(loadedLayout, { version: 1, tab, splitTab, floating, floatPosition },
       validLayoutTabs, { width: window.innerWidth, height: window.innerHeight });
-  }, [conversationId, layoutPersistence, loadedLayout, tab, splitTab, floating, floatPosition, validLayoutTabs]);
+  }, [memoryOwner, layoutPersistence, loadedLayout, tab, splitTab, floating, floatPosition, validLayoutTabs]);
   const primaryTabs = tabs.filter(([id], index) => index < 4 || id === 'goals');
+  const availablePrimaryIds = primaryTabs.map(([id]) => id);
+  const availablePrimaryKey = availablePrimaryIds.join('|');
+  const [tabBar, setTabBar] = useState<InspectorTabBarState>(() => readTabBar(memoryOwner, availablePrimaryIds));
+  const tabBarRef = useRef<HTMLDivElement>(null);
+  const [draggedTab, setDraggedTab] = useState('');
+  useEffect(() => { setTabBar(readTabBar(memoryOwner, availablePrimaryIds)); }, [memoryOwner, availablePrimaryKey]);
+  const visiblePrimaryTabs = tabBar.order.filter((id) => availablePrimaryIds.includes(id) && !tabBar.closed.includes(id))
+    .map((id) => primaryTabs.find(([candidate]) => candidate === id)!).filter(Boolean);
+  const updateTabBar = (next: InspectorTabBarState) => { setTabBar(next); writeTabBar(memoryOwner, next); };
   const selectedPrimary = primaryTabs.some(([id]) => id === tab);
   const panelId = useId();
   const dockRef = useRef<HTMLElement>(null);
@@ -260,17 +288,40 @@ export default function Inspector({ tab, onTab, onClose, fullScreenDiff = false,
         </>}
         <button type="button" aria-label={fullScreenDiff ? '关闭差异查看器' : '收起任务面板'} title={fullScreenDiff ? '关闭差异查看器' : '收起任务面板'} onClick={onClose} className={headerButton}><X size={15} aria-hidden="true" /></button>
       </div>
-      {!fullScreenDiff && <div className="grid grid-cols-5 gap-0.5 px-2 pb-2" role="tablist" aria-label="任务面板常用标签">
-        {primaryTabs.map(([id, label], index) => <button key={id} type="button" role="tab" aria-label={label} aria-selected={tab === id} aria-controls={panelId} title={label} tabIndex={tab === id || (index === 0 && !selectedPrimary) ? 0 : -1} onClick={() => onTab(id)}
+      {!fullScreenDiff && <div className="flex min-w-0 items-center gap-1 px-2 pb-2">
+        <div ref={tabBarRef} className="flex min-w-0 flex-1 gap-0.5 overflow-x-auto" role="tablist" aria-label="任务面板常用标签">
+        {visiblePrimaryTabs.map(([id, label], index) => <div key={id} draggable className="group relative flex min-w-[60px] flex-1">
+          <button type="button" role="tab" aria-label={label} aria-selected={tab === id} aria-controls={panelId} title={label} tabIndex={tab === id || (index === 0 && !selectedPrimary) ? 0 : -1} onClick={() => onTab(id)}
+          onDragStart={(event) => { setDraggedTab(id); event.dataTransfer.setData('text/plain', id); event.dataTransfer.effectAllowed = 'move'; }}
+          onDragOver={(event) => event.preventDefault()}
+          onDrop={(event) => {
+            event.preventDefault();
+            const source = event.dataTransfer.getData('text/plain') || draggedTab;
+            if (!source || source === id) return;
+            const order = visiblePrimaryTabs.map(([tabId]) => tabId);
+            const from = order.indexOf(source), to = order.indexOf(id);
+            if (from < 0 || to < 0) return;
+            order.splice(from, 1); order.splice(to, 0, source);
+            updateTabBar({ ...tabBar, order: [...order, ...tabBar.order.filter((tabId) => !order.includes(tabId))] });
+            setDraggedTab('');
+          }}
           onKeyDown={(event) => {
-            const last = primaryTabs.length - 1;
-            const next = event.key === 'ArrowRight' ? (index + 1) % primaryTabs.length : event.key === 'ArrowLeft' ? (index + last) % primaryTabs.length : event.key === 'Home' ? 0 : event.key === 'End' ? last : null;
+            const last = visiblePrimaryTabs.length - 1;
+            const next = event.key === 'ArrowRight' ? (index + 1) % visiblePrimaryTabs.length : event.key === 'ArrowLeft' ? (index + last) % visiblePrimaryTabs.length : event.key === 'Home' ? 0 : event.key === 'End' ? last : null;
             if (next === null) return;
             event.preventDefault();
-            onTab(primaryTabs[next][0]);
-            event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('button')[next]?.focus();
+            onTab(visiblePrimaryTabs[next][0]);
+            tabBarRef.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
           }}
-          className={cn('pressable min-h-8 min-w-0 rounded-md px-0.5 text-[11.5px] [overflow-wrap:anywhere]', tab === id ? 'bg-selected font-semibold text-heading' : 'text-fg-2 hover:bg-hover hover:text-fg')}>{label}</button>)}
+          className={cn('pressable min-h-8 min-w-0 flex-1 overflow-hidden rounded-md px-0.5 pr-5 text-[11.5px] [overflow-wrap:anywhere]', tab === id ? 'bg-selected font-semibold text-heading' : 'text-fg-2 hover:bg-hover hover:text-fg')}>{label}</button>
+          <button type="button" aria-label={`关闭${label}标签`} title={`关闭${label}标签`} onClick={() => {
+            const next = { ...tabBar, closed: [...tabBar.closed, id] };
+            updateTabBar(next);
+            if (tab === id) onTab(visiblePrimaryTabs.find(([candidate]) => candidate !== id)?.[0] ?? 'tabs');
+          }} className="absolute right-0.5 top-1/2 hidden size-5 -translate-y-1/2 rounded text-fg-3 hover:bg-hover hover:text-fg group-hover:grid place-items-center"><X size={11} aria-hidden="true" /></button>
+        </div>)}
+        </div>
+        <button type="button" aria-label="添加任务面板标签" title="添加任务面板标签" onClick={() => updateTabBar({ ...tabBar, closed: [] })} className={headerButton}><Plus size={14} aria-hidden="true" /></button>
       </div>}
     </div>
 

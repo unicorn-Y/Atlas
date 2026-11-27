@@ -11,6 +11,50 @@ import { Button } from '../../ui/Button';
 export interface ConversationSearchRow {
   id: string;
   text: string;
+  /** Stable task/session id when rows are aggregated from global search. */
+  taskId?: string;
+  /** Human-readable task name for grouped global result previews. */
+  taskLabel?: string;
+}
+
+export interface ConversationSearchSummary {
+  taskId: string;
+  taskLabel: string;
+  rowId: string;
+  text: string;
+  start: number;
+  end: number;
+}
+
+/** Build distinct context windows for global history results without repeating overlapping excerpts. */
+export function findConversationSummaries(
+  rows: ConversationSearchRow[], query: string, options: { context?: number; perTask?: number } = {},
+): ConversationSearchSummary[] {
+  const needle = query.trim();
+  if (!needle) return [];
+  const context = Math.max(0, options.context ?? 48);
+  const perTask = Math.max(1, options.perTask ?? 3);
+  const summaries: ConversationSearchSummary[] = [];
+  const previousEnd = new Map<string, { rowId: string; end: number }>();
+  const counts = new Map<string, number>();
+  for (const row of rows) {
+    const taskId = row.taskId ?? row.id;
+    if ((counts.get(taskId) ?? 0) >= perTask) continue;
+    const haystack = row.text.toLocaleLowerCase();
+    let matchIndex = 0;
+    while ((counts.get(taskId) ?? 0) < perTask && (matchIndex = haystack.indexOf(needle.toLocaleLowerCase(), matchIndex)) >= 0) {
+      const start = Math.max(0, matchIndex - context);
+      const end = Math.min(row.text.length, matchIndex + needle.length + context);
+      const previous = previousEnd.get(taskId);
+      if (previous?.rowId !== row.id || start >= previous.end) {
+        summaries.push({ taskId, taskLabel: row.taskLabel ?? taskId, rowId: row.id, text: row.text.slice(start, end), start, end });
+        previousEnd.set(taskId, { rowId: row.id, end });
+        counts.set(taskId, (counts.get(taskId) ?? 0) + 1);
+      }
+      matchIndex += needle.length;
+    }
+  }
+  return summaries;
 }
 
 export interface ConversationSearchMatch {
