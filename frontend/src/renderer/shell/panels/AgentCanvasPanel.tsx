@@ -1,9 +1,40 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AgentEvent } from '../../../types/runtime';
 import MermaidBlock from '../../components/MermaidBlock';
 import { Empty } from './Empty';
 
 type CanvasWidget = { id: string; title: string; format: 'mermaid' | 'html' | 'table'; content: string };
+type WidgetState = { modelContent?: unknown; privateContent?: unknown };
+type FollowUpMessage = (message: string, widgetId: string, modelContent?: unknown) => void;
+const MAX_WIDGET_STATE_CHARS = 32_000;
+const MAX_FOLLOW_UP_CHARS = 4_000;
+
+function boundedJson(value: unknown): unknown {
+  try {
+    const encoded = JSON.stringify(value);
+    return encoded.length <= MAX_WIDGET_STATE_CHARS ? JSON.parse(encoded) as unknown : undefined;
+  } catch { return undefined; }
+}
+
+function widgetBridgeHtml(content: string): string {
+  const bridge = `<script>(function(){
+    const parentOrigin = '*';
+    let state = { modelContent: null, privateContent: null };
+    const send = (type, payload) => parent.postMessage({ source: 'atlas-widget', type, payload }, parentOrigin);
+    window.atlasWidget = Object.freeze({
+      getWidgetState: () => state,
+      setWidgetState: (next) => { state = next || {}; send('state', state); },
+      sendFollowUpMessage: (message) => send('followup', { message: String(message ?? '') })
+    });
+    window.addEventListener('message', (event) => {
+      if (event.source !== parent || !event.data || event.data.source !== 'atlas-host') return;
+      if (event.data.type === 'state') { state = event.data.payload || state; window.dispatchEvent(new CustomEvent('atlas-widget-state', { detail: state })); }
+    });
+    send('ready', {});
+  })();</script>`;
+  const bodyClose = /<\/body\s*>/i;
+  return bodyClose.test(content) ? content.replace(bodyClose, `${bridge}</body>`) : `${content}${bridge}`;
+}
 
 function widgetsFrom(events: AgentEvent[]): CanvasWidget[] {
   const widgets = new Map<string, CanvasWidget>();
@@ -38,10 +69,45 @@ function TableView({ content }: { content: string }) {
   })}</tbody></table></div>;
 }
 
-export default function AgentCanvasPanel({ events }: { events: AgentEvent[] }) {
+export default function AgentCanvasPanel({ events, onSendFollowUpMessage }: { events: AgentEvent[]; onSendFollowUpMessage?: FollowUpMessage }) {
   const widgets = useMemo(() => widgetsFrom(events), [events]);
   const [activeId, setActiveId] = useState('');
+  const [widgetStates, setWidgetStates] = useState<Record<string, WidgetState>>({});
+  const iframeRef = useRef<HTMLIFrameElement>(null);
   const current = widgets.find((widget) => widget.id === activeId) ?? widgets.at(-1);
+  const onFrameMessage = useCallback((event: MessageEvent): void => {
+    const frame = iframeRef.current?.contentWindow;
+    if (frame === null || frame === undefined || event.source !== frame || !event.data || event.data.source !== 'atlas-widget') return;
+    if (event.data.type === 'ready') {
+      frame.postMessage({ source: 'atlas-host', type: 'state', payload: widgetStates[current?.id ?? ''] ?? {} }, '*');
+      return;
+    }
+    if (event.data.type === 'state' && current !== undefined) {
+      const next = event.data.payload;
+      if (next === null || typeof next !== 'object' || Array.isArray(next)) return;
+      const modelContent = boundedJson((next as WidgetState).modelContent);
+      const privateContent = boundedJson((next as WidgetState).privateContent);
+      setWidgetStates((prior) => ({ ...prior, [current.id]: {
+        ...(modelContent === undefined ? {} : { modelContent }),
+        ...(privateContent === undefined ? {} : { privateContent }),
+      } }));
+    }
+    if (event.data.type === 'followup' && current !== undefined && typeof event.data.payload?.message === 'string') {
+      const message = event.data.payload.message.trim().slice(0, MAX_FOLLOW_UP_CHARS);
+      if (message) {
+        const state = widgetStates[current.id] ?? {};
+        onSendFollowUpMessage?.(message, current.id, state.modelContent);
+        if (onSendFollowUpMessage === undefined) {
+          window.dispatchEvent(new CustomEvent('atlas:widget-followup', { detail: { message, widgetId: current.id, modelContent: state.modelContent } }));
+        }
+      }
+    }
+  }, [current, onSendFollowUpMessage, widgetStates]);
+
+  useEffect(() => {
+    window.addEventListener('message', onFrameMessage);
+    return () => window.removeEventListener('message', onFrameMessage);
+  }, [onFrameMessage]);
   if (!current) return <Empty title="等待 Agent 推送画布" body="Agent 可以在任务执行时创建 Mermaid 图表、HTML 视图和数据表，并持续更新内容。" />;
   return <section className="flex h-full min-h-0 flex-col gap-3" aria-label="Agent 共享画布">
     <header className="flex min-w-0 items-center gap-2"><div className="flex min-w-0 flex-1 gap-1 overflow-x-auto" role="tablist" aria-label="共享画布列表">
@@ -50,7 +116,9 @@ export default function AgentCanvasPanel({ events }: { events: AgentEvent[] }) {
     <div className="min-h-0 flex-1 overflow-auto rounded-xl border border-line bg-surface p-3" aria-live="polite" key={`${current.id}:${current.format}`}>
       {current.format === 'mermaid' ? <MermaidBlock source={current.content} />
         : current.format === 'table' ? <TableView content={current.content} />
-          : <iframe title={`共享画布：${current.title}`} sandbox="" srcDoc={current.content} className="h-full min-h-80 w-full border-0 bg-white" />}
+          : <iframe ref={iframeRef} title={`共享画布：${current.title}`} sandbox="allow-scripts" srcDoc={widgetBridgeHtml(current.content)} onLoad={() => {
+            iframeRef.current?.contentWindow?.postMessage({ source: 'atlas-host', type: 'state', payload: widgetStates[current.id] ?? {} }, '*');
+          }} className="h-full min-h-80 w-full border-0 bg-white" />}
     </div>
     <details className="shrink-0 text-[11px] text-fg-3"><summary className="cursor-pointer">查看画布源内容</summary><pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded-lg bg-sunken p-2 font-mono">{current.content}</pre></details>
   </section>;

@@ -147,8 +147,9 @@ export function OfficeBody({ path, content, onCiteToChat, onOpenExternal }: Docu
     </div>}
     {preview?.kind === 'presentation' && <div className="min-h-0 flex-1 overflow-auto p-3" data-office-presentation>
       {preview.slides.length === 0 && <p className="m-0 p-3 text-[12.5px] text-fg-3">这个演示文稿没有可提取的文本。</p>}
-      <div className="grid gap-3">{preview.slides.map((slide) => <OfficeSlideView key={slide.number} slide={slide}
-        onCite={onCiteToChat === undefined ? undefined : () => { onCiteToChat({ kind: 'office-slide', path, page: slide.number }); }} />)}</div>
+      <div className="grid gap-3">{preview.slides.map((slide) => <OfficeSlideView key={slide.number} slide={slide} onCite={onCiteToChat === undefined ? undefined : (citation) => {
+        onCiteToChat({ kind: 'office-slide', path, page: slide.number, fingerprint: citation.fingerprint, slideElementId: citation.slideElementId, selection: citation.selection });
+      }} />)}</div>
     </div>}
   </div>;
 }
@@ -175,16 +176,24 @@ function OfficeBlockView({ block }: { readonly block: OfficeBlock }): ReactNode 
   return <p className="m-0 my-2 whitespace-pre-wrap break-words text-[13px] leading-[1.75] text-fg-2">{block.text}</p>;
 }
 
-function OfficeSlideView({ slide, onCite }: { readonly slide: OfficeSlide; readonly onCite?: () => void }): ReactNode {
+function OfficeSlideView({ slide, onCite }: { readonly slide: OfficeSlide; readonly onCite?: (citation: { slideElementId?: string; fingerprint: string; selection?: string }) => void }): ReactNode {
   return <section className="rounded-xl border border-line bg-white p-4 text-[#20242a] shadow-sm" data-office-slide={slide.number}>
     <div className="flex items-center gap-2 border-b border-[#ddd] pb-2">
       <h3 className="m-0 min-w-0 flex-1 text-[15px]">第 {slide.number} 页 · {slide.title}</h3>
-      {onCite !== undefined && <button type="button" onClick={onCite}
+      {onCite !== undefined && <button type="button" onClick={() => { onCite({ fingerprint: slide.fingerprint }); }}
         className="shrink-0 rounded-md bg-[#eeeaff] px-2 py-1 text-[11px] text-[#4937ac] hover:bg-[#e2dcff]">引用本页</button>}
     </div>
     <div className="mt-2 grid gap-1">
       {slide.lines.map((line, index) => <p key={index} className="m-0 whitespace-pre-wrap break-words text-[13px] leading-[1.6]"
         style={{ paddingLeft: `${line.level * 18}px` }}>{line.text}</p>)}
     </div>
+    {slide.elements.length > 0 && <div className="mt-3 border-t border-[#ddd] pt-2" aria-label="幻灯片元素引用">
+      <p className="m-0 mb-1 text-[10.5px] text-[#707780]">按元素引用</p>
+      <div className="flex flex-wrap gap-1">{slide.elements.map((element) => <button key={element.id} type="button"
+        title={`${element.kind} · ${element.fingerprint}`} onClick={() => { onCite?.({ slideElementId: element.id, fingerprint: element.fingerprint, selection: element.text }); }}
+        disabled={onCite === undefined} className="max-w-full truncate rounded border border-[#ddd] px-1.5 py-1 text-left text-[10.5px] hover:bg-[#f5f3ff] disabled:opacity-60">
+        <span className="mr-1 text-[#777]">#{element.id}</span>{element.text.slice(0, 72)}
+      </button>)}</div>
+    </div>}
   </section>;
 }

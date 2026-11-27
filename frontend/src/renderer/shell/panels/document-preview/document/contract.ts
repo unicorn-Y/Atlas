@@ -37,6 +37,10 @@ export interface DocumentCitation {
   readonly label?: string;
   /** 1 起的 PDF 页号。 */
   readonly page?: number;
+  /** PPTX element id within the 1-based slide at `page`. */
+  readonly slideElementId?: string;
+  /** Fingerprint of the selected content, used to detect citation drift. */
+  readonly fingerprint?: string;
   /** 电子表格的工作表名。 */
   readonly sheet?: string;
   /** 0 起的行区间（闭区间）。 */

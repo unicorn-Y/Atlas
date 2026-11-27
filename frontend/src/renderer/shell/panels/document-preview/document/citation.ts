@@ -32,7 +32,7 @@ export function formatDocumentCitation(citation: DocumentCitation): string {
     case 'pdf-page':
       return `${head} · 第 ${citation.page ?? 1} 页（${name}）`;
     case 'office-slide':
-      return `${head} · 第 ${citation.page ?? 1} 张幻灯片（${name}）`;
+      return `${head} · 第 ${citation.page ?? 1} 张幻灯片${citation.slideElementId ? ` · 元素 ${citation.slideElementId}` : ''}${citation.fingerprint ? ` · 内容指纹 ${citation.fingerprint}` : ''}${selection ? `：\n\n${selection.split('\n').map((line) => `> ${line}`).join('\n')}` : ''}（${name}）`;
     case 'excel-sheet': {
       const where = [`工作表「${citation.sheet ?? 'Sheet1'}」`];
       if (citation.rows !== undefined) where.push(lines(citation.rows));

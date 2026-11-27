@@ -1527,6 +1527,18 @@ async def draft_git_pr(
         raise HTTPException(status_code=502, detail=f"模型生成失败：{exc}；可手动填写后重试。") from exc
 
 
+@router.post("/api/git/commit-message")
+async def generate_git_commit_message(
+    services: Annotated[AppServices, Depends(get_app_services)], req: dict[str, Any],
+) -> dict[str, str]:
+    """Generate a standalone commit subject from selected changes."""
+    draft = await draft_git_pr(services, req)
+    message = draft.get("message", "").strip()
+    if not message:
+        raise HTTPException(status_code=502, detail="模型没有返回提交说明；可手动填写后重试。")
+    return {"message": message}
+
+
 @router.get("/api/git/pr/checks/{check_name}/log")
 async def git_pr_check_log(
     services: Annotated[AppServices, Depends(get_app_services)],
@@ -1607,6 +1619,10 @@ async def update_git_branch(services: Annotated[AppServices, Depends(get_app_ser
     def _switch() -> dict[str, Any]:
         base = _git_workspace(root)
         _git_run(base, "check-ref-format", "--branch", name)
+        if req.get("stage_changes") is True:
+            dirty = [item["path"] for item in _git_status(base)]
+            if dirty:
+                _git_run(base, "add", "--", *dirty, timeout=60)
         _git_run(base, "switch", *( ["-c", name] if create else [name] ), timeout=60)
         return {"current": _git_run(base, "branch", "--show-current"),
                 "branches": _git_run(base, "branch", "--list", "--format=%(refname:short)").splitlines(),
@@ -1665,19 +1681,25 @@ async def push_git_branch(services: Annotated[AppServices, Depends(get_app_servi
 
 @router.get("/api/git/history")
 async def get_git_history(
-    services: Annotated[AppServices, Depends(get_app_services)], root: str, limit: int = Query(default=80, ge=1, le=200),
+    services: Annotated[AppServices, Depends(get_app_services)], root: str,
+    limit: int = Query(default=80, ge=1, le=200), skip: int = Query(default=0, ge=0, le=1000000),
+    source: str = Query(default="all", pattern="^(all|current)$"),
 ) -> dict[str, Any]:
     def _history() -> dict[str, Any]:
         base = _git_workspace(root)
-        graph = _git_run(base, "log", "--graph", "--decorate", "--all", "--date-order", "--oneline", f"-n{limit}")
-        formatted = _git_run(base, "log", "--all", "--date-order", "--format=%H%x1f%P%x1f%s%x1f%an%x1f%ad", "--date=short", f"-n{limit}")
+        requested = limit + 1
+        refs = ["--all"] if source == "all" else []
+        graph = _git_run(base, "log", "--graph", "--decorate", *refs, "--date-order", "--oneline", f"-n{requested}", f"--skip={skip}")
+        formatted = _git_run(base, "log", *refs, "--date-order", "--format=%H%x1f%P%x1f%s%x1f%an%x1f%ad", "--date=short", f"-n{requested}", f"--skip={skip}")
         commits = []
         for line in formatted.splitlines():
             fields = line.split("\x1f", 4)
             if len(fields) == 5:
                 commits.append({"hash": fields[0], "parents": fields[1].split(), "subject": fields[2], "author": fields[3], "date": fields[4]})
+        has_more = len(commits) > limit
+        commits = commits[:limit]
         nodes = _parse_git_graph(graph.splitlines(), commits)
-        return {"graph": graph.splitlines(), "commits": commits, "nodes": nodes}
+        return {"graph": graph.splitlines(), "commits": commits, "nodes": nodes, "skip": skip, "limit": limit, "has_more": has_more, "source": source}
 
     return await asyncio.to_thread(_history)
 

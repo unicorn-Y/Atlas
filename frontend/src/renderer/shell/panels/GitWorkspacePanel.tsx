@@ -7,7 +7,7 @@ interface GitStatusEntry { path: string; code: string }
 interface GitWorkspace { current: string | null; branches: string[]; status: GitStatusEntry[] }
 interface GitCommit { hash: string; parents: string[]; subject: string; author: string; date: string }
 interface GitGraphNode extends GitCommit { row: number; column: number; topology: string }
-interface GitHistory { graph: string[]; commits: GitCommit[]; nodes: GitGraphNode[] }
+interface GitHistory { graph: string[]; commits: GitCommit[]; nodes: GitGraphNode[]; has_more?: boolean }
 interface GitCommitDetail extends GitCommit {
   author_email: string; committer: string; committer_email: string; author_date: string;
   commit_date: string; decorations: string; body: string; changes: string; changes_truncated: boolean;
@@ -30,6 +30,10 @@ export default function GitWorkspacePanel({ root, conversationId, refreshKey, on
   const [syncConflicts, setSyncConflicts] = useState<string[]>([]);
   const [prWizard, setPrWizard] = useState(false);
   const [prDraft, setPrDraft] = useState({ message: '', title: '', body: '', branch: '' });
+  const [historySource, setHistorySource] = useState<'all' | 'current'>(() => {
+    try { return localStorage.getItem(`atlas.git.source:${root}`) === 'current' ? 'current' : 'all'; } catch { return 'all'; }
+  });
+  const [pendingBranch, setPendingBranch] = useState('');
 
   const load = useCallback(async () => {
     if (!root || !apiBaseUrl) return;
@@ -39,7 +43,7 @@ export default function GitWorkspacePanel({ root, conversationId, refreshKey, on
       const params = new URLSearchParams({ root });
       const [nextWorkspace, nextHistory] = await Promise.all([
         api<GitWorkspace>(apiBaseUrl, `/api/git/workspace?${params}`),
-        api<GitHistory>(apiBaseUrl, `/api/git/history?${new URLSearchParams({ root, limit: '200' })}`),
+        api<GitHistory>(apiBaseUrl, `/api/git/history?${new URLSearchParams({ root, limit: '200', source: historySource })}`),
       ]);
       setWorkspace(nextWorkspace);
       setHistory(nextHistory);
@@ -50,7 +54,12 @@ export default function GitWorkspacePanel({ root, conversationId, refreshKey, on
     } finally {
       setLoading(false);
     }
-  }, [apiBaseUrl, root]);
+  }, [apiBaseUrl, root, historySource]);
+
+  useEffect(() => {
+    try { setHistorySource(localStorage.getItem(`atlas.git.source:${root}`) === 'current' ? 'current' : 'all'); } catch { setHistorySource('all'); }
+    setHistory(null);
+  }, [root]);
 
   useEffect(() => {
     setWorkspace(null);
@@ -117,22 +126,45 @@ export default function GitWorkspacePanel({ root, conversationId, refreshKey, on
   const runBranch = async (name: string, create: boolean) => {
     const value = name.trim();
     if (!value || busy) return;
+    if (!create && workspace?.status.length && !pendingBranch) { setPendingBranch(value); return; }
     setBusy(create ? 'create-branch' : 'switch-branch');
     setError(''); setNotice('');
     try {
-      const next = await api<GitWorkspace>(apiBaseUrl, '/api/git/branch', { method: 'POST', json: { root, name: value, create, ...(conversationId ? { conversation_id: conversationId } : {}) } });
+      const next = await api<GitWorkspace>(apiBaseUrl, '/api/git/branch', { method: 'POST', json: { root, name: value, create, stage_changes: pendingBranch === value, ...(conversationId ? { conversation_id: conversationId } : {}) } });
       setWorkspace(next);
       setSelected((current) => current.filter((path) => next.status.some((item) => item.path === path)));
       setNotice(create ? `已新建并切换到 ${next.current ?? value}` : `已切换到 ${next.current ?? value}`);
       onToast?.(create ? `已切换到新分支 ${next.current ?? value}` : `已切换到分支 ${next.current ?? value}`);
       onChanged?.();
       setBranchName('');
+      setPendingBranch('');
       await load();
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : String(exc));
     } finally {
       setBusy('');
     }
+  };
+
+  const generateCommitMessage = async () => {
+    if (!selected.length || busy) { setError('先勾选要提交的改动文件。'); return; }
+    setBusy('commit-message'); setError('');
+    try {
+      const result = await api<{ message: string }>(apiBaseUrl, '/api/git/commit-message', { method: 'POST', json: { root, paths: selected } });
+      setMessage(result.message);
+    } catch (exc) { setError(exc instanceof Error ? exc.message : String(exc)); }
+    finally { setBusy(''); }
+  };
+
+  const loadMoreHistory = async () => {
+    if (!history?.has_more || loading) return;
+    setLoading(true);
+    try {
+      const next = await api<GitHistory>(apiBaseUrl, `/api/git/history?${new URLSearchParams({ root, limit: '200', skip: String(history.commits.length), source: historySource })}`);
+      const offset = history.nodes.length;
+      setHistory((current) => current ? { ...next, graph: [...current.graph, ...next.graph], commits: [...current.commits, ...next.commits], nodes: [...current.nodes, ...next.nodes.map((node) => ({ ...node, row: node.row + offset }))] } : next);
+    } catch (exc) { setError(exc instanceof Error ? exc.message : String(exc)); }
+    finally { setLoading(false); }
   };
 
   const commit = async (event?: FormEvent, pushAfter = false) => {
@@ -230,7 +262,7 @@ export default function GitWorkspacePanel({ root, conversationId, refreshKey, on
         <div className="flex items-center gap-1.5 text-[11.5px] text-fg-3"><GitBranch size={12} />当前分支 <strong className="min-w-0 truncate font-medium text-fg">{workspace.current || '未知'}</strong></div>
         <div className="mt-2 grid gap-1.5">
           <div className="flex gap-1.5">
-            <select aria-label="选择要切换的分支" value="" onChange={(event) => { if (event.target.value) void runBranch(event.target.value, false); }} disabled={Boolean(busy) || !workspace.branches.length} className={`${field} flex-1`}>
+            <select aria-label="选择要切换的分支" value="" onChange={(event) => { if (event.target.value) void runBranch(event.target.value, false); }} disabled={Boolean(busy) || Boolean(pendingBranch) || !workspace.branches.length} className={`${field} flex-1`}>
               <option value="">切换到已有分支…</option>
               {workspace.branches.filter((branch) => branch !== workspace.current).map((branch) => <option key={branch} value={branch}>{branch}</option>)}
             </select>
@@ -242,6 +274,13 @@ export default function GitWorkspacePanel({ root, conversationId, refreshKey, on
           </form>
         </div>
       </div>
+
+      {pendingBranch && <div role="alert" className="grid gap-1.5 rounded-xl border border-danger/30 bg-danger-soft p-2.5 text-[11px] text-danger">
+        <strong>切换到 {pendingBranch} 前有 {workspace.status.length} 个未提交改动</strong>
+        <span>可暂存当前所有改动后切换，或留在当前分支处理。</span>
+        <div className="flex gap-1.5"><button type="button" className={action} disabled={Boolean(busy)} onClick={() => void runBranch(pendingBranch, false)}>暂存全部并切换</button>
+          <button type="button" className={action} onClick={() => setPendingBranch('')}>留在当前分支</button></div>
+      </div>}
 
       {conversationId && <div className="grid gap-1.5 rounded-xl bg-sunken p-2.5">
         <strong className="text-[11.5px] text-fg-2">同步基线分支</strong>
@@ -272,6 +311,7 @@ export default function GitWorkspacePanel({ root, conversationId, refreshKey, on
         <p className="m-0 text-[10.5px] text-fg-3">文件选择用于提交；推送会发布当前分支上已有的本地提交。</p>
         <form onSubmit={(event) => void commit(event)} className="grid gap-1.5">
           <input aria-label="提交说明" value={message} onChange={(event) => setMessage(event.target.value)} placeholder="提交说明" className={field} />
+          <button type="button" onClick={() => void generateCommitMessage()} className={action} disabled={!selected.length || Boolean(busy)}><Sparkles size={12} />{busy === 'commit-message' ? '生成中…' : 'AI 生成提交说明'}</button>
           <div className="flex gap-1.5">
             <button className={`${action} flex-1`} disabled={!message.trim() || !selected.length || Boolean(busy)}><GitCommitHorizontal size={12} />{busy === 'commit' ? '提交中…' : `提交 ${selectedLabel}`}</button>
             <button type="button" onClick={() => void commit(undefined, true)} className={`${action} flex-1`} disabled={!message.trim() || !selected.length || Boolean(busy)}><GitPullRequest size={12} />提交并推送</button>
@@ -294,7 +334,8 @@ export default function GitWorkspacePanel({ root, conversationId, refreshKey, on
     </>}
 
     <div>
-      <h4 className="m-0 mb-1.5 flex items-center gap-1.5 text-[11.5px] font-semibold text-fg-2"><GitCommitHorizontal size={12} />提交历史（最近最多 200 条）</h4>
+      <div className="mb-1.5 flex items-center justify-between gap-2"><h4 className="m-0 flex items-center gap-1.5 text-[11.5px] font-semibold text-fg-2"><GitCommitHorizontal size={12} />提交历史</h4>
+        <select aria-label="Git 历史来源" value={historySource} onChange={(event) => { const next = event.target.value === 'current' ? 'current' : 'all'; setHistorySource(next); try { localStorage.setItem(`atlas.git.source:${root}`, next); } catch { /* storage may be unavailable */ } }} className={field}><option value="all">所有引用</option><option value="current">当前分支</option></select></div>
       {history?.commits.length
         ? <>
           <div aria-label="可交互提交图谱" className="max-h-64 overflow-auto rounded-lg bg-sunken p-2" role="tree">
@@ -323,6 +364,7 @@ export default function GitWorkspacePanel({ root, conversationId, refreshKey, on
             </div>
           </div>
           {commitLoading && <p role="status" className="m-0 text-[10.5px] text-fg-3">正在读取提交详情…</p>}
+          {history.has_more && <button type="button" onClick={() => void loadMoreHistory()} disabled={loading} className={`${action} mt-1`}>{loading ? '正在加载…' : '加载更多历史'}</button>}
           {selectedCommit && <section aria-label="提交详情" className="grid gap-2 rounded-xl border border-line bg-sunken p-2.5">
             <div className="flex min-w-0 items-start justify-between gap-2"><div className="min-w-0"><h5 className="m-0 break-words text-[11.5px] font-semibold text-fg">{selectedCommit.subject}</h5><code className="mt-1 block break-all text-[9.5px] text-fg-3">{selectedCommit.hash}</code></div><button type="button" onClick={() => setSelectedCommit(null)} aria-label="关闭提交详情" className="shrink-0 rounded-md px-2 py-1 text-[10px] text-fg-3 hover:bg-hover">关闭</button></div>
             <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-1 text-[10px]">
