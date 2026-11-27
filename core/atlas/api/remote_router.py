@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import socket
 import threading
+import time
 from collections.abc import Iterable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
@@ -169,6 +171,51 @@ async def start_remote_access(
 async def remote_status(request: Request) -> dict[str, Any]:
     _require_owner(request, "remote/status")
     return {**remote_access_status(), "host": local_network_address()}
+
+
+@router.post("/api/remote/diagnostics/probe")
+async def probe_remote_target(request: Request, req: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Probe a target TCP service and optionally match its greeting marker."""
+    _require_owner(request, "remote/diagnostics/probe")
+    body = req or {}
+    host = str(body.get("host") or "").strip()
+    try:
+        port = int(body.get("port"))
+        timeout = min(5.0, max(0.1, float(body.get("timeout_seconds", 2.0))))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="port 和 timeout_seconds 必须是有效数字") from exc
+    if not host or len(host) > 253 or any(ch in host for ch in "/\\?#@ \x00"):
+        raise HTTPException(status_code=400, detail="目标主机无效")
+    if not 1 <= port <= 65535:
+        raise HTTPException(status_code=400, detail="目标端口必须在 1 到 65535 之间")
+    marker = str(body.get("service_marker") or "")[:256]
+    started = time.monotonic()
+    try:
+        def _probe() -> tuple[bool, str | None]:
+            with socket.create_connection((host, port), timeout=timeout) as conn:
+                if not marker:
+                    return True, None
+                conn.settimeout(min(0.5, timeout))
+                try:
+                    banner = conn.recv(4096).decode("utf-8", "replace")
+                except socket.timeout:
+                    banner = ""
+                return True, banner
+        reachable, banner = await asyncio.to_thread(_probe)
+        marker_match = (marker in (banner or "")) if marker else None
+        return {
+            "host": host, "port": port, "tcp_reachable": reachable,
+            "service_marker": marker or None, "service_marker_match": marker_match,
+            "elapsed_ms": round((time.monotonic() - started) * 1000, 2),
+            "failure_reason": None if reachable else "connection_failed",
+        }
+    except (OSError, TimeoutError) as exc:
+        return {
+            "host": host, "port": port, "tcp_reachable": False,
+            "service_marker": marker or None, "service_marker_match": False if marker else None,
+            "elapsed_ms": round((time.monotonic() - started) * 1000, 2),
+            "failure_reason": f"{type(exc).__name__}: {exc}"[:300],
+        }
 
 
 @router.post("/api/remote/stop")
@@ -554,10 +601,20 @@ class RemoteAccessSurfaceGuard:
             )
             await response(scope, receive, send)
             return
+        path = str(scope.get("path", ""))
+        # Mobile/replay bearers can retain the historical owner principal, but
+        # must never use replayed API calls to reach local source configuration.
+        if remote_access.is_remote_session_token(token) and "source-settings" in path.casefold():
+            response = JSONResponse(
+                {"detail": {"code": "remote-access/denied", "action": "source-settings",
+                            "reason": "mobile-sensitive-surface"}},
+                status_code=403,
+            )
+            await response(scope, receive, send)
+            return
         if principal.kind == "owner":
             await self.app(scope, receive, send)
             return
-        path = str(scope.get("path", ""))
         if _limited_surface_allowed(path):
             await self.app(scope, receive, send)
             return

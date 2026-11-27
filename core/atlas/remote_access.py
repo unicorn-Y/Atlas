@@ -311,6 +311,28 @@ def principal_for_token(token: str | None) -> Principal | None:
     return None
 
 
+def is_remote_session_token(token: str | None) -> bool:
+    """Return whether a valid bearer was minted as a mobile remote session.
+
+    A legacy mobile session may deliberately carry the ``owner`` principal for
+    backwards compatibility. Callers that need to distinguish a desktop API
+    token from a mobile bearer must therefore check the token record itself,
+    rather than relying on its principal kind.
+    """
+    if not token or len(token) > 256:
+        return False
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    now = int(time.time())
+    with _LOCK:
+        sessions = _read().get("sessions", {})
+        return any(
+            isinstance(row, dict)
+            and int(row.get("expires_at", 0)) > now
+            and secrets.compare_digest(str(row.get("token_hash", "")), digest)
+            for row in sessions.values()
+        )
+
+
 def _session_record(session_id: str | None) -> dict[str, Any] | None:
     if not session_id:
         return None

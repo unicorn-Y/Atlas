@@ -15,6 +15,7 @@ from atlas.api import gateway_run_controller as run_control
 from atlas.api.app_services import AppServices
 from atlas.api.dependencies import get_app_services
 from atlas.cluster_control import audit, peer_by_id, read_state, update_peer, write_state
+from atlas.ssh import ssh_workspaces
 
 router = APIRouter(tags=["cluster"])
 _TOKEN_HEADER = "X-Atlas-Cluster-Token"
@@ -167,6 +168,16 @@ async def cluster_start_task(
     title = str(payload.get("title") or "来自集群节点的任务").strip()[:120]
     conversation_id = await services.memory.create_conversation(title)
     workspace = payload.get("workspace")
+    workspace_identity = None
+    if isinstance(workspace, str) and workspace.strip().casefold().startswith("ssh://"):
+        try:
+            workspace_identity = await ssh_workspaces.workspace_identity(workspace, verify_online=True)
+        except (ConnectionError, OSError, RuntimeError, ValueError) as exc:
+            # Never let a stale remote URI fall through to local-path handling.
+            await services.memory.delete_conversation(conversation_id)
+            raise HTTPException(status_code=503, detail={
+                "code": "remote-workspace/offline", "message": str(exc), "retryable": True,
+            }) from exc
     if isinstance(workspace, str) and workspace:
         await services.memory.update_conversation(conversation_id, workspace=workspace)
     run_id = uuid.uuid4().hex
@@ -186,6 +197,8 @@ async def cluster_start_task(
         for key in list(receipts)[:len(receipts) - 1000]: receipts.pop(key, None)
     write_state(state)
     audit("task.start", peer_id=str(payload.get("source_node_id") or ""), subject_id=run_id)
+    if workspace_identity is not None:
+        response["workspaceIdentity"] = workspace_identity
     return response
 
 

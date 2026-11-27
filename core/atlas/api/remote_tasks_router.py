@@ -11,6 +11,23 @@ router = APIRouter(prefix="/api/remote-tasks", tags=["remote-tasks"])
 _store = RemoteTaskStore()
 
 
+async def _workspace_identity(workspace: str, *, verify_online: bool) -> dict[str, Any]:
+    resolver = getattr(_store.ssh, "workspace_identity", None)
+    if callable(resolver):
+        return await resolver(workspace, verify_online=verify_online)
+    # Lightweight test doubles and third-party SSH adapters may expose only
+    # parse_workspace. Preserve a typed identity while still routing all work
+    # through their remote methods; never reinterpret this path locally.
+    host, path = _store.ssh.parse_workspace(workspace)
+    return {"workspaceKey": {"host_type": "ssh", "host_id": host}, "workspacePath": path}
+
+
+def _offline_error(exc: BaseException) -> HTTPException:
+    return HTTPException(status_code=503, detail={
+        "code": "remote-workspace/offline", "message": str(exc), "retryable": True,
+    })
+
+
 def start_remote_tasks() -> None:
     _store.start()
 
@@ -21,28 +38,62 @@ async def stop_remote_tasks() -> None:
 
 @router.get("/environments")
 async def environments(q: str = "") -> dict[str, Any]:
-    return {"environments": await _store.environments(q)}
+    result = await _store.environments(q)
+    for item in result:
+        try:
+            item["workspaceIdentity"] = await _workspace_identity(
+                str(item.get("workspace") or ""), verify_online=False,
+            ) if item.get("workspace") else None
+        except (ValueError, OSError, RuntimeError) as exc:
+            item["workspaceIdentity"] = None
+            item["identity_error"] = str(exc)[:240]
+    return {"environments": result}
 
 
 @router.put("/environments")
 async def save_environment(body: dict[str, Any]) -> dict[str, Any]:
     try:
-        return {"environment": await _store.save_environment(body)}
+        item = await _store.save_environment(body)
+        item["workspaceIdentity"] = await _workspace_identity(
+            str(item["workspace"]), verify_online=False,
+        )
+        return {"environment": item}
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.post("/environments/{alias}/test")
 async def test_environment(alias: str) -> dict[str, Any]:
-    if alias not in {item["alias"] for item in await _store.environments()}:
+    environment = next((item for item in await _store.environments() if item["alias"] == alias), None)
+    if environment is None:
         raise HTTPException(status_code=404, detail="SSH Host 别名不存在")
-    return await _store.ssh.test(alias)
+    try:
+        identity = await _workspace_identity(str(environment.get("workspace") or ""), verify_online=True)
+    except (ConnectionError, OSError, RuntimeError, ValueError) as exc:
+        raise _offline_error(exc) from exc
+    result = await _store.ssh.test(alias)
+    return {
+        **result, "workspaceIdentity": identity,
+        "transport": {"mode": "ssh-direct", "detached_fallback": False,
+                      "fallback_reason": None},
+    }
 
 
 @router.post("")
 async def create_task(body: dict[str, Any]) -> dict[str, Any]:
     try:
-        return {"task": await _store.create_task(body)}
+        environment = next((item for item in await _store.environments()
+                            if item["alias"] == body.get("environment")), None)
+        if environment and environment.get("workspace"):
+            try:
+                identity = await _workspace_identity(str(environment["workspace"]), verify_online=True)
+            except (ConnectionError, OSError, RuntimeError, ValueError) as exc:
+                raise _offline_error(exc) from exc
+        else:
+            identity = None
+        return {"task": await _store.create_task(body), "workspaceIdentity": identity}
+    except HTTPException:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -94,7 +145,18 @@ async def apply_attempt(task_id: str, attempt_id: str, body: dict[str, Any]) -> 
 @router.post("/snapshots")
 async def create_snapshot(body: dict[str, Any], request: Request) -> dict[str, Any]:
     try:
-        return {"snapshot": await _store.snapshot(body, request.app.state.services)}
+        environment = next((item for item in await _store.environments()
+                            if item["alias"] == body.get("environment")), None)
+        identity = None
+        if environment and environment.get("workspace"):
+            try:
+                identity = await _workspace_identity(str(environment["workspace"]), verify_online=True)
+            except (ConnectionError, OSError, RuntimeError, ValueError) as exc:
+                raise _offline_error(exc) from exc
+        return {"snapshot": await _store.snapshot(body, request.app.state.services),
+                "workspaceIdentity": identity}
+    except HTTPException:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import subprocess
 import re
+import uuid
 from pathlib import Path
 
 import httpx
@@ -18,7 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from atlas.api.app_services import AppServices
 from atlas.api.dependencies import get_app_services
-from atlas.config import load_user_settings, save_user_settings
+from atlas.config import DATA_ROOT, load_user_settings, save_user_settings
 from atlas.project_settings import get_project_gateway_key, load_project_config, save_project_config, set_project_gateway_key
 from atlas.diagnostic_alerts import record_alert
 from atlas.diagnostic_alerts import _read as read_alerts
@@ -103,6 +104,21 @@ def _service(name: str, services: AppServices) -> Any:
     if value is None:
         value = getattr(_server(), name, None)
     return value
+
+
+@router.post("/api/projects/draft-workspaces/{draft_id}")
+async def allocate_draft_workspace(draft_id: str) -> dict[str, str]:
+    """Idempotently allocate a stable local directory for a blank draft."""
+    try:
+        stable_id = str(uuid.UUID(draft_id))
+    except (ValueError, AttributeError) as exc:
+        raise HTTPException(status_code=422, detail="draft_id must be a UUID") from exc
+    path = DATA_ROOT / "draft-workspaces" / f"draft-{stable_id}"
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        return {"workspace_path": str(path.resolve())}
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail="Could not allocate draft workspace") from exc
 
 
 @router.get("/api/projects")
@@ -215,8 +231,15 @@ async def create_project(
         projects = _atlas_server.projects
     assert projects is not None
     workspace_path = str(req.get("workspace_path", "") or "").strip()
-    workspace_paths = _validated_project_roots(req.get("workspace_paths", []))
-    if workspace_path and not workspace_path.startswith("ssh://"):
+    roots_input = req.get("additional_roots", req.get("workspace_paths", []))
+    workspace_paths = _validated_project_roots(roots_input)
+    if workspace_path.startswith("ssh://"):
+        from atlas.ssh import ssh_workspaces
+        try:
+            ssh_workspaces.parse_workspace(workspace_path)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=f"无效的 SSH 项目目录：{exc}") from exc
+    elif workspace_path:
         root = Path(workspace_path).expanduser()
         if not root.is_absolute() or not root.is_dir():
             raise HTTPException(status_code=400, detail="workspace_path must be an existing absolute directory")
@@ -314,7 +337,29 @@ async def update_project(
 
         projects = _atlas_server.projects
     assert projects is not None
-    if "workspace_paths" in req:
+    if any(key in req for key in ("host", "host_id", "host_type", "workspace_host")):
+        raise HTTPException(status_code=400, detail="project host identity is immutable")
+    existing = await projects.get(project_id)
+    if existing is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    if "workspace_path" in req:
+        raw_path = str(req.get("workspace_path") or "").strip()
+        if raw_path.startswith("ssh://"):
+            from atlas.ssh import ssh_workspaces
+            try:
+                ssh_workspaces.parse_workspace(raw_path)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=f"无效的 SSH 项目目录：{exc}") from exc
+        elif raw_path:
+            path = Path(raw_path).expanduser()
+            if not path.is_absolute() or not path.is_dir():
+                raise HTTPException(status_code=400, detail="workspace_path must be an existing absolute directory")
+            req = {**req, "workspace_path": str(path.resolve())}
+    if "additional_roots" in req and "workspace_paths" in req:
+        raise HTTPException(status_code=400, detail="provide either additional_roots or workspace_paths, not both")
+    if "additional_roots" in req:
+        req = {**req, "workspace_paths": _validated_project_roots(req.pop("additional_roots"))}
+    elif "workspace_paths" in req:
         req = {**req, "workspace_paths": _validated_project_roots(req.get("workspace_paths"))}
     try:
         project = await projects.update_project(project_id, **req)
