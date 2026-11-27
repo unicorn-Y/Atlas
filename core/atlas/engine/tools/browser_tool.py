@@ -610,6 +610,9 @@ BROWSER_TOOL_SCHEMAS = [
             "required": []
         }
     },
+    {"name": "list_user_tabs", "description": "List tabs currently open in the user's built-in browser panel. Claim a tab before directing browser work to it.", "parameters": {"type": "object", "properties": {}, "required": []}},
+    {"name": "claim_tab", "description": "Request control of one user browser tab. The BrowserPanel shows the takeover and the user can immediately reclaim control.", "parameters": {"type": "object", "properties": {"tab_id": {"type": "string"}}, "required": ["tab_id"]}},
+    {"name": "release_tab", "description": "Release control of a previously claimed user browser tab.", "parameters": {"type": "object", "properties": {"tab_id": {"type": "string"}}, "required": ["tab_id"]}},
 ]
 
 from atlas.engine.tools import browser_tool_snapshot as _snapshot
@@ -617,6 +620,38 @@ from atlas.engine.tools import browser_tool_snapshot as _snapshot
 # ----------------------------------------------------------------------------
 # Browser Tool Functions
 # ----------------------------------------------------------------------------
+
+def list_user_tabs() -> str:
+    from atlas.api.browser_router import list_user_tabs as get_tabs
+    return _dumps({"success": True, "tabs": get_tabs()})
+
+
+def claim_tab(tab_id: str) -> str:
+    from atlas.api.browser_router import claim_user_tab
+    try:
+        return _dumps({"success": True, "tab": claim_user_tab(str(tab_id))})
+    except ValueError as exc:
+        return _dumps(_err(str(exc)))
+
+
+def release_tab(tab_id: str) -> str:
+    from atlas.api.browser_router import release_user_tab
+    try:
+        return _dumps({"success": True, "tab": release_user_tab(str(tab_id))})
+    except ValueError as exc:
+        return _dumps(_err(str(exc)))
+
+
+def _claimed_user_tab_command(action: str, payload: dict[str, Any]) -> str | None:
+    """Route a browser action to a claimed built-in tab when available."""
+    from atlas.api.browser_router import run_user_tab_command
+    result = run_user_tab_command(action, payload)
+    if result is None:
+        return None
+    if result.get("success"):
+        body = result.get("result")
+        return _dumps(body if isinstance(body, dict) else {"success": True, "result": body})
+    return _dumps(_err(str(result.get("error") or "Claimed browser tab command failed")))
 
 def _err(error: str, **extra) -> dict:
     return {"success": False, "error": error, **extra}
@@ -755,6 +790,10 @@ def browser_navigate(url: str, task_id: Optional[str] = None) -> str:
     if safety_error is not None:
         return json.dumps(safety_error)
 
+    claimed = _claimed_user_tab_command("navigate", {"url": url})
+    if claimed is not None:
+        return claimed
+
     if _is_camofox_mode():
         return _camofox("camofox_navigate", url, task_id)
 
@@ -861,6 +900,9 @@ def browser_snapshot(
 ) -> str:
     """Text snapshot of the page's accessibility tree (compact unless ``full``).
     ``user_task`` is deprecated and unused (oversized snapshots always truncate-and-store)."""
+    claimed = _claimed_user_tab_command("snapshot", {"full": bool(full)})
+    if claimed is not None:
+        return claimed
     if _is_camofox_mode():
         return _camofox("camofox_snapshot", full, task_id)
     effective_task_id = _last_session_key(task_id or "default")
@@ -929,14 +971,21 @@ def _at_ref(ref: str) -> str:
 
 def browser_click(ref: str, task_id: Optional[str] = None) -> str:
     """Click the element ``ref`` (e.g. "@e5")."""
+    ref = _at_ref(ref)
+    claimed = _claimed_user_tab_command("click", {"ref": ref})
+    if claimed is not None:
+        return claimed
     if _is_camofox_mode():
         return _camofox("camofox_click", ref, task_id)
-    ref = _at_ref(ref)
     return _guarded_action(task_id, "click", "click", [ref], {"clicked": ref}, f"Failed to click {ref}")
 
 
 def browser_type(ref: str, text: str, task_id: Optional[str] = None) -> str:
     """Type ``text`` into the element ``ref`` (fill: clears, then types)."""
+    ref = _at_ref(ref)
+    claimed = _claimed_user_tab_command("type", {"ref": ref, "text": text})
+    if claimed is not None:
+        return claimed
     if _is_camofox_mode():
         return _camofox("camofox_type", ref, text, task_id)
     effective_task_id = _last_session_key(task_id or "default")
@@ -960,6 +1009,9 @@ def browser_scroll(direction: str, task_id: Optional[str] = None) -> str:
     """Scroll the page ``direction`` ("up"/"down") by about half a viewport."""
     if direction not in {"up", "down"}:
         return _dumps(_err(f"Invalid direction '{direction}'. Use 'up' or 'down'."))
+    claimed = _claimed_user_tab_command("scroll", {"direction": direction})
+    if claimed is not None:
+        return claimed
     _SCROLL_PIXELS = 500  # ~half a viewport in one call instead of 5x subprocess calls
     if _is_camofox_mode():  # Camofox REST API has no pixel argument; use repeated calls
         return [_camofox("camofox_scroll", direction, task_id) for _ in range(5)][-1]
@@ -970,6 +1022,9 @@ def browser_scroll(direction: str, task_id: Optional[str] = None) -> str:
 
 def browser_back(task_id: Optional[str] = None) -> str:
     """Navigate back in browser history."""
+    claimed = _claimed_user_tab_command("back", {})
+    if claimed is not None:
+        return claimed
     if _is_camofox_mode():
         return _camofox("camofox_back", task_id)
     effective_task_id = _last_session_key(task_id or "default")
@@ -985,6 +1040,11 @@ def browser_back(task_id: Optional[str] = None) -> str:
 
 def browser_press(key: str, task_id: Optional[str] = None) -> str:
     """Press a keyboard key (e.g. "Enter", "Tab")."""
+    if len(key) > 32:
+        return _dumps(_err("Key name is too long"))
+    claimed = _claimed_user_tab_command("press", {"key": key})
+    if claimed is not None:
+        return claimed
     if _is_camofox_mode():
         return _camofox("camofox_press", key, task_id)
     return _guarded_action(task_id, "press", "press", [key], {"pressed": key}, f"Failed to press {key}")
@@ -1396,6 +1456,10 @@ def _routed_check_fn(name: str):
 
 def _routed_handler(name: str, fallback):
     def handler(args, **kw):
+        if name in {"browser_navigate", "browser_snapshot", "browser_click", "browser_type", "browser_scroll", "browser_back", "browser_press"}:
+            from atlas.api.browser_router import has_claimed_user_tab
+            if has_claimed_user_tab():
+                return record_browser_call(lambda legacy: legacy(lambda: fallback(args, kw)), _cloud.browser_backend_name)
         return record_browser_call(lambda legacy: routed_browser_handler(
             name, args, fallback=lambda: legacy(lambda: fallback(args, kw)),
             task_id=kw.get("task_id"), session_id=kw.get("session_id"),
@@ -1409,6 +1473,12 @@ for _name, _emoji, _check_fn, _defaults, *_extra in _BROWSER_TOOL_TABLE:
     registry.register(name=_name, toolset="browser", schema=_BROWSER_SCHEMA_MAP[_name],
                       handler=_routed_handler(_name, _fallback_call(_name, _defaults, *_extra)),
                       check_fn=_check_fn, emoji=_emoji)
+
+for _name, _defaults in (("list_user_tabs", {}), ("claim_tab", {"tab_id": ""}), ("release_tab", {"tab_id": ""})):
+    registry.register(
+        name=_name, toolset="browser", schema=_BROWSER_SCHEMA_MAP[_name],
+        handler=_fallback_call(_name, _defaults), check_fn=lambda: True, emoji="🧭",
+    )
 
 
 

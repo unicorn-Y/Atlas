@@ -21,7 +21,7 @@ import logging
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from atlas.api.app_services import AppServices
 from atlas.api.dependencies import get_app_services
@@ -126,6 +126,7 @@ class ScheduleCreateRequest(BaseModel):
     trigger_args: dict[str, Any] = {}
     action: str  # "agent:<message>"
     tags: list[str] = []
+    max_runs: int | None = Field(default=None, ge=1)
 
 
 class ScheduleUpdateRequest(BaseModel):
@@ -136,6 +137,7 @@ class ScheduleUpdateRequest(BaseModel):
     action: str | None = None
     status: str | None = None  # "active" | "paused"
     tags: list[str] | None = None
+    max_runs: int | None = Field(default=None, ge=1)
 
 
 class GoalCreateRequest(BaseModel):
@@ -146,6 +148,7 @@ class GoalCreateRequest(BaseModel):
     trigger_type: str = "cron"
     trigger_args: dict[str, Any] = {}
     tags: list[str] = []
+    max_runs: int | None = Field(default=None, ge=1)
 
 
 async def _goal_payload(task: Any) -> dict[str, Any]:
@@ -308,6 +311,7 @@ async def create_schedule(
             trigger_args=req.trigger_args,
             action=req.action,
             tags=req.tags,
+            max_runs=req.max_runs,
         )
     except (ScheduleValidationError, ScheduleConflictError) as exc:
         raise _http_problem(exc) from exc
@@ -339,6 +343,8 @@ async def update_schedule(
         kwargs["status"] = req.status
     if req.tags is not None:
         kwargs["tags"] = req.tags
+    if req.max_runs is not None:
+        kwargs["max_runs"] = req.max_runs
 
     try:
         result = await _facade(services).update(task_id, **kwargs)
@@ -407,6 +413,7 @@ async def create_goal(
             trigger_args=req.trigger_args,
             action="goal",
             tags=req.tags,
+            max_runs=req.max_runs,
         )
     except Exception as exc:  # noqa: BLE001 - mapped below
         raise _http_problem(exc) from exc
@@ -451,7 +458,7 @@ async def update_goal(
     _payload, task = source
     if _is_legacy_task(task):
         await _server()._ensure_goal_migrated(task)
-    allowed = {key: req[key] for key in ("name", "description", "trigger_args", "tags") if key in req}
+    allowed = {key: req[key] for key in ("name", "description", "trigger_args", "tags", "max_runs") if key in req}
     if "trigger_type" in req:
         try:
             allowed["trigger_type"] = _trigger_type(req["trigger_type"])

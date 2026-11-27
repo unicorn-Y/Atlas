@@ -266,6 +266,7 @@ class ScheduleFacade:
         max_catch_up: int | None = None,
         skip_if_running: bool | None = None,
         session_id: str | None = None,
+        max_runs: int | None = None,
     ) -> dict[str, Any]:
         if self.engine is not None:
             options: dict[str, Any] = {}
@@ -277,6 +278,8 @@ class ScheduleFacade:
                 options["skip_if_running"] = skip_if_running
             if session_id is not None:
                 options["session_id"] = session_id
+            if max_runs is not None:
+                options["max_runs"] = max_runs
             return _api_view(self.engine.create(
                 id=id,
                 name=name,

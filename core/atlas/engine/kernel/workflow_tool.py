@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import inspect
 import json
 import uuid
@@ -42,6 +43,10 @@ WORKFLOW_TOOL_SPEC: dict[str, Any] = {
             "resume_workflow_id": {
                 "type": "string",
                 "description": "Resume a previously paused workflow by its workflow_id.",
+            },
+            "scriptHash": {
+                "type": "string",
+                "description": "Required saved-script hash when resuming a script-authored workflow.",
             },
             "script": {
                 "type": "string",
@@ -152,6 +157,7 @@ async def execute_workflow_tool(
                     for node in compiled.nodes
                 ],
             )
+            graph.args["scriptHash"] = hashlib.sha256(script_source.encode("utf-8")).hexdigest()
             validate_graph(graph)
             workflow_id = graph.workflow_id
         else:
@@ -165,6 +171,12 @@ async def execute_workflow_tool(
             workflow_id = graph.workflow_id
     else:
         workflow_id = resume_id
+        saved_graph = await asyncio.to_thread(journal.load_graph, workflow_id)
+        saved_args = saved_graph.args if isinstance(saved_graph.args, dict) else {}
+        saved_hash = str(saved_args.get("scriptHash") or "").strip()
+        requested_hash = str(arguments.get("scriptHash") or "").strip()
+        if saved_hash and requested_hash != saved_hash:
+            raise ValueError("workflow scriptHash does not match the saved workflow")
 
     conversation_id = str(getattr(runtime, "conversation_id", "") or "")
     exec_manager = getattr(runtime, "exec_manager", None)

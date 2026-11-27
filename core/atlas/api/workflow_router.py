@@ -2,17 +2,24 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import re
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 
+from atlas.agent import AgentRunContext
+from atlas.api.app_services import AppServices
+from atlas.api.dependencies import get_app_services
 from atlas.config import get_config
 from atlas.task_artifacts import TomlRecordStore
 from atlas.workflow.graph import graph_to_dict
 from atlas.workflow.journal import WorkflowJournal
 
 router = APIRouter(prefix="/api/workflows")
+log = logging.getLogger(__name__)
+_RESUME_TASKS: dict[str, asyncio.Task[Any]] = {}
 
 _BUILTIN_BLUEPRINTS: list[dict[str, Any]] = [
     {"id": "builtin-implementation", "name": "功能实现与交付", "goal": "实现目标并交付可验证结果", "builtin": True,
@@ -170,3 +177,113 @@ async def get_run_commits(workflow_id: str) -> dict[str, Any]:
         "committed_node_ids": sorted(commits),
         "commits": commits,
     }
+
+
+@router.get("/runs/{workflow_id}/state")
+async def get_run_state(workflow_id: str) -> dict[str, Any]:
+    """Return a point-in-time status without waiting for background work."""
+    journal = WorkflowJournal()
+
+    def read() -> dict[str, Any]:
+        graph = journal.load_graph(workflow_id)
+        return {
+            "workflow_id": workflow_id,
+            "status": journal.status(workflow_id),
+            "latest_sequence": journal.latest_sequence(workflow_id),
+            "nodes": [{"id": node.id, "title": node.title, "status": node.status,
+                       "attempts": node.attempts, "error": node.error}
+                      for node in graph.nodes],
+        }
+
+    try:
+        return await asyncio.to_thread(read)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Workflow run not found") from exc
+
+
+@router.get("/runs/{workflow_id}/lineage")
+async def get_run_lineage(workflow_id: str) -> dict[str, Any]:
+    """Return the durable node/subtask tree snapshot; never waits on workers."""
+    journal = WorkflowJournal()
+
+    def read() -> dict[str, Any]:
+        graph = journal.load_graph(workflow_id)
+        commits = journal.node_commits(workflow_id)
+        return {
+            "workflow_id": workflow_id,
+            "status": journal.status(workflow_id),
+            "nodes": [{
+                "id": node.id, "parent_id": node.metadata.get("parent_node_id"),
+                "subtask_id": node.metadata.get("subtask_id"),
+                "status": node.status, "depends_on": list(node.depends_on),
+                "commit": commits.get(node.id),
+            } for node in graph.nodes],
+        }
+
+    try:
+        return await asyncio.to_thread(read)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Workflow run not found") from exc
+
+
+async def _resume_workflow_in_background(
+    orchestrator: Any, graph: Any, workflow_id: str, script_hash: str,
+) -> None:
+    """Resume through the same kernel subagent runner used by the workflow tool."""
+    from atlas.engine.kernel.workflow_tool import execute_workflow_tool
+
+    runtime = AgentRunContext(
+        workspace=str(graph.workspace), cancel_event=asyncio.Event(),
+        pause_event=asyncio.Event(), model=graph.model,
+    )
+    arguments: dict[str, str] = {"resume_workflow_id": workflow_id}
+    if script_hash:
+        arguments["scriptHash"] = script_hash
+    await execute_workflow_tool(orchestrator, runtime, arguments)
+
+
+@router.post("/runs/{workflow_id}/resume", status_code=202)
+async def request_run_resume(
+    workflow_id: str,
+    body: dict[str, Any] | None = None,
+    services: AppServices = Depends(get_app_services),
+) -> dict[str, Any]:
+    """Validate and enqueue a stopped run without blocking the HTTP request."""
+    journal = WorkflowJournal()
+    try:
+        graph = await asyncio.to_thread(journal.load_graph, workflow_id)
+        status = await asyncio.to_thread(journal.status, workflow_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Workflow run not found") from exc
+    if status not in {"paused", "stopped"}:
+        raise HTTPException(status_code=409, detail=f"Workflow run is {status}, not stopped")
+    requested_hash = str((body or {}).get("scriptHash") or "").strip()
+    graph_data = graph_to_dict(graph)
+    stored_hash = str(graph_data.get("scriptHash") or graph_data.get("script_hash") or
+                      (graph.args.get("scriptHash") if isinstance(graph.args, dict) else "") or "").strip()
+    if stored_hash and requested_hash != stored_hash:
+        raise HTTPException(status_code=409, detail="Workflow scriptHash does not match the saved run")
+    orchestrator = getattr(services, "orchestrator", None)
+    if orchestrator is None:
+        raise HTTPException(status_code=503, detail="Workflow runtime is not ready")
+    existing = _RESUME_TASKS.get(workflow_id)
+    if existing is None or existing.done():
+        task = asyncio.create_task(
+            _resume_workflow_in_background(orchestrator, graph, workflow_id, stored_hash),
+            name=f"atlas-workflow-resume:{workflow_id}",
+        )
+        _RESUME_TASKS[workflow_id] = task
+
+        def settled(completed: asyncio.Task[Any]) -> None:
+            if _RESUME_TASKS.get(workflow_id) is completed:
+                _RESUME_TASKS.pop(workflow_id, None)
+            try:
+                completed.result()
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                log.exception("workflow.resume_failed", extra={"workflow_id": workflow_id})
+
+        task.add_done_callback(settled)
+    return {"workflow_id": workflow_id, "resume_workflow_id": workflow_id,
+            "scriptHash": stored_hash, "accepted": True, "running": True}

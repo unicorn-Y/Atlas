@@ -20,6 +20,35 @@ import { isAllowedExternalNavigation, isAllowedGuestUrl, isAllowedWebviewAttachS
 
 export type GuestBlockKind = 'attach' | 'navigate' | 'redirect' | 'window-open';
 
+export const BROWSER_SITE_PERMISSIONS = ['notifications', 'geolocation', 'clipboard-read', 'clipboard-write', 'media'] as const;
+export type BrowserSitePermission = typeof BROWSER_SITE_PERMISSIONS[number];
+
+/** Canonical origin key for the persistent, per-site permission table. */
+export function browserPermissionOrigin(raw: string): string | null {
+  try {
+    const url = new URL(raw);
+    if ((url.protocol !== 'http:' && url.protocol !== 'https:') || !url.hostname || url.username || url.password) return null;
+    return url.origin;
+  } catch { return null; }
+}
+
+/** Only known permissions and canonical web origins enter the permission table. */
+export function normalizeBrowserSitePermissions(value: unknown): Record<string, Partial<Record<BrowserSitePermission, boolean>>> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const normalized: Record<string, Partial<Record<BrowserSitePermission, boolean>>> = {};
+  for (const [rawOrigin, rawPermissions] of Object.entries(value)) {
+    const origin = browserPermissionOrigin(rawOrigin);
+    if (!origin || !rawPermissions || typeof rawPermissions !== 'object' || Array.isArray(rawPermissions)) continue;
+    const permissions: Partial<Record<BrowserSitePermission, boolean>> = {};
+    for (const permission of BROWSER_SITE_PERMISSIONS) {
+      const enabled = (rawPermissions as Record<string, unknown>)[permission];
+      if (typeof enabled === 'boolean') permissions[permission] = enabled;
+    }
+    if (Object.keys(permissions).length) normalized[origin] = permissions;
+  }
+  return normalized;
+}
+
 export interface WebviewPolicyOptions {
   /** Session partition forced on every guest (e.g. the browser panel's own partition). */
   readonly partition?: string;

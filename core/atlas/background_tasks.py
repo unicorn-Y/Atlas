@@ -69,20 +69,27 @@ class IdleTaskQueue:
     def __init__(self, path: Path):
         self.path = Path(path); self.path.parent.mkdir(parents=True, exist_ok=True)
         with sqlite3.connect(self.path) as db:
-            db.execute("CREATE TABLE IF NOT EXISTS idle_tasks (id TEXT PRIMARY KEY, prompt TEXT NOT NULL, workspace TEXT NOT NULL DEFAULT '', position INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'queued', run_id TEXT NOT NULL DEFAULT '', run_now INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")
+            db.execute("CREATE TABLE IF NOT EXISTS idle_tasks (id TEXT PRIMARY KEY, prompt TEXT NOT NULL, workspace TEXT NOT NULL DEFAULT '', position INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'queued', run_id TEXT NOT NULL DEFAULT '', run_now INTEGER NOT NULL DEFAULT 0, execution_model TEXT NOT NULL DEFAULT '', execution_reasoning_effort TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")
             columns = {row[1] for row in db.execute("PRAGMA table_info(idle_tasks)")}
             if "run_now" not in columns: db.execute("ALTER TABLE idle_tasks ADD COLUMN run_now INTEGER NOT NULL DEFAULT 0")
+            if "execution_model" not in columns: db.execute("ALTER TABLE idle_tasks ADD COLUMN execution_model TEXT NOT NULL DEFAULT ''")
+            if "execution_reasoning_effort" not in columns: db.execute("ALTER TABLE idle_tasks ADD COLUMN execution_reasoning_effort TEXT NOT NULL DEFAULT ''")
 
     def list(self) -> list[dict[str, Any]]:
         with sqlite3.connect(self.path) as db:
             db.row_factory = sqlite3.Row
             return [dict(row) for row in db.execute("SELECT * FROM idle_tasks ORDER BY position,created_at")]
 
-    def add(self, task_id: str, prompt: str, workspace: str = "") -> dict[str, Any]:
+    def add(self, task_id: str, prompt: str, workspace: str = "", *,
+            execution_model: str = "", execution_reasoning_effort: str = "") -> dict[str, Any]:
         if not task_id.strip() or not prompt.strip(): raise ValueError("task id and prompt are required")
+        effort = str(execution_reasoning_effort or "").strip().lower()
+        if effort and effort not in {"minimal", "low", "medium", "high"}:
+            raise ValueError("execution_reasoning_effort must be minimal, low, medium, or high")
         with sqlite3.connect(self.path) as db:
             pos = db.execute("SELECT COALESCE(MAX(position),0)+1 FROM idle_tasks").fetchone()[0]
-            db.execute("INSERT INTO idle_tasks(id,prompt,workspace,position) VALUES(?,?,?,?)", (task_id, prompt, workspace, pos))
+            db.execute("INSERT INTO idle_tasks(id,prompt,workspace,position,execution_model,execution_reasoning_effort) VALUES(?,?,?,?,?,?)",
+                       (task_id, prompt, workspace, pos, str(execution_model or "").strip(), effort))
         return next(row for row in self.list() if row["id"] == task_id)
 
     def reorder(self, task_ids: list[str]) -> None:

@@ -205,3 +205,8 @@ const desktopApi: AtlasDesktopApi = {
 };
 
 contextBridge.exposeInMainWorld('atlasDesktop', desktopApi);
+contextBridge.exposeInMainWorld('atlasBrowserDesktop', {
+  getSitePermissions: (origin: string) => ipcRenderer.invoke('browser:site-permissions:get', origin),
+  setSitePermission: (origin: string, permission: string, enabled: boolean) =>
+    ipcRenderer.invoke('browser:site-permissions:set', origin, permission, enabled),
+});

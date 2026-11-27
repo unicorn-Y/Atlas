@@ -413,14 +413,26 @@ class KernelWorkflowSubagentRunner:
             group_data["session_id"] = str(result.get("session_id") or "")
             group_data["tokens"] = result.get("tokens") or {}
             await complete(status, summary)
+            changed_files = list(result.get("changed_files") or [])
+            changed_files_complete = result.get("changed_files_complete") is True
+            workspace_write = bool(changed_files) or not changed_files_complete
+            metadata = {
+                key: result.get(key)
+                for key in ("session_id", "changed_files", "changed_files_complete", "tokens")
+                if key in result
+            }
+            # The workflow journal only reuses explicit side-effect-free
+            # results. A complete receipt with no changed files is the narrow
+            # signal that this child had no workspace writes; unknown receipts
+            # fail closed and cannot enter the cache.
+            metadata.update({
+                "cacheable": not workspace_write,
+                "workspace_write": workspace_write,
+            })
             return NodeResult(
                 response=summary,
                 model=model,
-                metadata={
-                    key: result.get(key)
-                    for key in ("session_id", "changed_files", "changed_files_complete", "tokens")
-                    if key in result
-                },
+                metadata=metadata,
             )
         except asyncio.CancelledError:
             await complete("cancelled", "Workflow node cancelled.")

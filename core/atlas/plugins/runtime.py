@@ -2183,6 +2183,37 @@ class PluginRuntime:
             plugins[name] = plugin_info
         return list(plugins.values())
 
+    def get_effective_plugins(self, workspace: str | Path | None = None) -> list[dict[str, Any]]:
+        """Return the plugins visible to a session in its workspace scope.
+
+        ``discover`` intentionally remains the complete inventory so settings
+        can show disabled plugins. Runtime consumers should use this projection
+        to avoid leaking a workspace-disabled plugin into another session.
+        """
+        return [plugin for plugin in self.discover(workspace) if plugin.get("enabled") is True]
+
+    def get_active_tools(self, workspace: str | Path | None = None) -> list[dict[str, Any]]:
+        """Return loaded runtime contributions visible in the requested workspace.
+
+        Plugin ``tools`` manifest entries are metadata-only today, so this
+        surfaces only executable runtime contributions that are marked loaded
+        (skills, commands, hooks and MCP servers).
+        """
+        active: list[dict[str, Any]] = []
+        for plugin in self.get_effective_plugins(workspace):
+            for group in plugin.get("capability_groups", []):
+                if not isinstance(group, dict):
+                    continue
+                items = group.get("items", [])
+                if not isinstance(items, list):
+                    continue
+                for item in items:
+                    if (not isinstance(item, dict) or item.get("loaded") is not True
+                            or item.get("execution") != "runtime"):
+                        continue
+                    active.append({**item, "plugin": plugin["name"]})
+        return active
+
     # --- provider kinds ----------------------------------------------------
     #
     # A provider kind (web/image/video/memory/context/cron) has exactly one
@@ -2958,12 +2989,10 @@ class PluginRuntime:
         result["name"] = source.get("plugin_name", result.get("name") or root.name)
         return result
 
-    def enabled_contributions(self) -> list[dict[str, Any]]:
-        """Return source paths and parsed hooks for the shared Atlas registries."""
+    def enabled_contributions(self, workspace: str | Path | None = None) -> list[dict[str, Any]]:
+        """Return source paths and parsed hooks visible in a workspace scope."""
         output: list[dict[str, Any]] = []
-        for plugin in self.discover():
-            if not plugin["enabled"]:
-                continue
+        for plugin in self.get_effective_plugins(workspace):
             root = Path(plugin["path"])
             _, base_manifest = _manifest(root)
             source = self._source_for_root(root, base_manifest)

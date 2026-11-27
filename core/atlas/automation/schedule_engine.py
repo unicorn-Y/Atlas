@@ -995,6 +995,7 @@ class ScheduleEngine:
         max_catch_up: int = DEFAULT_MAX_CATCH_UP,
         skip_if_running: bool = True,
         session_id: str = "",
+        max_runs: int | None = None,
         now: datetime | None = None,
     ) -> dict[str, Any]:
         now_utc = self._now(now)
@@ -1024,6 +1025,9 @@ class ScheduleEngine:
         catch_up_bound = int(max_catch_up)
         if not 1 <= catch_up_bound <= MAX_MAX_CATCH_UP:
             raise ScheduleValidationError(f"max_catch_up 必须在 1..{MAX_MAX_CATCH_UP} 之间")
+        if max_runs is not None and (isinstance(max_runs, bool) or int(max_runs) < 1):
+            raise ScheduleValidationError("max_runs 必须是正整数")
+        max_runs_bound = int(max_runs) if max_runs is not None else None
 
         rule, canonical_args = build_rule(
             trigger_kind,
@@ -1055,6 +1059,7 @@ class ScheduleEngine:
                 "last_run_at": "",
                 "next_run_at": next_run_at,
                 "run_count": 0,
+                "max_runs": max_runs_bound,
                 "runs": [],
                 "misfire_policy": policy,
                 "max_catch_up": catch_up_bound,
@@ -1104,6 +1109,7 @@ class ScheduleEngine:
         max_catch_up: int | None = None,
         skip_if_running: bool | None = None,
         session_id: str | None = None,
+        max_runs: int | None = None,
         now: datetime | None = None,
     ) -> dict[str, Any]:
         now_utc = self._now(now)
@@ -1150,6 +1156,11 @@ class ScheduleEngine:
             if skip_if_running is not None:
                 record["skip_if_running"] = bool(skip_if_running)
                 changed.append("skip_if_running")
+            if max_runs is not None:
+                if isinstance(max_runs, bool) or int(max_runs) < 1:
+                    raise ScheduleValidationError("max_runs 必须是正整数")
+                record["max_runs"] = int(max_runs)
+                changed.append("max_runs")
 
             new_trigger_type = (
                 _enum_text(trigger_type) if trigger_type is not None else record["trigger_type"]
@@ -1586,6 +1597,18 @@ class ScheduleEngine:
                 if next_run > now_utc:
                     continue
 
+                # The count is reserved atomically with each run entry below.
+                # Once exhausted, freeze the schedule before dispatch so a
+                # second ticker cannot reserve another occurrence.
+                max_runs = record.get("max_runs")
+                if max_runs is not None and record["run_count"] >= int(max_runs):
+                    record["status"] = "paused"
+                    record["next_run_at"] = ""
+                    record["updated_at"] = iso(now_utc)
+                    self._append_audit(state, now_utc, "max_runs_reached", task_id,
+                                       {"max_runs": int(max_runs)})
+                    continue
+
                 if record["skip_if_running"] and task_id in self._inflight:
                     next_after = rule.next_after(now_utc)
                     record["next_run_at"] = iso(next_after) if next_after else ""
@@ -1672,6 +1695,13 @@ class ScheduleEngine:
                 record["backoff_seconds"] = 0.0
 
                 if fires:
+                    if max_runs is not None:
+                        remaining = max(0, int(max_runs) - int(record["run_count"]))
+                        fires = fires[:remaining]
+                        if not fires:
+                            record["status"] = "paused"
+                            record["next_run_at"] = ""
+                            continue
                     run_entries: list[dict[str, Any]] = []
                     for occurrence, reason in fires:
                         run_id = f"{task_id}-{uuid.uuid4().hex[:12]}"
@@ -1695,6 +1725,11 @@ class ScheduleEngine:
                             }
                         )
                     record["run_count"] += len(run_entries)
+                    if max_runs is not None and record["run_count"] >= int(max_runs):
+                        record["status"] = "paused"
+                        record["next_run_at"] = ""
+                        self._append_audit(state, now_utc, "max_runs_reached", task_id,
+                                           {"max_runs": int(max_runs)})
                     record["inflight_run_id"] = run_entries[-1]["run_id"]
                     self._trim_history(record)
                     plans.append(

@@ -43,6 +43,7 @@ import {
   isTrustedAuxiliaryPageUrl,
   type IpcSenderPolicy,
 } from './securityBridge/index.js';
+import { BROWSER_SITE_PERMISSIONS, browserPermissionOrigin, normalizeBrowserSitePermissions } from './securityBridge/webviewPolicy.js';
 import { checkReleaseUpdate, createUpdateLifecycleStore, downloadVerifiedInstaller, launchVerifiedInstaller, setReleasePreference } from './releaseUpdate.js';
 import { DesktopUpdateCoordinator } from './updateCoordinator.js';
 import { clipboardImageLimits, readClipboardImage, readWslWindowsClipboardImage, wslPathToWindowsPath } from './clipboardImage.js';
@@ -342,6 +343,21 @@ let backendSafeModeActive = false;
 
 /** Session for pages shown in the browser panel. Separate from the app's, so they never get the backend token. */
 export const BROWSER_PARTITION = 'persist:atlas-browser';
+
+type BrowserSitePermission = typeof BROWSER_SITE_PERMISSIONS[number];
+let browserSitePermissionState: Record<string, Partial<Record<BrowserSitePermission, boolean>>> = {};
+function browserSitePermissionsPath(): string { return path.join(app.getPath('userData'), 'browser-site-permissions.json'); }
+function loadBrowserSitePermissions(): void {
+  try { browserSitePermissionState = normalizeBrowserSitePermissions(JSON.parse(readFileSync(browserSitePermissionsPath(), 'utf8'))); }
+  catch { browserSitePermissionState = {}; }
+}
+function saveBrowserSitePermissions(): void {
+  try {
+    const target = browserSitePermissionsPath();
+    mkdirSync(path.dirname(target), { recursive: true });
+    writeFileSync(target, `${JSON.stringify(browserSitePermissionState, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+  } catch (error) { console.warn('Could not save browser site permissions', error); }
+}
 
 const IDE_COMMANDS: Record<PlatformEditorId, string> = {
   vscode: process.platform === 'win32' ? 'Code.exe' : 'code',
@@ -1422,6 +1438,35 @@ function lockDownWebviews() {
   });
 }
 
+function installBrowserSitePermissionPolicy(): void {
+  loadBrowserSitePermissions();
+  const browserSession = session.fromPartition(BROWSER_PARTITION);
+  const permissionName = (permission: string, mediaTypes?: string[]): BrowserSitePermission | null => {
+    if (permission === 'notifications') return 'notifications';
+    if (permission === 'geolocation') return 'geolocation';
+    if (permission === 'clipboard-read') return 'clipboard-read';
+    if (permission === 'clipboard-sanitized-write' || permission === 'clipboard-write') return 'clipboard-write';
+    if (permission === 'media' && mediaTypes?.length) return 'media';
+    return null;
+  };
+  const isAllowed = (origin: string, permission: string, mediaTypes?: string[]) => {
+    const canonical = browserPermissionOrigin(origin);
+    const mapped = permissionName(permission, mediaTypes);
+    return Boolean(canonical && mapped && browserSitePermissionState[canonical]?.[mapped] === true);
+  };
+  browserSession.setPermissionRequestHandler?.((contents, permission, callback, details) => {
+    const info = details as { requestingUrl?: unknown; securityOrigin?: unknown; mediaTypes?: unknown };
+    const origin = typeof info.securityOrigin === 'string' ? info.securityOrigin
+      : typeof info.requestingUrl === 'string' ? info.requestingUrl : contents.getURL();
+    const mediaTypes = Array.isArray(info.mediaTypes) ? info.mediaTypes.filter((item): item is string => typeof item === 'string') : undefined;
+    callback(isAllowed(origin, permission, mediaTypes));
+  });
+  browserSession.setPermissionCheckHandler?.((_contents, permission, origin, details) => {
+    const info = details as { mediaType?: unknown } | undefined;
+    return isAllowed(origin, permission, info?.mediaType ? [String(info.mediaType)] : undefined);
+  });
+}
+
 function allowsBackendRequest(contents: Electron.WebContents, request: Electron.OnBeforeSendHeadersListenerDetails): boolean {
   if (contents.getType() === 'webview') return false;
   const pageUrl = contents.getURL();
@@ -1760,6 +1805,27 @@ async function readClipboardNativeImage(): Promise<Electron.NativeImage | null> 
   const bytes = await readWslWindowsClipboardImage();
   return bytes ? nativeImage.createFromBuffer(bytes) : null;
 }
+
+ipcMain.handle('browser:site-permissions:get', (event, rawOrigin: unknown) => {
+  assertTrustedAppSender(event);
+  const origin = typeof rawOrigin === 'string' ? browserPermissionOrigin(rawOrigin) : null;
+  if (!origin) return { origin: null, permissions: {} };
+  return { origin, permissions: { ...(browserSitePermissionState[origin] ?? {}) } };
+});
+ipcMain.handle('browser:site-permissions:set', (event, rawOrigin: unknown, rawPermission: unknown, enabled: unknown) => {
+  assertTrustedAppSender(event);
+  const origin = typeof rawOrigin === 'string' ? browserPermissionOrigin(rawOrigin) : null;
+  const permission = typeof rawPermission === 'string' && (BROWSER_SITE_PERMISSIONS as readonly string[]).includes(rawPermission)
+    ? rawPermission as BrowserSitePermission : null;
+  if (!origin || !permission || typeof enabled !== 'boolean') return { ok: false };
+  const permissions = { ...(browserSitePermissionState[origin] ?? {}) };
+  if (enabled) permissions[permission] = true;
+  else delete permissions[permission];
+  if (Object.keys(permissions).length) browserSitePermissionState[origin] = permissions;
+  else delete browserSitePermissionState[origin];
+  saveBrowserSitePermissions();
+  return { ok: true, origin, permissions };
+});
 
 ipcMain.handle('platform:get-settings', (event) => {
   assertTrustedAppSender(event);
@@ -2580,6 +2646,7 @@ app.whenReady().then(async () => {
   // redirect keeps the existing file:// asset URLs working.
   registerPdfAssetProtocol();
   installPdfAssetRedirect(session.defaultSession);
+  installBrowserSitePermissionPolicy();
   // Media capture is fail-closed (PACK-02): only a trusted, foreground Atlas page may ask,
   // background/auxiliary surfaces are denied without ever showing an OS prompt.
   permissionGate = new PermissionGate({

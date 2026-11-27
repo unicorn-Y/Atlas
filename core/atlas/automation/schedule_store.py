@@ -229,6 +229,8 @@ def normalize_schedule_record(raw: Any, *, task_id: str | None = None) -> dict[s
         "last_run_at": _text(raw.get("last_run_at")),
         "next_run_at": _text(raw.get("next_run_at")),
         "run_count": _integer(raw.get("run_count"), 0, minimum=0),
+        "max_runs": (None if raw.get("max_runs") in (None, "") else
+                     _integer(raw.get("max_runs"), 0, minimum=1)),
         "runs": runs,
         "misfire_policy": misfire_policy,
         "max_catch_up": min(_integer(raw.get("max_catch_up"), 5, minimum=1), MAX_CATCH_UP_LIMIT),
@@ -254,7 +256,7 @@ def public_task_view(record: dict[str, Any]) -> dict[str, Any]:
     bookkeeping is intentionally omitted so the ``/api/schedules`` DTO keeps its
     frozen shape.
     """
-    return {
+    result = {
         "id": _text(record.get("id")),
         "name": _text(record.get("name")),
         "description": _text(record.get("description")),
@@ -270,6 +272,11 @@ def public_task_view(record: dict[str, Any]) -> dict[str, Any]:
         "run_count": _integer(record.get("run_count"), 0, minimum=0),
         "runs": [copy.deepcopy(item) for item in (record.get("runs") or [])],
     }
+    # Preserve the frozen legacy DTO for existing rows; callers that opt into
+    # a bounded schedule can round-trip its new field.
+    if record.get("max_runs") is not None:
+        result["max_runs"] = _integer(record.get("max_runs"), 0, minimum=1)
+    return result
 
 
 def empty_state() -> dict[str, Any]:

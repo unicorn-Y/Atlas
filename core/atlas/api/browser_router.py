@@ -27,6 +27,10 @@ Integration note for the owner of ``atlas/server.py``:
 from __future__ import annotations
 
 import asyncio
+import threading
+import time
+import uuid
+from collections import deque
 from collections.abc import Callable
 from typing import Any
 
@@ -40,6 +44,215 @@ from atlas.browser_use.ownership import BrowserOwner
 from atlas.origin_guard import TOKEN_HEADER, is_trusted
 
 router = APIRouter(prefix="/api/browser", tags=["browser"])
+
+# BrowserPanel publishes its active webview tabs here. Agent tools only read and
+# change ownership; renderer tab objects never cross the process boundary.
+_USER_TAB_LOCK = threading.RLock()
+_USER_TABS: dict[str, dict[str, Any]] = {}
+_USER_TAB_COMMANDS: dict[str, dict[str, Any]] = {}
+_USER_TAB_COMMAND_QUEUES: dict[str, deque[str]] = {}
+
+
+def _require_trusted_origin(request: Request) -> None:
+    trusted = is_trusted(
+        request.headers.get("origin"), request.headers.get(TOKEN_HEADER),
+        fetch_site=request.headers.get("sec-fetch-site"),
+    )
+    if not trusted:
+        raise HTTPException(status_code=403, detail="Requests from this origin are not allowed")
+
+
+def list_user_tabs() -> list[dict[str, Any]]:
+    with _USER_TAB_LOCK:
+        return [dict(tab) for tab in _USER_TABS.values()]
+
+
+def has_claimed_user_tab() -> bool:
+    with _USER_TAB_LOCK:
+        return any(tab.get("agent_claimed") for tab in _USER_TABS.values())
+
+
+def claim_user_tab(tab_id: str) -> dict[str, Any]:
+    with _USER_TAB_LOCK:
+        tab = _USER_TABS.get(tab_id)
+        if tab is None:
+            raise ValueError("Unknown user browser tab")
+        tab["agent_claimed"] = True
+        tab["claimed_at"] = time.time()
+        return dict(tab)
+
+
+def release_user_tab(tab_id: str) -> dict[str, Any]:
+    with _USER_TAB_LOCK:
+        tab = _USER_TABS.get(tab_id)
+        if tab is None:
+            raise ValueError("Unknown user browser tab")
+        tab["agent_claimed"] = False
+        tab["claimed_at"] = None
+        _cancel_user_tab_commands(tab_id, "User reclaimed browser tab")
+        return dict(tab)
+
+
+def _cancel_user_tab_commands(tab_id: str, reason: str) -> None:
+    for command_id, pending in tuple(_USER_TAB_COMMANDS.items()):
+        if pending["tab_id"] != tab_id:
+            continue
+        pending["result"] = {"success": False, "error": reason}
+        pending["event"].set()
+        _USER_TAB_COMMANDS.pop(command_id, None)
+    _USER_TAB_COMMAND_QUEUES.pop(tab_id, None)
+
+
+def run_user_tab_command(action: str, payload: dict[str, Any], timeout: float = 25.0) -> dict[str, Any] | None:
+    """Queue a bounded command to a claimed renderer; None means no claimed tab exists."""
+    allowed = {"navigate", "snapshot", "click", "type", "scroll", "back", "press"}
+    if action not in allowed:
+        return {"success": False, "error": "Unsupported action for a claimed user tab"}
+    if len(str(payload)) > 16_000:
+        return {"success": False, "error": "Browser command payload exceeded the size limit"}
+    if action == "navigate":
+        url = payload.get("url")
+        if not isinstance(url, str) or len(url) > 8192 or not url.lower().startswith(("http://", "https://")):
+            return {"success": False, "error": "Only bounded HTTP(S) navigation is allowed"}
+    if action == "type" and (not isinstance(payload.get("text"), str) or len(payload["text"]) > 12_000):
+        return {"success": False, "error": "Typed text exceeded the size limit"}
+    with _USER_TAB_LOCK:
+        tab_id = next((key for key, tab in _USER_TABS.items() if tab.get("agent_claimed")), None)
+        if tab_id is None:
+            return None
+        queue = _USER_TAB_COMMAND_QUEUES.setdefault(tab_id, deque())
+        if len(queue) >= 8 or len(_USER_TAB_COMMANDS) >= 20:
+            return {"success": False, "error": "The claimed browser tab command queue is full"}
+        event = threading.Event()
+        command_id = uuid.uuid4().hex
+        item = {"command_id": command_id, "tab_id": tab_id, "action": action, "payload": dict(payload),
+                "event": event, "result": None, "created_at": time.monotonic()}
+        _USER_TAB_COMMANDS[command_id] = item
+        queue.append(command_id)
+    if not event.wait(max(0.1, min(timeout, 30.0))):
+        with _USER_TAB_LOCK:
+            _USER_TAB_COMMANDS.pop(command_id, None)
+            queue = _USER_TAB_COMMAND_QUEUES.get(tab_id)
+            if queue and command_id in queue:
+                queue.remove(command_id)
+        return {"success": False, "error": "Timed out waiting for the claimed browser tab"}
+    return item["result"] or {"success": False, "error": "The claimed browser tab returned no result"}
+
+
+class UserTabRegistration(BaseModel):
+    panel_id: str = Field(default="default", min_length=1, max_length=200)
+    tab_id: str = Field(min_length=1, max_length=200)
+    url: str = Field(default="", max_length=8192)
+    title: str = Field(default="", max_length=500)
+    agent_claimed: bool = False
+
+
+class UserTabCommandResult(BaseModel):
+    success: bool
+    result: Any = None
+    error: str = Field(default="", max_length=2000)
+
+
+class UserTabCommandRequest(BaseModel):
+    action: str
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+@router.put("/user-tabs", dependencies=[Depends(_require_trusted_origin)])
+async def register_user_tabs(req: list[UserTabRegistration]) -> dict[str, Any]:
+    if len(req) > 100:
+        raise HTTPException(status_code=413, detail="At most 100 browser tabs can be registered at once")
+    now = time.time()
+    with _USER_TAB_LOCK:
+        incoming = {f"{tab.panel_id}:{tab.tab_id}": tab for tab in req}
+        panels = {tab.panel_id for tab in req}
+        for tab_id in tuple(_USER_TABS):
+            if any(tab_id.startswith(f"{panel}:") for panel in panels) and tab_id not in incoming:
+                _USER_TABS.pop(tab_id, None)
+                _cancel_user_tab_commands(tab_id, "Browser tab closed")
+        for key, item in incoming.items():
+            tab_id = key
+            old = _USER_TABS.get(tab_id, {})
+            _USER_TABS[tab_id] = {
+                "tab_id": tab_id, "url": item.url, "title": item.title,
+                "agent_claimed": bool(old.get("agent_claimed", False)),
+                "claimed_at": old.get("claimed_at"), "updated_at": now,
+            }
+        return {"tabs": [dict(tab) for tab in _USER_TABS.values()]}
+
+
+@router.get("/user-tabs", dependencies=[Depends(_require_trusted_origin)])
+async def get_user_tabs() -> dict[str, Any]:
+    return {"tabs": list_user_tabs()}
+
+
+@router.delete("/user-tabs/panel/{panel_id}", dependencies=[Depends(_require_trusted_origin)])
+async def unregister_user_tab_panel(panel_id: str) -> dict[str, Any]:
+    prefix = f"{panel_id}:"
+    with _USER_TAB_LOCK:
+        removed = [key for key in _USER_TABS if key.startswith(prefix)]
+        for key in removed:
+            _USER_TABS.pop(key, None)
+            _cancel_user_tab_commands(key, "Browser panel closed")
+    return {"removed": len(removed)}
+
+
+@router.get("/user-tabs/panel/{panel_id}/commands/next", dependencies=[Depends(_require_trusted_origin)])
+async def next_user_tab_command(panel_id: str) -> dict[str, Any] | None:
+    prefix = f"{panel_id}:"
+    with _USER_TAB_LOCK:
+        for tab_id, queue in tuple(_USER_TAB_COMMAND_QUEUES.items()):
+            if not tab_id.startswith(prefix):
+                continue
+            tab = _USER_TABS.get(tab_id)
+            while queue:
+                command_id = queue.popleft()
+                command = _USER_TAB_COMMANDS.get(command_id)
+                if not command:
+                    continue
+                if not tab or not tab.get("agent_claimed"):
+                    command["result"] = {"success": False, "error": "User reclaimed browser tab"}
+                    command["event"].set()
+                    _USER_TAB_COMMANDS.pop(command_id, None)
+                    continue
+                return {"command_id": command_id, "tab_id": tab_id, "action": command["action"], "payload": command["payload"]}
+    return None
+
+
+@router.post("/user-tabs/commands/{command_id}/result", dependencies=[Depends(_require_trusted_origin)])
+async def complete_user_tab_command(command_id: str, req: UserTabCommandResult) -> dict[str, Any]:
+    with _USER_TAB_LOCK:
+        command = _USER_TAB_COMMANDS.get(command_id)
+        if command is None:
+            raise HTTPException(status_code=404, detail="Command expired or was cancelled")
+        tab = _USER_TABS.get(command["tab_id"])
+        if not tab or not tab.get("agent_claimed"):
+            _cancel_user_tab_commands(command["tab_id"], "User reclaimed browser tab")
+            raise HTTPException(status_code=409, detail="User reclaimed browser tab")
+        result = req.result if req.success else {"error": req.error or "Browser command failed"}
+        if len(str(result)) > 50_000:
+            result = {"error": "Browser result exceeded the size limit"}
+            req.success = False
+        command["result"] = {"success": req.success, "result": result} if req.success else {"success": False, **result}
+        command["event"].set()
+        _USER_TAB_COMMANDS.pop(command_id, None)
+    return {"accepted": True}
+
+
+@router.post("/user-tabs/{tab_id}/claim", dependencies=[Depends(_require_trusted_origin)])
+async def claim_user_tab_endpoint(tab_id: str) -> dict[str, Any]:
+    try:
+        return claim_user_tab(tab_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/user-tabs/{tab_id}/release", dependencies=[Depends(_require_trusted_origin)])
+async def release_user_tab_endpoint(tab_id: str) -> dict[str, Any]:
+    try:
+        return release_user_tab(tab_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 # Injectable credential-vault store (Hermes ``agent.vault_store.VaultStore`` by
 # default; tests install a fake).  The store protocol used here: add_item,
@@ -69,17 +282,6 @@ def _vault_store(services: Any = None) -> Any:
     from atlas.engine.agent.vault_store import get_vault_store
 
     return get_vault_store()
-
-
-def _require_trusted_origin(request: Request) -> None:
-    """Mirror of the app-level OriginGuard rule for standalone mounts."""
-    trusted = is_trusted(
-        request.headers.get("origin"),
-        request.headers.get(TOKEN_HEADER),
-        fetch_site=request.headers.get("sec-fetch-site"),
-    )
-    if not trusted:
-        raise HTTPException(status_code=403, detail="Requests from this origin are not allowed")
 
 
 # ---------------------------------------------------------------------------
