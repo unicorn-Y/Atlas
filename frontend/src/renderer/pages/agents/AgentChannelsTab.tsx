@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Plus, Radio, Trash2 } from 'lucide-react';
 import { agentsApi, channelsApi, type AgentChannelBinding } from '../../services/persistentApi';
+import { api } from '../../services/api';
 import { Button } from '../../ui/Button';
 import { cn } from '../../ui/cn';
 import { field, SectionTitle } from './shared';
 import type { PersistentAgentRecord } from '../../services/persistentApi';
 
 interface ChannelForm { channel: string; target: string; account: string; mentionNames: string }
+type WebhookBotHealth = Record<string, { accepted: number; failed: number; last_error: string; last_delivery_at: number | null }>;
 const EMPTY_FORM: ChannelForm = { channel: '', target: '', account: '', mentionNames: '' };
 
 /** Channels：这个 Agent 收得到消息的入站绑定（channel + target + 账号）。 */
@@ -17,6 +19,7 @@ export default function AgentChannelsTab({ apiBaseUrl, agent, onToast }: {
   const [gateway, setGateway] = useState<string[]>([]);
   const [form, setForm] = useState<ChannelForm>(EMPTY_FORM);
   const [busy, setBusy] = useState(false);
+  const [webhookBots, setWebhookBots] = useState<WebhookBotHealth>({});
   const base = apiBaseUrl;
   const agentId = agent.id;
 
@@ -24,6 +27,13 @@ export default function AgentChannelsTab({ apiBaseUrl, agent, onToast }: {
     try { setChannels((await agentsApi.listChannels(base, agentId)).channels); } catch { /* 详情由列表兜底 */ }
   }, [base, agentId]);
   useEffect(() => { void reload(); }, [reload]);
+  useEffect(() => {
+    let active = true;
+    api<{ bots?: WebhookBotHealth }>(base, '/api/webhooks/bots/status')
+      .then((value) => { if (active) setWebhookBots(value.bots ?? {}); })
+      .catch(() => { if (active) setWebhookBots({}); });
+    return () => { active = false; };
+  }, [base]);
   useEffect(() => {
     let active = true;
     channelsApi.status(base).then((status) => {
@@ -67,6 +77,11 @@ export default function AgentChannelsTab({ apiBaseUrl, agent, onToast }: {
     <p className="m-0 text-[12.5px] leading-[1.6] text-fg-3 [overflow-wrap:anywhere]">
       绑定后，来自这个渠道 + 目标（群 / 聊天 ID）的消息会交给这个 Agent，而不是主 Atlas。渠道账号的密钥在「设置 → 渠道与 Gateway」里配。
     </p>
+    {channels.some((binding) => binding.channel === 'feishu') && <p className="m-0 rounded-lg bg-sunken px-3 py-2 text-[11.5px] text-fg-3">飞书绑定按群组话题隔离上下文；群组话题协作与增量历史开关在「设置 → 渠道与 Gateway → 飞书」配置。</p>}
+    {!!Object.keys(webhookBots).length && <section aria-label="多 Bot Webhook 状态" className="grid gap-1 rounded-xl bg-sunken px-3 py-2.5">
+      <b className="text-[11.5px] text-fg">多 Bot Webhook 状态</b>
+      {Object.entries(webhookBots).map(([bot, health]) => <div key={bot} className="flex flex-wrap gap-x-2 text-[10.5px] text-fg-3"><code>{bot}</code><span>成功 {health.accepted} · 失败 {health.failed}</span>{health.last_delivery_at && <span>最近 {new Date(health.last_delivery_at * 1000).toLocaleString()}</span>}{health.last_error && <span className="text-danger">{health.last_error}</span>}</div>)}
+    </section>}
 
     <section className="grid gap-2" aria-label="已绑定渠道">
       <SectionTitle hint={<><span className="tabular-nums">{channels.length}</span> 条绑定</>}>入站绑定</SectionTitle>

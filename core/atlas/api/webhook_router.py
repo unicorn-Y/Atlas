@@ -48,8 +48,12 @@ __all__ = [
 from __future__ import annotations
 
 import math
+import os
+import re
 import time
 from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import replace
+from copy import copy
 from typing import Any
 
 import structlog
@@ -85,6 +89,8 @@ WEBHOOK_INGRESS_PATHS = frozenset(_WEBHOOK_PATHS.values())
 DEFAULT_RATE_LIMIT = 60
 DEFAULT_RATE_WINDOW_SECONDS = 60.0
 DEFAULT_RATE_MAX_KEYS = 4_096
+_BOT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+_BOT_HEALTH: dict[str, dict[str, Any]] = {}
 
 
 class SlidingWindowRateLimiter:
@@ -161,6 +167,40 @@ def _rate_rejection(request: Request, provider: str) -> JSONResponse | None:
         content={"detail": "webhook rate limit exceeded"},
         headers={"Retry-After": str(max(1, math.ceil(retry_after)))},
     )
+
+
+def _record_health(key: str, *, ok: bool, error: str = "") -> None:
+    row = _BOT_HEALTH.setdefault(key, {"accepted": 0, "failed": 0, "last_error": "", "last_delivery_at": None})
+    if ok:
+        row["accepted"] += 1
+        row["last_error"] = ""
+    else:
+        row["failed"] += 1
+        row["last_error"] = str(error)[:240]
+    row["last_delivery_at"] = time.time()
+
+
+def get_webhook_bot_health() -> dict[str, dict[str, Any]]:
+    """Return a copy of per-bot delivery health for authenticated/admin surfaces."""
+    return {key: dict(value) for key, value in _BOT_HEALTH.items()}
+
+
+def _provider_for_bot(provider: Any, bot_id: str) -> Any:
+    """Bind a provider adapter to its own bot secret without mutating the registry."""
+    if not _BOT_ID_RE.fullmatch(bot_id):
+        raise WebhookHttpError(404, "unknown webhook bot")
+    secret_name = f"ATLAS_{provider.name.upper()}_BOT_{bot_id.upper().replace('-', '_').replace('.', '_')}_WEBHOOK_SECRET"
+    secret = str(os.environ.get(secret_name, "") or "").strip()
+    if not secret:
+        raise WebhookHttpError(503, f"webhook secret is unavailable; set {secret_name}")
+    bound = copy(provider)
+    if hasattr(bound, "_secret_resolver"):
+        if hasattr(bound, "_secret"):
+            bound._secret = ""
+        bound._secret_resolver = lambda: secret
+    else:
+        bound._secret = secret
+    return bound
 
 router = APIRouter(tags=["webhooks"])
 
@@ -245,20 +285,23 @@ def _summary(delivery: WebhookDelivery, result: Any) -> dict[str, Any]:
 
 
 async def _handle_delivery_request(
-    request: Request, provider: Any, path: str,
+    request: Request, provider: Any, path: str, *, bot_id: str | None = None,
 ) -> JSONResponse:
     """Authenticate, de-duplicate and dispatch one provider delivery."""
     delivery: WebhookDelivery | None = None
     store: Any = None
     claimed = False
     try:
-        reject = _rate_rejection(request, provider.name)
+        health_key = f"{provider.name}/{bot_id}" if bot_id else provider.name
+        reject = _rate_rejection(request, health_key)
         if reject is not None:
             log.warning("webhook.rate_limited", provider=provider.name, path=path)
             return reject
         provider.validate_content_type(request.headers)
         body = await read_bounded_body(request, provider.max_body_bytes)
         delivery = provider.verify(request.headers, body)
+        if bot_id:
+            delivery = replace(delivery, provider=f"{delivery.provider}:{bot_id}", payload={**delivery.payload, "bot_id": bot_id})
         store = get_webhook_delivery_store()
         if not store.claim(delivery.provider, delivery.delivery_id):
             log.info(
@@ -278,6 +321,7 @@ async def _handle_delivery_request(
             )
         claimed = True
         result = await get_webhook_dispatcher()(delivery)
+        _record_health(health_key, ok=True)
         log.info(
             "webhook.delivery_accepted",
             provider=delivery.provider,
@@ -286,6 +330,8 @@ async def _handle_delivery_request(
         )
         return JSONResponse(status_code=202, content=_summary(delivery, result))
     except WebhookHttpError as exc:
+        if bot_id:
+            _record_health(f"{provider.name}/{bot_id}", ok=False, error=exc.detail)
         # A 5xx after the claim means the runtime never accepted the delivery;
         # release it so a provider retry is not swallowed as a duplicate.
         if claimed and exc.status_code >= 500 and delivery is not None and store is not None:
@@ -298,6 +344,8 @@ async def _handle_delivery_request(
         )
         return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
     except Exception as exc:  # noqa: BLE001 - stable ingress failure, never a traceback
+        if bot_id:
+            _record_health(f"{provider.name}/{bot_id}", ok=False, error=str(exc))
         if claimed and delivery is not None and store is not None:
             _release_claim(store, delivery)
         log.exception("webhook.ingress_failed", error=str(exc))
@@ -333,6 +381,24 @@ async def receive_generic_webhook(request: Request) -> JSONResponse:
     """Authenticate, de-duplicate and dispatch one generic HMAC V2 delivery."""
     return await _handle_delivery_request(
         request, get_webhook_registry().resolve_http("generic"), GENERIC_WEBHOOK_PATH)
+
+
+@router.post("/api/webhooks/{provider_name}/bots/{bot_id}", status_code=202)
+async def receive_bot_webhook(request: Request, provider_name: str, bot_id: str) -> JSONResponse:
+    """Receive a provider delivery for a distinct bot identity and secret."""
+    provider = get_webhook_registry().resolve_http(provider_name)
+    try:
+        provider = _provider_for_bot(provider, bot_id)
+    except WebhookHttpError as exc:
+        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+    return await _handle_delivery_request(
+        request, provider, request.url.path, bot_id=bot_id)
+
+
+@router.get("/api/webhooks/bots/status")
+async def webhook_bot_status() -> dict[str, Any]:
+    """Operational counters only; never includes configured signing secrets."""
+    return {"bots": get_webhook_bot_health()}
 
 
 def _release_claim(store: Any, delivery: WebhookDelivery) -> None:
@@ -409,7 +475,10 @@ class WebhookIngressMiddleware:
         if (
             scope.get("type") == "http"
             and str(scope.get("method") or "").upper() == "POST"
-            and scope.get("path") in self.paths
+            and (
+                scope.get("path") in self.paths
+                or bool(re.fullmatch(r"/api/webhooks/[a-z0-9_-]+/bots/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", str(scope.get("path") or "")))
+            )
         ):
             await self.webhook_app(scope, receive, send)
             return
@@ -427,6 +496,7 @@ __all__ = [
     "WebhookIngressMiddleware",
     "get_webhook_dispatcher",
     "get_webhook_ingress_app",
+    "get_webhook_bot_health",
     "read_bounded_body",
     "router",
     "set_webhook_dispatcher",

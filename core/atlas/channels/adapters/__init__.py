@@ -8,10 +8,12 @@ def register_builtin_channels(register) -> None:
     from atlas.channels.adapters.email import EmailAdapter
     from atlas.channels.adapters.telegram import TelegramAdapter
     from atlas.channels.adapters.webhook import WebhookAdapter
+    from atlas.channels.adapters.wechat_personal import WeChatPersonalAdapter
 
     register("telegram", TelegramAdapter)
     register("webhook", WebhookAdapter)
     register("email", EmailAdapter)
+    register("wechat_personal", WeChatPersonalAdapter)
 
     # Optional adapters are independent: a missing SDK must not hide later
     # adapters from the registry (a previous early return skipped all of them).

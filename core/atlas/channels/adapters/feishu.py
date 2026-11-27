@@ -48,6 +48,7 @@ from atlas.channels.contract import (
     SendResult,
     causality_fields,
 )
+from atlas.channels.topic_collaboration import get_topic_collaboration_engine, topic_key
 from atlas.engine.agent.redact import redact_for_egress
 
 logger = logging.getLogger(__name__)
@@ -145,6 +146,34 @@ def _flatten_post(content: dict[str, Any]) -> str:
     return text or title
 
 
+def _post_attachments(content: dict[str, Any]) -> list[Attachment]:
+    """Extract files and media embedded in Feishu post/rich_text bodies."""
+    found: list[Attachment] = []
+    for value in content.get("files") or []:
+        if not isinstance(value, dict):
+            continue
+        found.append(Attachment(kind=MessageType.FILE,
+            filename=str(value.get("name") or value.get("file_name") or ""),
+            meta={key: value.get(key) for key in ("file_key", "image_key", "media_key", "file_token") if value.get(key)}))
+    for block in content.get("content") or []:
+        if not isinstance(block, list):
+            continue
+        for element in block:
+            if not isinstance(element, dict):
+                continue
+            tag = str(element.get("tag") or "")
+            if tag not in {"img", "image", "file", "media", "audio", "video"}:
+                continue
+            raw = element.get(tag) if isinstance(element.get(tag), dict) else element
+            kind = MessageType.IMAGE if tag in {"img", "image"} else (
+                MessageType.AUDIO if tag == "audio" else MessageType.VIDEO if tag in {"media", "video"} else MessageType.FILE)
+            metadata = {key: raw.get(key) for key in ("file_key", "image_key", "media_key", "file_token", "token") if raw.get(key)}
+            if metadata:
+                found.append(Attachment(kind=kind,
+                    filename=str(raw.get("file_name") or raw.get("name") or ""), meta=metadata))
+    return found
+
+
 class FeishuAdapter(ChannelAdapter):
     """lark-oapi adapter. SDK imported lazily; see :meth:`is_available`."""
 
@@ -162,6 +191,7 @@ class FeishuAdapter(ChannelAdapter):
             config.get("verification_token") or self._secret("verification_token") or "")
         self._encrypt_key = str(config.get("encrypt_key") or self._secret("encrypt_key") or "")
         self._bot_open_id = str(config.get("bot_open_id") or self._secret("bot_open_id") or "")
+        self._topic_collaboration = bool(config.get("topic_collaboration", False))
         self._client: Any = None
         self._lark: Any = None
         self._ws_client: Any = None
@@ -364,8 +394,7 @@ class FeishuAdapter(ChannelAdapter):
             return None
         header = _get(data, "header") or {}
         sender = _get(data, "event", "sender") or {}
-        if str(_get(sender, "sender_type") or "user") != "user":
-            return None  # bot/self echoes never reach the gateway
+        sender_type = str(_get(sender, "sender_type") or "user")
 
         try:
             content = json.loads(str(_get(message, "content") or "{}"))
@@ -376,6 +405,16 @@ class FeishuAdapter(ChannelAdapter):
         mtype = str(_get(message, "message_type") or "text")
 
         mentions = [m for m in (_get(message, "mentions") or []) if isinstance(m, dict)]
+        chat_type = str(_get(message, "chat_type") or "p2p")
+        native_thread_id = str(_get(message, "thread_id") or _get(message, "root_id") or "")
+        sender_open_id = str(_get(sender, "sender_id", "open_id") or _get(sender, "sender_id", "user_id") or "")
+        # Accept collaborator bots in an explicit group topic, while still suppressing
+        # this adapter's own echoes so one bot cannot loop on its reply.
+        if sender_type != "user" and not (
+            chat_type == "group" and (native_thread_id or mentions)
+            and not (self._bot_open_id and sender_open_id == self._bot_open_id)
+        ):
+            return None
         mention_map: dict[str, str] = {}
         for mention in mentions:
             key = str(mention.get("key") or "")
@@ -388,6 +427,8 @@ class FeishuAdapter(ChannelAdapter):
         attachments: list[Attachment] = []
         if mtype in ("text", "post", "rich_text"):
             text = str(content.get("text") or "") if mtype == "text" else _flatten_post(content)
+            if mtype in ("post", "rich_text"):
+                attachments.extend(_post_attachments(content))
         elif mtype == "image":
             kind = MessageType.IMAGE
             attachments.append(Attachment(
@@ -434,13 +475,10 @@ class FeishuAdapter(ChannelAdapter):
             ts = float(create_time) / 1000.0 if create_time else 0.0
         except ValueError:
             ts = 0.0
-        chat_type = str(_get(message, "chat_type") or "p2p")
-        sender_id = str(_get(sender, "sender_id", "open_id")
-                        or _get(sender, "sender_id", "user_id") or "")
+        sender_id = sender_open_id
         event_raw = {"message": message if isinstance(message, dict) else str(message)}
-        sender_type = str(_get(sender, "sender_type") or "")
         event_id_value = event_id or str(_get(message, "message_id") or "")
-        return MessageEvent(
+        event = MessageEvent(
             channel=self.name,
             account=self.account_id(),
             event_id=event_id_value,
@@ -449,8 +487,8 @@ class FeishuAdapter(ChannelAdapter):
             sender_is_bot=sender_type in {"app", "bot"},
             kind=kind if (attachments or not text) else MessageType.TEXT,
             text=text,
-            thread_id="",
-            sender_name="",
+            thread_id=native_thread_id,
+            sender_name=str(_get(sender, "name") or _get(sender, "sender_name") or ""),
             is_group=chat_type == "group",
             is_mention=is_mention,
             mentions=list(dict.fromkeys(
@@ -466,6 +504,26 @@ class FeishuAdapter(ChannelAdapter):
             raw=event_raw,
             **causality_fields(event_raw, self.name, event_id_value),
         )
+        if event.is_group and self._topic_collaboration:
+            key = topic_key(event.channel, event.account, event.chat_id, event.thread_id)
+            collaboration = get_topic_collaboration_engine()
+            collaboration.record_message(key, {
+                "event_id": event.event_id, "ts": event.ts, "sender_id": event.sender_id,
+                "sender_name": event.sender_name, "text": event.text,
+                "reply_to_event_id": event.reply_to_event_id,
+                "attachments": [{"kind": item.kind.value, "filename": item.filename,
+                                 "meta": dict(item.meta)} for item in event.attachments],
+            })
+            for attachment in event.attachments:
+                resource_id = str(attachment.meta.get("file_key") or attachment.meta.get("image_key") or
+                                  attachment.meta.get("media_key") or attachment.meta.get("file_token") or "")
+                if resource_id:
+                    collaboration.index_resource(key, resource_id, {
+                        "message_id": event.event_id, "resource_id": resource_id,
+                        "kind": attachment.kind.value, "filename": attachment.filename,
+                        "meta": dict(attachment.meta),
+                    })
+        return event
 
     async def download_inbound_audio(self, event: MessageEvent, attachment: Attachment) -> bytes:
         """Download one received voice resource through Feishu's authenticated SDK."""
