@@ -946,6 +946,7 @@ function AppContent() {
   const [side, setSide] = useState<{ open: boolean; question?: string; blank?: boolean }>({ open: false });
   const sideChatParams = useMemo(() => new URLSearchParams(window.location.search), []);
   const sideChatWindow = sideChatParams.get('sideChat') === '1';
+  const remoteReadOnly = sideChatParams.get('remoteReadOnly') === '1';
   const sideChatQuestion = sideChatParams.get('question') || undefined;
   const [schedulePromptOpen, setSchedulePromptOpen] = useState(false);
   const scheduleBypass = useRef(false);
@@ -4187,7 +4188,7 @@ function AppContent() {
             <div className="mt-2 flex min-w-0 flex-wrap items-center gap-1 px-1 text-[11.5px] leading-none text-fg-3" aria-label="运行设置">{runTools}</div></>} />}
 
         {view === 'chat' && <div className="flex min-h-0 flex-1">
-          <ErrorBoundary label="会话窗格"><Suspense fallback={<BlockLoading variant="panel" label="会话窗格" />}><PaneWorkspace besideId={focusedLayout ? '' : besideId} activeId={store.activeConversationId} conversations={store.conversations} username={username}
+          <ErrorBoundary label="会话窗格"><Suspense fallback={<BlockLoading variant="panel" label="会话窗格" />}><PaneWorkspace besideId={focusedLayout ? '' : besideId} activeId={store.activeConversationId} conversations={store.conversations} username={username} remoteReadOnly={remoteReadOnly}
             onSwitch={(conversation) => { const previous = store.activeConversationId; void openConversation(conversation); setBesideId(previous); }}
             onRemove={(id) => { if (besideId === id) setBesideId(''); }}>
           <div className={`relative flex min-h-0 min-w-0 flex-1 flex-col ${paneCount > 0 && mainPaneFocused ? 'ring-1 ring-inset ring-brand/60' : ''}`} onPointerDown={() => setMainPaneFocused(true)}>

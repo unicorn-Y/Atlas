@@ -16,8 +16,16 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 import yaml
+from atlas.runtime.command_registry import (
+    dynamic_commands_revision as user_command_registry_revision,
+    refresh_dynamic_commands,
+)
 
 logger = logging.getLogger(__name__)
+
+def refresh_user_command_registry() -> int:
+    """Signal that file-backed user/project command definitions have changed."""
+    return refresh_dynamic_commands()
 
 
 class CommandInvocationStore:
@@ -263,6 +271,7 @@ def list_user_commands(
     if workspace is not None:
         root = Path(workspace)
         sources.extend((
+            CommandSource("atlas-project", root / ".atlas" / "commands", 35),
             CommandSource("claude-project", root / ".claude" / "commands", 30),
             CommandSource("agents-project", root / ".agents" / "commands", 20),
         ))

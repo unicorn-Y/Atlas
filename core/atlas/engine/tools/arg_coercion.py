@@ -143,6 +143,16 @@ def _coerce_value(value: str, expected_type, schema: dict | None = None):
     if _schema_allows_null(schema) and value.strip().lower() == "null":
         return None
 
+    # Enum-backed parameters often arrive as strings even when the schema's
+    # enum contains typed values. Accept only a single unambiguous display match.
+    if expected_type != "string" and isinstance(schema, dict) and isinstance(schema.get("enum"), list):
+        normalized = value.strip().casefold()
+        enum_matches = [item for item in schema["enum"]
+                        if isinstance(item, (bool, int, float))
+                        and str(item).casefold() == normalized]
+        if len(enum_matches) == 1:
+            return enum_matches[0]
+
     if isinstance(expected_type, list):
         return next((r for t in expected_type if (r := _coerce_value(value, t, schema=schema)) is not value), value)
 
@@ -194,8 +204,11 @@ def _coerce_number(value: str, integer_only: bool = False):
 
 
 def _coerce_boolean(value: str):
-    """Parse "true"/"false" (case-insensitive); original string otherwise."""
-    return {"true": True, "false": False}.get(value.strip().lower(), value)
+    """Parse common explicit boolean spellings; preserve anything ambiguous."""
+    return {
+        "true": True, "yes": True, "on": True, "1": True,
+        "false": False, "no": False, "off": False, "0": False,
+    }.get(value.strip().lower(), value)
 
 
 # JSON-Schema scalar/container type -> coercer; "null" and unions are handled in _coerce_value.

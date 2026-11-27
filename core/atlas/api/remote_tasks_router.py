@@ -6,6 +6,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 
 from atlas.remote_tasks import RemoteTaskStore
+from atlas.api.wsl_policy_router import parse_managed_workspace, probe_managed_workspace
 
 router = APIRouter(prefix="/api/remote-tasks", tags=["remote-tasks"])
 _store = RemoteTaskStore()
@@ -34,6 +35,23 @@ def start_remote_tasks() -> None:
 
 async def stop_remote_tasks() -> None:
     await _store.close()
+
+
+@router.post("/workspaces/test")
+async def test_managed_workspace(body: dict[str, Any]) -> dict[str, Any]:
+    """Probe a WSL/Docker workspace through its own CLI transport."""
+    workspace = str(body.get("workspace") or "").strip()
+    try:
+        identity = parse_managed_workspace(workspace)
+        result = await probe_managed_workspace(workspace)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except (ConnectionError, OSError, RuntimeError) as exc:
+        raise _offline_error(exc) from exc
+    return {**result, "workspaceIdentity": {
+        "workspaceKey": {"host_type": identity["kind"], "host_id": identity["authority"]},
+        "workspacePath": identity["path"],
+    }}
 
 
 @router.get("/environments")
