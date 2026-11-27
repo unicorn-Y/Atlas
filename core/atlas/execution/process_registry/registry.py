@@ -104,6 +104,10 @@ class ProcessRegistry:
         )
         self._install_id = _install_id(self.root)
         self._records: dict[str, ProcessRecord] = {}
+        # Completion delivery is at-most-once per branch generation. Failed
+        # delivery can release a claim for retry; rearming advances the fence.
+        self._notification_generations: dict[str, int] = {}
+        self._notification_claims: dict[str, set[str]] = {}
         self._lock = threading.RLock()
         self._closed = False
         self._supervisor = None
@@ -144,6 +148,52 @@ class ProcessRegistry:
     def refuse_writers(self, home: str | None = None) -> bool:
         """Whether a live registered backend still holds ``home`` (default: this root)."""
         return self.ledger.refuse_writers(self.home if home is None else home)
+
+    def set_notification_generation(self, record_id: str, generation: int) -> bool:
+        """Fence notification claims to a record's active branch generation.
+
+        A newer generation clears claims from the old branch. Older or equal
+        generations cannot rewind state and contaminate current completions.
+        """
+        key = str(record_id)
+        value = int(generation)
+        if value < 0:
+            raise ValueError("generation must be non-negative")
+        with self._lock:
+            current = self._notification_generations.get(key, -1)
+            if value <= current:
+                return False
+            self._notification_generations[key] = value
+            self._notification_claims[key] = set()
+            return True
+
+    def claim_notification(self, record_id: str, notification_id: str,
+                           generation: int) -> bool:
+        """Atomically claim one notification, rejecting duplicates/stale branches."""
+        key, event_id, value = str(record_id), str(notification_id), int(generation)
+        if not event_id:
+            raise ValueError("notification_id is required")
+        with self._lock:
+            if self._notification_generations.get(key) != value:
+                return False
+            claims = self._notification_claims.setdefault(key, set())
+            if event_id in claims:
+                return False
+            claims.add(event_id)
+            return True
+
+    def release_notification(self, record_id: str, notification_id: str,
+                             generation: int) -> bool:
+        """Release a failed delivery claim, only within its original generation."""
+        key, event_id, value = str(record_id), str(notification_id), int(generation)
+        with self._lock:
+            if self._notification_generations.get(key) != value:
+                return False
+            claims = self._notification_claims.get(key)
+            if claims is None or event_id not in claims:
+                return False
+            claims.remove(event_id)
+            return True
 
     # --- spawn ---------------------------------------------------------
 

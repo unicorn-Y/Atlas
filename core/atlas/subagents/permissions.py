@@ -88,6 +88,7 @@ class PermissionScope:
     depth: int = 0
     agent_type: str = "general"
     role: str = "leaf"
+    memory_namespace: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.scope_id, str) or not self.scope_id.strip():
@@ -143,6 +144,7 @@ class PermissionScope:
             "depth": self.depth,
             "agent_type": self.agent_type,
             "role": self.role,
+            "memory_namespace": self.memory_namespace,
         }
 
     # -- narrowing --
@@ -157,6 +159,7 @@ class PermissionScope:
         worktree: WorktreeBinding | None = None,
         agent_type: str | None = None,
         role: str | None = None,
+        memory_namespace: str | None = None,
     ) -> PermissionScope:
         """Derive a child scope that is provably no wider than this one.
 
@@ -210,6 +213,7 @@ class PermissionScope:
             depth=self.depth + 1,
             agent_type=str(agent_type or self.agent_type),
             role=str(role or "leaf"),
+            memory_namespace=(self.memory_namespace if memory_namespace is None else str(memory_namespace)),
         )
 
 

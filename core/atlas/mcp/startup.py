@@ -251,6 +251,7 @@ class McpStartupReport:
     specs: int = 0
     started: dict[str, dict[str, Any]] = field(default_factory=dict)
     failed: dict[str, str] = field(default_factory=dict)
+    diagnostics: dict[str, dict[str, Any]] = field(default_factory=dict)
     skipped: dict[str, str] = field(default_factory=dict)
     registered: dict[str, list[str]] = field(default_factory=dict)
     bridge_installed: bool = False
@@ -271,6 +272,7 @@ class McpStartupReport:
                 for name, payload in self.started.items()
             },
             "failed": dict(self.failed),
+            "diagnostics": {name: dict(value) for name, value in self.diagnostics.items()},
             "skipped": dict(self.skipped),
             "registered": {name: list(names) for name, names in self.registered.items()},
             "bridge_installed": self.bridge_installed,
@@ -505,6 +507,20 @@ async def autostart_mcp_manager(
             raise
         except (McpError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as exc:  # noqa: BLE001 - a broken server degrades
             report.failed[name] = f"{type(exc).__name__}: {exc}"
+            # Keep machine-readable state/reason beside the concise startup
+            # error so diagnostics surfaces can explain auth/config/transport
+            # failures without parsing exception prose.
+            try:
+                status = manager.status_for(name)
+                report.diagnostics[name] = {
+                    "state": status.get("state"),
+                    "client_state": status.get("client_state"),
+                    "error": status.get("error"),
+                    "last_error": status.get("last_error"),
+                    "last_error_code": (status.get("stats") or {}).get("last_error_code"),
+                }
+            except (McpError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
+                report.diagnostics[name] = {"state": "failed", "error": "status_unavailable"}
             return
         report.started[name] = status
 

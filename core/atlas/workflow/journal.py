@@ -53,6 +53,15 @@ CREATE INDEX IF NOT EXISTS workflow_events_by_type
     ON workflow_events(workflow_id, timestamp);
 CREATE INDEX IF NOT EXISTS workflow_node_commits_by_node
     ON workflow_node_commits(workflow_id, node_id);
+CREATE TABLE IF NOT EXISTS workflow_node_cache (
+    cache_key TEXT PRIMARY KEY,
+    workspace TEXT NOT NULL,
+    output TEXT,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS workflow_node_cache_by_workspace
+    ON workflow_node_cache(workspace, updated_at);
 """
 
 
@@ -274,6 +283,47 @@ class WorkflowJournal:
     def committed_node_ids(self, workflow_id: str) -> set[str]:
         """Return the ids of nodes whose side effects are durably committed."""
         return set(self.node_commits(workflow_id))
+
+    def cached_node(self, workspace: str, cache_key: str) -> dict[str, Any] | None:
+        """Return an explicitly cacheable node result for the same workspace."""
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT output,metadata_json,updated_at FROM workflow_node_cache "
+                "WHERE workspace=? AND cache_key=?", (workspace, cache_key),
+            ).fetchone()
+        if row is None:
+            return None
+        try:
+            metadata = json.loads(row[1]) if row[1] else {}
+        except (TypeError, ValueError):
+            metadata = {}
+        if not isinstance(metadata, dict) or not metadata.get("cacheable") or metadata.get("workspace_write"):
+            return None
+        return {"output": row[0], "metadata": metadata, "updated_at": row[2]}
+
+    def cache_node(self, workspace: str, cache_key: str, output: str | None,
+                   metadata: dict[str, Any]) -> None:
+        """Persist only results the runner explicitly marked side-effect-free."""
+        if not metadata.get("cacheable") or metadata.get("workspace_write"):
+            return
+        metadata_json = json.dumps(metadata, ensure_ascii=False, separators=(",", ":"))
+        with self._lock, self._connect() as connection:
+            connection.execute(
+                "INSERT INTO workflow_node_cache(cache_key,workspace,output,metadata_json,updated_at) "
+                "VALUES(?,?,?,?,?) ON CONFLICT(cache_key) DO UPDATE SET "
+                "workspace=excluded.workspace,output=excluded.output,metadata_json=excluded.metadata_json,updated_at=excluded.updated_at",
+                (cache_key, workspace, output, metadata_json, _utc_now()),
+            )
+
+    def invalidate_node_cache(self, workspace: str, cache_keys: set[str]) -> None:
+        """Drop cache entries when a completed node reports a workspace write."""
+        if not cache_keys:
+            return
+        with self._lock, self._connect() as connection:
+            connection.executemany(
+                "DELETE FROM workflow_node_cache WHERE workspace=? AND cache_key=?",
+                [(workspace, key) for key in cache_keys],
+            )
 
     def latest_sequence(self, workflow_id: str) -> int:
         """Return the newest durable event sequence of a run (0 when none)."""
