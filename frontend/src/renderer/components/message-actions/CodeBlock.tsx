@@ -3,10 +3,11 @@ import { createPortal } from 'react-dom';
 import ReactMarkdown from 'react-markdown';
 import rehypeHighlight from 'rehype-highlight';
 import remarkGfm from 'remark-gfm';
-import { Maximize2, MoreHorizontal, X } from 'lucide-react';
+import { Maximize2, MoreHorizontal, Terminal, X } from 'lucide-react';
 import ClipboardAction from './ClipboardAction';
 import ImagePreview from './ImagePreview';
 import { useAtlasStore } from '../../store/useAtlasStore';
+import { queueGuidedTerminalDelivery } from '../../shell/panels/terminal/guidedTerminalDelivery';
 
 export type ContextAction = { id: string; label: string; onSelect: () => void | Promise<void>; restoreFocus?: boolean };
 type ContextMenuCloseReason = 'escape' | 'select' | 'outside' | 'tab';
@@ -222,10 +223,26 @@ export default function CodeBlock({ source, language, children }: {
   const [fontScale, setFontScale] = useState(1);
   const [view, setView] = useState<'source' | 'preview' | 'diff'>('source');
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
+  const [terminalStatus, setTerminalStatus] = useState('');
   const contextTriggerRef = useRef<HTMLButtonElement>(null);
   const markdown = /^(?:markdown|md)$/i.test(language ?? '');
   const svg = /^(?:svg|image\/svg\+xml)$/i.test(language ?? '');
   const diff = /^(?:diff|patch)$/i.test(language ?? '');
+  const shell = /^(?:language-)?(?:shell|sh|bash|zsh|powershell|pwsh|ps1)$/i.test(language ?? '');
+  const sendToTerminal = () => {
+    const workspaces = Array.from(document.querySelectorAll<HTMLElement>('[data-terminal-workspace]'))
+      .filter((workspace) => workspace.getClientRects().length > 0);
+    const workspace = workspaces.at(-1);
+    const activeTab = workspace?.querySelector<HTMLButtonElement>('[data-terminal-tab][aria-selected="true"][data-terminal-tab-kind="pty"]');
+    const scope = workspace?.dataset.terminalWorkspace;
+    const tabId = activeTab?.dataset.terminalTabId;
+    if (!scope || !tabId) {
+      setTerminalStatus('请先打开一个终端标签');
+      return;
+    }
+    const queued = queueGuidedTerminalDelivery(`${scope}:${tabId}`, `${source.replace(/\r?\n$/, '')}\r`);
+    setTerminalStatus(queued ? '已投递到当前终端' : '没有可投递的命令');
+  };
   const contextActions: ContextAction[] = [
     ...(source ? [
       { id: 'copy', label: '复制代码', onSelect: () => navigator.clipboard.writeText(source) },
@@ -261,6 +278,9 @@ export default function CodeBlock({ source, language, children }: {
         {diff && <button type="button" onClick={() => setView('diff')} aria-pressed={view === 'diff'} title="着色显示差异行"
           className={`inline-flex h-7 items-center rounded-md px-2 text-[11.5px] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand ${view === 'diff' ? 'bg-hover text-fg' : 'text-fg-3 hover:bg-hover hover:text-fg'}`}>Diff</button>}
         <ClipboardAction text={source} label="复制代码" />
+        {shell && source.trim() && <button type="button" onClick={sendToTerminal} aria-label="在终端运行" title="在当前终端运行"
+          className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11.5px] text-fg-3 hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand"><Terminal size={13} />运行</button>}
+        {terminalStatus && <span role="status" className="text-[10.5px] text-fg-3">{terminalStatus}</span>}
         {contextActions.length > 0 && <button ref={contextTriggerRef} type="button" aria-label="更多代码操作" title="更多代码操作"
           aria-haspopup="menu" aria-expanded={Boolean(contextMenu)} onClick={openContextMenuFromButton}
           className="grid size-7 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand">

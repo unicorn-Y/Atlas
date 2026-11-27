@@ -63,8 +63,16 @@ class SenseVoiceProvider:
         for name in _MODEL_FILE_NAMES:
             model = self._model_dir / name
             tokens = self._model_dir / "tokens.txt"
-            if model.is_file() and tokens.is_file():
-                return model, tokens
+            try:
+                if (
+                    model.is_file()
+                    and model.stat().st_size > 0
+                    and tokens.is_file()
+                    and tokens.stat().st_size > 0
+                ):
+                    return model, tokens
+            except OSError:
+                continue
         return None
 
     def status(self) -> ProviderStatus:
@@ -87,7 +95,8 @@ class SenseVoiceProvider:
                 ready=False,
                 detail=f"本地 SenseVoice 模型未就绪：{self._model_dir}",
                 hint=(
-                    "将 SenseVoice int8 模型（model.int8.onnx 与 tokens.txt）放到该目录，"
+                    "本地模型或 tokens 文件缺失/为空；重新下载模型或将完整的 SenseVoice int8 模型 "
+                    "（model.int8.onnx 与 tokens.txt）放到该目录，"
                     f"或运行既有语音模型下载（来源：{MODEL_URL}）。"
                 ),
             )
@@ -179,7 +188,7 @@ class SenseVoiceProvider:
                 VoiceErrorCode.MODEL_UNAVAILABLE,
                 f"本地 SenseVoice 模型未就绪：{self._model_dir}",
                 status_code=503,
-                hint="请先准备 model.int8.onnx 与 tokens.txt。",
+                hint=f"模型文件缺失或为空；请重新下载 SenseVoice 模型后重试（{MODEL_URL}）。",
             )
         try:
             import sherpa_onnx
@@ -205,7 +214,7 @@ class SenseVoiceProvider:
                 VoiceErrorCode.MODEL_UNAVAILABLE,
                 f"本地 SenseVoice 模型加载失败：{type(exc).__name__}",
                 status_code=503,
-                hint="模型文件可能不完整；请重新准备模型后重试。",
+                hint=f"模型文件可能不完整；请重新下载 SenseVoice 模型后重试（{MODEL_URL}）。",
             ) from exc
         self._recognizer = recognizer
         self._recognizer_language = language

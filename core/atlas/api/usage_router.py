@@ -444,8 +444,42 @@ async def get_usage(
                 "output_tokens": 0, "cached_input_tokens": 0,
                 "cache_hit_rate": None, "est_cost": 0}}
     report = await usage_ledger.query(start=from_, end=to, group_by=group_by, model=model)
-    model_rows = await usage_ledger.query(start=from_, end=to, group_by="model")
-    return {**report, "models": [row["key"] for row in model_rows.get("rows", [])]}
+    model_rows = await usage_ledger.query(start=from_, end=to, group_by="model", model=model)
+    available_model_rows = (await usage_ledger.query(start=from_, end=to, group_by="model")
+                            if model else model_rows)
+    conversation_rows = await usage_ledger.query(start=from_, end=to, group_by="conversation", model=model)
+    providers: dict[str, dict[str, Any]] = {}
+    for row in model_rows.get("rows", []):
+        key = str(row.get("key", ""))
+        provider = key.split("/", 1)[0] if "/" in key else "unknown"
+        target = providers.setdefault(provider, {
+            "key": provider, "label": provider, "runs": 0, "input_tokens": 0,
+            "output_tokens": 0, "cached_input_tokens": 0, "est_cost": 0.0,
+            "_priced": True,
+        })
+        target["runs"] += int(row.get("runs", 0) or 0)
+        for field in ("input_tokens", "output_tokens", "cached_input_tokens"):
+            target[field] += int(row.get(field, 0) or 0)
+        cost = row.get("est_cost")
+        if cost is None:
+            target["_priced"] = False
+        else:
+            target["est_cost"] += float(cost)
+    provider_rows = []
+    for row in providers.values():
+        row["cache_hit_rate"] = (row["cached_input_tokens"] / row["input_tokens"]
+                                  if row["input_tokens"] else None)
+        if not row.pop("_priced"):
+            row["est_cost"] = None
+        provider_rows.append(row)
+    provider_rows.sort(key=lambda row: row["input_tokens"] + row["output_tokens"], reverse=True)
+    return {
+        **report,
+        "models": [row["key"] for row in available_model_rows.get("rows", [])],
+        "by_model": model_rows.get("rows", []),
+        "by_provider": provider_rows,
+        "by_conversation": conversation_rows.get("rows", []),
+    }
 
 
 @router.get("/api/safety")

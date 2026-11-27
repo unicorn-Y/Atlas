@@ -26,6 +26,7 @@ MODEL_NAME = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09"
 MODEL_URL = f"https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/{MODEL_NAME}.tar.bz2"
 VAD_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx"
 FFMPEG_URL = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
+_SILENCE_RMS_THRESHOLD = 0.008
 
 
 def filter_transcription(text: str) -> str:
@@ -54,7 +55,7 @@ class ASRManager:
 
     def status(self) -> dict[str, Any]:
         model = self.root / MODEL_NAME
-        ready = (model / "model.int8.onnx").is_file() and (model / "tokens.txt").is_file() and (self.root / "silero_vad.onnx").is_file()
+        ready = self._assets_ready(model, self.root / "silero_vad.onnx")
         if self._recognizer is not None and time.monotonic() - self._last_used > 600:
             self._recognizer = self._vad = None
         ffmpeg = self._ffmpeg_path()
@@ -63,6 +64,15 @@ class ASRManager:
                 "downloading": self.downloading, "progress": round(self.progress, 3),
                 "detail": self.detail, "ffmpeg_ready": ffmpeg_ready,
                 "ffmpeg_progress": round(self.ffmpeg_progress, 3), "ffmpeg_detail": self.ffmpeg_detail}
+
+    @staticmethod
+    def _assets_ready(model: Path, vad: Path) -> bool:
+        """Treat truncated/empty downloads as unavailable so they can be retried."""
+        required = (model / "model.int8.onnx", model / "tokens.txt", vad)
+        try:
+            return all(path.is_file() and path.stat().st_size > 0 for path in required)
+        except OSError:
+            return False
 
     async def download(self) -> None:
         async with self._download_lock:
@@ -138,6 +148,7 @@ class ASRManager:
         self.root.mkdir(parents=True, exist_ok=True)
         archive = self.root / f"{MODEL_NAME}.tar.bz2"
         temporary = self.root / "silero_vad.onnx.part"
+        stage = self.root / ".extracting"
 
         def get(url: str, destination: Path, offset: float, span: float) -> None:
             with urllib.request.urlopen(url, timeout=60) as response, destination.open("wb") as output:
@@ -148,29 +159,46 @@ class ASRManager:
                     done += len(block)
                     self.progress = offset + span * (done / total if total else 0)
 
-        get(MODEL_URL, archive, 0, 0.95)
-        stage = self.root / ".extracting"
-        if stage.exists():
-            shutil.rmtree(stage)
-        stage.mkdir()
-        with tarfile.open(archive, "r:bz2") as bundle:
-            root = stage.resolve()
-            for member in bundle.getmembers():
-                target = (stage / member.name).resolve()
-                if target != root and root not in target.parents:
-                    raise ValueError("model archive contains an unsafe path")
-                if member.isfile():
-                    source = bundle.extractfile(member)
-                    if source is None:
-                        continue
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    with source, target.open("wb") as output:
-                        shutil.copyfileobj(source, output)
-        shutil.move(str(stage / MODEL_NAME), str(self.root / MODEL_NAME))
-        stage.rmdir()
-        get(VAD_URL, temporary, 0.95, 0.05)
-        temporary.replace(self.root / "silero_vad.onnx")
-        archive.unlink(missing_ok=True)
+        try:
+            get(MODEL_URL, archive, 0, 0.95)
+            if archive.stat().st_size < 1024:
+                raise ValueError("SenseVoice model archive is unexpectedly small")
+            if stage.exists():
+                shutil.rmtree(stage)
+            stage.mkdir()
+            with tarfile.open(archive, "r:bz2") as bundle:
+                root = stage.resolve()
+                for member in bundle.getmembers():
+                    target = (stage / member.name).resolve()
+                    if target != root and root not in target.parents:
+                        raise ValueError("model archive contains an unsafe path")
+                    if member.isfile():
+                        source = bundle.extractfile(member)
+                        if source is None:
+                            continue
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        with source, target.open("wb") as output:
+                            shutil.copyfileobj(source, output)
+            staged_model = stage / MODEL_NAME
+            staged_assets = (staged_model / "model.int8.onnx", staged_model / "tokens.txt")
+            if not all(
+                path.is_file() and path.stat().st_size > 0 for path in staged_assets
+            ):
+                raise ValueError("downloaded SenseVoice archive is missing a non-empty model or tokens.txt")
+            get(VAD_URL, temporary, 0.95, 0.05)
+            if temporary.stat().st_size < 1024:
+                raise ValueError("downloaded Silero VAD model is unexpectedly small")
+            destination = self.root / MODEL_NAME
+            if destination.exists():
+                shutil.rmtree(destination)
+            staged_model.replace(destination)
+            temporary.replace(self.root / "silero_vad.onnx")
+            archive.unlink(missing_ok=True)
+        finally:
+            if stage.exists():
+                shutil.rmtree(stage, ignore_errors=True)
+            temporary.unlink(missing_ok=True)
+            archive.unlink(missing_ok=True)
 
     def _load(self) -> None:
         import sherpa_onnx
@@ -188,7 +216,7 @@ class ASRManager:
         self._vad = sherpa_onnx.VoiceActivityDetector(config, buffer_size_in_seconds=30)
 
     def _decode(self, samples: list[float]) -> str:
-        if not samples:
+        if not samples or _rms(samples) < _SILENCE_RMS_THRESHOLD:
             return ""
         if self._recognizer is None:
             self._load()
@@ -314,3 +342,10 @@ def _pcm_to_mono_float(raw: bytes, sample_width: int, channels: int) -> list[flo
     if channels == 1:
         return values
     return [(values[index] + values[index + 1]) * 0.5 for index in range(0, len(values) - 1, 2)]
+
+
+def _rms(samples: list[float]) -> float:
+    """Return normalized signal RMS; empty and near-silent audio is zero."""
+    if not samples:
+        return 0.0
+    return (sum(sample * sample for sample in samples) / len(samples)) ** 0.5

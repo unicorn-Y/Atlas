@@ -57,11 +57,14 @@ export function speakRouted(text: string, options: SpeechOptions = {}): Promise<
   if (!clean) return Promise.resolve();
   const run = generation;
   const item = queue.then(() => run === generation ? playRouted(clean, options, run) : undefined);
-  queue = item.catch((cause: unknown) => {
+  const settled = item.catch((cause: unknown) => {
     const message = cause instanceof Error ? cause.message : String(cause);
     options.onError?.(message);
   });
-  return item;
+  // A playback failure is reported through onError; keep callers' finally chains
+  // from creating an unhandled rejection while the speech queue recovers.
+  queue = settled;
+  return settled;
 }
 
 export function cancelRoutedSpeech(): void {
