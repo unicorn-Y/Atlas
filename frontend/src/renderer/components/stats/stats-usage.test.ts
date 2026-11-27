@@ -1,9 +1,42 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  cacheHitRate, cacheReadTokens, cacheWriteTokens, contextTokens, isNumber, outputTokens,
+  cacheHitRate, cacheReadTokens, cacheWriteTokens, clearUsageQueryCache, contextTokens,
+  getCachedUsage, isNumber, outputTokens,
 } from './stats-usage';
 
 describe('stats-usage', () => {
+  afterEach(() => {
+    clearUsageQueryCache();
+    vi.useRealTimers();
+  });
+
+  it('coalesces concurrent usage queries and serves fresh results from the TTL cache', async () => {
+    vi.useFakeTimers();
+    const load = vi.fn(async () => ({ rows: [1] }));
+    const [first, second] = await Promise.all([
+      getCachedUsage('day:30', load), getCachedUsage('day:30', load),
+    ]);
+    expect(first).toBe(second);
+    expect(load).toHaveBeenCalledTimes(1);
+    await getCachedUsage('day:30', load);
+    expect(load).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(30_001);
+    await getCachedUsage('day:30', load);
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it('backs off failed requests and retries after the first 30 second window', async () => {
+    vi.useFakeTimers();
+    const failure = new Error('temporary outage');
+    const load = vi.fn().mockRejectedValue(failure);
+    await expect(getCachedUsage('heatmap', load)).rejects.toBe(failure);
+    await expect(getCachedUsage('heatmap', load)).rejects.toBe(failure);
+    expect(load).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(30_001);
+    await expect(getCachedUsage('heatmap', load)).rejects.toBe(failure);
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
   it('accepts only finite numbers', () => {
     expect(isNumber(0)).toBe(true);
     expect(isNumber(-1.5)).toBe(true);

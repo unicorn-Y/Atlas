@@ -97,6 +97,7 @@ _STREAM_DEFAULT_SAMPLE_RATE = 16000
 _STREAM_MAX_SESSION_ID_LENGTH = 160
 _STREAM_MAX_PROVIDER_LENGTH = 160
 _STREAM_MAX_LANGUAGE_LENGTH = 16
+_SEGMENT_RECOGNITION_TIMEOUT_SECONDS = 20.0
 
 
 @dataclass(frozen=True)
@@ -224,13 +225,21 @@ async def _transcribe_request(
     )
     watcher = asyncio.create_task(_watch_disconnect(request, cancellation, task))
     try:
-        result = await task
+        result = await asyncio.wait_for(task, timeout=_SEGMENT_RECOGNITION_TIMEOUT_SECONDS)
     except asyncio.CancelledError:
         if cancellation.is_cancelled:
             raise cancelled_error() from None
         raise
     except VoiceError:
         raise
+    except TimeoutError as exc:
+        cancellation.cancel("语音分段识别超时。")
+        raise VoiceError(
+            VoiceErrorCode.TRANSCRIPTION_FAILED,
+            f"语音识别超过 {_SEGMENT_RECOGNITION_TIMEOUT_SECONDS:g} 秒，已停止本次识别。",
+            status_code=504,
+            hint="请缩短录音，或检查本地模型是否完整后重试。",
+        ) from exc
     except Exception as exc:  # noqa: BLE001 - sanitize provider failure for the wire
         raise VoiceError(
             VoiceErrorCode.TRANSCRIPTION_FAILED,
@@ -484,7 +493,17 @@ async def _serve_voice_stream(
 
     # Normal completion: the final is authoritative, so it is produced (and
     # queued) before the lease is cancelled; cancellation only stops leftovers.
-    await _maybe_await(session.finish())
+    try:
+        await asyncio.wait_for(
+            _maybe_await(session.finish()), timeout=_SEGMENT_RECOGNITION_TIMEOUT_SECONDS
+        )
+    except TimeoutError as exc:
+        raise VoiceError(
+            VoiceErrorCode.TRANSCRIPTION_FAILED,
+            "语音最终分段识别超时，已停止本次识别。",
+            status_code=504,
+            hint="请缩短录音，或检查本地模型是否完整后重试。",
+        ) from exc
     await state.drain_pump()
     with contextlib.suppress(asyncio.CancelledError, Exception):
         await _close_session(session)
@@ -520,7 +539,17 @@ async def _stream_feed(
     if not chunk:
         return
     leases.touch(lease.lease_id)
-    await _maybe_await(session.feed(chunk))
+    try:
+        await asyncio.wait_for(
+            _maybe_await(session.feed(chunk)), timeout=_SEGMENT_RECOGNITION_TIMEOUT_SECONDS
+        )
+    except TimeoutError as exc:
+        raise VoiceError(
+            VoiceErrorCode.TRANSCRIPTION_FAILED,
+            "语音分段识别超时，已停止本次识别。",
+            status_code=504,
+            hint="请缩短录音，或检查本地模型是否完整后重试。",
+        ) from exc
 
 
 async def _read_stream_start(ws: WebSocket) -> _StreamStart:

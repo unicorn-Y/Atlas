@@ -87,6 +87,7 @@ export default function VoiceInputPanel({
   const generation = useRef(0);
   const session = useRef<ActiveSession>();
   const recognition = useRef<SpeechRecognitionLike>();
+  const browserFinalTranscript = useRef('');
   const consentGranted = useRef(false);
   const transcript = useRef(onTranscript);
   const languageRef = useRef(language);
@@ -115,6 +116,7 @@ export default function VoiceInputPanel({
       try { activeRecognition.abort(); } catch { /* already ended */ }
     }
     setPartial('');
+    browserFinalTranscript.current = '';
     setError('');
     setPhase('idle');
     setStatus(nextStatus ?? '尚未启用麦克风。');
@@ -182,6 +184,7 @@ export default function VoiceInputPanel({
       return;
     }
     const active = new Constructor();
+    browserFinalTranscript.current = '';
     active.continuous = true;
     active.interimResults = true;
     active.lang = languageRef.current;
@@ -195,12 +198,10 @@ export default function VoiceInputPanel({
         if (result.isFinal) finalText += text;
         else interim += text;
       }
-      setPartial(interim);
       if (finalText.trim()) {
-        transcript.current(finalText.trim());
-        setPartial('');
-        setStatus('已填入浏览器识别结果。');
+        browserFinalTranscript.current = [browserFinalTranscript.current, finalText.trim()].filter(Boolean).join(' ');
       }
+      setPartial([browserFinalTranscript.current, interim.trim()].filter(Boolean).join(' '));
     };
     active.onerror = event => {
       if (run !== generation.current || recognition.current !== active) return;
@@ -221,7 +222,7 @@ export default function VoiceInputPanel({
       recognition.current = undefined;
       if (run === generation.current) {
         setPhase('ready');
-        setStatus('识别已结束。');
+        setStatus(browserFinalTranscript.current ? '识别完成，请确认填入或丢弃。' : '识别已结束。');
       }
     };
     recognition.current = active;
@@ -387,6 +388,19 @@ export default function VoiceInputPanel({
   };
 
   const cancel = (): void => releaseSession('已取消语音输入。');
+  const confirmBrowserTranscript = (): void => {
+    const text = browserFinalTranscript.current.trim();
+    if (!text) return;
+    browserFinalTranscript.current = '';
+    setPartial('');
+    transcript.current(text);
+    setStatus('已填入浏览器识别结果。');
+  };
+  const discardBrowserTranscript = (): void => {
+    browserFinalTranscript.current = '';
+    setPartial('');
+    setStatus('已丢弃浏览器识别结果。');
+  };
   const stop = (): void => {
     const active = session.current;
     if (active && active.phase === 'recording') { void finish(active); return; }
@@ -433,7 +447,13 @@ export default function VoiceInputPanel({
       className="justify-self-start rounded-lg border border-line px-3 py-1.5 text-[12px] text-fg hover:bg-hover">重新授权</button>}
     {partial && <p className="m-0 text-[12px] text-fg-2" aria-live="polite">{partial}</p>}
     {error && <p role="alert" className="m-0 text-[12px] text-danger">{error}</p>}
-    {consent !== 'asked' && <div className="flex gap-2">
+    {consent !== 'asked' && <div className="flex flex-wrap gap-2">
+      {browserFinalTranscript.current && !busy && <>
+        <button type="button" onClick={confirmBrowserTranscript}
+          className="rounded-lg bg-brand px-3 py-2 text-[12px] font-medium text-on-primary">确认并填入</button>
+        <button type="button" onClick={discardBrowserTranscript}
+          className="rounded-lg border border-line px-3 py-2 text-[12px] text-fg hover:bg-hover">丢弃转写</button>
+      </>}
       {phase === 'recording' ? <button type="button" onClick={stop}
         className="inline-flex items-center gap-2 rounded-lg border border-line px-3 py-2 text-[12px] text-fg"><Square size={13} />停止并识别</button>
         : busy ? <button type="button" onClick={cancel}

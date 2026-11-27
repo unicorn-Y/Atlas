@@ -16,7 +16,7 @@ type VoiceSession = {
 
 const titles = {
   idle: '语音输入', connecting: '正在连接', preparing: '准备语音模型',
-  listening: '正在聆听', finishing: '正在完成转写', error: '语音输入遇到问题',
+  listening: '正在聆听', finishing: '正在完成转写', review: '确认语音输入', error: '语音输入遇到问题',
 };
 
 function VoiceHud() {
@@ -57,12 +57,18 @@ function VoiceHud() {
     const discard = sessionRef.current?.discard;
     const transcript = discard ? '' : stateRef.current.committedTranscript.trim();
     reset();
-    if (transcript) desktop?.submitVoiceHudResult?.(transcript);
-    const detail = timedOut
-      ? (transcript ? '连接中断，已放入完成的转写' : '连接中断，请重新录音')
-      : (transcript ? '转写已送到 Atlas' : '这次没有识别到语音');
-    update(discard ? initialHudState() : { ...initialHudState(), status: timedOut ? 'error' : 'idle', detail, transcript });
-    if (restartRef.current) {
+    if (discard) {
+      update({ ...initialHudState(), detail: '已丢弃这次语音输入' });
+    } else if (transcript) {
+      update({ ...stateRef.current, status: 'review', detail: timedOut ? '连接中断。请确认是否追加已识别内容。' : '确认后追加到当前输入框，或丢弃这次识别。' });
+    } else {
+      update({ ...initialHudState(), status: timedOut ? 'error' : 'idle', detail: timedOut ? '连接中断，请重新录音' : '这次没有识别到语音' });
+    }
+    if (restartRef.current && transcript) {
+      // Keep the completed utterance available for review before opening a new
+      // recording; starting immediately would clear the pending transcript.
+      restartRef.current = false;
+    } else if (restartRef.current) {
       restartRef.current = false;
       startRef.current();
     }
@@ -71,6 +77,7 @@ function VoiceHud() {
   const stop = useCallback((deliver = true) => {
     const session = sessionRef.current;
     if (stateRef.current.status === 'finishing') {
+      if (!deliver && session) session.discard = true;
       restartRef.current = false;
       return;
     }
@@ -185,9 +192,19 @@ function VoiceHud() {
   }, [desktop, reset, stop]);
 
   const hide = () => {
+    if (stateRef.current.status === 'review') discardTranscript();
     stop(false);
     desktop?.hideVoiceHud?.();
   };
+
+  const confirmTranscript = () => {
+    const transcript = stateRef.current.committedTranscript.trim();
+    if (!transcript) { update(initialHudState()); return; }
+    desktop?.submitVoiceHudResult?.(transcript);
+    update({ ...initialHudState(), detail: '语音转写已追加到草稿', transcript });
+  };
+
+  const discardTranscript = () => update({ ...initialHudState(), detail: '已丢弃这次语音输入' });
 
   const active = hud.status === 'connecting' || hud.status === 'preparing' || hud.status === 'listening';
   return <main className="desktop-hud voice-hud" aria-label="Atlas 语音输入" data-status={hud.status} onKeyDown={(event) => { if (event.key === 'Escape') hide(); }}>
@@ -203,11 +220,15 @@ function VoiceHud() {
         {hud.transcript && <p className="voice-hud-transcript" aria-live="polite" title={hud.transcript}>{hud.transcript}</p>}
       </div>
       <div className="desktop-hud-actions">
-        {active ? <Button variant="danger" size="icon" title={hud.status === 'listening' ? '结束并发送转写' : '停止连接'} aria-label={hud.status === 'listening' ? '结束并发送转写' : '停止连接'} onClick={() => stop()}><Square fill="currentColor" aria-hidden="true" /></Button> :
+        {active ? <Button variant="danger" size="icon" title={hud.status === 'listening' ? '结束并查看转写' : '停止连接'} aria-label={hud.status === 'listening' ? '结束并查看转写' : '停止连接'} onClick={() => stop()}><Square fill="currentColor" aria-hidden="true" /></Button> :
           <Button variant="secondary" size="icon" aria-label={hud.status === 'error' ? '重试语音输入' : '开始语音输入'} title={hud.status === 'error' ? '重试语音输入' : '开始语音输入'} disabled={hud.status === 'finishing'} onClick={() => void start()}><Mic aria-hidden="true" /></Button>}
         <Button size="icon" variant="ghost" title="隐藏语音浮窗（Esc）" aria-label="隐藏语音浮窗" onClick={hide}><X aria-hidden="true" /></Button>
       </div>
     </div>
+    {hud.status === 'review' && <div className="desktop-hud-actions" role="group" aria-label="确认语音转写">
+      <Button variant="primary" onClick={confirmTranscript}>追加到输入框</Button>
+      <Button variant="secondary" onClick={discardTranscript}>丢弃</Button>
+    </div>}
   </main>;
 }
 

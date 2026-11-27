@@ -3,6 +3,7 @@ import type { UsageGroup, UsageReport, UsageRow } from '@atlas/backend-adapter';
 import { backend, useAtlasStore } from '../store/useAtlasStore';
 import { cn } from '../ui/cn';
 import { api } from '../services/api';
+import { getCachedUsage } from '../components/stats/stats-usage';
 import styles from '../App.module.css';
 
 const RANGES: Array<[string, number | null]> = [['近 7 天', 7], ['近 30 天', 30], ['全部', null]];
@@ -39,6 +40,7 @@ interface ProviderAccountUsage {
   status_text: string; account_url: string; balances: ProviderAccountBalance[];
   is_available: boolean | null; reset_at: string | null; checked_at: string | null;
 }
+type UsageReportWithBreakdowns = UsageReport & { by_provider?: UsageRow[] };
 
 function readLocalProfile(): { name: string; about: string } {
   try {
@@ -59,6 +61,7 @@ export default function UsagePanel({ username, onSaveUsername, apiBaseUrl = '', 
   const [group, setGroup] = useState<UsageGroup>('day');
   const [selectedModel, setSelectedModel] = useState('');
   const [report, setReport] = useState<UsageReport | null>(null);
+  const [providerRows, setProviderRows] = useState<UsageRow[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [sessionStats, setSessionStats] = useState<ConversationStats | null>(null);
   const [providerAccounts, setProviderAccounts] = useState<ProviderAccountUsage[]>([]);
@@ -82,8 +85,13 @@ export default function UsagePanel({ username, onSaveUsername, apiBaseUrl = '', 
   useEffect(() => {
     let live = true;
     setError(null);
-    backend.getUsage(group, days ? isoDaysAgo(days) : undefined, undefined, selectedModel || undefined)
-      .then((value) => { if (live) setReport(value); })
+    getCachedUsage(`usage:${group}:${days ?? 'all'}:${selectedModel}`, () =>
+      backend.getUsage(group, days ? isoDaysAgo(days) : undefined, undefined, selectedModel || undefined))
+      .then((value) => {
+        if (!live) return;
+        setReport(value);
+        setProviderRows((value as UsageReportWithBreakdowns).by_provider ?? []);
+      })
       .catch((exc: unknown) => { if (live) setError(exc instanceof Error ? exc.message : String(exc)); });
     return () => { live = false; };
   }, [group, days, selectedModel]);
@@ -100,13 +108,13 @@ export default function UsagePanel({ username, onSaveUsername, apiBaseUrl = '', 
 
   const [heat, setHeat] = useState<UsageReport | null>(null);
 
-  // The activity heatmap always reads a fixed 12-week daily window, independent of the range pills above,
+  // The activity heatmap always reads a fixed 52-week daily window, independent of the range pills above,
   // so the view stays comparable no matter which range/group the rest of the panel is showing.
   useEffect(() => {
     let live = true;
-    backend.getUsage('day', isoDaysAgo(84))
+    getCachedUsage('usage:heatmap:52w', () => backend.getUsage('day', isoDaysAgo(364)))
       .then((value) => { if (live) setHeat(value); })
-      .catch(() => { if (live) setHeat(null); });
+      .catch(() => { /* keep the last successful annual view visible during a transient failure */ });
     return () => { live = false; };
   }, []);
 
@@ -208,6 +216,13 @@ export default function UsagePanel({ username, onSaveUsername, apiBaseUrl = '', 
     {noUsage && <p className="m-0 rounded-2xl card-surface px-4 py-3 text-fg-3">这段时间还没有用量记录。新的任务跑完后会出现在这里。</p>}
 
     {group === 'day' && rows.length > 0 && !noUsage && <DayBars rows={days ? fillDays(rows, days) : rows} label={label} />}
+    {providerRows.length > 0 && <section aria-label="按供应商用量" className="rounded-2xl card-surface p-4">
+      <h4 className="m-0 text-[13.5px] font-medium text-heading">按供应商汇总</h4>
+      <div className="mt-2 grid gap-2 sm:grid-cols-2">{providerRows.map((row) => <div key={row.key} className="flex items-center justify-between gap-3 rounded-lg bg-sunken px-3 py-2 text-[12px]">
+        <b className="truncate text-fg">{row.key}</b><span className="shrink-0 tabular-nums text-fg-3">{tokens(row.input_tokens + row.output_tokens)} · {cost(row.est_cost)}</span>
+      </div>)}</div>
+      <p className="mb-0 mt-2 text-[10.5px] text-fg-3">供应商按模型标识中的前缀归类；未带前缀的模型列为“未标注供应商”。</p>
+    </section>}
     <ActivityHeatmap rows={heat?.rows ?? []} />
 
     {rows.length > 0 && !noUsage && <div className="overflow-hidden rounded-2xl card-surface">
@@ -254,14 +269,15 @@ const HEAT_LEVELS = [
   'var(--brand)',
 ];
 
-/** GitHub-style 12-week activity calendar. Columns are weeks (Mon→Sun); the last cell is today. */
+/** GitHub-style annual activity calendar with daily, weekly, and cumulative readings. */
 function ActivityHeatmap({ rows }: { rows: UsageRow[] }) {
+  const [mode, setMode] = useState<'daily' | 'weekly' | 'cumulative'>('daily');
   const today = new Date();
   today.setHours(0, 0, 0, 0);
   const monday = new Date(today);
   monday.setDate(today.getDate() - ((today.getDay() + 6) % 7));
   const start = new Date(monday);
-  start.setDate(monday.getDate() - 11 * 7);
+  start.setDate(monday.getDate() - 51 * 7);
   const end = new Date(monday);
   end.setDate(monday.getDate() + 6);
 
@@ -274,18 +290,33 @@ function ActivityHeatmap({ rows }: { rows: UsageRow[] }) {
     days.push({ key, nice: key.slice(5), date: clone, tokens: row ? row.input_tokens + row.output_tokens : 0, runs: row?.runs ?? 0 });
   }
   const cycle = days.filter((day) => day.date <= today);
-  const max = Math.max(...cycle.map((day) => day.tokens), 0);
-  const level = (tokens: number) => (tokens <= 0 || max <= 0 ? 0 : Math.min(5, Math.ceil((tokens / max) * 5)));
+  const weeks: Array<typeof days> = [];
+  for (let index = 0; index < days.length; index += 7) weeks.push(days.slice(index, index + 7));
+  const visible = mode === 'daily' ? days : mode === 'weekly'
+    ? weeks.map((week) => {
+      const first = week[0];
+      return { ...first, key: `week-${first.key}`, nice: `周起 ${first.nice}`, tokens: week.reduce((sum, day) => sum + day.tokens, 0), runs: week.reduce((sum, day) => sum + day.runs, 0) };
+    })
+    : days.reduce<Array<(typeof days)[number]>>((result, day) => {
+      const previous = result[result.length - 1];
+      result.push({ ...day, tokens: (previous?.tokens ?? 0) + day.tokens, runs: (previous?.runs ?? 0) + day.runs });
+      return result;
+    }, []);
+  const max = Math.max(...visible.filter((day) => day.date <= today).map((day) => day.tokens), 0);
+  const level = (count: number) => (count <= 0 || max <= 0 ? 0 : Math.min(5, Math.ceil((count / max) * 5)));
   const activeDays = cycle.filter((day) => day.tokens > 0).length;
 
   return <figure className="m-0 rounded-2xl card-surface px-4 pt-3 pb-2">
     <figcaption className="mb-3 flex flex-wrap items-baseline justify-between gap-2 text-[12px] text-fg-3">
-      <span>近 12 周活动（每天输入 + 输出 token）</span>
-      <span className="tabular-nums">活跃 {activeDays} 天</span>
+      <span>近 52 周活动（输入 + 输出 token）</span>
+      <div className="flex items-center gap-1" role="group" aria-label="热力图统计方式">
+        {([['daily', '每日'], ['weekly', '每周'], ['cumulative', '累计']] as const).map(([value, caption]) => <button key={value} type="button" aria-pressed={mode === value} onClick={() => setMode(value)} className={cn('rounded px-1.5 py-0.5', mode === value ? 'bg-selected text-fg' : 'hover:bg-hover')}>{caption}</button>)}
+        <span className="ml-1 tabular-nums">活跃 {activeDays} 天</span>
+      </div>
     </figcaption>
     <div className="scroll-contain overflow-x-auto">
-      <div className="grid grid-flow-col grid-rows-7 gap-[3px]" style={{ gridAutoColumns: '12px' }}>
-        {days.map((day) => day.date > today
+      <div className={cn('grid grid-flow-col gap-[3px]', mode === 'weekly' ? 'grid-rows-1' : 'grid-rows-7')} style={{ gridAutoColumns: '12px' }}>
+        {visible.map((day) => day.date > today
           ? <span key={day.key} className="size-3 rounded-[3px] opacity-0" aria-hidden />
           : <span key={day.key} role="img" aria-label={`${day.nice}：${tokens(day.tokens)} token，${day.runs} 轮`}
             title={`${day.nice} · ${tokens(day.tokens)} token · ${day.runs} 轮`}
