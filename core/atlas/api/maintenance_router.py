@@ -135,6 +135,8 @@ def _safe_report(value: Any, key: str = "") -> Any:
     if isinstance(value, str):
         text = re.sub(r"(?i)\bBearer\s+[^\s,;]+", "Bearer （已隐藏）", value)
         text = re.sub(r"\b(?:sk-ant-[A-Za-z0-9_-]{12,}|sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9_]{20,})\b", "（已隐藏凭据）", text)
+        text = re.sub(r"(?i)([?&](?:api[_-]?key|access[_-]?token|token|secret|password|authorization)=)[^&#\s]+", r"\1（已隐藏）", text)
+        text = re.sub(r"(?i)(https?://)[^/@\s:]+:[^/@\s]+@", r"\1（已隐藏）@", text)
         return text[:4000]
     if isinstance(value, (int, float, bool)) or value is None: return value
     return str(value)[:4000]
@@ -170,7 +172,89 @@ async def save_crash_report(request: dict[str, Any]) -> dict[str, Any]:
 
 @router.get("/api/maintenance/model-traces")
 async def get_model_traces(q: str = "", limit: int = 100) -> dict[str, Any]:
-    return {"traces": list_model_requests(q, limit)}
+    traces = list_model_requests(q, limit)
+    # The append-only run archive carries first-token and retry events. Join by
+    # run id without persisting prompt/response bodies in the diagnostics DB.
+    from atlas.run_replay import RunNotFoundError, load_run
+    run_ids = {str(row.get("run_id") or "") for row in traces if row.get("run_id")}
+    run_metrics: dict[str, dict[str, Any]] = {}
+    for run_id in run_ids:
+        try:
+            run = load_run(run_id)
+            first_tokens = [item.first_token_ms for item in run.model_calls if item.first_token_ms is not None]
+            retries = sum(1 for item in run.errors if item.get("retry") is True)
+            # The archive does not carry a request id. Only attribute a TTFT
+            # when the run has exactly one completed model call; otherwise leave
+            # it unknown instead of assigning a neighboring call's latency.
+            run_metrics[run_id] = {"ttft_ms": first_tokens[0] if len(first_tokens) == 1 else None,
+                                   "retry_count": retries}
+        except (RunNotFoundError, OSError, ValueError, TypeError, KeyError):
+            run_metrics[run_id] = {"ttft_ms": None, "retry_count": 0}
+    safe_traces = []
+    for row in traces:
+        metrics = run_metrics.get(str(row.get("run_id") or ""), {})
+        safe_traces.append({**_safe_report(row), "ttft_ms": metrics.get("ttft_ms"),
+                            "retry_count": metrics.get("retry_count", 0),
+                            "total_duration_ms": row.get("duration_ms")})
+    return {"traces": safe_traces}
+
+
+_STORAGE_CATEGORIES: dict[str, tuple[str, tuple[str, ...], bool]] = {
+    "session_logs": ("会话与运行日志", ("logs", "data/logs"), False),
+    "cache": ("可再生缓存", ("cache", "data/cache"), True),
+    "media": ("媒体与任务产物", ("artifacts", "data/artifacts"), False),
+    "temporary": ("临时文件", ("tmp", "temp", "data/tmp", "data/temp"), True),
+}
+
+
+def _storage_paths(category: str) -> list[Path]:
+    root = DATA_ROOT.resolve()
+    paths: list[Path] = []
+    for relative in _STORAGE_CATEGORIES[category][1]:
+        path = DATA_ROOT / relative
+        # Do not follow symlinks or accept a path escaping the managed root.
+        if path.is_symlink():
+            continue
+        resolved = path.resolve()
+        if resolved == root or root not in resolved.parents:
+            continue
+        paths.append(path)
+    return paths
+
+
+@router.get("/api/maintenance/storage")
+async def get_storage_categories() -> dict[str, Any]:
+    categories = []
+    for category, (label, _, clearable) in _STORAGE_CATEGORIES.items():
+        paths = _storage_paths(category)
+        count = sum(1 for path in paths if path.is_file())
+        count += sum(len(files) for path in paths if path.is_dir() for _, _, files in os.walk(path, followlinks=False))
+        categories.append({"id": category, "label": label, "bytes": sum(_size(path) for path in paths),
+                           "file_count": count, "clearable": clearable})
+    return {"categories": categories, "core_data_preserved": True}
+
+
+@router.post("/api/maintenance/storage/clear")
+async def clear_storage_category(request: dict[str, Any]) -> dict[str, Any]:
+    category = request.get("category")
+    if not isinstance(category, str) or category not in _STORAGE_CATEGORIES:
+        raise HTTPException(status_code=422, detail="存储类别无效。")
+    if request.get("confirm") is not True:
+        raise HTTPException(status_code=422, detail="需要确认清理。")
+    if not _STORAGE_CATEGORIES[category][2]:
+        raise HTTPException(status_code=422, detail="该类别仅统计，不支持自动清理。")
+    paths = _storage_paths(category)
+    before = sum(_size(path) for path in paths)
+    for path in paths:
+        if path.is_symlink():
+            continue
+        if path.is_dir():
+            shutil.rmtree(path)
+        elif path.is_file():
+            path.unlink()
+    released = max(0, before - sum(_size(path) for path in paths))
+    record_audit_event("storage", "clear_category", details={"category": category, "released_bytes": released})
+    return {"category": category, "released_bytes": released}
 
 
 @router.get("/api/maintenance/tool-traces")

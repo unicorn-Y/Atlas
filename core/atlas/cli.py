@@ -2687,6 +2687,8 @@ async def _drive_turn(
     daybreak: bool,
     out: TextIO,
     config_override: dict[str, Any] | None = None,
+    wait_background: bool = True,
+    background_timeout: float = 30.0,
 ) -> tuple[int, dict[str, Any]]:
     """One headless turn over the existing /ws/chat Runtime Event Protocol."""
     import uuid
@@ -2837,6 +2839,16 @@ async def _drive_turn(
     elapsed = round(time.monotonic() - started, 3)
     if not result:
         result, detail = "failed", "事件流在结束前关闭"
+    background_wait: dict[str, Any] = {"enabled": wait_background, "count": 0, "timed_out": False}
+    if wait_background and result == "completed":
+        background_wait = await _wait_for_background_subtasks(
+            base_url, run_id, timeout=background_timeout,
+        )
+        if background_wait.get("timed_out"):
+            renderer.notice(
+                f"background: 等待 {background_timeout:g}s 后仍有 "
+                f"{background_wait.get('count', 0)} 个后台子任务运行；本轮将按时退出"
+            )
     summary = {
         "type": "summary",
         "result": result,
@@ -2850,6 +2862,7 @@ async def _drive_turn(
         "trust_denied": trust_denied,
         "plan_denied": plan_denied,
         "message": final_message,
+        "background_wait": background_wait,
     }
     if detail:
         summary["detail"] = detail
@@ -2874,6 +2887,39 @@ async def _drive_turn(
     return EXIT_RUN_FAILED, summary
 
 
+async def _wait_for_background_subtasks(
+    base_url: str, run_id: str, *, timeout: float,
+) -> dict[str, Any]:
+    """Let detached child agents spawned by this one-shot run settle before exit."""
+    import httpx
+    from urllib.parse import quote
+
+    deadline = time.monotonic() + max(0.0, timeout)
+    path = f"/api/runs/{quote(run_id, safe='')}/subtasks"
+    last_count = 0
+    async with httpx.AsyncClient(base_url=base_url, headers=_ws_headers(), timeout=5) as client:
+        while True:
+            try:
+                response = await client.get(path)
+                response.raise_for_status()
+                items = response.json().get("items", [])
+            except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+                # Older or externally managed servers may not expose this
+                # endpoint; the completed turn remains successful.
+                return {"enabled": True, "count": last_count, "timed_out": False, "available": False}
+            running = [
+                item for item in items if isinstance(item, dict)
+                and str(item.get("status", "")).lower() in {"running", "closing", "waiting"}
+            ]
+            last_count = len(running)
+            if not running:
+                return {"enabled": True, "count": 0, "timed_out": False, "available": True}
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return {"enabled": True, "count": last_count, "timed_out": True, "available": True}
+            await asyncio.sleep(min(0.25, remaining))
+
+
 async def _run_headless(
     *,
     prompt: str,
@@ -2889,6 +2935,8 @@ async def _run_headless(
     daybreak: bool,
     out: TextIO,
     config_override: dict[str, Any] | None = None,
+    wait_background: bool = True,
+    background_timeout: float = 30.0,
 ) -> int:
     import httpx
     from websockets import exceptions as websockets_exceptions
@@ -2923,6 +2971,8 @@ async def _run_headless(
                 daybreak=daybreak,
                 out=out,
                 config_override=config_override,
+                wait_background=wait_background,
+                background_timeout=background_timeout,
             )
         except (OSError, ValueError, websockets_exceptions.WebSocketException) as exc:
             _error_line("server", f"运行时通信失败 {base_url}：{exc}")
@@ -2964,11 +3014,15 @@ def _validate_run_arguments(workspace: Path, max_turns: int | None, timeout: flo
 @click.option("--profile", "profile_name", default=None, metavar="NAME",
               help="应用一个命名配置 profile 层到本轮（同 `dsh --profile` 的无头用法）")
 @click.option("--timeout", default=1800.0, show_default=True, help="单轮整体超时秒数")
+@click.option("--background-timeout", default=30.0, show_default=True,
+              help="单轮完成后等待后台子任务收尾的秒数")
+@click.option("--no-wait-background", is_flag=True,
+              help="单轮完成后不等待后台子任务")
 @click.pass_context
 def run(ctx: click.Context, prompt_text: str | None, attachments: tuple[Path, ...], workspace: str | None,
         model: str | None, permission_mode: str | None, output_format: str, max_turns: int | None,
         resume_id: str | None, server_url: str | None, profile_name: str | None,
-        timeout: float) -> None:
+        timeout: float, background_timeout: float, no_wait_background: bool) -> None:
     """Headless one-shot run: start the Atlas runtime and serve one task.
 
     Exit codes: 0 成功；1 运行失败；2 参数错误；3 非交互模式下需要审批（按拒绝处理）；
@@ -3001,6 +3055,8 @@ def run(ctx: click.Context, prompt_text: str | None, attachments: tuple[Path, ..
 
     workspace_path = Path(workspace or os.getcwd()).expanduser().resolve()
     problem = _validate_run_arguments(workspace_path, max_turns, timeout)
+    if not problem and background_timeout <= 0 and not no_wait_background:
+        problem = f"--background-timeout 必须 > 0，收到：{background_timeout}"
     if problem:
         _error_line("arguments", problem)
         sys.exit(EXIT_USAGE)
@@ -3045,6 +3101,8 @@ def run(ctx: click.Context, prompt_text: str | None, attachments: tuple[Path, ..
             daybreak=_daybreak_enabled(),
             out=out,
             config_override=config_override,
+            wait_background=not no_wait_background,
+            background_timeout=background_timeout,
         ))
     finally:
         if not server_url:

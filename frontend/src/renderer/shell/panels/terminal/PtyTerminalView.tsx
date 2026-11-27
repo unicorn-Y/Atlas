@@ -3,12 +3,13 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import { ChevronDown, ChevronUp, Eraser, MessageSquarePlus, RotateCcw, Search, X } from 'lucide-react';
-import { backend } from '../../../store/useAtlasStore';
+import { backend, useAtlasStore } from '../../../store/useAtlasStore';
 import { cn } from '../../../ui/cn';
 import { isSubmitEnter } from '../../../ui/inputModality';
 import { stripAnsi } from './ansi';
 import { findMatches } from './search';
 import { TerminalPtyClient, TerminalPtyUnavailable } from './terminalClient';
+import { registerGuidedTerminal } from './guidedTerminalDelivery';
 
 const REVIVE_LINES = 200;
 const REVIVE_THROTTLE_MS = 750;
@@ -120,8 +121,8 @@ const cssVar = (name: string) => {
 export interface PtyTerminalViewProps {
   cwd: string;
   active: boolean;
-  /** A `!command` typed in the composer, run once the shell is ready. */
-  command?: { id: string; text: string } | null;
+  /** Stable workspace/tab identity used by guided command delivery. */
+  deliveryKey: string;
   onSendToAtlas: (text: string) => void;
 }
 
@@ -139,7 +140,7 @@ interface Transport {
  * instead, so the panel keeps working across the mount transition. xterm does
  * the escape-sequence rendering; the parallel plain-text mirror powers search.
  */
-export default function PtyTerminalView({ cwd, active, command, onSendToAtlas }: PtyTerminalViewProps) {
+export default function PtyTerminalView({ cwd, active, deliveryKey, onSendToAtlas }: PtyTerminalViewProps) {
   const [generation, setGeneration] = useState(0);
   const [status, setStatus] = useState<Status>('connecting');
   const [notice, setNotice] = useState('');
@@ -155,15 +156,22 @@ export default function PtyTerminalView({ cwd, active, command, onSendToAtlas }:
   const fitRef = useRef<(() => void) | null>(null);
   const transportRef = useRef<Transport | null>(null);
   const mirrorRef = useRef('');
-  const seenCommand = useRef('');
   const searchInputRef = useRef<HTMLInputElement>(null);
   const reconnectPollRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
+    let monoFont = '';
+    try {
+      monoFont = getComputedStyle(document.documentElement).getPropertyValue('--atlas-mono-font').trim();
+      const appearance = JSON.parse(localStorage.getItem('atlas.preference.u4-appearance') ?? '{}') as { monoFont?: unknown };
+      if (typeof appearance.monoFont === 'string' && appearance.monoFont.trim()) {
+        monoFont = `${appearance.monoFont.trim()}, Consolas, monospace`;
+      }
+    } catch { /* system fallback below */ }
     const term = new Terminal({
-      fontFamily: '"Cascadia Mono", Consolas, "Microsoft YaHei Mono", monospace',
+      fontFamily: monoFont || 'ui-monospace, "Cascadia Mono", Consolas, "Microsoft YaHei Mono", monospace',
       fontSize: 12.5,
       cursorBlink: true,
       scrollback: 8000,
@@ -230,6 +238,27 @@ export default function PtyTerminalView({ cwd, active, command, onSendToAtlas }:
       else persistTimer = window.setTimeout(persistSnapshot, wait);
     }
 
+    const linkProvider = typeof term.registerLinkProvider === 'function' ? term.registerLinkProvider({
+      provideLinks: (lineNumber, callback) => {
+        const line = term.buffer.active.getLine(lineNumber - 1)?.translateToString(true) ?? '';
+        const links: Array<{ range: { start: { x: number; y: number }; end: { x: number; y: number } }; text: string; activate: () => void }> = [];
+        const pattern = /(?:[A-Za-z]:[\\/]|\\\\[^\\s]+[\\/]|\/|\.\.?\/)[^\r\n<>|]*?\.[\w.-]+(?::\d+(?:-\d+(?:,\d+-\d+)*)?)?/g;
+        for (const match of line.matchAll(pattern)) {
+          const raw = match[0].trim().replace(/[),.;]+$/, '');
+          const pathMatch = /^(.*?)(?::(\d+(?:-\d+(?:,\d+-\d+)*)?))?$/.exec(raw);
+          if (!pathMatch?.[1]) continue;
+          const path = pathMatch[1];
+          const start = match.index ?? 0;
+          const end = start + raw.length;
+          links.push({
+            range: { start: { x: start + 1, y: lineNumber }, end: { x: end, y: lineNumber } },
+            text: raw,
+            activate: () => useAtlasStore.getState().requestFileOpen(path, pathMatch[2] ? Number(pathMatch[2].split(/[-,]/)[0]) : undefined),
+          });
+        }
+        callback(links);
+      },
+    }) : { dispose: () => undefined };
     const selected = term.onSelectionChange(() => setSelection(term.getSelection()));
     const input = term.onData((data) => transportRef.current?.send(data));
     const resize = term.onResize(({ cols, rows }) => transportRef.current?.resize(cols, rows));
@@ -383,6 +412,7 @@ export default function PtyTerminalView({ cwd, active, command, onSendToAtlas }:
       window.removeEventListener('beforeunload', terminateOnUnload);
       observer?.disconnect();
       selected.dispose();
+      linkProvider.dispose();
       input.dispose();
       resize.dispose();
       transportRef.current?.dispose();
@@ -394,11 +424,13 @@ export default function PtyTerminalView({ cwd, active, command, onSendToAtlas }:
   }, [cwd, generation]);
 
   useEffect(() => {
-    if (!command || command.id === seenCommand.current || status !== 'open') return;
-    seenCommand.current = command.id;
-    transportRef.current?.send(`${command.text}\r`);
-    termRef.current?.focus();
-  }, [command, status]);
+    if (status !== 'open' || !deliveryKey) return;
+    const unregister = registerGuidedTerminal(deliveryKey, (text) => {
+      transportRef.current?.send(text);
+      termRef.current?.focus();
+    });
+    return unregister;
+  }, [deliveryKey, status]);
 
   useEffect(() => {
     if (!active) return;

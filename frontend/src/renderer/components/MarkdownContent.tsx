@@ -1,11 +1,57 @@
-import type { ReactNode } from 'react';
-import { ExternalLink } from 'lucide-react';
+import { useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import { ExternalLink, Maximize2, X } from 'lucide-react';
 import styles from '../App.module.css';
 import ImagePreview from './message-actions/ImagePreview';
 import { classifyMarkdownLink, safeMarkdownImageSource, splitMarkdownDestination } from '../services/markdownLinks';
 
 // 图片排在最前：`![alt](src)` 不能先被链接分支吃掉。
 const INLINE_PATTERN = /(!\[[^\]]*\]\([^)]+\)|`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|\[[^\]]+\]\([^)]+\))/g;
+
+function splitTableRow(line: string): string[] {
+  return line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((cell) => cell.trim());
+}
+
+function MarkdownTable({ rows }: { rows: string[][] }) {
+  const [open, setOpen] = useState(false);
+  const [status, setStatus] = useState('');
+  const copy = async (format: 'markdown' | 'tsv') => {
+    const text = format === 'tsv'
+      ? rows.map((row) => row.join('\t')).join('\n')
+      : [
+        `| ${rows[0].join(' | ')} |`,
+        `| ${rows[0].map(() => '---').join(' | ')} |`,
+        ...rows.slice(1).map((row) => `| ${row.join(' | ')} |`),
+      ].join('\n');
+    try { await navigator.clipboard.writeText(text); setStatus(format === 'tsv' ? '已复制 TSV' : '已复制 Markdown'); }
+    catch { setStatus('复制失败，请检查剪贴板权限'); }
+  };
+  const exportCsv = () => {
+    const csv = `\uFEFF${rows.map((row) => row.map((cell) => `"${cell.replace(/"/g, '""')}"`).join(',')).join('\r\n')}`;
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+    const anchor = document.createElement('a');
+    anchor.href = url; anchor.download = 'markdown-table.csv'; anchor.rel = 'noopener';
+    document.body.append(anchor); anchor.click(); anchor.remove(); window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+  const table = <table className="min-w-full border-collapse text-left text-[13px]"><thead><tr>{rows[0].map((cell, index) => <th key={index} scope="col" className="border-b border-line bg-sunken px-3 py-2 font-semibold text-heading">{inline(cell)}</th>)}</tr></thead>
+    <tbody>{rows.slice(1).map((row, rowIndex) => <tr key={rowIndex} className="border-b border-line last:border-0">{rows[0].map((_, colIndex) => <td key={colIndex} className="px-3 py-2 align-top text-fg-2">{inline(row[colIndex] ?? '')}</td>)}</tr>)}</tbody></table>;
+  return <div className="my-3 min-w-0">
+    <div className="mb-1 flex flex-wrap items-center justify-end gap-1">
+      <button type="button" onClick={() => void copy('markdown')} className="rounded-md px-2 py-1 text-[11.5px] text-fg-3 hover:bg-hover hover:text-fg">复制 Markdown</button>
+      <button type="button" onClick={() => void copy('tsv')} className="rounded-md px-2 py-1 text-[11.5px] text-fg-3 hover:bg-hover hover:text-fg">复制 TSV</button>
+      <button type="button" onClick={exportCsv} className="rounded-md px-2 py-1 text-[11.5px] text-fg-3 hover:bg-hover hover:text-fg">导出 CSV</button>
+      <button type="button" onClick={() => setOpen(true)} aria-label="全屏预览表格" className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11.5px] text-fg-3 hover:bg-hover hover:text-fg"><Maximize2 size={12} />全屏预览</button>
+      {status && <span role="status" className="px-1 text-[11px] text-fg-3">{status}</span>}
+    </div>
+    <div className="scroll-contain max-w-full overflow-x-auto rounded-lg border border-line">{table}</div>
+    {open && createPortal(<div className="fixed inset-0 z-[120] grid place-items-center bg-black/60 p-3" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setOpen(false); }}>
+      <section role="dialog" aria-modal="true" aria-label="全屏表格预览" className="flex h-[min(94vh,100%)] w-full flex-col overflow-hidden rounded-xl border border-line bg-panel shadow-2xl">
+        <header className="flex items-center border-b border-line px-4 py-2"><strong className="flex-1 text-sm text-heading">表格预览</strong><button type="button" aria-label="关闭表格预览" onClick={() => setOpen(false)} className="grid size-8 place-items-center rounded-md text-fg-3 hover:bg-hover"><X size={16} /></button></header>
+        <div className="scroll-contain min-h-0 flex-1 overflow-auto p-3">{table}</div>
+      </section>
+    </div>, document.body)}
+  </div>;
+}
 
 function inline(text: string): ReactNode[] {
   const nodes: ReactNode[] = [];
@@ -48,6 +94,10 @@ export function renderMarkdown(source: string): ReactNode[] {
   let ordered = false;
   let code: string[] | null = null;
   let codeLanguage = '';
+  const isTableDivider = (line: string) => {
+    const cells = splitTableRow(line);
+    return cells.length > 1 && cells.every((cell) => /^:?-{3,}:?$/.test(cell));
+  };
   const flushParagraph = () => {
     if (paragraph.length) blocks.push(<p key={`p-${blocks.length}`}>{inline(paragraph.join(' '))}</p>);
     paragraph = [];
@@ -59,7 +109,8 @@ export function renderMarkdown(source: string): ReactNode[] {
     list = [];
   };
 
-  for (const line of lines) {
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+    const line = lines[lineIndex];
     if (/^```/.test(line)) {
       flushParagraph(); flushList();
       if (code) {
@@ -73,6 +124,18 @@ export function renderMarkdown(source: string): ReactNode[] {
       continue;
     }
     if (code) { code.push(line); continue; }
+    if (line.includes('|') && lines[lineIndex + 1] && isTableDivider(lines[lineIndex + 1])) {
+      flushParagraph(); flushList();
+      const tableRows = [splitTableRow(line)];
+      let rowIndex = lineIndex + 2;
+      while (rowIndex < lines.length && lines[rowIndex].includes('|') && lines[rowIndex].trim()) {
+        tableRows.push(splitTableRow(lines[rowIndex]));
+        rowIndex += 1;
+      }
+      blocks.push(<MarkdownTable key={`t-${blocks.length}`} rows={tableRows} />);
+      lineIndex = rowIndex - 1;
+      continue;
+    }
     if (!line.trim()) { flushParagraph(); flushList(); continue; }
     const heading = /^(#{1,6})\s+(.+)$/.exec(line);
     if (heading) {

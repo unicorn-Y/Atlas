@@ -12,6 +12,7 @@ import {
   type TerminalTab, type TerminalTabState,
 } from './tabModel';
 import { TerminalPtyClient, type AttachableJob } from './terminalClient';
+import { queueGuidedTerminalDelivery } from './guidedTerminalDelivery';
 
 export interface TerminalWorkspaceProps {
   cwd: string;
@@ -77,6 +78,12 @@ export default function TerminalWorkspace({
     setCommandOwner({ id: pendingCommandId, tabId: state.activeId });
     setPendingCommandId('');
   }, [pendingCommandId, state.activeId, state.tabs]);
+
+  useEffect(() => {
+    if (!commandOwner || !command || commandOwner.id !== command.id) return;
+    queueGuidedTerminalDelivery(`${bufferScope}:${commandOwner.tabId}`, `${command.text}\r`);
+    setCommandOwner(null);
+  }, [bufferScope, command, commandOwner]);
 
   const addPty = () => {
     setState((current) => addTab(current, createPtyTab(nextPtyIndex(current))));
@@ -168,7 +175,7 @@ export default function TerminalWorkspace({
           {tab.kind === 'job' && tab.jobId
             ? <JobAttachmentView jobId={tab.jobId} active={active && isActive} />
             : <PtyTerminalView key={`${bufferScope}:${tab.id}`} cwd={cwd} active={active && isActive}
-              command={commandOwner?.id === command?.id && commandOwner?.tabId === tab.id ? command : null}
+              deliveryKey={`${bufferScope}:${tab.id}`}
               onSendToAtlas={onSendToAtlas} />}
         </div>;
       })}

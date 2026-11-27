@@ -26,13 +26,21 @@ type DiagnosticReport = {
   };
 };
 
-async function saveReport(report: DiagnosticReport): Promise<string | null> {
+type DiagnosticPreferences = { channel: 'off' | 'github' | 'custom'; custom_url: string; diagnostic_fields: string[]; local_export_enabled: boolean; network_upload_enabled: false };
+
+async function saveReport(report: DiagnosticReport, fields: string[], apiBaseUrl: string): Promise<string | null> {
+  const diagnostics: Record<string, unknown> = {};
+  if (fields.includes('summary')) diagnostics.summary = report.summary;
+  if (fields.includes('checks')) diagnostics.checks = report.checks;
+  if (fields.includes('app_info')) diagnostics.app_info = { platform: window.atlasDesktop?.platform ?? navigator.platform, locale: navigator.language };
+  if (fields.includes('model_traces')) diagnostics.model_traces = (await api<{ traces: unknown[] }>(apiBaseUrl, '/api/diagnostics/model-traces')).traces;
+  if (fields.includes('storage')) diagnostics.storage = (await api<{ categories: unknown[] }>(apiBaseUrl, '/api/maintenance/storage')).categories;
   const bundle = {
     schema_version: 1,
     kind: 'atlas-local-bug-bundle',
     created_at: new Date().toISOString(),
     app: { platform: window.atlasDesktop?.platform ?? navigator.platform, locale: navigator.language },
-    diagnostics: report,
+    diagnostics,
     privacy: '本地生成；不含模型凭据、配置内容或本机路径；由用户选择是否分享。',
   };
   const payload = `${JSON.stringify(bundle, null, 2)}\n`;
@@ -68,6 +76,22 @@ export default function DiagnosticsPanel({ apiBaseUrl, workspacePath = '' }: { a
   const [restartingSafeMode, setRestartingSafeMode] = useState(false);
   const [traceActive, setTraceActive] = useState(false);
   const [nativeAction, setNativeAction] = useState('');
+  const [preferences, setPreferences] = useState<DiagnosticPreferences>({ channel: 'off', custom_url: '', diagnostic_fields: ['summary', 'checks'], local_export_enabled: true, network_upload_enabled: false });
+  const [preferenceMessage, setPreferenceMessage] = useState('');
+
+  useEffect(() => {
+    void api<DiagnosticPreferences>(apiBaseUrl, '/api/feedback/diagnostics-preferences').then((value) => {
+      if (alive.current) setPreferences(value);
+    }).catch(() => undefined);
+  }, [alive, apiBaseUrl]);
+
+  const savePreferences = async (next: DiagnosticPreferences) => {
+    setPreferences(next);
+    try {
+      const saved = await api<DiagnosticPreferences>(apiBaseUrl, '/api/feedback/diagnostics-preferences', { method: 'PUT', json: next });
+      if (alive.current) { setPreferences(saved); setPreferenceMessage('偏好已保存在本机；Atlas 不会自动上传诊断数据。'); }
+    } catch (reason) { if (alive.current) setError(reason instanceof Error ? reason.message : String(reason)); }
+  };
 
   useEffect(() => {
     void Promise.all([window.atlasDesktop?.getSafeMode?.(), window.atlasDesktop?.getSafeModePreference?.()])
@@ -220,7 +244,7 @@ export default function DiagnosticsPanel({ apiBaseUrl, workspacePath = '' }: { a
       <div className="my-3 flex flex-wrap gap-2">
         <button className={styles.settingsActionSecondary} type="button" disabled={probingModel} onClick={() => void probeModel()}>{probingModel ? '测试模型连接中…' : '测试模型连通性'}</button>
         <button className={styles.settingsActionSecondary} type="button" onClick={() => void copyReport()}>复制 JSON</button>
-        <button className={styles.settingsActionSecondary} type="button" onClick={() => void saveReport(report).then((path) => setMessage(path ? (path === 'browser-download' ? '脱敏缺陷包已生成；请在浏览器下载列表中选择保存或分享。' : `脱敏缺陷包已保存在本机：${path}`) : '已取消保存。')).catch((reason) => setError(reason instanceof Error ? reason.message : String(reason)))}>导出脱敏 Bug Bundle</button>
+        <button className={styles.settingsActionSecondary} type="button" disabled={!preferences.local_export_enabled} onClick={() => void saveReport(report, preferences.diagnostic_fields, apiBaseUrl).then((path) => setMessage(path ? (path === 'browser-download' ? '脱敏缺陷包已生成；请在浏览器下载列表中选择保存或分享。' : `脱敏缺陷包已保存在本机：${path}`) : '已取消保存。')).catch((reason) => setError(reason instanceof Error ? reason.message : String(reason)))}>导出脱敏 Bug Bundle</button>
         <button className={styles.settingsActionSecondary} type="button" disabled={nativeAction !== ''} onClick={() => void captureHeap()}>{nativeAction === 'heap' ? '正在采集…' : '导出 Heap Snapshot'}</button>
         <button className={styles.settingsActionSecondary} type="button" disabled={nativeAction !== ''} onClick={() => void toggleTrace()}>{nativeAction === 'trace' ? '正在处理…' : traceActive ? '停止并导出性能追踪' : '开始性能追踪'}</button>
       </div>
@@ -229,6 +253,15 @@ export default function DiagnosticsPanel({ apiBaseUrl, workspacePath = '' }: { a
         <textarea readOnly rows={10} aria-label="可复制的诊断报告 JSON" value={JSON.stringify(report, null, 2)} onFocus={(event) => event.currentTarget.select()} />
       </label>
     </div>}
+    <section className="mt-4 grid gap-2 rounded-xl border border-line p-3" aria-label="反馈与诊断导出偏好">
+      <h3 className="m-0 text-[13px] font-medium">反馈与诊断导出偏好</h3>
+      <p className="m-0 text-[11px] text-fg-3">这里只保存反馈渠道和本地导出字段偏好，不会自动提交工单或上传诊断信息。</p>
+      <label className="grid max-w-sm gap-1 text-[11px]">反馈渠道<select aria-label="反馈渠道" value={preferences.channel} onChange={(event) => void savePreferences({ ...preferences, channel: event.target.value as DiagnosticPreferences['channel'] })} className="rounded border border-line bg-surface px-2 py-1"><option value="off">关闭</option><option value="github">GitHub（手动打开）</option><option value="custom">自定义 HTTPS 链接</option></select></label>
+      {preferences.channel === 'custom' && <label className="grid max-w-lg gap-1 text-[11px]">自定义反馈链接<input aria-label="自定义反馈链接" value={preferences.custom_url} onChange={(event) => setPreferences({ ...preferences, custom_url: event.target.value })} onBlur={() => void savePreferences(preferences)} placeholder="https://example.com/feedback" className="rounded border border-line bg-surface px-2 py-1" /></label>}
+      <fieldset className="flex flex-wrap gap-x-3 gap-y-1 border-0 p-0 text-[11px]"><legend className="mb-1">Bug Bundle 包含字段</legend>{[['summary', '诊断摘要'], ['checks', '检查项'], ['model_traces', '模型请求轨迹'], ['storage', '存储分类'], ['app_info', '应用平台信息']].map(([field, label]) => <label key={field} className="flex items-center gap-1"><input type="checkbox" checked={preferences.diagnostic_fields.includes(field)} onChange={(event) => { const fields = event.target.checked ? [...preferences.diagnostic_fields, field] : preferences.diagnostic_fields.filter((item) => item !== field); void savePreferences({ ...preferences, diagnostic_fields: fields }); }}/>{label}</label>)}</fieldset>
+      <label className="flex items-center gap-2 text-[11px]"><input type="checkbox" checked={preferences.local_export_enabled} onChange={(event) => void savePreferences({ ...preferences, local_export_enabled: event.target.checked })}/>允许手动导出本地诊断包</label>
+      {preferenceMessage && <p role="status" className="m-0 text-[11px] text-fg-3">{preferenceMessage}</p>}
+    </section>
   </section>
     <DiagnosticsHub apiBaseUrl={apiBaseUrl} workspacePath={workspacePath} />
   </div>;
