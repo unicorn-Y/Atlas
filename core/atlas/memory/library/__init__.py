@@ -15,19 +15,35 @@ import re
 import sqlite3
 import subprocess
 import tempfile
-from datetime import datetime
+from collections import OrderedDict
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import structlog
 
 from . import extract
-from .index import MemoryIndex
 from .forget import purge_history
+from .index import MemoryIndex
 from .queue import TurnQueue
 from .store import (
-    DIARY, EPISODES, ME, NOW, PEOPLE, RESIDENT_PAGES, SELF, SRC_EDITED, SRC_EPISODE, THINGS, Entry,
-    MemoryStore, Page, is_expired, new_id, safe_name, tombstone_hashes,
+    DIARY,
+    EPISODES,
+    ME,
+    NOW,
+    PEOPLE,
+    RESIDENT_PAGES,
+    SELF,
+    SRC_EDITED,
+    SRC_EPISODE,
+    THINGS,
+    Entry,
+    MemoryStore,
+    Page,
+    is_expired,
+    new_id,
+    safe_name,
+    tombstone_hashes,
 )
 from .supersede import KIND_RETRACT, KIND_SUPERSEDE, SupersedeLedger
 
@@ -124,6 +140,9 @@ class MemoryLibrary:
         # One lease identity per library instance/process; the queue refuses to
         # hand the same pending turn to another live owner.
         self._queue_owner = f"{os.getpid()}:{id(self):x}"
+        # Session-local injection ledger. It is deliberately bounded and only
+        # active when a caller supplies a stable session id.
+        self._injected_by_session: OrderedDict[str, set[str]] = OrderedDict()
 
     # ---------- lifecycle ----------
     def ready(self) -> None:
@@ -170,21 +189,59 @@ class MemoryLibrary:
         return sources
 
     # ---------- recall (before the model call) ----------
-    def recall(self, message: str) -> dict[str, Any]:
+    def _recall_session_ids(self, session_id: str | None) -> set[str]:
+        session = str(session_id or "").strip()
+        if not session:
+            return set()
+        seen = self._injected_by_session.get(session)
+        if seen is None:
+            seen = set()
+            self._injected_by_session[session] = seen
+        self._injected_by_session.move_to_end(session)
+        while len(self._injected_by_session) > 256:
+            self._injected_by_session.popitem(last=False)
+        return seen
+
+    @staticmethod
+    def _time_anchor(config: Any = None) -> dict[str, str]:
+        now = _now(config)
+        utc = now.astimezone(timezone.utc)
+        zone = getattr(now.tzinfo, "key", None) or str(now.tzinfo or "local")
+        return {"local": now.isoformat(timespec="seconds"), "utc": utc.isoformat(timespec="seconds"),
+                "timezone": zone}
+
+    @classmethod
+    def _time_anchor_block(cls, config: Any = None) -> str:
+        anchor = cls._time_anchor(config)
+        return ("# 当前时间锚点\n"
+                f"本地：{anchor['local']}；时区：{anchor['timezone']}；UTC：{anchor['utc']}。"
+                "长会话中的相对日期均以此时间为准。")
+
+    def recall(self, message: str, *, session_id: str | None = None) -> dict[str, Any]:
         self.ready()
         self.index.sync()
-        resident = self._resident_block()
-        relevant, refs, source_paths = self._relevant_block(message or "")
+        seen = self._recall_session_ids(session_id)
+        injected: set[str] = set()
+        resident = self._resident_block(exclude_ids=seen, included_ids=injected)
+        relevant, refs, source_paths = self._relevant_block(
+            message or "", exclude_ids=seen | (injected if session_id else set()), included_ids=injected,
+        )
+        seen.update(injected)
+        if len(seen) > 4096:
+            seen.intersection_update(list(seen)[-4096:])
         return {
             "resident": resident,
             "relevant": relevant,
             "refs": refs,
             "source_paths": source_paths,
             "resident_sources": self._resident_sources(resident),
-            "system_block": f"{INSTRUCTION}\n\n{resident}" if resident else "",
+            "system_block": f"{INSTRUCTION}\n\n{self._time_anchor_block(self.config)}"
+                            + (f"\n\n{resident}" if resident else ""),
+            "time_anchor": self._time_anchor(self.config),
+            "session_id": str(session_id or ""),
         }
 
-    def recall_resident(self) -> dict[str, Any]:
+    def recall_resident(self, *, session_id: str | None = None) -> dict[str, Any]:
         """Resident-only recall: no index sync, no corpus scan.
 
         ``recall()`` runs ``index.sync()`` (a sha1 per page) and ``_idf()``
@@ -196,51 +253,66 @@ class MemoryLibrary:
         independent of corpus size.
         """
         self.store.ensure()
-        resident = self._resident_block()
+        seen = self._recall_session_ids(session_id)
+        injected: set[str] = set()
+        resident = self._resident_block(exclude_ids=seen, included_ids=injected)
+        seen.update(injected)
+        if len(seen) > 4096:
+            seen.intersection_update(list(seen)[-4096:])
         return {
             "resident": resident,
             "relevant": "",
             "refs": [],
             "source_paths": [],
             "resident_sources": self._resident_sources(resident),
-            "system_block": f"{INSTRUCTION}\n\n{resident}" if resident else "",
+            "system_block": f"{INSTRUCTION}\n\n{self._time_anchor_block(self.config)}"
+                            + (f"\n\n{resident}" if resident else ""),
             "degraded": True,
+            "time_anchor": self._time_anchor(self.config),
+            "session_id": str(session_id or ""),
         }
 
-    def _resident_block(self) -> str:
+    def _resident_block(self, *, exclude_ids: set[str] | None = None,
+                        included_ids: set[str] | None = None) -> str:
+        exclude_ids = exclude_ids or set()
+        included_ids = included_ids if included_ids is not None else set()
         now = _now(self.config)
-        prepared: list[tuple[str, list[str]]] = []
+        prepared: list[tuple[str, list[tuple[Entry, str]]]] = []
         selected: list[list[str]] = []
         used = 0
         for rel, title in ((ME, "关于你"), (NOW, "现状 / 进行中"), (SELF, "Atlas 自己")):
-            entries = [e for e in self.store.read(rel).current if not is_expired(e, now)]
+            entries = [e for e in self.store.read(rel).current
+                       if not is_expired(e, now) and e.id not in exclude_ids]
             entries.sort(key=lambda e: e.at, reverse=True)
             entries.sort(key=lambda e: -int(e.importance or 5))
             if rel == NOW:
                 entries.sort(key=lambda e: e.until or "~")
-            all_lines = []
+            all_lines: list[tuple[Entry, str]] = []
             for entry in entries:
                 line = f"- {entry.text}{_label(entry.src, entry.at)}"
                 if entry.until:
                     line += f"（到 {entry.until[:16].replace('T', ' ')} 为止）"
-                all_lines.append(line)
+                all_lines.append((entry, line))
             prepared.append((title, all_lines))
             selected.append([])
         for i, (_title, lines) in enumerate(prepared):
-            for line in lines:
+            for entry, line in lines:
                 if sum(map(len, selected[i])) + len(line) > RESIDENT_FLOOR_CHARS:
                     continue
                 selected[i].append(line)
+                included_ids.add(entry.id)
                 used += len(line)
         for i, (_title, lines) in enumerate(prepared):
-            for line in lines:
+            for entry, line in lines:
                 if line in selected[i] or used + len(line) > RESIDENT_BUDGET_CHARS:
                     continue
                 selected[i].append(line)
+                included_ids.add(entry.id)
                 used += len(line)
         sections = [f"## {title}\n" + "\n".join(lines)
                     for (title, _), lines in zip(prepared, selected) if lines]
-        episodes = self._recent_episodes(now, 7, 6)
+        episodes = [entry for entry in self._recent_episodes(now, 7, 6)
+                    if entry.id not in exclude_ids]
         if episodes:
             recent = [f"- [{e.at[5:10]}] {e.text} → {e.outcome}" for e in episodes]
             episode_section = "## 最近在聊 / 在做\n"
@@ -251,6 +323,7 @@ class MemoryLibrary:
                     break
                 kept.append(line[:remaining])
             sections.append(episode_section + "\n".join(kept))
+            included_ids.update(e.id for e in episodes if any(e.text in line for line in kept))
         return "\n\n".join(sections)
 
     def _recent_episodes(self, now: datetime, days: int, limit: int) -> list[Entry]:
@@ -269,7 +342,10 @@ class MemoryLibrary:
         entries.sort(key=lambda e: e.at, reverse=True)
         return entries[:limit]
 
-    def _relevant_block(self, message: str) -> tuple[str, list[str], list[str]]:
+    def _relevant_block(self, message: str, *, exclude_ids: set[str] | None = None,
+                        included_ids: set[str] | None = None) -> tuple[str, list[str], list[str]]:
+        exclude_ids = exclude_ids or set()
+        included_ids = included_ids if included_ids is not None else set()
         parts: list[str] = []
         refs: list[str] = []
         source_paths: list[str] = []
@@ -282,7 +358,7 @@ class MemoryLibrary:
         old_notes = self.supersede_notes()
         for rel in cue_pages[:MAX_CUE_PAGES]:
             page = self.store.read(rel)
-            current = [e for e in page.current if not is_expired(e, now)]
+            current = [e for e in page.current if not is_expired(e, now) and e.id not in exclude_ids]
             shown = current[-MAX_CUE_LINES:]
             lines = [f"- {e.text}{_label(e.src, e.at)}" + (f" [ref:{e.ref}]" if e.ref else "")
                      + (f" {old_notes[e.id]}" if e.id in old_notes else "")
@@ -292,15 +368,17 @@ class MemoryLibrary:
                 parts.append(f"## {page.title}{alias}\n" + "\n".join(lines))
                 source_paths.append(rel)
                 refs.extend(e.ref for e in shown if e.ref)
+                included_ids.update(e.id for e in shown)
         skip = set(RESIDENT_PAGES) | set(cue_pages)
         hits = [h for h in self.index.search(message, limit=MAX_SEARCH_FACTS * 4,
                                              kinds=("fact", "dream"), exclude_paths=tuple(skip), now=now)
-                if h["score"] >= SEARCH_MIN_SCORE]
+                if h["score"] >= SEARCH_MIN_SCORE and h.get("id") not in exclude_ids]
         # A superseded line is kept for audit but must not outrank the statement that
         # corrected it, so the ordering puts live lines first and the marker explains why.
         hits.sort(key=lambda h: (h["id"] in old_notes, -h["score"]))
         hits = hits[:MAX_SEARCH_FACTS]
         if hits:
+            included_ids.update(str(h.get("id") or "") for h in hits if h.get("id"))
             lines = []
             for h in hits:
                 line = (f"- {h['text']}{_label(h['src'], h['at'])}"
@@ -315,8 +393,10 @@ class MemoryLibrary:
         resident_ids = {e.id for e in self._recent_episodes(now, 7, 6)}
         detailed = bool(_RECALL_INTENT.search(message))
         episode_hits = [h for h in self.index.search(message, limit=12, kinds=("episode",), now=now)
-                        if h["score"] >= SEARCH_MIN_SCORE and (detailed or h["id"] not in resident_ids)][:3]
+                        if h["score"] >= SEARCH_MIN_SCORE and h.get("id") not in exclude_ids
+                        and (detailed or h["id"] not in resident_ids)][:3]
         if episode_hits:
+            included_ids.update(str(hit.get("id") or "") for hit in episode_hits if hit.get("id"))
             lines = []
             for hit in episode_hits:
                 source_page = self.store.read(str(hit.get("path") or ""))
@@ -341,8 +421,9 @@ class MemoryLibrary:
             source_paths.extend(str(hit.get("path") or "") for hit in episode_hits if hit.get("path"))
         if _RECALL_INTENT.search(message):
             diary = [h for h in self.index.search(message, limit=3, kinds=("diary",), now=now)
-                     if h["score"] > 0.05]
+                     if h["score"] > 0.05 and h.get("id") not in exclude_ids]
             if diary:
+                included_ids.update(str(hit.get("id") or "") for hit in diary if hit.get("id"))
                 parts.append("## 以前的对话记录（原文节选）\n" + "\n".join(
                     f"- [{h['at'][:16].replace('T', ' ')}] {' '.join(h['text'].split())[:240]}"
                     + (f" [ref:{h['ref']}]" if h.get("ref") else "") for h in diary))

@@ -18,6 +18,7 @@ from urllib.parse import quote, quote_plus
 from fastapi import APIRouter, Depends, HTTPException
 from mcp.shared.exceptions import MCPError
 from mcp.types import PaginatedRequestParams
+
 from atlas.api.app_services import AppServices
 from atlas.api.dependencies import get_app_services
 from atlas.api.mcp_resource_contract import ResourceReadRequest, ResourceTemplateReadRequest
@@ -80,6 +81,67 @@ def _metadata_text(item: Any, attribute: str, limit: int) -> str | None:
     return value
 
 
+def _ui_metadata(item: Any, uri: str, mime_type: str | None) -> dict[str, Any]:
+    """Expose only validated MCP Apps CSP domain hints, never arbitrary metadata."""
+    raw = getattr(item, "_meta", None)
+    if not isinstance(raw, dict):
+        raw = getattr(item, "meta", None)
+    if not isinstance(raw, dict):
+        raw = {}
+    app_meta = raw.get("ui") or raw.get("io.modelcontextprotocol/ui")
+    if not isinstance(app_meta, dict):
+        app_meta = {}
+    csp = app_meta.get("csp") if isinstance(app_meta.get("csp"), dict) else {}
+
+    def domains(name: str) -> list[str]:
+        values = csp.get(name, [])
+        if not isinstance(values, list):
+            return []
+        accepted: list[str] = []
+        for value in values[:32]:
+            if not isinstance(value, str) or len(value) > 2048:
+                continue
+            try:
+                from urllib.parse import urlsplit
+                parsed = urlsplit(value)
+                if parsed.scheme not in {"https", "http"} or not parsed.hostname:
+                    continue
+                if parsed.scheme == "http" and parsed.hostname not in {"localhost", "127.0.0.1"}:
+                    continue
+                if (
+                    parsed.username or parsed.password or parsed.path not in {"", "/"}
+                    or parsed.query or parsed.fragment
+                ):
+                    continue
+                if not re.fullmatch(
+                    r"(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(?::[0-9]{1,5})?",
+                    parsed.netloc,
+                ):
+                    continue
+                if parsed.port is not None and not 1 <= parsed.port <= 65535:
+                    continue
+                accepted.append(f"{parsed.scheme}://{parsed.netloc}")
+            except (ValueError, TypeError):
+                continue
+        return list(dict.fromkeys(accepted))
+
+    declared = uri.startswith("ui://") or bool(app_meta)
+    html = bool(mime_type and mime_type.split(";", 1)[0].strip().lower() == "text/html")
+    diagnostic = None
+    if declared and not html:
+        diagnostic = "此 ui:// 资源必须使用 text/html MIME 类型，不能在 App 宿主中打开。"
+    elif html and not uri.startswith("ui://") and not app_meta:
+        diagnostic = "此 HTML 资源没有声明 MCP Apps UI 元数据；仅可按纯文本检查。"
+    return {
+        "is_app": declared and html,
+        "diagnostic": diagnostic,
+        "csp": {
+            "connectDomains": domains("connectDomains"),
+            "resourceDomains": domains("resourceDomains"),
+        },
+    }
+
+
 def _resource_size(item: Any) -> int | None:
     size = getattr(item, "size", None)
     if size is None:
@@ -96,6 +158,7 @@ def _checked_content(item: Any, uri: str, current_size: int) -> tuple[dict[str, 
     _check_text_limit(content_uri, _MAX_URI_BYTES, "content URI")
     mime_type = _metadata_text(item, "mimeType", _MAX_MIME_TYPE_BYTES)
     common = {"uri": content_uri, "mime_type": mime_type}
+    common["ui"] = _ui_metadata(item, content_uri, mime_type)
     if hasattr(item, "text"):
         text = item.text
         if not isinstance(text, str):

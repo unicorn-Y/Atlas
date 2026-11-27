@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from atlas.api.app_services import AppServices
 from atlas.api.dependencies import get_app_services
-from atlas.api.mcp_resource_contract import ResourceReadRequest, ResourceTemplateReadRequest
+from atlas.api.mcp_resource_contract import (
+    McpAppToolCallRequest,
+    ResourceReadRequest,
+    ResourceTemplateReadRequest,
+)
 
 router = APIRouter()
 
@@ -55,3 +60,25 @@ async def read_mcp_resource_template(
     from atlas.api.mcp_resources_router import read_mcp_resource_template as handler
 
     return await handler(req, services)
+
+
+@router.post("/api/mcp/apps/tools/call")
+async def call_mcp_app_tool(
+    req: McpAppToolCallRequest,
+    services: Annotated[AppServices, Depends(get_app_services)],
+) -> dict[str, Any]:
+    """Call one MCP server tool on behalf of an explicitly authorized app."""
+    manager = getattr(services, "mcp_manager", None)
+    if manager is None or not callable(getattr(manager, "call_tool", None)):
+        raise HTTPException(status_code=503, detail="MCP runtime is unavailable.")
+    try:
+        result = await asyncio.wait_for(
+            manager.call_tool(req.server_name, req.name, req.arguments), timeout=20.0,
+        )
+    except TimeoutError as exc:
+        raise HTTPException(status_code=504, detail="MCP App tool call timed out.") from exc
+    except Exception as exc:  # manager errors are scrubbed by the MCP manager
+        status = 404 if "unknown" in type(exc).__name__.lower() else 409
+        detail = getattr(exc, "message", None) or str(exc) or "MCP App tool call failed."
+        raise HTTPException(status_code=status, detail=str(detail)[:500]) from exc
+    return {"server_name": req.server_name, "name": req.name, "result": result}

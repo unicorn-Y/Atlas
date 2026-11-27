@@ -67,6 +67,33 @@ def _episode_groups(library: Any, checkpoint: str) -> dict[str, list[Entry]]:
     return output
 
 
+def _project_rules(entries: list[Entry]) -> list[dict[str, str]]:
+    """Read nearby project instruction files as authoritative dream context."""
+    found: dict[str, dict[str, str]] = {}
+    roots: set[Path] = set()
+    for entry in entries:
+        for raw in entry.files:
+            candidate = Path(str(raw).replace("\\", "/"))
+            try:
+                candidate = candidate.expanduser().resolve()
+            except (OSError, RuntimeError):
+                continue
+            roots.add(candidate if candidate.is_dir() else candidate.parent)
+    for root in roots:
+        for directory in (root, *root.parents):
+            for filename in ("ATLAS.md", "CLAUDE.md"):
+                path = directory / filename
+                key = str(path).casefold()
+                if key in found or not path.is_file():
+                    continue
+                try:
+                    text = path.read_text(encoding="utf-8")[:12000]
+                except (OSError, UnicodeError):
+                    continue
+                found[key] = {"path": str(path), "content": text}
+    return list(found.values())[:8]
+
+
 async def _write_project(
     library: Any, model_mgr: Any, name: str, entries: list[Entry]
 ) -> tuple[dict[str, list[str]], str]:
@@ -85,6 +112,7 @@ async def _write_project(
             return ""
 
     existing = await asyncio.to_thread(_read_existing)
+    project_rules = _project_rules(entries)
     records = []
     for e in entries:
         records.append(
@@ -110,12 +138,16 @@ async def _write_project(
                 + "、".join(_SECTIONS)
                 + "。每条用 - 开头；不要编造。保留已有页面中 src 为「你说的」或「你改的」的行原样，"
                 "不要删除或改写它们。只返回这四段，不要其他文字。"
+                "项目规则优先于经历记录和已有的整理结论。若经历或现有整理内容与 "
+                "ATLAS.md / CLAUDE.md 冲突，"
+                "必须以项目规则为准，并在相关条目前明确标注「与项目规则冲突；以 <文件名> 为准」。"
             ),
         },
         {
             "role": "user",
             "content": json.dumps(
-                {"project": name, "existing_page": existing, "new_episodes": records},
+                {"project": name, "existing_page": existing, "new_episodes": records,
+                 "project_rules_priority": project_rules},
                 ensure_ascii=False,
             ),
         },

@@ -9,6 +9,8 @@ import styles from '../../App.module.css';
 import { Button } from '../../ui/Button';
 import { api } from '../../services/api';
 import { usePanelAlive } from './panelLifecycle';
+import { McpAppHost } from '../mcp-apps/McpAppHost';
+import type { McpAppMethod } from '../mcp-apps/appBridge';
 
 type McpResource = {
   uri: string;
@@ -17,6 +19,7 @@ type McpResource = {
   description?: string | null;
   mime_type?: string | null;
   size?: number | null;
+  ui?: { is_app: boolean; diagnostic?: string | null; csp?: { connectDomains?: string[]; resourceDomains?: string[] } };
 };
 
 type McpResourceTemplate = {
@@ -61,7 +64,9 @@ type ResourceContent = {
   type: 'text' | 'blob';
   text?: string;
   base64?: string;
+  ui?: { is_app: boolean; diagnostic?: string | null; csp?: { connectDomains?: string[]; resourceDomains?: string[] } };
 };
+type AppPage = { server_name: string; uri: string; html: string; csp?: { connectDomains?: string[]; resourceDomains?: string[] } };
 
 type ResourceReadResponse = {
   server_name: string;
@@ -126,6 +131,8 @@ export default function McpResourcesPanel({ apiBaseUrl }: { apiBaseUrl: string }
   const [notice, setNotice] = useState('');
   const [selected, setSelected] = useState<{ server_name: string; uri: string } | null>(null);
   const [contents, setContents] = useState<ResourceContent[]>([]);
+  const [appPages, setAppPages] = useState<Record<string, AppPage>>({});
+  const [activeAppId, setActiveAppId] = useState('');
   const [templateError, setTemplateError] = useState('');
   const [selectedTemplate, setSelectedTemplate] = useState<{ server_name: string; template: McpResourceTemplate } | null>(null);
   const [templateValues, setTemplateValues] = useState<Record<string, string>>({});
@@ -168,12 +175,38 @@ export default function McpResourcesPanel({ apiBaseUrl }: { apiBaseUrl: string }
         json: { server_name: server.name, uri: resource.uri },
       });
       setContents(result.contents);
+      const app = result.contents.find((item) => item.type === 'text' && item.ui?.is_app && typeof item.text === 'string');
+      if (app?.text != null) {
+        const page = { server_name: server.name, uri: resource.uri, html: app.text, csp: app.ui?.csp };
+        const id = `${server.name}:${resource.uri}`;
+        setAppPages((current) => ({ ...current, [id]: page }));
+        setActiveAppId(id);
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setBusy('');
     }
   };
+
+  const appRequest = useCallback(async (page: AppPage, method: McpAppMethod, params: Record<string, unknown>) => {
+    if (method === 'tools/call') {
+      const name = typeof params.name === 'string' ? params.name : '';
+      const argumentsValue = params.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments) ? params.arguments : {};
+      if (!name) throw new Error('tools/call 缺少工具名称。');
+      return api(apiBaseUrl, '/api/mcp/apps/tools/call', { method: 'POST', json: { server_name: page.server_name, name, arguments: argumentsValue } });
+    }
+    if (method === 'resources/read') {
+      const uri = typeof params.uri === 'string' ? params.uri : '';
+      if (!uri) throw new Error('resources/read 缺少资源 URI。');
+      return api(apiBaseUrl, '/api/mcp/resources/read', { method: 'POST', json: { server_name: page.server_name, uri } });
+    }
+    if (method === 'ui/update-model-context' || method === 'ui/message' || method === 'ui/download-file') {
+      window.dispatchEvent(new CustomEvent(`atlas:mcp-app:${method}`, { detail: { ...params, server_name: page.server_name, uri: page.uri } }));
+      return { accepted: true };
+    }
+    throw new Error(`不支持的 MCP App 请求：${method}`);
+  }, [apiBaseUrl]);
 
   const restart = async (server: McpResourceServer) => {
     setBusy(`restart:${server.name}`);
@@ -257,6 +290,7 @@ export default function McpResourcesPanel({ apiBaseUrl }: { apiBaseUrl: string }
                 <span className="flex min-w-0 items-center gap-2 text-[12px] font-medium text-fg"><FileText className="size-3.5 shrink-0 text-fg-3" />{resource.title || resource.name || resource.uri}</span>
                 <span className="break-all pl-[22px] font-mono text-[10.5px] text-fg-3">{resource.uri}</span>
                 {(resource.description || resource.mime_type) && <span className="pl-[22px] text-[11px] text-fg-3">{resource.description || resource.mime_type}</span>}
+                {resource.ui?.diagnostic && <span className="pl-[22px] text-[11px] text-warn" role="status">{resource.ui.diagnostic}</span>}
               </button>
             </li>;
           })}
@@ -305,10 +339,13 @@ export default function McpResourcesPanel({ apiBaseUrl }: { apiBaseUrl: string }
       </div>
       {busy.startsWith('read:') && <p className="m-0 text-[12px] text-fg-3"><LoaderCircle className="mr-1 inline size-3.5 animate-spin" />正在读取…</p>}
       {!busy.startsWith('read:') && !contents.length && !error && <p className="m-0 text-[12px] text-fg-3">服务返回了空内容。</p>}
+      {contents.some((item) => item.ui?.diagnostic) && <p className="m-0 rounded-lg bg-warn-soft p-2.5 text-[12px] text-warn" role="status">{contents.find((item) => item.ui?.diagnostic)?.ui?.diagnostic}</p>}
       {contents.map((item, index) => item.type === 'text' ? <pre key={`${item.uri}:${index}`} className="m-0 max-h-[420px] overflow-auto whitespace-pre-wrap break-words rounded-lg bg-canvas p-3 text-[12px] leading-relaxed text-fg">{item.text}</pre> : <div key={`${item.uri}:${index}`} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-canvas p-3 text-[12px] text-fg-2">
         <span>{item.mime_type || '二进制资源'} · Base64 内容可下载</span>
         <Button variant="secondary" size="sm" disabled={!item.base64} onClick={() => saveBlob(item)}><Download />下载</Button>
       </div>)}
     </section>}
+    {Object.entries(appPages).length > 0 && <nav className="flex flex-wrap gap-1" aria-label="打开的 MCP App 页面">{Object.entries(appPages).map(([id, page]) => <button key={id} type="button" aria-current={activeAppId === id ? 'page' : undefined} className="rounded-lg bg-sunken px-2 py-1 text-[11px] text-fg-2" onClick={() => setActiveAppId(id)}>{page.server_name} · {page.uri}</button>)}</nav>}
+    {Object.entries(appPages).map(([id, page]) => <McpAppHost key={id} id={id} title={`${page.server_name} · ${page.uri}`} html={page.html} csp={page.csp} visible={activeAppId === id} onRequest={(method, params) => appRequest(page, method, params)} onClose={() => { setAppPages((current) => { const next = { ...current }; delete next[id]; return next; }); setActiveAppId((active) => active === id ? Object.keys(appPages).find((key) => key !== id) ?? '' : active); }} />)}
   </section>;
 }

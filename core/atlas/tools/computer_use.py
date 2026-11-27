@@ -35,10 +35,12 @@ from atlas.cua import (
     CUA_PERMISSION_REVOKED,
     CUA_REQUIRES_WINDOWS,
     CUA_WINDOW_SCOPE,
+    ActionSettler,
     CuaDriverError,
     CuaError,
     CuaPermissionError,
     CuaService,
+    FrameRegistry,
     WindowsCuaDriver,
 )
 from atlas.cua.tool_schema import _tool  # noqa: F401 - historical re-export
@@ -107,6 +109,8 @@ class ComputerUseRuntime:
         self.artifact_dir = artifact_dir or DATA_ROOT / "data" / "computer-use"
         self._artifacts: list[Path] = []
         self._cua_snapshots: dict[tuple[int, int], list[dict[str, Any]]] = {}
+        self._frame_registry = FrameRegistry()
+        self._action_settler = ActionSettler()
         self._closed = False
         self._run_stops: dict[str, threading.Event] = {}
         self._access_lock = threading.RLock()
@@ -219,7 +223,8 @@ class ComputerUseRuntime:
                     f"{name} is unsupported by the selected Computer Use driver: {exc.message}",
                     code=exc.code,
                 )
-            return self._error(f"{name} failed: {exc.message}", code=exc.code)
+            return self._error(f"{name} failed: {exc.message}", code=exc.code,
+                               details=exc.details)
         except (
             OSError,
             ValueError,
@@ -556,7 +561,17 @@ class ComputerUseRuntime:
         state.run_stop = stop
         try:
             self._check_stop()
-            return action(args)
+            result = action(args)
+            if action in {self._mouse, self._keyboard}:
+                # Capture-based polling gives the native UI a short convergence
+                # window; ActionSettler returns early as soon as frames stabilize.
+                settled = self._action_settler.wait_sync(
+                    lambda: self._driver.capture({"target": "desktop"})
+                    .get("data", {}).get("_image_data_url")
+                )
+                if isinstance(result, dict) and isinstance(result.get("data"), dict):
+                    result["data"]["settled"] = settled
+            return result
         finally:
             state.run_stop = None
 
@@ -587,6 +602,31 @@ class ComputerUseRuntime:
 
     def _observe(self, args: dict[str, Any]) -> dict[str, Any]:
         result = self._driver.capture(args)  # type: ignore[union-attr]
+        data = result.get("data") if isinstance(result, dict) else None
+        if isinstance(data, dict):
+            window_id = int(args.get("window_id") or 0) or None
+            geometry = None
+            if window_id:
+                try:
+                    record = self._window_record(window_id)
+                    bounds = record.get("bounds") or {}
+                    geometry = tuple(int(bounds[k]) for k in ("x", "y", "width", "height"))
+                except (OSError, ValueError, KeyError, TypeError):
+                    geometry = None
+            semantic = data.get("elements") if isinstance(data.get("elements"), list) else None
+            state = {k: v for k, v in data.items()
+                     if k not in {"_image_data_url", "artifact_path", "observation_id"}}
+            frame, diff = self._frame_registry.issue(
+                window_id=window_id, geometry=geometry, semantic=semantic, state=state
+            )
+            data["frame_id"] = frame.frame_id
+            data["diff"] = diff
+            content = result.get("content")
+            if isinstance(content, list) and content and isinstance(content[0], dict):
+                content[0]["text"] = json.dumps(
+                    {k: v for k, v in data.items() if k != "_image_data_url"},
+                    ensure_ascii=False,
+                )
         path = result.get("data", {}).get("artifact_path")
         if path:
             self._artifacts.append(Path(path))
@@ -600,6 +640,18 @@ class ComputerUseRuntime:
         self._driver.focus_window(window_id=hwnd)  # type: ignore[union-attr]
 
     def _mouse(self, args: dict[str, Any]) -> dict[str, Any]:
+        args = dict(args)
+        if args.get("frame_id") is not None:
+            window_id = int(args.get("window_id") or 0) or None
+            geometry = None
+            if window_id:
+                record = self._window_record(window_id)
+                bounds = record.get("bounds") or {}
+                geometry = tuple(int(bounds[k]) for k in ("x", "y", "width", "height"))
+            self._frame_registry.validate(
+                int(args["frame_id"]), window_id=window_id, geometry=geometry
+            )
+            args.pop("frame_id", None)
         return self._driver.mouse(args)  # type: ignore[union-attr]
 
     def _keyboard(self, args: dict[str, Any]) -> dict[str, Any]:
@@ -888,13 +940,16 @@ class ComputerUseRuntime:
     # Result envelopes
     # ------------------------------------------------------------------
     @staticmethod
-    def _error(message: str, *, code: str | None = None) -> dict[str, Any]:
+    def _error(message: str, *, code: str | None = None,
+               details: dict[str, Any] | None = None) -> dict[str, Any]:
         data: dict[str, Any] = {"error": message}
         if code:
             data["code"] = code
+        if details:
+            data.update(details)
         return {
             "data": data,
-            "content": [{"type": "text", "text": message}],
+            "content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}],
             "is_error": True,
         }
 

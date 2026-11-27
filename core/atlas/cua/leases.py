@@ -64,9 +64,12 @@ class DriverLease:
             driver = self.driver
         try:
             driver.release_input()
-        except (OSError, RuntimeError, ValueError):
+        except Exception:  # noqa: BLE001, S110 - best-effort emergency release
             pass
-        driver.close()
+        try:
+            driver.close()
+        except Exception:  # noqa: BLE001, S110 - never strand other session cleanup
+            pass
         return True
 
     def as_dict(self) -> dict[str, Any]:

@@ -352,6 +352,7 @@ export default function McpServersPanel({ apiBaseUrl }: { apiBaseUrl: string }) 
           </Button>
         </div>
       </div>
+      <p className="m-0 text-[11px] text-fg-3">声明 ui:// HTML 资源的服务可在“MCP 资源”面板中以隔离 App 页面打开；页面能力需逐项授权。</p>
 
       {error && <p className={styles.settingsError} role="alert">{error}</p>}
       {notice && <p className={styles.settingsStatus} role="status">{notice}</p>}
