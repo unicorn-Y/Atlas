@@ -1,5 +1,5 @@
 /** 一张审批卡片的纯展示组件：数据进、回调出，不直接发请求或走 IPC。 */
-import { type KeyboardEvent, type ReactNode } from 'react';
+import { type KeyboardEvent, type ReactNode, useState } from 'react';
 import { Check, Clock3, ShieldAlert, X } from 'lucide-react';
 import { Button } from '../../ui/Button';
 import { cn } from '../../ui/cn';
@@ -64,6 +64,8 @@ export interface ApprovalCardProps {
   readonly onAllow: () => void;
   /** 拒绝。 */
   readonly onReject: () => void;
+  /** Optional provider-visible explanation for a rejection. */
+  readonly onRejectFeedback?: (feedback: string) => void;
   /** 始终允许；只有调用方能保存持久授权时才传入。 */
   readonly onAlways?: () => void;
 }
@@ -75,8 +77,9 @@ export interface ApprovalCardProps {
  */
 export function ApprovalCard({
   requestKey, title, description, warning, subject, detail, status = 'pending',
-  allowLabel, rejectLabel, allowAlwaysLabel, onAllow, onReject, onAlways,
+  allowLabel, rejectLabel, allowAlwaysLabel, onAllow, onReject, onRejectFeedback, onAlways,
 }: ApprovalCardProps) {
+  const [feedback, setFeedback] = useState('');
   const answerable = status === 'pending';
   const risky = warning !== undefined && (status === 'pending' || status === 'idle');
   const answer = (send: () => void) => {
@@ -114,7 +117,16 @@ export function ApprovalCard({
       {detail !== undefined && <div className="scroll-contain overflow-x-auto rounded-lg bg-code px-3 py-2.5 font-mono text-[12.5px] leading-[1.6] text-fg-2 ring-1 ring-line ring-inset">{detail}</div>}
     </div>
     <div role="group" aria-label="审批操作" className="flex flex-wrap justify-end gap-2 border-t border-line bg-sunken/40 px-4 py-2.5">
-      <Button variant="danger" disabled={!answerable} onClick={() => { answer(onReject); }}>{rejectLabel ?? '拒绝'}</Button>
+      {onRejectFeedback !== undefined && <label className="mr-auto flex min-w-[12rem] flex-1 items-center gap-2 text-[12px] text-fg-3">
+        <span className="sr-only">拒绝反馈（可选）</span>
+        <input aria-label="拒绝反馈（可选）" value={feedback} disabled={!answerable}
+          onChange={(event) => setFeedback(event.currentTarget.value)} placeholder="补充拒绝原因（可选）"
+          className="w-full rounded-md border border-line bg-card px-2.5 py-1.5 text-[12px] text-fg outline-none focus-visible:ring-2 focus-visible:ring-brand" />
+      </label>}
+      <Button variant="danger" disabled={!answerable} onClick={() => {
+        if (onRejectFeedback !== undefined) answer(() => onRejectFeedback(feedback.trim()));
+        else answer(onReject);
+      }}>{rejectLabel ?? '拒绝'}</Button>
       <Button variant={risky || onAlways === undefined ? 'primary' : 'secondary'} disabled={!answerable}
         onClick={() => { answer(onAllow); }}>{allowLabel ?? '允许一次'}</Button>
       {onAlways !== undefined && <Button variant={risky ? 'secondary' : 'primary'} disabled={!answerable}

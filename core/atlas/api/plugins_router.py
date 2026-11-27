@@ -25,7 +25,10 @@ from atlas.api.app_services import AppServices
 from atlas.api.dependencies import get_app_services
 from atlas.plugins.registry_install import build_install_plan
 from atlas.plugins.registry_plan import attribute_failure
-from atlas.plugins.storage import PluginStorageError, plugin_storage_usage, validate_plugin_name
+from atlas.plugins.storage import (
+    PluginStorageError, plugin_config_options, plugin_storage_usage,
+    preview_plugin_config_options, validate_plugin_name, write_plugin_config_options,
+)
 from atlas.plugins.version_facts import (
     is_valid_version,
     newer_versions,
@@ -85,12 +88,49 @@ def _fallback_registries(req: dict[str, Any]) -> list[str] | None:
 @router.get("/api/plugins")
 async def list_plugins(
     services: Annotated[AppServices, Depends(get_app_services)],
+    workspace: str | None = Query(default=None),
 ) -> dict[str, Any]:
     plugin_runtime = _service("plugin_runtime", services)
     """List discovered local plugin bundles with their runtime state."""
     if plugin_runtime is None:
         return {"plugins": []}
-    return {"plugins": plugin_runtime.discover()}
+    try:
+        return {"plugins": plugin_runtime.discover(workspace)}
+    except PluginStorageError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/api/plugins/references")
+async def plugin_references(
+    services: Annotated[AppServices, Depends(get_app_services)],
+) -> dict[str, Any]:
+    """Return a categorized, collision-safe directory of plugin references."""
+    plugin_runtime = _service("plugin_runtime", services)
+    if plugin_runtime is None:
+        return {"references": []}
+    references: list[dict[str, Any]] = []
+    for plugin in plugin_runtime.discover():
+        plugin_name = str(plugin.get("name") or "")
+        for category, key in (("skill", "skills"), ("command", "commands"), ("agent", "agents")):
+            values = plugin.get(key, [])
+            if not isinstance(values, list):
+                continue
+            for value in values:
+                name = str(value)
+                references.append({
+                    "id": f"plugin:{plugin_name}:{category}:{name}",
+                    "name": name, "category": category, "plugin": plugin_name,
+                    "qualifiedName": f"{plugin_name}/{name}",
+                    "enabled": bool(plugin.get("enabled", True)),
+                })
+    counts: dict[tuple[str, str], int] = {}
+    for item in references:
+        key = (str(item["category"]), str(item["name"]).casefold())
+        counts[key] = counts.get(key, 0) + 1
+    for item in references:
+        item["ambiguous"] = counts[(str(item["category"]), str(item["name"]).casefold())] > 1
+        item["displayName"] = item["qualifiedName"] if item["ambiguous"] else item["name"]
+    return {"references": references}
 
 
 @router.get("/api/plugins/inventory")
@@ -204,6 +244,56 @@ async def plugin_storage(
     except PluginStorageError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {**usage, "name": name}
+
+
+@router.get("/api/plugins/{name}/config")
+async def get_plugin_private_config(
+    name: str,
+    services: Annotated[AppServices, Depends(get_app_services)],
+    scope: str = Query(default="user"),
+    workspace: str | None = Query(default=None),
+) -> dict[str, Any]:
+    """Read options from the private user or workspace plugin configuration."""
+    try:
+        options = await asyncio.to_thread(
+            plugin_config_options, name, scope=scope, workspace=workspace,
+        )
+    except PluginStorageError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    from atlas.secrets_store import scrub
+
+    return scrub({"name": name, "scope": scope, "options": options})
+
+
+@router.put("/api/plugins/{name}/config")
+async def update_plugin_private_config(
+    name: str,
+    req: dict[str, Any],
+    services: Annotated[AppServices, Depends(get_app_services)],
+) -> dict[str, Any]:
+    """Preview or atomically apply a patch to private plugin options.
+
+    ``dryRun=true`` validates the full request and returns the projected value,
+    but performs no filesystem writes.
+    """
+    scope = req.get("scope", "user")
+    workspace = req.get("workspace")
+    if not isinstance(scope, str):
+        raise HTTPException(status_code=422, detail="scope must be 'user' or 'workspace'")
+    dry_run = req.get("dryRun", False)
+    if not isinstance(dry_run, bool):
+        raise HTTPException(status_code=422, detail="dryRun must be a boolean")
+    try:
+        writer = preview_plugin_config_options if dry_run else write_plugin_config_options
+        result = await asyncio.to_thread(
+            writer, name, scope=scope, workspace=workspace,
+            options=req.get("options"), clear_option_keys=req.get("clearOptionKeys"),
+        )
+    except PluginStorageError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    from atlas.secrets_store import scrub
+
+    return scrub(result)
 
 
 @router.get("/api/plugins/config-layers")
@@ -960,17 +1050,41 @@ async def set_plugin_enabled(
     name: str, req: dict[str, Any],
 ) -> dict[str, Any]:
     plugin_runtime = _service("plugin_runtime", services)
-    """Enable or disable a plugin and reapply every plugin to the runtime."""
+    """Set a user or workspace plugin toggle; only user toggles reload runtime."""
     if plugin_runtime is None:
         raise HTTPException(status_code=503, detail="Plugin runtime unavailable")
-    if not any(item["name"] == name for item in plugin_runtime.discover()):
+    scope = req.get("scope", "user")
+    workspace = req.get("workspace")
+    if scope not in {"user", "workspace"}:
+        raise HTTPException(status_code=422, detail="scope must be 'user' or 'workspace'")
+    if scope == "workspace" and (not isinstance(workspace, str) or not workspace.strip()):
+        raise HTTPException(status_code=422, detail="workspace is required for workspace scope")
+    if scope == "user" and workspace is not None:
+        raise HTTPException(status_code=422, detail="workspace is only valid with workspace scope")
+    try:
+        all_plugins = plugin_runtime.discover()
+    except PluginStorageError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if not any(item["name"] == name for item in all_plugins):
         raise HTTPException(status_code=404, detail="插件不存在")
     enabled = bool(req.get("enabled", True))
     if enabled:
-        plugin = next(item for item in plugin_runtime.discover() if item["name"] == name)
+        plugin = next(item for item in all_plugins if item["name"] == name)
         validation = await asyncio.to_thread(plugin_runtime.validate, str(plugin["path"]))
         if not validation["valid"]:
             raise HTTPException(status_code=409, detail={"message": "插件清单校验未通过，已保持停用", "validation": validation})
+    if scope == "workspace":
+        try:
+            await plugin_runtime.set_enabled(name, enabled, workspace=workspace)
+            effective = next(item for item in plugin_runtime.discover(workspace) if item["name"] == name)
+        except PluginStorageError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {
+            "name": name, "enabled": effective["enabled"], "user_enabled": effective["user_enabled"],
+            "enabled_scope": effective["enabled_scope"], "inherited": effective["enabled_inherited"],
+            "applied": False, "restart_required": False,
+            "runtime_scope": "process", "message": "工作区覆盖已保存；插件贡献仍按用户级进程设置加载",
+        }
     await plugin_runtime.set_enabled(name, enabled)
     report = await _server()._reload_extensions()
     skipped = {item.get("name") for item in report.get("skipped", [])
@@ -982,6 +1096,29 @@ async def set_plugin_enabled(
     return {
         "name": name, "enabled": enabled, "applied": applied,
         "restart_required": False, "report": report,
+    }
+
+
+@router.delete("/api/plugins/{name}/enabled")
+async def inherit_plugin_enabled(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    name: str,
+    workspace: str = Query(...),
+) -> dict[str, Any]:
+    """Clear a workspace plugin toggle so it inherits the user setting."""
+    plugin_runtime = _service("plugin_runtime", services)
+    if plugin_runtime is None:
+        raise HTTPException(status_code=503, detail="Plugin runtime unavailable")
+    if not any(item["name"] == name for item in plugin_runtime.discover()):
+        raise HTTPException(status_code=404, detail="插件不存在")
+    try:
+        plugin_runtime.inherit_enabled(name, workspace)
+        effective = next(item for item in plugin_runtime.discover(workspace) if item["name"] == name)
+    except PluginStorageError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {
+        "name": name, "enabled": effective["enabled"], "user_enabled": effective["user_enabled"],
+        "enabled_scope": effective["enabled_scope"], "inherited": True,
     }
 
 

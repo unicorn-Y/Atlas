@@ -141,17 +141,19 @@ class PlanMode:
         if not self.active:
             return model, effort
         engine = self.config.get("engine", self.config)
-        selected = str(engine.get("planning_model") or model)
+        # Empty/invalid overrides should fall back as a unit; a configured
+        # planning model is otherwise an explicit override for this phase.
+        override_model = engine.get("planning_model")
+        selected = str(override_model).strip() if isinstance(override_model, str) and override_model.strip() else model
         from atlas.models.reasoning_stages import effort_for_phase, load_stage_config
         stage = self.config.get("reasoning_stages")
         if stage is None:
             stage = load_stage_config()
         # Codex's Plan preset retains the current model and sets effort to medium;
         # keep Atlas's explicit planning overrides ahead of that default.
-        planning_effort = (
-            engine.get("planning_reasoning_effort")
-            or effort_for_phase(stage, "planning")
-            or "medium"
+        override_effort = engine.get("planning_reasoning_effort")
+        planning_effort = str(override_effort).strip() if isinstance(override_effort, str) and override_effort.strip() else (
+            effort_for_phase(stage, "planning") or "medium"
         )
         return selected, planning_effort
 

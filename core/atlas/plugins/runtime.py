@@ -570,6 +570,8 @@ class PluginRuntime:
         enabled = self._state.get("enabled")
         self._enabled = enabled if isinstance(enabled, dict) else {}
         self._state["enabled"] = self._enabled
+        if not isinstance(self._state.get("workspace_enabled"), dict):
+            self._state["workspace_enabled"] = {}
         if not isinstance(self._state.get("marketplaces"), dict):
             self._state["marketplaces"] = {}
         if not isinstance(self._state.get("sources"), dict):
@@ -2083,8 +2085,26 @@ class PluginRuntime:
                 roots.append(root)
         return roots
 
-    def discover(self) -> list[dict[str, Any]]:
-        """List available plugin bundles, preferring user-installed copies."""
+    @staticmethod
+    def _workspace_state_key(workspace: str | Path) -> str:
+        from atlas.plugins.storage import normalize_workspace_identity
+
+        identity = normalize_workspace_identity(workspace)
+        return hashlib.sha256(identity.encode("utf-8")).hexdigest()
+
+    def enabled_for_workspace(self, name: str, workspace: str | Path | None = None) -> dict[str, Any]:
+        """Resolve one plugin's workspace override, falling back to user state."""
+        if workspace is None:
+            return {"enabled": self._enabled.get(name), "scope": "user", "inherited": True}
+        key = self._workspace_state_key(workspace)
+        all_overrides = self._state.setdefault("workspace_enabled", {})
+        overrides = all_overrides.get(key, {}) if isinstance(all_overrides, dict) else {}
+        if isinstance(overrides, dict) and name in overrides:
+            return {"enabled": bool(overrides[name]), "scope": "workspace", "inherited": False}
+        return {"enabled": self._enabled.get(name), "scope": "user", "inherited": True}
+
+    def discover(self, workspace: str | Path | None = None) -> list[dict[str, Any]]:
+        """List bundles and resolve enabled state in the optional workspace scope."""
         plugins: dict[str, dict[str, Any]] = {}
         provider_rows = self._provider_kind_rows_by_root()
         for root in self._all_plugin_roots():
@@ -2097,7 +2117,9 @@ class PluginRuntime:
                 name = _plugin_name(source.get("plugin_name") or manifest.get("name") or root.name)
             except ValueError:
                 continue  # unaddressable directory; never fail the whole listing
-            enabled = self._enabled.get(name, manifest.get("defaultEnabled", True)) is not False
+            user_enabled = self._enabled.get(name, manifest.get("defaultEnabled", True)) is not False
+            resolved = self.enabled_for_workspace(name, workspace)
+            enabled = user_enabled if resolved["enabled"] is None else bool(resolved["enabled"])
             loaded = name in self._loaded
             try:
                 installed = root.resolve().is_relative_to(self._installed_base().resolve())
@@ -2143,6 +2165,9 @@ class PluginRuntime:
                 "mcp_servers": sorted(self._mcp_configs(root, manifest)),
                 "compatibility": self._compatibility_issue(manifest),
                 "enabled": enabled,
+                "user_enabled": user_enabled,
+                "enabled_scope": resolved["scope"],
+                "enabled_inherited": resolved["inherited"],
                 "loaded": loaded,
                 "update_available": bool(source.get("update_available", False)) if isinstance(source, dict) else False,
                 "update_error": str(source.get("update_error") or "") if isinstance(source, dict) else "",
@@ -3790,8 +3815,10 @@ class PluginRuntime:
             return self.install_git(self._github_url(str(source)), name=name, ref=ref)
         raise ValueError(f"unsupported plugin source: {source}")
 
-    @_serializes_plugin_mutation(lambda self, name, enabled: name)
-    async def set_enabled(self, name: str, enabled: bool) -> bool:
+    @_serializes_plugin_mutation(lambda self, name, enabled, **_kwargs: name)
+    async def set_enabled(
+        self, name: str, enabled: bool, *, workspace: str | Path | None = None,
+    ) -> bool:
         """Record the toggle and, when disabling, actually withdraw the plugin.
 
         Popping ``_loaded`` only forgets the Python-side record. The capabilities
@@ -3807,8 +3834,16 @@ class PluginRuntime:
                 raise ValueError(f"plugin not found: {name}")
             manifest = self._effective_manifest_for_root(Path(plugin["path"]))
             self._require_compatible_manifest(manifest)
-        self._enabled[name] = enabled
-        self._save_state()
+        if workspace is None:
+            self._enabled[name] = enabled
+            self._save_state()
+        else:
+            key = self._workspace_state_key(workspace)
+            self._state.setdefault("workspace_enabled", {}).setdefault(key, {})[name] = bool(enabled)
+            self._save_state()
+            # Contributions are currently process-wide. Keep a workspace
+            # override declarative and never reload shared registries here.
+            return True
         if enabled:
             # The next load_all is what actually applies contributions; the
             # phase makes that waiting state visible in the inventory.
@@ -3821,6 +3856,18 @@ class PluginRuntime:
             )
             self._loaded.pop(name, None)
             self._disposers.pop(name, None)
+        return True
+
+    def inherit_enabled(self, name: str, workspace: str | Path) -> bool:
+        """Remove one workspace override so it follows the user setting again."""
+        key = self._workspace_state_key(workspace)
+        all_overrides = self._state.setdefault("workspace_enabled", {})
+        overrides = all_overrides.get(key)
+        if isinstance(overrides, dict):
+            overrides.pop(name, None)
+            if not overrides:
+                all_overrides.pop(key, None)
+            self._save_state()
         return True
 
     # --- patch layer -------------------------------------------------------

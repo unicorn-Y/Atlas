@@ -28,6 +28,20 @@ export function detectComposerTrigger(draft: string, caret: number, composing = 
     return { trigger: '@', query: quotedAt[2], start, end: caret, quoted: true, position: positionOf(draft, start) };
   }
 
+  // Full-width/yen signs are common IME output for the skill trigger. Treat
+  // them as `$` only when they introduce a name, never when followed by a
+  // currency amount (¥100 / 价格￥99).
+  const yen = /(?:^|[\s\p{L}])([¥￥])([^\s@#$¥￥]*)$/u.exec(before);
+  if (yen?.[1] !== undefined && yen[2] !== undefined) {
+    const symbolIndex = caret - yen[2].length - 1;
+    const next = draft.charAt(caret);
+    if (!/\p{N}/u.test(yen[2][0] ?? '') && !/\p{N}/u.test(next)) {
+      return { trigger: '$', query: yen[2], start: symbolIndex, end: caret, quoted: false, position: positionOf(draft, symbolIndex) };
+    }
+  }
+
+  // `@` may directly follow a CJK letter (e.g. “请查找@文件”), while Latin
+  // email/user-name text remains ordinary prose.
   const plain = /(?:^|\s)([@#$])([^\s@#$]*)$/u.exec(before);
   if (plain?.[1] !== undefined && plain[2] !== undefined) {
     const start = caret - plain[2].length - 1;
@@ -35,6 +49,12 @@ export function detectComposerTrigger(draft: string, caret: number, composing = 
       trigger: plain[1] as '@' | '#' | '$', query: plain[2], start, end: caret,
       quoted: false, position: positionOf(draft, start),
     };
+  }
+
+  const adjacentAt = /([\p{Script=Han}])@([^\s@#$]*)$/u.exec(before);
+  if (adjacentAt?.[1] !== undefined && adjacentAt[2] !== undefined) {
+    const start = caret - adjacentAt[2].length - 1;
+    return { trigger: '@', query: adjacentAt[2], start, end: caret, quoted: false, position: positionOf(draft, start) };
   }
 
   // Scan only the current token, just as DSH does, so a slash inside a URL

@@ -351,7 +351,7 @@ def _json_decision(event: str, value: Any) -> dict[str, Any]:
         outcome["system_message"] = value["systemMessage"]
     if value.get("continue") is False:
         outcome["continue"] = False
-        outcome["stop_reason"] = str(value.get("stopReason") or "")
+        outcome["stop_reason"] = str(value.get("stopReason") or value.get("reason") or "")
     return outcome
 
 

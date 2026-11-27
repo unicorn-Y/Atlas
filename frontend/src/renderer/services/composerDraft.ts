@@ -6,11 +6,22 @@ export interface ComposerDraft {
   attachments: Array<{ id: string; name: string; mime: string; size: number; kind: 'image' | 'file' }>;
 }
 
-const keyFor = (conversationId: string) => `atlas.draft.v2.${conversationId || 'home'}`;
+const WORKSPACE_KEY = 'atlas.conversations.draft-workspace';
+const workspaceFor = (storage: Partial<Pick<Storage, 'getItem'>>, workspace?: string): string => {
+  if (workspace !== undefined) return workspace.trim();
+  // The store persists this selection before App reads/writes the blank draft.
+  // Keeping the fallback here avoids changing the existing owner/wiring.
+  try { return storage.getItem?.(WORKSPACE_KEY)?.trim() ?? ''; } catch { return ''; }
+};
+const keyFor = (conversationId: string, workspace = '') => {
+  const id = conversationId || 'home';
+  return !conversationId && workspace ? `atlas.draft.v3.workspace.${encodeURIComponent(workspace)}` : `atlas.draft.v2.${id}`;
+};
 
-export function readComposerDraft(storage: Pick<Storage, 'getItem'>, conversationId: string): ComposerDraft {
+export function readComposerDraft(storage: Pick<Storage, 'getItem'>, conversationId: string, workspace?: string): ComposerDraft {
   try {
-    const raw = storage.getItem(keyFor(conversationId));
+    const resolvedWorkspace = workspaceFor(storage, workspace);
+    const raw = storage.getItem(keyFor(conversationId, resolvedWorkspace));
     if (raw) {
       const value: unknown = JSON.parse(raw);
       if (value && typeof value === 'object') {
@@ -22,16 +33,20 @@ export function readComposerDraft(storage: Pick<Storage, 'getItem'>, conversatio
         };
       }
     }
-    return { text: storage.getItem(`atlas.draft.${conversationId || 'home'}`) ?? '', mentions: [], attachments: [] };
+    // Legacy unscoped blank drafts are only claimed when no workspace is
+    // selected. This prevents a stale global draft leaking into another project.
+    return { text: !conversationId && resolvedWorkspace ? '' : storage.getItem(`atlas.draft.${conversationId || 'home'}`) ?? '', mentions: [], attachments: [] };
   } catch { return { text: '', mentions: [], attachments: [] }; }
 }
 
-export function writeComposerDraft(storage: Pick<Storage, 'setItem' | 'removeItem'>, conversationId: string, draft: ComposerDraft): void {
+export function writeComposerDraft(storage: Pick<Storage, 'setItem' | 'removeItem'> & Partial<Pick<Storage, 'getItem'>>, conversationId: string, draft: ComposerDraft, workspace?: string): void {
   try {
+    const resolvedWorkspace = workspaceFor(storage, workspace);
+    const key = keyFor(conversationId, resolvedWorkspace);
     if (!draft.text && !draft.mentions.length && !draft.attachments.length) {
-      storage.removeItem(keyFor(conversationId));
-      storage.removeItem(`atlas.draft.${conversationId || 'home'}`);
-    } else storage.setItem(keyFor(conversationId), JSON.stringify(draft));
+      storage.removeItem(key);
+      if (conversationId || !resolvedWorkspace) storage.removeItem(`atlas.draft.${conversationId || 'home'}`);
+    } else storage.setItem(key, JSON.stringify(draft));
   } catch { /* storage unavailable; attachment bytes remain staged in IndexedDB */ }
 }
 

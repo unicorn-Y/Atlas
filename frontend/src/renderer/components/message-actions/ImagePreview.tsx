@@ -1,7 +1,7 @@
 import { ESCAPE_PRIORITY, registerEscapeHandler } from '../../ui/escapeLayers';
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent, type SyntheticEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { Download, Minus, Plus, RotateCcw, X } from 'lucide-react';
+import { Clipboard, Download, ImagePlus, Minus, Plus, RotateCcw, X } from 'lucide-react';
 
 type ImageSize = { width: number; height: number };
 
@@ -42,15 +42,38 @@ function downloadBlob(blob: Blob, filename: string): void {
   window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
 }
 
-export default function ImagePreview({ src, alt = '', title }: {
+function canvasPng(image: HTMLImageElement): Promise<Blob> {
+  if (!image.naturalWidth || !image.naturalHeight) return Promise.reject(new Error('图片尚未加载完成'));
+  const canvas = document.createElement('canvas');
+  canvas.width = image.naturalWidth;
+  canvas.height = image.naturalHeight;
+  const context = canvas.getContext('2d');
+  if (!context) return Promise.reject(new Error('浏览器无法创建图片画布'));
+  context.drawImage(image, 0, 0);
+  return new Promise((resolve, reject) => canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error('无法将图片转换为 PNG')), 'image/png'));
+}
+
+function pngDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('图片编码失败'));
+    reader.onerror = () => reject(new Error('图片编码失败'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+export default function ImagePreview({ src, alt = '', title, onAttachAnnotatedImage }: {
   src?: string;
   alt?: string;
   title?: string;
+  /** Adds the exported (annotation-composited by the caller) PNG to the originating composer. */
+  onAttachAnnotatedImage?: (pngDataUrl: string) => void | boolean;
 }) {
   const usable = safeImageSource(src);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
+  const imageRef = useRef<HTMLImageElement>(null);
   const titleId = useId();
   const [open, setOpen] = useState(false);
   const [zoom, setZoom] = useState(1);
@@ -58,6 +81,7 @@ export default function ImagePreview({ src, alt = '', title }: {
   const [loadFailed, setLoadFailed] = useState(false);
   const [downloadError, setDownloadError] = useState('');
   const [downloading, setDownloading] = useState(false);
+  const [copyStatus, setCopyStatus] = useState('');
 
   useEffect(() => {
     if (!open) return;
@@ -102,9 +126,45 @@ export default function ImagePreview({ src, alt = '', title }: {
       if (!response.ok) throw new Error('download failed');
       downloadBlob(await response.blob(), imageFilename(src, alt));
     } catch {
-      setDownloadError('无法直接下载此图片；可以在图片上点击右键并选择“图片另存为”。');
+      // A direct browser download can succeed even when CORS blocks fetch/blob.
+      try {
+        const anchor = document.createElement('a');
+        anchor.href = src;
+        anchor.download = imageFilename(src, alt);
+        anchor.rel = 'noopener noreferrer';
+        anchor.referrerPolicy = 'no-referrer';
+        document.body.append(anchor);
+        anchor.click();
+        anchor.remove();
+        setDownloadError('浏览器已尝试直接下载；若未开始，请在图片上右键并选择“图片另存为”。');
+      } catch {
+        setDownloadError('无法直接下载此图片；请在图片上右键并选择“图片另存为”。');
+      }
     } finally {
       setDownloading(false);
+    }
+  };
+
+  const exportPng = async () => canvasPng(imageRef.current as HTMLImageElement);
+  const copyPng = async () => {
+    setCopyStatus('');
+    try {
+      if (!imageRef.current || !navigator.clipboard?.write || typeof ClipboardItem === 'undefined') throw new Error('此浏览器不支持图片剪贴板');
+      const png = await exportPng();
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
+      setCopyStatus('PNG 图片已复制到剪贴板。');
+    } catch (error) {
+      setCopyStatus(`复制图片失败：${error instanceof Error ? error.message : '请检查剪贴板权限后重试。'}`);
+    }
+  };
+  const attachPng = async () => {
+    try {
+      const dataUrl = await pngDataUrl(await exportPng());
+      const accepted = onAttachAnnotatedImage?.(dataUrl);
+      if (accepted === false) setCopyStatus('输入框暂时无法接收图片，请稍后重试。');
+      else setCopyStatus('PNG 图片已添加到输入框。');
+    } catch (error) {
+      setCopyStatus(`添加图片失败：${error instanceof Error ? error.message : '图片尚未就绪。'}`);
     }
   };
 
@@ -139,15 +199,20 @@ export default function ImagePreview({ src, alt = '', title }: {
             <span aria-live="polite" className="w-12 text-center text-xs text-white/75">{Math.round(zoom * 100)}%</span>
             <button type="button" aria-label="下载图片" title="下载图片" disabled={downloading} onClick={() => void download()}
               className="grid size-9 place-items-center rounded-lg hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white disabled:opacity-50"><Download size={16} /></button>
+            <button type="button" aria-label="复制 PNG 图片" title="复制为 PNG" onClick={() => void copyPng()}
+              className="grid size-9 place-items-center rounded-lg hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"><Clipboard size={16} /></button>
+            {onAttachAnnotatedImage && <button type="button" aria-label="将图片添加到输入框" title="将图片添加到输入框" onClick={() => void attachPng()}
+              className="grid size-9 place-items-center rounded-lg hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"><ImagePlus size={16} /></button>}
             <button ref={closeRef} type="button" aria-label="关闭图片预览" title="关闭" onClick={close}
               className="grid size-9 place-items-center rounded-lg hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"><X size={18} /></button>
           </div>
         </div>
         <div className="grid min-h-0 flex-1 place-items-center overflow-auto" onClick={closeOnBackdrop}>
-          <img src={src} alt={alt || '放大预览'} onLoad={updateImageSize} onError={() => setLoadFailed(true)}
+          <img ref={imageRef} src={src} alt={alt || '放大预览'} onLoad={updateImageSize} onError={() => setLoadFailed(true)}
             className="block object-contain" style={size ? { width: zoomedWidth, height: zoomedHeight } : { maxWidth: '82vw', maxHeight: '78vh' }} />
         </div>
         {downloadError && <p role="status" className="mb-1 mt-2 text-center text-xs text-white/80">{downloadError}</p>}
+        {copyStatus && <p role="status" className="mb-1 mt-1 text-center text-xs text-white/80">{copyStatus}</p>}
       </div>
     </div>, document.body,
   ) : null;

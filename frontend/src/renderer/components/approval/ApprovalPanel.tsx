@@ -9,7 +9,7 @@ export interface ApprovalPanelProps {
   /** 允许一次；参数是请求身份。 */
   readonly onAllow: (requestKey: string) => void;
   /** 拒绝；参数是请求身份。 */
-  readonly onReject: (requestKey: string) => void;
+  readonly onReject: (requestKey: string, feedback?: string) => void;
   /** 始终允许；不传则不渲染该按钮。 */
   readonly onAlways?: (requestKey: string) => void;
   /** 列表标题。 */
@@ -22,6 +22,9 @@ export interface ApprovalPanelProps {
   readonly rejectLabel?: string;
   /** 本会话/始终允许按钮文案。 */
   readonly allowAlwaysLabel?: string;
+  /** Optional explicit permission-mode change initiated from the approval UI. */
+  readonly permissionMode?: 'read_only' | 'ask_writes' | 'ask_each' | 'full_access';
+  readonly onChangePermissionMode?: (mode: 'read_only' | 'ask_writes' | 'ask_each' | 'full_access', rememberFullAccess: boolean) => void;
   readonly className?: string;
 }
 
@@ -32,7 +35,7 @@ export interface ApprovalPanelProps {
  */
 export function ApprovalPanel({
   approvals, onAllow, onReject, onAlways, title = '待审批操作', emptyLabel = '没有待审批的操作',
-  allowLabel, rejectLabel, allowAlwaysLabel, className,
+  allowLabel, rejectLabel, allowAlwaysLabel, permissionMode, onChangePermissionMode, className,
 }: ApprovalPanelProps) {
   if (approvals.length === 0 && emptyLabel === null) return null;
   return <section className={cn('flex w-full flex-col gap-2.5', className)} data-approval-panel="">
@@ -40,6 +43,23 @@ export function ApprovalPanel({
       <h2 className="m-0 text-[13px] font-semibold text-heading">{title}</h2>
       <span className="text-[12px] text-fg-3">{approvals.length} 项</span>
     </header>
+    {onChangePermissionMode !== undefined && <div className="flex flex-wrap items-center gap-2 rounded-lg bg-sunken px-3 py-2 text-[12px]">
+      <label className="flex items-center gap-2 text-fg-2">
+        权限模式
+        <select aria-label="审批期间切换权限模式" value={permissionMode ?? 'ask_writes'}
+          onChange={(event) => onChangePermissionMode(event.currentTarget.value as NonNullable<ApprovalPanelProps['permissionMode']>, false)}
+          className="rounded-md border border-line bg-card px-2 py-1 text-fg">
+          <option value="read_only">只读</option><option value="ask_writes">写入时询问</option>
+          <option value="ask_each">每次询问</option><option value="full_access">完全访问</option>
+        </select>
+      </label>
+      <label className="flex items-center gap-1.5 text-fg-2">
+        <input type="checkbox" aria-label="记住 Full Access" onChange={(event) => {
+          if (event.currentTarget.checked) onChangePermissionMode('full_access', true);
+        }} />
+        记住 Full Access
+      </label>
+    </div>}
     {approvals.length === 0
       ? <p className="m-0 rounded-lg bg-sunken px-3 py-2 text-[12.5px] text-fg-3">{emptyLabel}</p>
       : approvals.map((approval) => <ApprovalCard key={approval.requestKey}
@@ -54,6 +74,10 @@ export function ApprovalPanel({
         allowAlwaysLabel={approval.allowAlwaysLabel ?? allowAlwaysLabel}
         onAllow={() => onAllow(approval.requestKey)}
         onReject={() => onReject(approval.requestKey)}
+        onRejectFeedback={(feedback) => {
+          if (feedback) onReject(approval.requestKey, feedback);
+          else onReject(approval.requestKey);
+        }}
         onAlways={onAlways === undefined || approval.allowAlwaysAvailable === false
           ? undefined
           : () => onAlways(approval.requestKey)} />)}
