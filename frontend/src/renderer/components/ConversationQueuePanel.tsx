@@ -1,30 +1,40 @@
 import { useState } from 'react';
 import { GripVertical, MessageSquarePlus, Pause, Pencil, Play, RotateCcw, Send, X } from 'lucide-react';
 import type { QueuedMessage } from '../store/useAtlasStore';
+import type { PermissionMode } from '@atlas/backend-adapter';
 import { cn } from '../ui/cn';
 
 interface ConversationQueuePanelProps {
   conversationId: string;
   items: QueuedMessage[];
   paused: boolean;
+  pauseReason?: 'manual' | 'error' | 'stopped';
   running: boolean;
   onResume: () => void;
+  onPause?: () => void;
   onEdit: (item: QueuedMessage) => void;
+  editingItem?: QueuedMessage;
+  onCancelEdit?: () => void;
   onSendNow: (id: string) => void;
   onRemove: (id: string) => void;
   onRestore?: (item: QueuedMessage, index: number) => void;
   onMove: (itemId: string, beforeItemId: string | null) => void;
   onSteer: (id: string) => void;
+  models?: Array<{ id: string; name?: string }>;
+  onBulkEdit?: (model?: string, permissionMode?: PermissionMode, runMode?: 'act' | 'plan') => void;
 }
 
 /** Queue controls stay controlled by the conversation store; this component owns only drag/undo UI state. */
 export default function ConversationQueuePanel({
-  conversationId, items, paused, running, onResume, onEdit, onSendNow, onRemove, onRestore, onMove, onSteer,
+  conversationId, items, paused, pauseReason, running, onResume, onPause, onEdit, editingItem, onCancelEdit, onSendNow, onRemove, onRestore, onMove, onSteer, models = [], onBulkEdit,
 }: ConversationQueuePanelProps) {
   const [dragId, setDragId] = useState<string | null>(null);
   const [overId, setOverId] = useState<string | null>(null);
   const [removed, setRemoved] = useState<{ item: QueuedMessage; index: number } | null>(null);
-  if (!items.length && !(removed && onRestore)) return null;
+  const [bulkModel, setBulkModel] = useState('');
+  const [bulkMode, setBulkMode] = useState('');
+  const [bulkRunMode, setBulkRunMode] = useState('');
+  if (!items.length && !(removed && onRestore) && !editingItem) return null;
 
   const remove = (item: QueuedMessage, index: number) => {
     setRemoved({ item, index });
@@ -37,8 +47,26 @@ export default function ConversationQueuePanel({
   };
 
   return <div className="mb-2 grid gap-1.5" aria-label="待发送的消息" data-conversation-id={conversationId}>
+    {editingItem && <div className="flex items-center gap-2 rounded-xl border border-line bg-sunken px-3 py-2 text-[12px] text-fg-2">
+      <Pencil size={13} /><span className="min-w-0 flex-1 truncate">正在编辑队列消息：{editingItem.content || '附件消息'}</span>
+      {onCancelEdit && <button type="button" onClick={onCancelEdit} className="rounded-md px-2 py-1 hover:bg-hover">取消编辑并保留原消息</button>}
+    </div>}
+    {!paused && items.length > 0 && onPause && <div className="flex justify-end"><button type="button" onClick={onPause} className="rounded-md px-2 py-1 text-[11px] text-fg-3 hover:bg-hover">暂停队列发送</button></div>}
+    {items.some((item) => !item.dispatched) && onBulkEdit && <div className="flex flex-wrap items-center gap-2 rounded-xl bg-sunken px-3 py-2 text-[12px]">
+      <span className="text-fg-3">批量修改未派发项</span>
+      <select aria-label="队列批量模型" value={bulkModel} onChange={(event) => setBulkModel(event.target.value)} className="max-w-40 rounded-md border border-line bg-panel px-2 py-1 text-fg">
+        <option value="">保持模型</option>{models.map((model) => <option key={model.id} value={model.id}>{model.name || model.id}</option>)}
+      </select>
+      <select aria-label="队列批量权限模式" value={bulkMode} onChange={(event) => setBulkMode(event.target.value)} className="rounded-md border border-line bg-panel px-2 py-1 text-fg">
+        <option value="">保持权限</option>{(['ask_each', 'ask_writes', 'auto_file', 'plan', 'full_access', 'read_only'] as const).map((mode) => <option key={mode} value={mode}>{mode}</option>)}
+      </select>
+      <select aria-label="队列批量执行模式" value={bulkRunMode} onChange={(event) => setBulkRunMode(event.target.value)} className="rounded-md border border-line bg-panel px-2 py-1 text-fg">
+        <option value="">保持执行模式</option><option value="act">行动</option><option value="plan">计划</option>
+      </select>
+      <button type="button" onClick={() => onBulkEdit(bulkModel || undefined, (bulkMode || undefined) as PermissionMode | undefined, (bulkRunMode || undefined) as 'act' | 'plan' | undefined)} className="rounded-md bg-brand-soft px-2 py-1 text-fg hover:bg-hover">应用</button>
+    </div>}
     {paused && items.length > 0 && <div className="flex items-center gap-2 rounded-xl bg-sunken px-3 py-2 text-[12.5px] text-fg-2">
-      <Pause size={13} />任务已停止，后面的 {items.length} 条先不发。<span className="flex-1" />
+      <Pause size={13} />{pauseReason === 'error' ? '发送遇到错误' : pauseReason === 'manual' ? '队列已暂停' : '任务已停止'}，后面的 {items.length} 条先不发。<span className="flex-1" />
       <button type="button" onClick={onResume} className="inline-flex items-center gap-1 rounded-md px-2 py-1 hover:bg-hover"><Play size={13} />继续发送</button>
     </div>}
     {items.map((item, index) => <div key={item.id} draggable

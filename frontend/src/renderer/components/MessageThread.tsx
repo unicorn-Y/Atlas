@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type MutableRefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type MutableRefObject } from 'react';
 import { Virtuoso, type StateSnapshot, type VirtuosoHandle } from 'react-virtuoso';
 import { ArrowDown, BookOpenText, History, ListChecks, Search } from 'lucide-react';
 import type { ConversationMessage as ConversationMessageData } from '@atlas/backend-adapter';
@@ -23,8 +23,36 @@ import FeedbackHost from './message-actions/FeedbackHost';
 import { ConversationSlotOutlet } from '../shell/slots';
 import { transcriptWindowStart, TRANSCRIPT_WINDOW_BUDGET } from './renderWeight';
 
-/** 每个会话最近一次的虚拟列表滚动状态，切回来时原位恢复。 */
-const savedScrollStates = new Map<string, StateSnapshot>();
+/** Bounded LRU of virtual list snapshots; pane/workspace churn must not retain every transcript forever. */
+export class BoundedScrollStateCache<T> {
+  private readonly states = new Map<string, T>();
+  constructor(private readonly capacity = 50) {}
+  get size(): number { return this.states.size; }
+  has(key: string): boolean { return this.states.has(key); }
+  get(key: string): T | undefined {
+    const value = this.states.get(key);
+    if (value === undefined) return undefined;
+    this.states.delete(key);
+    this.states.set(key, value);
+    return value;
+  }
+  set(key: string, value: T): void {
+    this.states.delete(key);
+    this.states.set(key, value);
+    while (this.states.size > Math.max(1, this.capacity)) {
+      const oldest = this.states.keys().next().value;
+      if (oldest === undefined) break;
+      this.states.delete(oldest);
+    }
+  }
+  delete(key: string): void { this.states.delete(key); }
+}
+export function createScrollStateKey(workspace: string, pane: string, session: string, view: string): string {
+  return JSON.stringify([JSON.stringify([workspace, pane, view]), session || 'draft']);
+}
+const savedScrollStates = new BoundedScrollStateCache<StateSnapshot>();
+function saveScrollSnapshot(key: string, state: StateSnapshot): void { savedScrollStates.set(key, state); }
+function readScrollSnapshot(key: string): StateSnapshot | undefined { return savedScrollStates.get(key); }
 /** 向上翻页会在头部插入行；每个会话记住已插入多少行，滚动锚点和恢复的存档才不会错位。 */
 const INITIAL_ITEM_INDEX = 1_000_000;
 
@@ -38,6 +66,7 @@ type ThreadRow =
   | { kind: 'history-chunk'; id: string; count: number }
   | { kind: 'truncated'; id: string; count: number }
   | { kind: 'history'; id: string; message: ConversationMessageData; continued?: boolean }
+  | { kind: 'unreadable'; id: string; messageType: string }
   | { kind: 'subtask'; id: string; activity: Record<string, unknown> }
   | { kind: 'recap'; id: string; summary: string; createdAt: string }
   | { kind: 'empty'; id: string }
@@ -79,6 +108,25 @@ function pendingInteraction(row: ThreadRow, answers: Record<string, string | und
     default:
       return false;
   }
+}
+
+function hasPendingRunInteraction(events: readonly AgentEvent[], answers: Record<string, string | undefined>): boolean {
+  const pending = new Set<string>();
+  for (const event of events) {
+    const interactionId = typeof event.data.approval_id === 'string' ? event.data.approval_id : event.id;
+    if (event.type === 'approval.required' || event.type === 'input.required' || event.type === 'run.plan.proposed'
+      || event.type === 'rules.trust_required' || event.type === 'computer.foreground_required' || event.type === 'browser.handoff_required') {
+      if ((event.type !== 'input.required' && event.type !== 'run.plan.proposed' && event.type !== 'rules.trust_required')
+        || answers[event.id] === undefined) pending.add(interactionId);
+    } else if (event.type === 'approval.responded') {
+      const responded = typeof event.data.approval_id === 'string' ? event.data.approval_id
+        : typeof event.data.event_id === 'string' ? event.data.event_id : event.id;
+      pending.delete(responded);
+    } else if (event.type === 'computer.foreground_resumed' || event.type === 'computer.foreground_denied' || event.type === 'browser.handoff_resolved') {
+      pending.clear();
+    } else if (event.type === 'run.completed' || event.type === 'run.failed' || event.type === 'run.cancelled') pending.clear();
+  }
+  return pending.size > 0;
 }
 
 function presentRows(rows: ThreadRow[], settings: ReturnType<typeof useThreadPresentationSettings>[0], answers: Record<string, string | undefined>): ThreadDisplayRow[] {
@@ -225,6 +273,7 @@ export default function MessageThread({ history, componentSelections = {}, usern
   const [conversationView, setConversationView] = useState<'chat' | 'trajectory'>('chat');
   // 窄选择器：只有当前会话的运行事件/正文变化才重渲染这里，别的会话流式输出不打扰。
   const conversationId = useAtlasStore((state) => state.activeConversationId);
+  const workspaceKey = useAtlasStore((state) => state.conversations.find((item) => item.id === state.activeConversationId)?.workspace ?? state.draftWorkspace ?? '');
   const activeRunId = useAtlasStore((state) => state.activeRunId);
   const events = useAtlasStore((state) => state.runs.find((run) => run.id === state.activeRunId)?.events ?? EMPTY_EVENTS);
   const truncatedCount = useAtlasStore((state) => {
@@ -233,6 +282,7 @@ export default function MessageThread({ history, componentSelections = {}, usern
   });
   const runStatus = useAtlasStore((state) => state.runs.find((run) => run.id === state.activeRunId)?.status);
   const working = useAtlasStore((state) => state.busy && !state.paused);
+  const maintenanceBusy = useAtlasStore((state) => state.backendStarting || state.initBusy || state.initApplying);
   const answers = useAtlasStore((state) => state.answers);
   const apiBaseUrl = useAtlasStore((state) => state.apiBaseUrl);
   const connected = useAtlasStore((state) => state.connected);
@@ -265,7 +315,25 @@ export default function MessageThread({ history, componentSelections = {}, usern
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const historyLoadAttemptRef = useRef<string | null>(null);
   const searchTargetRef = useRef('');
-  const scrollStateKey = `${conversationId}:${searchOpen ? 'search' : JSON.stringify(presentation)}`;
+  const paneKey = typeof scrollParent?.closest === 'function' ? scrollParent.closest<HTMLElement>('[data-pane-id]')?.dataset.paneId ?? 'main' : 'main';
+  const scrollView = JSON.stringify([conversationView, searchOpen ? 'search' : JSON.stringify(presentation)]);
+  const scrollStateKey = createScrollStateKey(workspaceKey, paneKey, conversationId, scrollView);
+  const previousScrollIdentity = useRef({ conversationId, workspaceKey, paneKey, scrollView });
+  const [scrollRestoreRevision, setScrollRestoreRevision] = useState(0);
+  useLayoutEffect(() => {
+    const previous = previousScrollIdentity.current;
+    if (!previous.conversationId && conversationId && previous.workspaceKey === workspaceKey && previous.paneKey === paneKey) {
+      const draftKey = createScrollStateKey(previous.workspaceKey, previous.paneKey, '', previous.scrollView);
+      const conversationKey = createScrollStateKey(workspaceKey, paneKey, conversationId, scrollView);
+      const draftState = savedScrollStates.get(draftKey);
+      if (draftState && !savedScrollStates.has(conversationKey)) {
+        saveScrollSnapshot(conversationKey, draftState);
+        savedScrollStates.delete(draftKey);
+        setScrollRestoreRevision((revision) => revision + 1);
+      }
+    }
+    previousScrollIdentity.current = { conversationId, workspaceKey, paneKey, scrollView };
+  }, [conversationId, paneKey, scrollView, workspaceKey]);
   const lastAnnouncedReplyRef = useRef<{ conversationId: string; eventId: string } | null>(null);
   const [screenReaderAnnouncement, setScreenReaderAnnouncement] = useState('');
   const previousList = useRef({ key: '', firstHistoryId: '', anchorIndex: 0, firstItemIndex: INITIAL_ITEM_INDEX });
@@ -329,7 +397,8 @@ export default function MessageThread({ history, componentSelections = {}, usern
   }, [activeRunId, events, focusMode, working, focusSummary]);
   // The placeholder only covers the gap before anything streams; once thinking text arrives the
   // reasoning row takes over (keeping both stacked them on top of each other).
-  const thinking = working && !events.some((event) => event.type === 'message.delta' || event.type === 'tool.started' || event.type === 'tool.preparing'
+  const hasPendingInteraction = runStatus === 'waiting' || hasPendingRunInteraction(events, answers);
+  const thinking = working && !maintenanceBusy && !hasPendingInteraction && !events.some((event) => event.type === 'message.delta' || event.type === 'tool.started' || event.type === 'tool.preparing'
     || (event.type === 'run.status' && event.data.status === 'reasoning' && typeof event.data.text === 'string' && event.data.text.trim().length > 0));
 
   // TimelineRow 需要的 store：动作函数恒定，响应式字段（answers/profiles）单独订阅后合入。
@@ -363,7 +432,7 @@ export default function MessageThread({ history, componentSelections = {}, usern
   const selectedComponents = useMemo(() => {
     const selections = new Map<string, string>(Object.entries(componentSelections));
     for (const message of history) {
-      if (message.role !== 'user') continue;
+      if (!message || typeof message !== 'object' || message.role !== 'user' || typeof message.content !== 'string') continue;
       const match = /^结构化卡片 \[([^\]]+)\]「[^」]*」选择：([^\n]+)/.exec(message.content);
       if (match) selections.set(match[1], match[2]);
     }
@@ -391,11 +460,22 @@ export default function MessageThread({ history, componentSelections = {}, usern
     // History keeps no thinking timestamps; the gap since the previous message (the model call that
     // produced this reply) stands in for "思考 · 持续了 N 秒".
     let previousAt = '';
-    for (const message of visibleHistory) {
+    for (const [messageIndex, message] of visibleHistory.entries()) {
+      if (!message || typeof message !== 'object') {
+        flushSteps();
+        rows.push({ kind: 'unreadable', id: `unreadable-row-${messageIndex}`, messageType: '未知' });
+        continue;
+      }
+      const unreadableId = `unreadable-${String(message.id ?? `row-${messageIndex}`)}`;
       const metadata = (message.metadata && typeof message.metadata === 'object' ? message.metadata : {}) as Record<string, unknown>;
       const createdAt = message.created_at ?? '';
       const startedAt = previousAt;
       previousAt = createdAt || previousAt;
+      if (typeof message.content !== 'string') {
+        flushSteps();
+        rows.push({ kind: 'unreadable', id: unreadableId, messageType: String(message.role || '未知') });
+        continue;
+      }
       if (message.role === 'system' && metadata.display_kind === 'subtask_activity') {
         flushSteps();
         const activity = metadata.activity;
@@ -403,6 +483,8 @@ export default function MessageThread({ history, componentSelections = {}, usern
           const id = `subtask-${message.id}`;
           rows.push({ kind: 'subtask', id, activity: activity as Record<string, unknown> });
           historyHeaded = true;
+        } else {
+          rows.push({ kind: 'unreadable', id: unreadableId, messageType: 'system:subtask_activity' });
         }
         continue;
       }
@@ -415,10 +497,16 @@ export default function MessageThread({ history, componentSelections = {}, usern
       if (message.role === 'system' && metadata.display_kind === 'structured_component') {
         flushSteps();
         const componentData = metadata.component;
-        if (!componentData || typeof componentData !== 'object' || Array.isArray(componentData)) continue;
+        if (!componentData || typeof componentData !== 'object' || Array.isArray(componentData)) {
+          rows.push({ kind: 'unreadable', id: unreadableId, messageType: 'system:structured_component' });
+          continue;
+        }
         const event: AgentEvent = { id: message.id, runId: String(metadata.run_id ?? ''), sequence: Number(metadata.sequence ?? 0), type: 'component.push', timestamp: createdAt, data: componentData as Record<string, unknown> };
         const component = structuredComponent(event);
-        if (!component) continue;
+        if (!component) {
+          rows.push({ kind: 'unreadable', id: unreadableId, messageType: 'system:structured_component' });
+          continue;
+        }
         component.selectedLabel = selectedComponents.get(component.id);
         const item: TimelineItem = { kind: 'component', id: message.id, component };
         const prior = componentRows.get(component.id);
@@ -435,6 +523,15 @@ export default function MessageThread({ history, componentSelections = {}, usern
       if (message.role === 'tool') {
         const step = stepsById.get(String(metadata.tool_call_id ?? ''));
         if (step) attachHistoryResult(step, message.content, metadata, createdAt);
+        else {
+          flushSteps();
+          rows.push({ kind: 'unreadable', id: unreadableId, messageType: 'tool' });
+        }
+        continue;
+      }
+      if (message.role !== 'user' && message.role !== 'assistant' && message.role !== 'system') {
+        flushSteps();
+        rows.push({ kind: 'unreadable', id: unreadableId, messageType: String(message.role || '未知') });
         continue;
       }
       if (message.role === 'assistant') {
@@ -547,12 +644,12 @@ export default function MessageThread({ history, componentSelections = {}, usern
   const activeSearchMatch = searchMatches[activeSearchIndex >= 0 ? activeSearchIndex : 0];
 
   const saveScrollState = useCallback(() => {
-    virtuosoRef.current?.getState((state) => { savedScrollStates.set(scrollStateKey, state); });
+    virtuosoRef.current?.getState((state) => { saveScrollSnapshot(scrollStateKey, state); });
   }, [scrollStateKey]);
   useEffect(() => {
     const handle = virtuosoRef.current;
     return () => {
-      try { handle?.getState((state) => { savedScrollStates.set(scrollStateKey, state); }); }
+      try { handle?.getState((state) => { saveScrollSnapshot(scrollStateKey, state); }); }
       catch { /* The list has already been released. */ }
     };
   }, [scrollStateKey, conversationView, loading, scrollParent]);
@@ -710,6 +807,8 @@ export default function MessageThread({ history, componentSelections = {}, usern
         const metadata = row.message.metadata && typeof row.message.metadata === 'object' ? row.message.metadata as Record<string, unknown> : {};
         const memoryCitations = Array.isArray(metadata.memory_citations) ? metadata.memory_citations.filter((ref): ref is string => typeof ref === 'string') : [];
         return <ConversationMessage id={String(row.message.id)} role={row.message.role === 'user' ? 'user' : 'assistant'} content={row.message.content} username={username} continued={row.continued} actions={historyActions(row.message)} memoryCitations={memoryCitations} createdAt={row.message.created_at} />;
+      case 'unreadable':
+        return <div className="my-2 truncate rounded-lg border border-line/70 bg-sunken/50 px-3 py-2 text-[12px] text-fg-3" role="note" aria-label="无法读取的历史消息" title={`消息类型：${row.messageType}`}>无法读取此历史消息（{row.messageType}）</div>;
       case 'subtask': return <SubtaskActivityCard activity={row.activity} />;
       case 'recap': return <article className="my-3 rounded-xl bg-card px-3.5 py-3 ring-1 ring-line shadow-[inset_0_1px_0_var(--surface-edge)]" aria-label="自动回顾"><div className="flex items-center gap-2 text-[11px] font-medium tabular-nums text-brand"><BookOpenText size={13} className="shrink-0" />本轮自动回顾{row.createdAt ? ` · ${new Date(row.createdAt).toLocaleString()}` : ''}</div><div className="mt-2 whitespace-pre-wrap [overflow-wrap:anywhere] text-[12.5px] leading-relaxed text-fg-2">{row.summary}</div></article>;
       case 'empty':
@@ -836,7 +935,7 @@ export default function MessageThread({ history, componentSelections = {}, usern
     {conversationView === 'trajectory' ? <ConversationTrajectory events={events} messages={history} conversationId={conversationId} runStatus={runStatus} eventsTruncated={truncatedCount > 0} droppedEventCount={truncatedCount} /> : <>
     <div className="mx-auto w-full max-w-[740px] pb-8">
       {scrollParent && !loading && <Virtuoso
-        key={scrollStateKey}
+        key={`${scrollStateKey}:${scrollRestoreRevision}`}
         ref={virtuosoRef}
         customScrollParent={scrollParent}
         data={displayRows}
@@ -850,7 +949,7 @@ export default function MessageThread({ history, componentSelections = {}, usern
         isScrolling={(scrolling) => { if (!scrolling) saveScrollState(); }}
         initialTopMostItemIndex={{ index: 'LAST', align: 'end' }}
         firstItemIndex={firstItemIndex}
-        restoreStateFrom={savedScrollStates.get(scrollStateKey)}
+        restoreStateFrom={readScrollSnapshot(scrollStateKey)}
       />}
       {loading && <p className="py-6 text-center text-[13px] text-fg-2" role="status">正在载入这段对话…</p>}
       {!focusMode && presentation.show.tools && <ComputerUseTrail events={events} />}

@@ -782,6 +782,13 @@ export class BackendAdapter {
           onEvent(event);
           return;
         }
+        if ((event as unknown as { type?: string; control?: string }).control === 'resync_required') {
+          // The hub explicitly tells this subscriber that an event frame was
+          // lost. Rebuild from the last contiguous cursor before reconnecting.
+          repairSequenceGap = true;
+          socket.close(4000, 'Resync required');
+          return;
+        }
         if ('type' in event && event.type === 'agent_event') {
           const runtimeEvent = event as RuntimeEventEnvelope;
           if (runtimeEvent.run_id !== request.run_id || !Number.isInteger(runtimeEvent.sequence) || runtimeEvent.sequence <= lastSequence) return;
@@ -918,6 +925,11 @@ export class BackendAdapter {
         try { event = JSON.parse(String(message.data)) as RuntimeStreamEvent; } catch { return; }
         if ((event as unknown as { type?: string }).type === 'protocol.error') {
           onEvent(event);
+          return;
+        }
+        if ((event as unknown as { type?: string; control?: string }).control === 'resync_required') {
+          repairSequenceGap = true;
+          socket.close(4000, 'Resync required');
           return;
         }
         if (!('type' in event) || event.type !== 'agent_event') return;

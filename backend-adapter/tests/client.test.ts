@@ -280,6 +280,68 @@ describe('BackendAdapter availability and recovery', () => {
     expect(MockWebSocket.instances).toHaveLength(1);
   });
 
+  it('repairs an explicit resync_required control frame on a new run', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('window', { setTimeout: (callback: TimerHandler, delay?: number) => setTimeout(callback, delay) });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/health')) return { ok: true } as Response;
+      if (url.includes('/events?')) return { ok: true, json: async () => ({
+        events: [runtimeEvent(2, 'run.completed')], next_cursor: 2, cursor: 2, has_more: false,
+      }) } as Response;
+      return { ok: true, json: async () => ({ version: '1.2' }) } as Response;
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('WebSocket', MockWebSocket);
+    vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => undefined, removeItem: () => undefined });
+    const adapter = new BackendAdapter({ baseUrl: 'http://localhost:8765' });
+    await adapter.initialize();
+    const events: number[] = [];
+    const running = adapter.startRun(
+      { type: 'run.start', run_id: 'run-1', content: 'hello', conversation_id: 'conv-1' },
+      (event) => events.push(event.sequence),
+    );
+
+    await vi.advanceTimersByTimeAsync(0);
+    const socket = MockWebSocket.instances[0];
+    socket.open();
+    socket.receive(runtimeEvent(1, 'run.started'));
+    socket.receive({ type: 'control', control: 'resync_required', reason: 'backpressure_overflow' });
+    await vi.advanceTimersByTimeAsync(1_000);
+    await running;
+
+    expect(events).toEqual([1, 2]);
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/events?after_sequence=1'))).toBe(true);
+  });
+
+  it('repairs an explicit resync_required control frame while following a run', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('window', { setTimeout: (callback: TimerHandler, delay?: number) => setTimeout(callback, delay) });
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/health')) return { ok: true } as Response;
+      if (url.includes('/events?')) return { ok: true, json: async () => ({
+        events: [runtimeEvent(1, 'run.started'), runtimeEvent(2, 'run.completed')], next_cursor: 2, cursor: 2, has_more: false,
+      }) } as Response;
+      return { ok: true, json: async () => ({ version: '1.2' }) } as Response;
+    }));
+    vi.stubGlobal('WebSocket', MockWebSocket);
+    vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => undefined, removeItem: () => undefined });
+    const adapter = new BackendAdapter({ baseUrl: 'http://localhost:8765' });
+    await adapter.initialize();
+    const events: number[] = [];
+    const following = adapter.attachRun('run-1', (event) => events.push(event.sequence));
+
+    await vi.advanceTimersByTimeAsync(0);
+    const socket = MockWebSocket.instances[0];
+    socket.open();
+    socket.receive({ type: 'control', control: 'resync_required', reason: 'backpressure_overflow' });
+    await vi.advanceTimersByTimeAsync(1_000);
+    await following;
+
+    expect(events).toEqual([1, 2]);
+  });
+
   it('repairs a sequence gap while following an already-running run', async () => {
     vi.useFakeTimers();
     vi.stubGlobal('window', { setTimeout: (callback: TimerHandler, delay?: number) => setTimeout(callback, delay) });
@@ -641,7 +703,6 @@ describe('BackendAdapter C6 init, diagnostics and lsp status', () => {
   });
 });
 
-<<<<<<< ours
 describe('BackendAdapter connection health and window-restart recovery', () => {
   it('probes health, records latency, and recovers after an outage without rebuilding', async () => {
     const { BackendAdapter: Adapter, reconnectDelay: delay } = await import('../src/client');
@@ -728,7 +789,9 @@ describe('BackendAdapter connection health and window-restart recovery', () => {
     expect(restored.runIds).toEqual([]);
     expect(MockWebSocket.instances).toHaveLength(0);
     expect(adapter.lastHealth?.ok).toBe(false);
-=======
+  });
+});
+
 describe('BackendAdapter plugin versions and install requests', () => {
   it('reads version facts with the same registry query the install plan receives', async () => {
     const versions = {
@@ -796,6 +859,5 @@ describe('BackendAdapter plugin versions and install requests', () => {
     await expect(adapter.waitPluginInstall('req-2', 1000, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
     expect(fetchMock.mock.calls[1][1]?.signal).toBe(controller.signal);
     expect(adapter.availabilityError).toBeNull();
->>>>>>> theirs
   });
 });

@@ -7,6 +7,7 @@ import type { AgentEvent, AgentRun, AgentRunStatus } from '../../types/runtime';
 import type { Artifact } from '../../types/artifact';
 import { applyRuntimeEvent, isRuntimeEvent, MAX_RUN_EVENTS, normalizeRuntimeEvent, trimRunEvents } from '../services/runtimeEvents';
 import { createEventBuffer } from '../services/eventBuffer';
+import { recordPendingCommand, settlePendingCommand } from '../services/pendingCommandLedger';
 import { notificationIsSilent, shouldNotify, type NotificationKind } from '../services/notificationsSettings';
 import { createPersistentSlice, type PersistentSlice } from './persistentSlice';
 type SetPersistent = (partial: Partial<PersistentSlice> | ((state: PersistentSlice) => Partial<PersistentSlice>)) => void;
@@ -17,7 +18,15 @@ const desktopApiBaseUrl = typeof window === 'undefined' ? undefined : window.atl
 export interface ContextRefs { files: string[]; conversations: string[]; quotes?: string[] }
 /** What the user sends: text, images (data URLs), other files, and referenced context. */
 export interface Outgoing { content: string; attachments: string[]; files: RunFile[]; refs?: ContextRefs; /** Explicit $skill references for this message only. */ messageSkills?: string[]; /** One-off role for this message only. */ profileId?: string; /** Persistent agent that owns this run (run.start carries agent_id). */ agentId?: string }
-export interface QueuedMessage extends Outgoing { id: string }
+export interface QueuedMessage extends Outgoing {
+  id: string;
+  /** Run settings frozen when this item was queued. */
+  model?: string;
+  reasoningEffort?: ReasoningEffort | '';
+  permissionMode?: PermissionMode;
+  runMode?: 'act' | 'plan';
+  dispatched?: boolean;
+}
 /** How a message typed while a run is working is delivered: folded into the run now, or run afterwards. */
 export type FollowUpMode = 'steer' | 'redirect' | 'queue';
 /** Command-parsed metadata (model, tool allow/deny) that applies to exactly one run, then is discarded. */
@@ -81,6 +90,9 @@ interface AtlasState extends PersistentSlice {
   queue: Record<string, QueuedMessage[]>;
   /** A stopped run pauses its conversation's queue instead of starting the next message. */
   queuePaused: Record<string, boolean>;
+  queuePauseReason: Record<string, 'manual' | 'error' | 'stopped' | undefined>;
+  queueEditLocks: Record<string, string>;
+  queueEditDrafts: Record<string, QueuedMessage>;
   /** Steers sent to a run and not yet confirmed by run.steered; they fall back to the queue if the run ends first. */
   pendingSteers: Record<string, QueuedMessage[]>;
   followUpMode: FollowUpMode;
@@ -167,12 +179,16 @@ interface AtlasState extends PersistentSlice {
   takeQueued: (conversationId: string, id: string) => QueuedMessage | undefined;
   moveQueued: (conversationId: string, id: string, beforeId: string | null) => void;
   restoreQueued: (conversationId: string, item: QueuedMessage, index: number) => void;
-  sendQueuedNow: (conversationId: string, id: string) => void;
+  editQueuedSettings: (conversationId: string, model?: string, permissionMode?: PermissionMode, runMode?: 'act' | 'plan') => void;
+  lockQueueEdit: (conversationId: string, itemId: string | null) => void;
+  cancelQueueEdit: (conversationId: string) => void;
+  sendQueuedNow: (conversationId: string, id: string) => Promise<void>;
   sendNow: (content: string, attachments?: string[], files?: RunFile[], refs?: ContextRefs) => Promise<void>;
   steerQueued: (conversationId: string, id: string) => void;
   /** Hands a user-edited todo list to the Agent: steered into the running task, or sent as a new message once it ended. */
   submitTodos: (conversationId: string, todos: TodoItem[]) => boolean;
   resumeQueue: (conversationId: string) => void;
+  pauseQueue: (conversationId: string) => void;
   retryRun: (runId: string) => void;
   renameConversation: (id: string, title: string) => Promise<void>;
   deleteConversation: (id: string) => Promise<void>;
@@ -211,6 +227,9 @@ interface AtlasState extends PersistentSlice {
 }
 
 const terminal = new Set<AgentRunStatus>(['completed', 'failed', 'cancelled']);
+const modelSelectionGeneration = new Map<string, number>();
+const modelSelectionTail = new Map<string, Promise<unknown>>();
+const queueDispatching = new Set<string>();
 
 // -- 有界内存：run / artifact / answer / prompt 的保留上限 --
 /** 常驻的运行记录上限；活跃运行与当前选中的运行永不淘汰。 */
@@ -455,7 +474,7 @@ export const useAtlasStore = create<AtlasState>((set, get) => {
     mode: 'mock', connected: false, backendStarting: false, startupDetail: null, busy: false, paused: false, error: null, errorDetail: null,
     model: '', models: [], providers: [], reasoningStages: { enabled: false, planning: 'high', execution: 'medium', verification: 'high' }, tools: [], conversations: [], conversationsLoading: false, loadingMessagesConversationId: null, creatingConversation: false, draftWorkspace: storageGet(DRAFT_WORKSPACE), conversationMessages: {}, messagesHasEarlier: {}, loadingEarlierConversationId: null, activeConversationId: '', conversationModels: (() => { try { const v = JSON.parse(storageGet(CONVERSATION_MODELS) ?? '{}'); return v && typeof v === 'object' ? v as Record<string, string> : {}; } catch { return {}; } })(),
     runs: [], activeRunId: null, artifacts: [], skills: [], capabilities: [], activeSkills: readList(ACTIVE_SKILLS),
-    queue: {}, queuePaused: {}, pendingSteers: {}, followUpMode: readFollowUpMode(), nextRunMode: 'act', pendingRunOverrides: null, answers: {},
+    queue: {}, queuePaused: {}, queuePauseReason: {}, queueEditLocks: {}, queueEditDrafts: {}, pendingSteers: {}, followUpMode: readFollowUpMode(), nextRunMode: 'act', pendingRunOverrides: null, answers: {},
     unread: [], subtaskUnread: readSubtaskUnread(), pinned: [], archived: [], runPrompts: {},
     profiles: [], recipes: [], customCommands: [], profileId: storageGet(PROFILE) ?? 'default',
     reasoningEffort: (['off', 'minimal', 'low', 'medium', 'high'].includes(storageGet(REASONING) ?? '') ? storageGet(REASONING) : '') as ReasoningEffort | '',
@@ -647,7 +666,27 @@ export const useAtlasStore = create<AtlasState>((set, get) => {
     },
 
     selectModel: async (model) => {
-      try { await backend.selectModel(model); storageSet('atlas.preference.model', model); set((state) => { const id = state.activeConversationId; if (!id) return { model }; const conversationModels = { ...state.conversationModels, [id]: model }; storageSet(CONVERSATION_MODELS, JSON.stringify(conversationModels)); return { model, conversationModels }; }); }
+      const id = get().activeConversationId;
+      const generation = (modelSelectionGeneration.get(id) ?? 0) + 1;
+      modelSelectionGeneration.set(id, generation);
+      const previous = modelSelectionTail.get(id) ?? Promise.resolve();
+      const current = previous.catch(() => undefined).then(() => backend.selectModel(model));
+      modelSelectionTail.set(id, current);
+      try { await current;
+        if (modelSelectionGeneration.get(id) !== generation) return;
+        set((state) => {
+          if (id && state.activeConversationId !== id) {
+            const conversationModels = { ...state.conversationModels, [id]: model };
+            storageSet(CONVERSATION_MODELS, JSON.stringify(conversationModels));
+            return { conversationModels };
+          }
+          storageSet('atlas.preference.model', model);
+          if (!id) return { model };
+          const conversationModels = { ...state.conversationModels, [id]: model };
+          storageSet(CONVERSATION_MODELS, JSON.stringify(conversationModels));
+          return { model, conversationModels };
+        });
+      }
       catch (error) { fail(error, '切换模型失败'); }
     },
 
@@ -959,16 +998,20 @@ export const useAtlasStore = create<AtlasState>((set, get) => {
       if (!get().activeConversationId) await get().createConversation(message.slice(0, 40) || '新对话');
       const conversationId = get().activeConversationId;
       if (!conversationId) return;
-      const item: QueuedMessage = { id: crypto.randomUUID(), content: message, attachments, files, ...(refs && (refs.files.length || refs.conversations.length || refs.quotes?.length) ? { refs } : {}), ...(messageSkills?.length ? { messageSkills: [...new Set(messageSkills)] } : {}), ...(profileId ? { profileId } : {}), ...(agentId ? { agentId } : {}) };
+      const state = get();
+      const activeConversation = state.conversations.find((entry) => entry.id === state.activeConversationId);
+      const editedDraft = state.queueEditDrafts[conversationId];
+      const item: QueuedMessage = { ...(editedDraft ?? {} as QueuedMessage), id: editedDraft?.id ?? crypto.randomUUID(), content: message, attachments: [...attachments], files: files.map((file) => ({ ...file })), model: editedDraft?.model ?? state.conversationModels[state.activeConversationId] ?? state.model, reasoningEffort: editedDraft?.reasoningEffort ?? state.reasoningEffort, permissionMode: editedDraft?.permissionMode ?? activeConversation?.permission_mode ?? 'full_access', runMode: editedDraft?.runMode ?? state.nextRunMode, ...(refs && (refs.files.length || refs.conversations.length || refs.quotes?.length) ? { refs: structuredClone(refs) } : editedDraft?.refs ? { refs: editedDraft.refs } : {}), ...(messageSkills?.length ? { messageSkills: [...new Set(messageSkills)] } : {}), ...(profileId ? { profileId } : {}), ...(agentId ? { agentId } : {}) };
       // Every nonterminal run (planning/running/paused/waiting/approval) follows the selected
       // steer/redirect/queue policy; approval and input cards still use their dedicated reply actions.
       const running = activeRunFor(conversationId);
       if (running) {
         // Attachments can't join a run in flight, so those always wait for the next run.
-        if (get().followUpMode !== 'queue' && !attachments.length && !files.length && !item.refs && !item.profileId && steer(running, item, get().followUpMode === 'redirect')) return;
-        set((state) => ({ queue: { ...state.queue, [conversationId]: [...(state.queue[conversationId] ?? []), item] } }));
+        if (!editedDraft && get().followUpMode !== 'queue' && !attachments.length && !files.length && !item.refs && !item.profileId && steer(running, item, get().followUpMode === 'redirect')) return;
+        set((state) => { const { [conversationId]: _draft, ...queueEditDrafts } = state.queueEditDrafts; const { [conversationId]: _lock, ...queueEditLocks } = state.queueEditLocks; return { queue: { ...state.queue, [conversationId]: [...(state.queue[conversationId] ?? []), item] }, queueEditDrafts, queueEditLocks }; });
         return;
       }
+      set((state) => { const { [conversationId]: _lock, ...queueEditLocks } = state.queueEditLocks; const { [conversationId]: _draft, ...queueEditDrafts } = state.queueEditDrafts; return { queueEditLocks, queueEditDrafts }; });
       await startRun(conversationId, item);
     },
 
@@ -1011,7 +1054,7 @@ export const useAtlasStore = create<AtlasState>((set, get) => {
       const run = get().getRun(runId);
       if (!run) return;
       if (get().queue[run.conversationId]?.length || get().pendingSteers[run.id]?.length) {
-        set((state) => ({ queuePaused: { ...state.queuePaused, [run.conversationId]: true } }));
+        set((state) => ({ queuePaused: { ...state.queuePaused, [run.conversationId]: true }, queuePauseReason: { ...state.queuePauseReason, [run.conversationId]: 'stopped' } }));
       }
       try { backend.cancelRun(run.id); }
       catch (error) { set(errorPatch(error, '停止请求失败')); }
@@ -1027,7 +1070,13 @@ export const useAtlasStore = create<AtlasState>((set, get) => {
     }),
     takeQueued: (conversationId, id) => {
       const item = get().queue[conversationId]?.find((entry) => entry.id === id);
-      if (item) get().removeQueued(conversationId, id);
+      if (item) {
+        set((state) => ({
+          queue: { ...state.queue, [conversationId]: (state.queue[conversationId] ?? []).filter((entry) => entry.id !== id) },
+          queueEditLocks: { ...state.queueEditLocks, [conversationId]: id },
+          queueEditDrafts: { ...state.queueEditDrafts, [conversationId]: item },
+        }));
+      }
       return item;
     },
     moveQueued: (conversationId, id, beforeId) => set((state) => {
@@ -1044,27 +1093,57 @@ export const useAtlasStore = create<AtlasState>((set, get) => {
       const items = state.queue[conversationId] ?? [];
       if (items.some((entry) => entry.id === item.id)) return {};
       const at = Math.max(0, Math.min(items.length, index));
-      return { queue: { ...state.queue, [conversationId]: [...items.slice(0, at), item, ...items.slice(at)] } };
+      const { [conversationId]: _lock, ...queueEditLocks } = state.queueEditLocks;
+      const { [conversationId]: _draft, ...queueEditDrafts } = state.queueEditDrafts;
+      return { queue: { ...state.queue, [conversationId]: [...items.slice(0, at), item, ...items.slice(at)] }, queueEditLocks, queueEditDrafts };
     }),
-    sendQueuedNow: (conversationId, id) => {
+    editQueuedSettings: (conversationId, model, permissionMode, runMode) => set((state) => ({
+      queue: { ...state.queue, [conversationId]: (state.queue[conversationId] ?? []).map((item) => item.dispatched ? item : { ...item, ...(model ? { model } : {}), ...(permissionMode ? { permissionMode } : {}), ...(runMode ? { runMode } : {}) }) },
+    })),
+    lockQueueEdit: (conversationId, itemId) => set((state) => ({ queueEditLocks: { ...state.queueEditLocks, ...(itemId ? { [conversationId]: itemId } : Object.fromEntries(Object.entries(state.queueEditLocks).filter(([key]) => key !== conversationId))) } })),
+    cancelQueueEdit: (conversationId) => {
+      const draft = get().queueEditDrafts[conversationId];
+      set((state) => {
+        const { [conversationId]: _lock, ...queueEditLocks } = state.queueEditLocks;
+        const { [conversationId]: _draft, ...queueEditDrafts } = state.queueEditDrafts;
+        const items = state.queue[conversationId] ?? [];
+        return {
+          queue: draft && !items.some((item) => item.id === draft.id)
+            ? { ...state.queue, [conversationId]: [...items, { ...draft, dispatched: false }] }
+            : state.queue,
+          queueEditLocks, queueEditDrafts,
+        };
+      });
+      dispatchQueue(conversationId);
+    },
+    sendQueuedNow: async (conversationId, id) => {
       const items = get().queue[conversationId] ?? [];
       const item = items.find((entry) => entry.id === id);
-      if (!item) return;
-      set((state) => ({ queue: { ...state.queue, [conversationId]: [item, ...items.filter((entry) => entry.id !== id)] }, queuePaused: { ...state.queuePaused, [conversationId]: false } }));
+      if (!item || item.dispatched) return;
+      set((state) => ({ queue: { ...state.queue, [conversationId]: [{ ...item, dispatched: true }, ...items.filter((entry) => entry.id !== id)] }, queuePaused: { ...state.queuePaused, [conversationId]: false }, queuePauseReason: { ...state.queuePauseReason, [conversationId]: undefined } }));
       // Interrupt the current run; its terminal event dispatches the queue.
       const running = activeRunFor(conversationId);
-      try { if (running) backend.cancelRun(running.id); else dispatchQueue(conversationId); }
-      catch (error) { set({ ...errorPatch(error, '停止请求失败'), queuePaused: { ...get().queuePaused, [conversationId]: true } }); }
+      try {
+        if (running) backend.cancelRun(running.id);
+        else {
+          set((state) => ({ queuePaused: { ...state.queuePaused, [conversationId]: false }, queuePauseReason: { ...state.queuePauseReason, [conversationId]: undefined } }));
+          dispatchQueue(conversationId);
+        }
+      } catch (error) {
+        set((state) => ({ ...errorPatch(error, '停止请求失败'), queue: { ...state.queue, [conversationId]: items }, queuePaused: { ...state.queuePaused, [conversationId]: true }, queuePauseReason: { ...state.queuePauseReason, [conversationId]: 'error' } }));
+      }
     },
     sendNow: async (content, attachments = [], files = [], refs) => {
       const message = content.trim() || (attachments.length || files.length ? '请查看附件。' : refs?.quotes?.length ? '请结合引用的消息回答。' : '');
       if (!message) return;
       const conversationId = get().activeConversationId;
       if (!conversationId || !activeRunFor(conversationId)) { await get().sendMessage(message, attachments, files, refs); return; }
-      const item: QueuedMessage = { id: crypto.randomUUID(), content: message, attachments, files,
+      const state = get();
+      const activeConversation = state.conversations.find((entry) => entry.id === conversationId);
+      const item: QueuedMessage = { id: crypto.randomUUID(), content: message, attachments: [...attachments], files: files.map((file) => ({ ...file })), model: state.conversationModels[conversationId] ?? state.model, reasoningEffort: state.reasoningEffort, permissionMode: activeConversation?.permission_mode ?? 'full_access', runMode: state.nextRunMode,
         ...(refs && (refs.files.length || refs.conversations.length || refs.quotes?.length) ? { refs } : {}) };
       set((state) => ({ queue: { ...state.queue, [conversationId]: [item, ...(state.queue[conversationId] ?? [])] },
-        queuePaused: { ...state.queuePaused, [conversationId]: false } }));
+        queuePaused: { ...state.queuePaused, [conversationId]: false }, queuePauseReason: { ...state.queuePauseReason, [conversationId]: undefined } }));
       const running = activeRunFor(conversationId);
       if (running) { try { backend.cancelRun(running.id); } catch (error) { set(errorPatch(error, '停止请求失败')); } }
       else dispatchQueue(conversationId);
@@ -1084,9 +1163,10 @@ export const useAtlasStore = create<AtlasState>((set, get) => {
       if (!steer(running, item)) set((state) => ({ queue: { ...state.queue, [conversationId]: [item, ...(state.queue[conversationId] ?? [])] } }));
     },
     resumeQueue: (conversationId) => {
-      set((state) => ({ queuePaused: { ...state.queuePaused, [conversationId]: false } }));
+      set((state) => ({ queuePaused: { ...state.queuePaused, [conversationId]: false }, queuePauseReason: { ...state.queuePauseReason, [conversationId]: undefined } }));
       dispatchQueue(conversationId);
     },
+    pauseQueue: (conversationId) => set((state) => ({ queuePaused: { ...state.queuePaused, [conversationId]: true }, queuePauseReason: { ...state.queuePauseReason, [conversationId]: 'manual' } })),
     retryRun: (runId) => {
       const run = get().getRun(runId);
       const prompt = get().runPrompts[runId];
@@ -1249,8 +1329,15 @@ export const useAtlasStore = create<AtlasState>((set, get) => {
       if (!source) return;
       try {
         const fork = await backend.forkConversation(source, messageId, summarize);
-        const workspace = get().conversations.find((item) => item.id === source)?.workspace;
-        set((state) => ({ conversations: [{ ...fork, workspace: fork.workspace ?? workspace }, ...state.conversations] }));
+        const state = get();
+        const parent = state.conversations.find((item) => item.id === source);
+        const workspace = parent?.workspace;
+        const conversationModels = { ...state.conversationModels, [fork.id]: state.conversationModels[source] ?? state.model };
+        storageSet(CONVERSATION_MODELS, JSON.stringify(conversationModels));
+        set((current) => ({
+          conversations: [{ ...fork, workspace: fork.workspace ?? workspace }, ...current.conversations],
+          conversationModels,
+        }));
         await get().openConversation(fork);
       } catch (error) { set(errorPatch(error, '没能分叉')); }
     },
@@ -1281,8 +1368,14 @@ export const useAtlasStore = create<AtlasState>((set, get) => {
     duplicateConversation: async (id) => {
       try {
         const copy = await backend.duplicateConversation(id);
-        const source = get().conversations.find((item) => item.id === id);
-        set((state) => ({ conversations: [{ ...copy, workspace: copy.workspace ?? source?.workspace }, ...state.conversations] }));
+        const state = get();
+        const source = state.conversations.find((item) => item.id === id);
+        const conversationModels = { ...state.conversationModels, [copy.id]: state.conversationModels[id] ?? state.model };
+        storageSet(CONVERSATION_MODELS, JSON.stringify(conversationModels));
+        set((current) => ({
+          conversations: [{ ...copy, workspace: copy.workspace ?? source?.workspace }, ...current.conversations],
+          conversationModels,
+        }));
         await get().openConversation(copy);
       } catch (error) { set(errorPatch(error, '没能复制对话')); }
     },
@@ -1321,8 +1414,12 @@ export const useAtlasStore = create<AtlasState>((set, get) => {
       } catch { /* keep the previous list; the slash menu still works with built-ins */ }
     },
     compactConversation: async (id, note = '') => {
+      const workspace = get().conversations.find((entry) => entry.id === id)?.workspace || '(no-workspace)';
+      const commandId = crypto.randomUUID();
+      recordPendingCommand({ commandId, workspace, kind: 'compression', summary: note || '压缩当前对话上下文', payload: { conversationId: id, content: `/compact ${note}`.trim() } });
       try {
         const result = await backend.compactConversation(id, note);
+        settlePendingCommand(workspace, commandId);
         return result.before_tokens && result.after_tokens ? `上下文从约 ${result.before_tokens} 压到 ${result.after_tokens} tokens` : '已压缩上下文';
       } catch (error) { set(errorPatch(error, '压缩失败')); return null; }
     },
@@ -1388,6 +1485,8 @@ function respondToApproval(eventId: string, choice: 'allow_once' | 'allow_always
   const { getState: get, setState: set } = useAtlasStore;
   const run = get().runs.find((item) => item.events.some((event) => event.id === eventId && event.type === 'approval.required'));
   if (!run) return;
+  const workspace = get().conversations.find((item) => item.id === run.conversationId)?.workspace || '(no-workspace)';
+  recordPendingCommand({ commandId: `approval:${run.id}:${eventId}`, workspace, kind: 'approval', summary: `Approval response: ${choice}` });
   try { backend.respondToApproval(run.id, { type: 'approval.response', event_id: eventId, choice, ...(reason?.trim() ? { reason: reason.trim() } : {}) }); }
   catch (error) { set(errorPatch(error, choice === 'deny' ? '拒绝请求失败' : '批准请求失败')); }
 }
@@ -1414,7 +1513,7 @@ async function startRun(conversationId: string, item: QueuedMessage) {
       set(errorPatch(error, '无法更新对话标题'));
     }
   }
-  const mode = get().nextRunMode;
+  const mode = item.runMode ?? get().nextRunMode;
   const cacheBypassKey = 'atlas.preference.cache-bypass-next-conversation';
   const bypassPromptCache = storageGet(cacheBypassKey) === conversationId;
   if (bypassPromptCache) storageSet(cacheBypassKey, null);
@@ -1438,6 +1537,10 @@ async function startRun(conversationId: string, item: QueuedMessage) {
     }
     if (!isRuntimeEvent(envelope)) return;
     const event = normalizeRuntimeEvent(envelope);
+    if (event?.type === 'approval.responded') {
+      const data = event.data as { event_id?: unknown } | undefined;
+      if (typeof data?.event_id === 'string') settlePendingCommand(workspace ?? '(no-workspace)', `approval:${run.id}:${data.event_id}`);
+    }
     if (event?.type === 'run.usage') {
       const data = event.data as { atlas_cache_debug?: unknown } | undefined;
       if (data?.atlas_cache_debug && typeof data.atlas_cache_debug === 'object') {
@@ -1449,7 +1552,7 @@ async function startRun(conversationId: string, item: QueuedMessage) {
   const workspace = typeof conversation?.workspace === 'string' && conversation.workspace ? conversation.workspace : undefined;
   const state = get();
   const worktree = state.worktreeRequests[conversationId];
-  const targetModelId = overrides?.model ?? state.conversationModels[run.conversationId] ?? state.model;
+  const targetModelId = overrides?.model ?? item.model ?? state.conversationModels[run.conversationId] ?? state.model;
   const supportsEffort = Boolean(state.models.find((model) => model.id === targetModelId)?.supports_reasoning_effort);
   const envByConversationKey = 'atlas.preference.session-env-by-conversation';
   let envByConversation: Record<string, Record<string, string>> = {};
@@ -1482,13 +1585,13 @@ async function startRun(conversationId: string, item: QueuedMessage) {
     ...((item.profileId ?? state.profileId) !== 'default' ? { profile_id: item.profileId ?? state.profileId } : {}),
     ...(item.agentId ? { agent_id: item.agentId } : {}),
     ...(interrupted ? { resume_from: interrupted.id } : {}),
-    ...(state.reasoningEffort && supportsEffort ? { reasoning_effort: state.reasoningEffort } : {}),
+    ...((item.reasoningEffort ?? state.reasoningEffort) && supportsEffort ? { reasoning_effort: item.reasoningEffort ?? state.reasoningEffort } : {}),
     ...(envByConversation[conversationId] ? { session_env: envByConversation[conversationId] } : {}),
     ...(worktree && !conversation?.worktree_path ? { worktree } : {}),
     ...(overrides?.tool_allow ? { tool_allow: overrides.tool_allow } : {}),
     ...(overrides?.tool_deny?.length ? { tool_deny: overrides.tool_deny } : {}),
     // Always explicit: the backend falls back to the conversation's saved settings when a field is missing.
-    permission_mode: conversation?.permission_mode ?? 'full_access',
+    permission_mode: item.permissionMode ?? conversation?.permission_mode ?? 'full_access',
     executor: conversation?.executor || 'atlas',
     sandbox: conversation?.sandbox ?? null,
     allowed_paths: conversation?.allowed_paths ?? [],
@@ -1497,9 +1600,17 @@ async function startRun(conversationId: string, item: QueuedMessage) {
     ...(item.refs?.conversations.length ? { context_conversations: item.refs.conversations } : {}),
     ...(item.refs?.quotes?.length ? { quoted_message_ids: item.refs.quotes } : {}),
   } as Parameters<typeof backend.startRun>[0];
+  const ledgerWorkspace = workspace ?? '(no-workspace)';
+  recordPendingCommand({ commandId: item.id, workspace: ledgerWorkspace, kind: 'input', summary: content, payload: { conversationId, content, refs: item.refs ?? null, attachments: attachments.map((name) => ({ name })) } });
   void backend.startRun(request, handleEvent, () => get().getRun(run.id)?.status === 'paused')
+    .then(() => settlePendingCommand(ledgerWorkspace, item.id))
     .catch((error) => {
       set({ mode: backend.mode, connected: backend.mode === 'backend', ...errorPatch(error, '运行启动失败') });
+      if (item.dispatched) set((state) => {
+        const pending = state.queue[conversationId] ?? [];
+        const restored = { ...item, dispatched: false };
+        return { queue: { ...state.queue, [conversationId]: pending.some((entry) => entry.id === item.id) ? pending.map((entry) => entry.id === item.id ? restored : entry) : [restored, ...pending] }, queuePaused: { ...state.queuePaused, [conversationId]: true }, queuePauseReason: { ...state.queuePauseReason, [conversationId]: 'error' } };
+      });
       const current = get().getRun(run.id);
       if (current && !terminal.has(current.status)) get().appendEvent({ id: `${run.id}:transport-failure`, runId: run.id, sequence: current.lastEventSequence + 1, type: 'run.failed', timestamp: new Date().toISOString(), data: { detail: errorText(error, '运行启动失败') } });
     })
@@ -1539,6 +1650,13 @@ async function reattachActiveRun(conversationId: string) {
         }
         if (!isRuntimeEvent(envelope)) return;
         const event = normalizeRuntimeEvent(envelope);
+        if (event?.type === 'approval.responded') {
+          const data = event.data as { event_id?: unknown } | undefined;
+          if (typeof data?.event_id === 'string') {
+            const workspace = get().conversations.find((entry) => entry.id === conversationId)?.workspace || '(no-workspace)';
+            settlePendingCommand(workspace, `approval:${item.run_id}:${data.event_id}`);
+          }
+        }
         if (event) buffer.push(event);
       };
       void backend.attachRun(item.run_id, handleEvent).catch((error: unknown) => {
@@ -1558,12 +1676,17 @@ function activeRunFor(conversationId: string): AgentRun | undefined {
 }
 
 /** Start the next queued message once the conversation is idle, unless its queue was paused by Stop. */
-function dispatchQueue(conversationId: string) {
+async function dispatchQueue(conversationId: string) {
   const { getState: get, setState: set } = useAtlasStore;
   const [next, ...rest] = get().queue[conversationId] ?? [];
-  if (!next || get().queuePaused[conversationId] || activeRunFor(conversationId)) return;
-  set((state) => ({ queue: { ...state.queue, [conversationId]: rest } }));
-  void startRun(conversationId, next);
+  if (!next || queueDispatching.has(conversationId) || get().queuePaused[conversationId] || get().queueEditLocks[conversationId] || activeRunFor(conversationId)) return;
+  queueDispatching.add(conversationId);
+  set((state) => ({ queue: { ...state.queue, [conversationId]: [{ ...next, dispatched: true }, ...rest] } }));
+  try {
+    const starting = startRun(conversationId, { ...next, dispatched: true });
+    set((state) => ({ queue: { ...state.queue, [conversationId]: (state.queue[conversationId] ?? []).filter((item) => item.id !== next.id) } }));
+    await starting;
+  } finally { queueDispatching.delete(conversationId); }
 }
 
 function download(filename: string, text: string, type: string) {

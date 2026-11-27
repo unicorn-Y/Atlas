@@ -143,6 +143,7 @@ class _ConnectionState:
     wakeup: asyncio.Queue[None] = field(default_factory=asyncio.Queue)
     task: asyncio.Task[None] | None = None
     closed: bool = False
+    resync_signalled: bool = False
 
 
 class WSBackpressureHub:
@@ -162,6 +163,7 @@ class WSBackpressureHub:
         self._dropped = 0
         self._evicted = 0
         self._overflow_critical = 0
+        self._resync_required = 0
 
     # -- public surface ---------------------------------------------------
 
@@ -236,6 +238,7 @@ class WSBackpressureHub:
             "dropped": self._dropped,
             "evicted": self._evicted,
             "overflow_critical": self._overflow_critical,
+            "resync_required": self._resync_required,
         }
 
     # -- queue policy ------------------------------------------------------
@@ -249,9 +252,10 @@ class WSBackpressureHub:
                 if existing.identity == entry.identity and self._merge(existing, entry):
                     return True
         if entry.droppable:
-            # A full queue of newer preview traffic already carries the state;
-            # dropping this frame keeps the bound without ending the stream.
+            # A missed preview can leave a client projection incomplete. Queue
+            # an explicit control frame so it can request a fresh snapshot.
             self._dropped += 1
+            self._signal_resync(state)
             return False
         # Critical frame: make room by discarding the oldest preview frame.
         for index, existing in enumerate(state.entries):
@@ -259,12 +263,31 @@ class WSBackpressureHub:
                 del state.entries[index]
                 state.entries.append(entry)
                 self._evicted += 1
+                self._signal_resync(state)
                 return True
         # Nothing droppable is queued. Lifecycle frames are low-volume, so keep
         # the frame past the soft bound rather than lose an approval or terminal.
         state.entries.append(entry)
         self._overflow_critical += 1
         return True
+
+    def _signal_resync(self, state: _ConnectionState) -> None:
+        """Queue one out-of-band resync control frame after any frame loss."""
+        if state.resync_signalled:
+            return
+        state.resync_signalled = True
+        self._resync_required += 1
+        if len(state.entries) >= self._max_queue:
+            for index, existing in enumerate(state.entries):
+                if existing.droppable:
+                    del state.entries[index]
+                    self._evicted += 1
+                    break
+        state.entries.append(_Entry.from_envelope({
+            "type": "control",
+            "control": "resync_required",
+            "reason": "backpressure_overflow",
+        }))
 
     @staticmethod
     def _merge(existing: _Entry, incoming: _Entry) -> bool:

@@ -49,12 +49,32 @@ describe('message-level conversation actions', () => {
     const forkCall = vi.spyOn(backend, 'forkConversation').mockResolvedValue(fork);
     vi.spyOn(backend, 'getMessages').mockResolvedValue([]);
     vi.spyOn(backend, 'liveBackendRuns').mockResolvedValue([]);
-    useAtlasStore.setState({ activeConversationId: source.id, conversations: [source] });
+    useAtlasStore.setState({
+      activeConversationId: source.id, conversations: [source],
+      conversationModels: { source: 'model-source' }, model: 'model-global',
+    });
 
     await useAtlasStore.getState().forkFrom('message-7', true);
 
     expect(forkCall).toHaveBeenCalledWith('source', 'message-7', true);
     expect(useAtlasStore.getState().activeConversationId).toBe('forked');
     expect(useAtlasStore.getState().conversations[0]).toMatchObject({ id: 'forked', workspace: 'C:/workspace' });
+    expect(useAtlasStore.getState().conversationModels.forked).toBe('model-source');
+  });
+
+  it('duplicates the selected model with the backend session config', async () => {
+    const source = { id: 'source', title: 'Source', workspace: 'C:/workspace' } as ConversationSummary;
+    vi.spyOn(backend, 'duplicateConversation').mockResolvedValue({ id: 'copy', title: 'Copy' } as ConversationSummary);
+    vi.spyOn(backend, 'getMessages').mockResolvedValue([]);
+    vi.spyOn(backend, 'liveBackendRuns').mockResolvedValue([]);
+    useAtlasStore.setState({
+      activeConversationId: 'elsewhere', conversations: [source],
+      conversationModels: { source: 'model-source' }, model: 'model-global',
+    });
+
+    await useAtlasStore.getState().duplicateConversation('source');
+
+    expect(useAtlasStore.getState().conversationModels.copy).toBe('model-source');
+    expect(useAtlasStore.getState().activeConversationId).toBe('copy');
   });
 });

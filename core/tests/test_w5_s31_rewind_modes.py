@@ -11,6 +11,7 @@ the router functions themselves.
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -61,6 +62,13 @@ async def test_s31_point_rewind_modes(tmp_path, monkeypatch, mode, expect_restor
     await save_memory_fixture_message(memory, conversation_id, "user", "second")
     await save_memory_fixture_message(memory, conversation_id, "assistant", "second done")
     target.write_text("round two", encoding="utf-8")
+    # Point rollback now fails closed when there is no trustworthy terminal run
+    # record. This fixture represents the known turn-2 output finishing just
+    # after its workspace write, so the changed file is safe to restore.
+    server.runtime_mgr.runs["turn-2"] = SimpleNamespace(
+        run_id="turn-2", conversation_id=conversation_id, status="completed",
+        updated_at=(datetime.now(UTC) + timedelta(seconds=1)).isoformat(),
+    )
 
     from atlas.api.conversations_router import rewind_conversation
     from atlas.engine.session_sync import read_session_all_messages

@@ -1695,6 +1695,120 @@ def _snapshot_point_files(workspace: str, files: list[str]) -> list[dict[str, An
     return snapshots
 
 
+def _classify_point_file_changes(point: Any, changes: list[Any]) -> dict[str, Any]:
+    """Classify point diffs by whether the workspace changed after its run ended.
+
+    Checkpoints are taken before a run starts. A changed path is considered safe
+    to restore only when its current filesystem timestamp is no later than the
+    associated run's terminal update. If the run or timestamp is unavailable,
+    or the workspace is remote, classification fails closed as unsafe.
+    """
+    run = getattr(getattr(_server(), "runtime_mgr", None), "runs", {}).get(point.turn_id)
+    run_finished_at: datetime | None = None
+    if run is not None and run.status in {"completed", "failed", "cancelled"}:
+        try:
+            run_finished_at = datetime.fromisoformat(
+                str(run.updated_at).replace("Z", "+00:00"),
+            )
+            if run_finished_at.tzinfo is None:
+                run_finished_at = run_finished_at.replace(tzinfo=UTC)
+        except (TypeError, ValueError):
+            run_finished_at = None
+    safe: list[str] = []
+    unsafe: list[str] = []
+    signatures: dict[str, str] = {}
+    root_text = str(point.workspace)
+    for change in changes:
+        relative = str(change.path)
+        if root_text.startswith("ssh://") or run_finished_at is None:
+            unsafe.append(relative)
+            continue
+        root = Path(root_text).resolve()
+        target = (root / relative).resolve()
+        if target != root and root not in target.parents:
+            unsafe.append(relative)
+            continue
+        try:
+            stat_target = target if target.exists() else target.parent
+            modified_at = datetime.fromtimestamp(stat_target.stat().st_mtime, UTC)
+            # Equality is ambiguous on coarse-resolution filesystems, so fail
+            # closed instead of treating a possibly later edit as run output.
+            is_safe = modified_at.timestamp() < run_finished_at.timestamp()
+            if target.is_file():
+                import hashlib
+
+                signatures[relative] = hashlib.sha256(target.read_bytes()).hexdigest()
+            else:
+                signatures[relative] = "<missing>"
+        except (OSError, ValueError):
+            is_safe = False
+        (safe if is_safe else unsafe).append(relative)
+    return {"safeFiles": safe, "unsafeFiles": unsafe, "signatures": signatures}
+
+
+def _point_baseline_snapshots(point_id: str, workspace: str, files: list[str]) -> list[dict[str, Any]]:
+    """Read selected pre-run bytes from the checkpoint without restoring scopes."""
+    from atlas import rewind as rewind_module
+
+    store = getattr(getattr(_server(), "orchestrator", None), "checkpoints", None)
+    if store is None:
+        store = getattr(getattr(rewind_module, "_default_manager", None), "store", None)
+    manifest_path = store.manifest_path(point_id) if store is not None else None
+    if manifest_path is None:
+        raise KeyError(point_id)
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    snapshot_root = manifest_path.parent
+    entries = {
+        str(item.get("path")): item for item in manifest.get("files", [])
+        if isinstance(item, dict) and not item.get("directory")
+    }
+    snapshots: list[dict[str, Any]] = []
+    for relative in files:
+        entry = entries.get(relative, {"exists": False})
+        exists = bool(entry.get("exists"))
+        data = b""
+        if exists:
+            snapshot_file = snapshot_root / "git" / Path(relative)
+            if not snapshot_file.is_file():
+                snapshot_file = snapshot_root / "files" / Path(relative)
+            if not snapshot_file.is_file():
+                raise FileNotFoundError(f"checkpoint bytes are missing for {relative}")
+            data = snapshot_file.read_bytes()
+        snapshots.append({
+            "root": workspace, "path": relative, "exists": exists,
+            "data": base64.b64encode(data).decode("ascii"),
+        })
+    return snapshots
+
+
+async def _restore_safe_point_files(
+    snapshots: list[dict[str, Any]], signatures: dict[str, str],
+) -> tuple[list[str], list[dict[str, str]]]:
+    """Restore only files still matching the preview snapshot (TOCTOU guard)."""
+    import hashlib
+
+    safe: list[dict[str, Any]] = []
+    skipped: list[dict[str, str]] = []
+    for item in snapshots:
+        root = Path(str(item["root"])).resolve()
+        target = (root / str(item["path"])).resolve()
+        if target != root and root not in target.parents:
+            skipped.append({"path": str(item["path"]), "reason": "文件路径超出了工作目录。"})
+            continue
+        expected = signatures.get(str(item["path"]))
+        try:
+            current = hashlib.sha256(target.read_bytes()).hexdigest() if target.is_file() else "<missing>"
+        except OSError:
+            current = "<unreadable>"
+        if expected is None or current != expected:
+            skipped.append({"path": str(item["path"]), "reason": "文件在预览后发生了变化，已跳过。"})
+            continue
+        safe.append(item)
+    if safe:
+        await _restore_rewind_files(safe)
+    return [str(item["path"]) for item in safe], skipped
+
+
 def _truncate_checkpoint_boundary(
     conversation_id: str, after_message_id: str | None,
 ) -> tuple[dict[str, Any], int]:
@@ -1916,9 +2030,19 @@ async def rewind_conversation(
 
     rewind_preview = None
     redo_files: list[dict[str, Any]] = []
+    file_conflicts: dict[str, Any] = {"safeFiles": [], "unsafeFiles": [], "signatures": {}}
+    baseline_files: list[dict[str, Any]] = []
     wants_code = mode in {"code", "both"}
     if wants_code:
         rewind_preview = await asyncio.to_thread(preview_rewind, selected.point_id)
+        file_conflicts = await asyncio.to_thread(
+            _classify_point_file_changes, selected, rewind_preview.changes,
+        )
+        if file_conflicts["safeFiles"]:
+            baseline_files = await asyncio.to_thread(
+                _point_baseline_snapshots, selected.point_id, selected.workspace,
+                file_conflicts["safeFiles"],
+            )
         redo_files = await asyncio.to_thread(
             _snapshot_point_files, selected.workspace, rewind_preview.files,
         )
@@ -1939,10 +2063,21 @@ async def rewind_conversation(
         truncate_state["removed_messages"] = removed_messages
 
     try:
-        result = await asyncio.to_thread(
-            rewind_point, selected.point_id, mode,
-            truncate_conversation=truncate_at_checkpoint,
-        )
+        if mode in {"conversation", "both"}:
+            await asyncio.to_thread(
+                rewind_point, selected.point_id, "conversation",
+                truncate_conversation=truncate_at_checkpoint,
+            )
+        restored_files: list[str] = []
+        skipped_files: list[dict[str, str]] = [
+            {"path": path, "reason": "回合结束后文件发生了修改，已跳过以保护后续更改。"}
+            for path in file_conflicts["unsafeFiles"]
+        ]
+        if baseline_files:
+            restored_files, changed_since_preview = await _restore_safe_point_files(
+                baseline_files, file_conflicts["signatures"],
+            )
+            skipped_files.extend(changed_since_preview)
     except Exception:
         if truncate_state.get("hermes_session"):
             from atlas.engine.session_sync import restore_session
@@ -1954,7 +2089,7 @@ async def rewind_conversation(
         raise
 
     rewind_id = uuid.uuid4().hex
-    restored_files = sorted(set(result.restored_files))
+    restored_files = sorted(set(restored_files))
     removed_messages = int(truncate_state.get("removed_messages", 0))
     snapshot = {
         "messages": [],
@@ -1991,8 +2126,10 @@ async def rewind_conversation(
     )
     return {
         "rewind_id": rewind_id, "removed_messages": removed_messages,
-        "restored_files": restored_files, "skipped": [],
+        "restored_files": restored_files, "skipped": skipped_files,
         "point_id": selected.point_id,
+        "safeFiles": file_conflicts["safeFiles"],
+        "unsafeFiles": file_conflicts["unsafeFiles"],
     }
 
 
@@ -2028,8 +2165,13 @@ async def preview_rewind_request(
     if selected is None:
         return {"message_id": message_id, "legacy": True, "changes": [], "removed_messages": len(messages) - turn_start}
     snapshot = await asyncio.to_thread(preview, selected.point_id)
+    file_conflicts = await asyncio.to_thread(
+        _classify_point_file_changes, selected, snapshot.changes,
+    )
     return {"message_id": message_id, "legacy": False, "point_id": selected.point_id,
             "removed_messages": len(messages) - turn_start,
+            "safeFiles": file_conflicts["safeFiles"],
+            "unsafeFiles": file_conflicts["unsafeFiles"],
             "changes": [{"path": item.path, "status": item.status, "binary": item.binary}
                         for item in snapshot.changes]}
 
@@ -2135,12 +2277,18 @@ async def preview_conversation_rewind(
     from atlas.rewind import list_points, preview
 
     points = await asyncio.to_thread(list_points, conversation_id)
-    if not any(point.point_id == point_id for point in points):
+    point = next((item for item in points if item.point_id == point_id), None)
+    if point is None:
         raise HTTPException(status_code=404, detail="找不到这段对话的检查点。")
     result = await asyncio.to_thread(preview, point_id)
+    file_conflicts = await asyncio.to_thread(
+        _classify_point_file_changes, point, result.changes,
+    )
     return {
         "point_id": result.point_id,
         "files": result.files,
+        "safeFiles": file_conflicts["safeFiles"],
+        "unsafeFiles": file_conflicts["unsafeFiles"],
         "diff": result.diff,
         "changes": [
             {"path": item.path, "status": item.status, "binary": item.binary}
@@ -2195,12 +2343,14 @@ async def fork_conversation(
             fork_session_through_turn, DATA_ROOT / "engine", conversation_id, str(result["id"]),
             user_turns, branch_message_id=message_id, preamble=fork_summary,
         )
+        from atlas.engine.session_sync import copy_goal_state
+        await asyncio.to_thread(copy_goal_state, DATA_ROOT / "engine", conversation_id, str(result["id"]))
     except Exception:
         await memory.delete_conversation(str(result["id"]))
         raise
     await memory.update_conversation(
         result["id"], parent_conversation_id=conversation_id, fork_message_id=message_id,
-        workspace=(await memory.get_conversation(conversation_id) or {}).get("workspace"),
+        **_fork_inherited_metadata(await memory.get_conversation(conversation_id) or {}),
     )
     persisted = await memory.get_conversation(result["id"])
     if persisted is not None:
@@ -2288,6 +2438,8 @@ async def fork_conversation_from_checkpoint(
             fork_session_through_turn, DATA_ROOT / "engine", conversation_id, fork_id,
             int(user_turns or 0), branch_message_id=fork_message_id,
         )
+        from atlas.engine.session_sync import copy_goal_state
+        await asyncio.to_thread(copy_goal_state, DATA_ROOT / "engine", conversation_id, fork_id)
         workspace_updates: dict[str, Any] = {}
         if (checkpoint_root / ".git").exists():
             worktree = await asyncio.to_thread(
@@ -2310,7 +2462,7 @@ async def fork_conversation_from_checkpoint(
         await asyncio.to_thread(store.restore_checkpoint, checkpoint_id, target_workspace)
         await memory.update_conversation(
             fork_id, parent_conversation_id=conversation_id, fork_message_id=fork_message_id,
-            **workspace_updates,
+            **_fork_inherited_metadata(source), **workspace_updates,
         )
     except Exception as exc:
         await memory.delete_conversation(fork_id)
@@ -2359,13 +2511,15 @@ async def duplicate_conversation(
             fork_session_through_turn, DATA_ROOT / "engine", conversation_id, str(result["id"]),
             user_turns, branch_message_id=str(messages[-1]["id"]),
         )
+        from atlas.engine.session_sync import copy_goal_state
+        await asyncio.to_thread(copy_goal_state, DATA_ROOT / "engine", conversation_id, str(result["id"]))
     except Exception:
         await memory.delete_conversation(str(result["id"]))
         raise
     source = await memory.get_conversation(conversation_id) or {}
     await memory.update_conversation(result["id"], parent_conversation_id=conversation_id,
                                      fork_message_id=messages[-1]["id"],
-                                     workspace=source.get("workspace"))
+                                     **_fork_inherited_metadata(source))
     return await memory.get_conversation(result["id"]) or result
 
 
@@ -2393,10 +2547,81 @@ async def compact_conversation(
     )
 
 
+def _fork_inherited_metadata(source: dict[str, Any]) -> dict[str, Any]:
+    """Copy execution and workspace policy when creating an independent branch."""
+    return {
+        key: source[key]
+        for key in ("workspace", "permission_mode", "allowed_paths", "executor", "sandbox", "extra_roots", "source")
+        if source.get(key) is not None
+    }
+
+
+async def _conversation_delete_preflight(memory: Any, conversation_id: str) -> dict[str, Any]:
+    """Describe references that make permanent conversation deletion unsafe."""
+    conversation = await memory.get_conversation(conversation_id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    active_runs = [
+        {"run_id": str(run.run_id), "status": str(run.status)}
+        for run in _server().runtime_mgr.runs.values()
+        if run.conversation_id == conversation_id and run.status in {"running", "waiting", "paused"}
+    ]
+    try:
+        all_conversations = await memory.list_conversations(limit=None)
+    except (AttributeError, TypeError):
+        all_conversations = []
+    fork_children = [
+        {"conversation_id": str(item.get("id")), "title": str(item.get("title") or "")}
+        for item in all_conversations
+        if item.get("parent_conversation_id") == conversation_id
+    ]
+    artifact_references: list[dict[str, str]] = []
+    try:
+        from atlas.deliverables.store import DeliverableStore
+
+        store = DeliverableStore()
+        rows = await asyncio.to_thread(lambda: _read_deliverable_references(store, conversation_id))
+        artifact_references = rows
+    except (OSError, sqlite3.Error, ImportError):
+        logger.debug("conversation.delete_preflight_artifacts_unavailable", conversation_id=conversation_id)
+    return {
+        "conversation_id": conversation_id,
+        "exists": True,
+        "active_runs": active_runs,
+        "fork_children": fork_children,
+        "cross_session_artifacts": artifact_references,
+        "blocked": bool(active_runs or fork_children or artifact_references),
+    }
+
+
+def _read_deliverable_references(store: Any, conversation_id: str) -> list[dict[str, str]]:
+    """Find paths indexed in more than one conversation without exposing content."""
+    if not store.path.is_file():
+        return []
+    with closing(sqlite3.connect(store.path)) as db:
+        rows = db.execute(
+            "SELECT DISTINCT own.path, other.conversation_id FROM deliverables AS own "
+            "JOIN deliverables AS other ON lower(own.path)=lower(other.path) "
+            "WHERE own.conversation_id=? AND other.conversation_id<>?",
+            (conversation_id, conversation_id),
+        ).fetchall()
+    return [{"path": str(path), "conversation_id": str(other_id)} for path, other_id in rows]
+
+
+@router.get("/api/conversations/{conversation_id}/delete-preflight")
+async def preflight_delete_conversation(
+    services: Annotated[AppServices, Depends(get_app_services)], conversation_id: str,
+) -> dict[str, Any]:
+    memory = services.memory or _server().memory
+    if memory is None:
+        raise HTTPException(status_code=503, detail="Conversation service is unavailable")
+    return await _conversation_delete_preflight(memory, conversation_id)
+
+
 @router.delete("/api/conversations/{conversation_id}")
 async def delete_conversation(
     services: Annotated[AppServices, Depends(get_app_services)],
-    conversation_id: str,
+    conversation_id: str, force: bool = Query(default=False),
 ) -> dict[str, str]:
     """Delete a conversation and all its messages."""
     memory = services.memory
@@ -2406,9 +2631,20 @@ async def delete_conversation(
         memory = _atlas_server.memory
     assert memory is not None
     conv = await memory.get_conversation(conversation_id)
-    ok = await memory.delete_conversation(conversation_id)
+    preflight = await _conversation_delete_preflight(memory, conversation_id)
+    if preflight["blocked"] and not force:
+        raise HTTPException(status_code=409, detail={
+            "code": "conversation_delete_blocked", "preflight": preflight,
+        })
+    if force:
+        from atlas.api.gateway_run_controller import cancel as cancel_run
+
+        for run in preflight["active_runs"]:
+            await cancel_run(_server().runtime_mgr, run["run_id"])
+    ok = await _delete_conversation_with_session_compensation(memory, conversation_id)
     if not ok:
         raise HTTPException(status_code=404, detail="Conversation not found")
+    await _delete_conversation_deliverables(conversation_id)
     # Real session destruction point: fire SessionEnd after the delete succeeded.
     hook_store = _server()._hook_store()
     await hook_store.execute("SessionEnd", {
@@ -2416,6 +2652,49 @@ async def delete_conversation(
     }, cwd=conv.get("workspace") if conv else None)
     hook_store.stop_file_watcher(conversation_id)
     return {"status": "ok", "conversation_id": conversation_id}
+
+
+async def _delete_conversation_deliverables(conversation_id: str) -> None:
+    """Keep the derived deliverable index aligned with deleted conversations."""
+    from atlas.deliverables.store import DeliverableStore
+
+    store = DeliverableStore()
+    if not store.path.is_file():
+        return
+    await asyncio.to_thread(_delete_deliverables_sync, store, conversation_id)
+
+
+def _delete_deliverables_sync(store: Any, conversation_id: str) -> None:
+    with closing(store._connect()) as db, db:
+        db.execute("DELETE FROM deliverables WHERE conversation_id=?", (conversation_id,))
+
+
+async def _delete_conversation_with_session_compensation(memory: Any, conversation_id: str) -> bool:
+    """Keep SessionDB and conversation metadata aligned if the second delete fails.
+
+    The transcript and metadata live in separate SQLite files, so they cannot
+    share one SQLite transaction. Capture the canonical session payload before
+    deletion and restore it only if the metadata delete raises after SessionDB
+    has already removed the session.
+    """
+    from atlas.config import DATA_ROOT
+    from atlas.engine.session_sync import capture_session, restore_session
+
+    home = DATA_ROOT / "engine"
+    snapshot = await asyncio.to_thread(capture_session, home, conversation_id)
+    try:
+        deleted = bool(await memory.delete_conversation(conversation_id))
+        if not deleted and snapshot is not None:
+            current = await asyncio.to_thread(capture_session, home, conversation_id)
+            if current is None:
+                await asyncio.to_thread(restore_session, home, snapshot)
+        return deleted
+    except BaseException:
+        if snapshot is not None:
+            current = await asyncio.to_thread(capture_session, home, conversation_id)
+            if current is None:
+                await asyncio.to_thread(restore_session, home, snapshot)
+        raise
 
 
 @router.post("/api/conversations/delete-archived")
@@ -2445,9 +2724,18 @@ async def delete_archived_conversations(
             if not conv.get("archived") or conv.get("pinned"):
                 results.append({"conversation_id": conversation_id, "status": "failed", "reason": "Conversation is not archived or is pinned"})
                 continue
-            if not await memory.delete_conversation(conversation_id):
+            preflight = await _conversation_delete_preflight(memory, conversation_id)
+            if preflight["blocked"]:
+                results.append({
+                    "conversation_id": conversation_id, "status": "failed",
+                    "reason": "Conversation has active runs or references",
+                    "preflight": preflight,
+                })
+                continue
+            if not await _delete_conversation_with_session_compensation(memory, conversation_id):
                 results.append({"conversation_id": conversation_id, "status": "failed", "reason": "Conversation could not be deleted"})
                 continue
+            await _delete_conversation_deliverables(conversation_id)
             await hook_store.execute("SessionEnd", {
                 "conversation_id": conversation_id, "reason": "delete",
             }, cwd=conv.get("workspace"))
