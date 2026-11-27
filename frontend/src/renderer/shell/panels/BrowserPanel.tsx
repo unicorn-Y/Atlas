@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
-import { ArrowLeft, ArrowRight, BoxSelect, Code2, Crosshair, FileText, Plus, ScrollText, ExternalLink, Globe, Monitor, RotateCw, Smartphone, Tablet, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, BoxSelect, Code2, Crosshair, FileText, Plus, ScrollText, ExternalLink, Globe, Monitor, RotateCw, Smartphone, Tablet, X, Paintbrush } from 'lucide-react';
 import type { AgentEvent } from '../../../types/runtime';
 import { backend } from '../../store/useAtlasStore';
 import BrowserRecorderPanel, { type BrowserStepView } from '../../components/x2/BrowserRecorderPanel';
+import DesignOverlayToolbar from '../../components/browser-design/DesignOverlayToolbar';
+import { applyDesignPatch, classifyDesignToken, createDesignPatch, serializeDesignPatches, type DesignToken, type DesignTokenPatch } from '../../components/browser-design/designInspector';
 import { api } from '../../services/api';
 import { cn } from '../../ui/cn';
 import { ESCAPE_PRIORITY, registerEscapeHandler } from '../../ui/escapeLayers';
@@ -75,6 +77,14 @@ export interface PickedElement {
   tag: string;
   text: string;
   html: string;
+  pageTitle?: string;
+  xpath?: string;
+  role?: string;
+  accessibleName?: string;
+  attributes?: Record<string, string>;
+  computedStyle?: Record<string, string>;
+  contextText?: string;
+  viewportRect?: Rect;
   screenshot?: string;
 }
 
@@ -228,17 +238,66 @@ const PICKER = `new Promise((resolve) => {
     }
     return parts.join(' > ');
   };
+  const xpath = (el) => {
+    const parts = [];
+    for (; el && el.nodeType === 1; el = el.parentElement) {
+      if (el.id) { parts.unshift('*[@id="' + el.id.replace(/"/g, '&quot;') + '"]'); break; }
+      const siblings = el.parentElement ? [...el.parentElement.children].filter((s) => s.tagName === el.tagName) : [];
+      parts.unshift(el.tagName.toLowerCase() + (siblings.length > 1 ? '[' + (siblings.indexOf(el) + 1) + ']' : ''));
+    }
+    return '/' + parts.join('/');
+  };
+  const labelFor = (el) => {
+    const labelled = (el.getAttribute('aria-labelledby') || '').split(/\\s+/).filter(Boolean).map((id) => document.getElementById(id)?.innerText || '').join(' ');
+    return (labelled || el.getAttribute('aria-label') || el.getAttribute('alt') || el.getAttribute('title') || el.labels?.[0]?.innerText || el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 220);
+  };
+  const roleFor = (el) => el.getAttribute('role') || ({ A: 'link', BUTTON: 'button', INPUT: (el.type === 'checkbox' ? 'checkbox' : el.type === 'radio' ? 'radio' : el.type === 'submit' ? 'button' : 'textbox'), TEXTAREA: 'textbox', SELECT: 'combobox', IMG: 'img', NAV: 'navigation', MAIN: 'main', HEADER: 'banner', FOOTER: 'contentinfo' }[el.tagName] || '');
+  const safeHtml = (el) => {
+    const copy = el.cloneNode(true);
+    for (const field of [copy, ...copy.querySelectorAll('input,textarea,select')]) {
+      if (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement || field instanceof HTMLSelectElement) {
+        field.removeAttribute('value'); field.removeAttribute('checked'); field.removeAttribute('selected');
+        if (field instanceof HTMLTextAreaElement) field.textContent = '';
+      }
+    }
+    return copy.outerHTML.slice(0, 1500);
+  };
   const move = (e) => { const r = e.target.getBoundingClientRect(); Object.assign(box.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' }); };
   const done = (value) => { removeEventListener('mousemove', move, true); removeEventListener('click', click, true); removeEventListener('keydown', key, true); box.remove(); resolve(value); };
   const click = (e) => {
     e.preventDefault(); e.stopPropagation();
     const el = e.target, r = el.getBoundingClientRect();
-    done({ selector: path(el), tag: el.tagName.toLowerCase(), text: (el.innerText || '').trim().slice(0, 300), html: el.outerHTML.slice(0, 1500),
-      rect: { x: Math.max(0, r.left), y: Math.max(0, r.top), width: Math.max(1, r.width), height: Math.max(1, r.height) }, viewport: innerWidth });
+    const style = getComputedStyle(el);
+    const isFormControl = /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName);
+    const attributes = Object.fromEntries([...el.attributes]
+      .filter((attribute) => !isFormControl || !['value', 'checked', 'selected'].includes(attribute.name))
+      .slice(0, 40).map((attribute) => [attribute.name, attribute.value.slice(0, 240)]));
+    const context = el.closest('article,section,main,form,li,tr,dialog')?.innerText || '';
+    done({ selector: path(el), xpath: xpath(el), tag: el.tagName.toLowerCase(), pageTitle: document.title,
+      role: roleFor(el), accessibleName: labelFor(el), text: (el.innerText || el.textContent || '').trim().replace(/\\s+/g, ' ').slice(0, 300),
+      contextText: context.trim().replace(/\\s+/g, ' ').slice(0, 500), attributes,
+      computedStyle: { color: style.color, backgroundColor: style.backgroundColor, fontFamily: style.fontFamily, fontSize: style.fontSize, fontWeight: style.fontWeight, display: style.display },
+      html: safeHtml(el), rect: { x: Math.max(0, r.left), y: Math.max(0, r.top), width: Math.max(1, r.width), height: Math.max(1, r.height) }, viewport: innerWidth });
   };
   const key = (e) => { if (e.key === 'Escape') { e.preventDefault(); done(null); } };
   addEventListener('mousemove', move, true); addEventListener('click', click, true); addEventListener('keydown', key, true);
 })`;
+
+const READ_ROOT_TOKENS = `(() => {
+  const style = getComputedStyle(document.documentElement); const rows = [];
+  for (let index = 0; index < style.length; index += 1) { const name = style.item(index); if (!name.startsWith('--')) continue;
+    const value = style.getPropertyValue(name).trim(); if (value) rows.push({ name, value }); }
+  return rows;
+})()`;
+const WRITE_ROOT_TOKEN = (name: string, value: string) => `(() => {
+  const id = '__atlas_design_preview__'; let sheet = document.getElementById(id);
+  if (!sheet) { sheet = document.createElement('style'); sheet.id = id; (document.head || document.documentElement).appendChild(sheet); }
+  const rules = [...sheet.sheet?.cssRules ?? []].filter((rule) => rule.cssText.startsWith(':root'));
+  const properties = new Map(); for (const rule of rules) for (const property of [...rule.style]) properties.set(property, rule.style.getPropertyValue(property));
+  properties.set(${JSON.stringify(name)}, ${JSON.stringify(value)});
+  sheet.textContent = ':root {' + [...properties].map(([key, val]) => key + ': ' + val + ' !important;').join('') + '}'; return true;
+})()`;
+const CLEAR_ROOT_PREVIEW = `document.getElementById('__atlas_design_preview__')?.remove(); true`;
 
 interface Rect { x: number; y: number; width: number; height: number }
 
@@ -375,6 +434,10 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
   const activeUserCommandRef = useRef<{ tab_id: string; command_id: string } | null>(null);
   const [picking, setPicking] = useState<'' | 'element' | 'region'>('');
   const [pendingPick, setPendingPick] = useState<PickedElement | null>(null);
+  const [designOpen, setDesignOpen] = useState(false);
+  const [designTokens, setDesignTokens] = useState<DesignToken[]>([]);
+  const [designPatches, setDesignPatches] = useState<DesignTokenPatch[]>([]);
+  const designBaseTokensRef = useRef<DesignToken[]>([]);
   const [annotation, setAnnotation] = useState('');
   const [localFile, setLocalFile] = useState<File | null>(null);
   const [localFileUrl, setLocalFileUrl] = useState('');
@@ -600,6 +663,7 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
     if (!next || !isWebviewUrl(next)) return;
     const tab = tabsRef.current.find((item) => item.id === id);
     if (!tab) return;
+    if (id === activeTabIdRef.current && designOpen) closeDesignInspector();
     setLocalFile(null);
     setPendingPick(null);
     if (findOpen) closeFind();
@@ -689,6 +753,14 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
       .catch(() => { if (!cancelled) setSitePermissions(null); });
     return () => { cancelled = true; };
   }, [activeTabId, activeTab?.url]);
+  useEffect(() => {
+    if (designOpen) closeDesignInspector();
+    // Navigation invalidates the current root-token snapshot.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTabId, activeTab?.url]);
+  useEffect(() => () => {
+    for (const view of viewRefs.current.values()) void view.executeJavaScript(CLEAR_ROOT_PREVIEW).catch(() => undefined);
+  }, []);
 
   useEffect(() => {
     if (!apiBaseUrl) return;
@@ -797,6 +869,7 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
   const activateTab = (id: number) => {
     const tab = tabsRef.current.find((item) => item.id === id);
     if (!tab) return;
+    if (designOpen) closeDesignInspector();
     activeTabIdRef.current = id;
     setActiveTabId(id);
     const lastActivatedAt = Date.now();
@@ -883,15 +956,63 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
     if (!view || picking) return;
     setPicking(kind);
     try {
-      const result = await view.executeJavaScript<{ selector?: string; tag?: string; text: string; html?: string; rect: Rect; viewport: number } | null>(kind === 'element' ? PICKER : REGION);
+      const result = await view.executeJavaScript<{ selector?: string; xpath?: string; tag?: string; text: string; html?: string; pageTitle?: string; role?: string; accessibleName?: string; attributes?: Record<string, string>; computedStyle?: Record<string, string>; contextText?: string; rect: Rect; viewport: number } | null>(kind === 'element' ? PICKER : REGION);
       if (!result) return;
       let screenshot: string | undefined;
       try { screenshot = await cropElement((await view.capturePage()).toDataURL(), result.rect, result.viewport); } catch { screenshot = undefined; }
-      setPendingPick({ kind, url: view.getURL(), selector: result.selector ?? '', tag: result.tag ?? '', text: result.text, html: result.html ?? '', screenshot });
+      setPendingPick({ kind, url: view.getURL(), selector: result.selector ?? '', xpath: result.xpath, tag: result.tag ?? '', text: result.text, html: result.html ?? '',
+        pageTitle: result.pageTitle, role: result.role, accessibleName: result.accessibleName, attributes: result.attributes,
+        computedStyle: result.computedStyle, contextText: result.contextText, viewportRect: result.rect, screenshot });
       setAnnotation('');
     } catch {
       onToast(kind === 'element' ? '这个页面不允许点选元素' : '这个页面不允许框选');
     } finally { setPicking(''); }
+  };
+
+  const openDesignInspector = async () => {
+    const view = viewRefs.current.get(activeTabIdRef.current);
+    if (!view || !readyWebviewsRef.current.has(activeTabIdRef.current)) return;
+    try {
+      const found = await view.executeJavaScript<Array<{ name: string; value: string }>>(READ_ROOT_TOKENS);
+      const tokens = found.map(({ name, value }) => ({ name, value, category: classifyDesignToken(name, value) }));
+      designBaseTokensRef.current = tokens;
+      setDesignTokens(tokens);
+      setDesignPatches([]);
+      setDesignOpen(true);
+    } catch { onToast('无法读取当前页面的 :root CSS 变量'); }
+  };
+  const changeDesignToken = (name: string, value: string) => {
+    const base = designBaseTokensRef.current;
+    const patch = createDesignPatch(base, name, value);
+    if (!patch) {
+      const original = base.find((token) => token.name === name);
+      if (original && original.value === value.trim()) {
+        setDesignPatches((current) => current.filter((item) => item.property !== name));
+        setDesignTokens((current) => current.map((token) => token.name === name ? original : token));
+        void viewRefs.current.get(activeTabIdRef.current)?.executeJavaScript(WRITE_ROOT_TOKEN(name, original.value)).catch(() => undefined);
+      }
+      return;
+    }
+    setDesignPatches((current) => [...current.filter((item) => item.property !== name), patch]);
+    setDesignTokens((current) => applyDesignPatch(current, patch));
+    void viewRefs.current.get(activeTabIdRef.current)?.executeJavaScript(WRITE_ROOT_TOKEN(name, patch.after)).catch(() => onToast('实时预览变量失败'));
+  };
+  const closeDesignInspector = () => {
+    void viewRefs.current.get(activeTabIdRef.current)?.executeJavaScript(CLEAR_ROOT_PREVIEW).catch(() => undefined);
+    setDesignOpen(false);
+    setDesignTokens([]);
+    setDesignPatches([]);
+    designBaseTokensRef.current = [];
+  };
+  const exportDesignPatches = () => {
+    const payload = serializeDesignPatches(designPatches, activeTab?.url ?? '');
+    const href = URL.createObjectURL(new Blob([payload], { type: 'application/json' }));
+    const anchor = document.createElement('a'); anchor.href = href; anchor.download = 'atlas-design-patches.json'; anchor.click();
+    URL.revokeObjectURL(href);
+  };
+  const sendDesignPatches = () => {
+    if (!onAsk || !designPatches.length) return;
+    onAsk(`请根据以下 Browser Design :root CSS 变量补丁清单更新当前项目源码。请先确认目标文件及原变量，再只修改对应变量；这里的变更是浏览器临时预览，不代表源码已写回。\n\n${serializeDesignPatches(designPatches, activeTab?.url ?? '')}`);
   };
 
   if (!desktop) return <Empty title="在桌面版里使用" body="浏览器面板需要 Atlas 桌面应用，网页版里不可用。" icon={<Globe size={22} />} />;
@@ -1059,6 +1180,8 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
         className={cn(button, picking === 'element' && '!bg-brand-soft !text-fg')}><Crosshair size={15} /></button>
       <button type="button" aria-label="框选页面区域发给 Atlas" title="框选一块区域并添加批注（Esc 取消）" disabled={!activeTab?.url || Boolean(picking) || Boolean(localFile)} onClick={() => void pick('region')}
         className={cn(button, picking === 'region' && '!bg-brand-soft !text-fg')}><BoxSelect size={15} /></button>
+      <button type="button" aria-label="打开 Design 样式检查器" title="编辑页面 :root CSS 变量并实时预览" aria-pressed={designOpen} disabled={!activeTab?.url || Boolean(localFile)} onClick={() => designOpen ? closeDesignInspector() : void openDesignInspector()}
+        className={cn(button, designOpen && '!bg-brand-soft !text-fg')}><Paintbrush size={14} /></button>
       {onAsk && <button type="button" aria-label="让 Atlas 总结这页" title="让 Atlas 读这页正文（视频读字幕）并总结要点" disabled={!activeTab?.url || Boolean(localFile) || /^(about|file|data):/i.test(activeTab?.url ?? '')}
         onClick={() => {
           const current = activeView?.getURL() || activeTab?.url || '';
@@ -1162,12 +1285,13 @@ ${current}`);
       {/* Floats over the selected page so starting a pick never shifts what the user is about to click. */}
       {picking && !localFile && <p role="status" className="pop pointer-events-none absolute top-2 left-1/2 z-20 m-0 -translate-x-1/2 rounded-lg px-3 py-1.5 text-[12px] whitespace-nowrap text-fg">{picking === 'element' ? '点一下页面上的元素' : '按住鼠标拖出一块区域'}，按 Esc 取消</p>}
     </div>
+    {designOpen && <DesignOverlayToolbar tokens={designTokens} patches={designPatches} onChange={changeDesignToken} onSend={sendDesignPatches} onExport={exportDesignPatches} onClose={closeDesignInspector} />}
     {pendingPick && <section aria-label="页面批注" className="shrink-0 rounded-xl border border-line bg-panel p-3 shadow-lg">
       <div className="flex items-start gap-2">
         {pendingPick.screenshot && <img src={pendingPick.screenshot} alt="已标记的页面区域" className="size-14 shrink-0 rounded-lg border border-line object-cover" />}
         <div className="min-w-0 flex-1 text-[12px] text-fg-2">
           <p className="m-0 font-medium">已标记{pendingPick.kind === 'element' ? '页面元素' : '页面区域'}</p>
-          <p className="m-0 mt-1 line-clamp-2 text-fg-3">{pendingPick.kind === 'element' ? `${pendingPick.tag} · ${pendingPick.selector}` : pendingPick.text || '区域截图已准备好'}</p>
+          <p className="m-0 mt-1 line-clamp-2 text-fg-3">{pendingPick.kind === 'element' ? `${pendingPick.tag}${pendingPick.role ? ` · ${pendingPick.role}` : ''} · ${pendingPick.selector}` : pendingPick.text || '区域截图已准备好'}</p>
         </div>
         <button type="button" aria-label="取消页面标记" onClick={() => setPendingPick(null)} className="grid size-6 shrink-0 place-items-center rounded text-fg-3 hover:bg-hover hover:text-fg"><X size={13} /></button>
       </div>
@@ -1179,6 +1303,13 @@ ${current}`);
       }} />
       <div className="mt-2 flex justify-end gap-2">
         <button type="button" onClick={() => setPendingPick(null)} className="h-7 rounded-lg px-2.5 text-[12px] text-fg-3 hover:bg-hover hover:text-fg">取消</button>
+        {onAsk && <button type="button" onClick={() => {
+          if (!pendingPick) return;
+          const reference = { ...pendingPick, screenshot: undefined };
+          const note = annotation.trim();
+          onAsk(`请查看并处理我在浏览器中引用的页面${reference.kind === 'element' ? '元素' : '区域'}。${note ? `我的要求：${note}\n\n` : ''}网页引用（JSON）：\n${JSON.stringify(reference, null, 2)}`);
+          setPendingPick(null); setAnnotation('');
+        }} className="h-7 rounded-lg px-2.5 text-[12px] text-fg-2 hover:bg-hover">直接发给 Agent</button>}
         <button type="button" onClick={finishPick} className="primary-fill h-7 rounded-lg px-2.5 text-[12px]">添加到输入框</button>
       </div>
     </section>}
