@@ -15,6 +15,8 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
+from atlas.design import audit_project, import_design_tokens
+
 from atlas.forge.errors import ForgeError
 from atlas.forge.models import (
     ChangeRequestRef,
@@ -97,6 +99,27 @@ class AutoReviewBody(BaseModel):
     summary: str | None = Field(default=None, max_length=20000)
 
 
+class DesignImportBody(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    project_path: str = Field(min_length=1, max_length=4096)
+    paths: list[str] | None = Field(default=None, max_length=300)
+
+
+class DesignAuditBody(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    project_path: str = Field(min_length=1, max_length=4096)
+
+
+DESIGN_TEMPLATES: tuple[dict[str, Any], ...] = (
+    {"id": "product-dashboard", "name": "Product dashboard", "category": "product", "description": "A clear data dashboard with compact navigation, accessible contrast and responsive cards.", "deliverables": ["web-app", "prototype"]},
+    {"id": "marketing-landing", "name": "Marketing landing page", "category": "marketing", "description": "A focused landing page with a strong hero, proof points, feature sections and a direct call to action.", "deliverables": ["website", "campaign"]},
+    {"id": "editorial-portfolio", "name": "Editorial portfolio", "category": "portfolio", "description": "A typography-led portfolio for work samples, case studies and contact details.", "deliverables": ["portfolio", "website"]},
+    {"id": "mobile-commerce", "name": "Mobile commerce", "category": "commerce", "description": "A mobile-first storefront with product discovery, product detail and clear purchase actions.", "deliverables": ["web-app", "prototype"]},
+)
+
+
 @contextmanager
 def _forge_errors() -> Iterator[None]:
     try:
@@ -138,6 +161,31 @@ def _ref_from_path(service: ForgeService, forge: str, owner: str, name: str, num
     )
     service.ensure_host(provider, ref)
     return ref
+
+
+# ----------------------------------------------------------- design resources
+@router.get("/design/templates")
+def list_design_templates() -> dict[str, Any]:
+    """Return the built-in design starter index, grouped by use case."""
+    return {"templates": [dict(item) for item in DESIGN_TEMPLATES], "count": len(DESIGN_TEMPLATES)}
+
+
+@router.post("/design/import")
+def import_project_design_tokens(body: DesignImportBody) -> dict[str, Any]:
+    """Read token-like values from a project without evaluating its config."""
+    try:
+        return import_design_tokens(body.project_path, body.paths)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/design/audit")
+def run_static_design_audit(body: DesignAuditBody) -> dict[str, Any]:
+    """Run bounded static checks for accessibility and design consistency."""
+    try:
+        return audit_project(body.project_path)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 # --------------------------------------------------------------------- providers

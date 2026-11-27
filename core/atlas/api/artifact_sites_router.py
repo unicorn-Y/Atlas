@@ -9,7 +9,10 @@ import mimetypes
 import os
 import re
 import shutil
+import socket
+import threading
 import uuid
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import RLock
@@ -19,9 +22,11 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 
 from atlas.config import DATA_ROOT
+from atlas.engine.tools.website_policy import _SITE_PACKAGE_MAX_DEPTH, website_package_path_allowed
 
 router = APIRouter(prefix="/api/artifact-sites")
 _lock = RLock()
+_runtime_servers: dict[str, tuple[ThreadingHTTPServer, threading.Thread, int]] = {}
 _SITE_ID = re.compile(r"^[a-f0-9]{32}$")
 _SLUG = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$")
 _MAX_FILES = 5000
@@ -87,6 +92,20 @@ def _site(site_id: str) -> dict[str, Any]:
     return site
 
 
+def _workspace_key(value: Any) -> str:
+    if not isinstance(value, str) or not value.strip():
+        return ""
+    return os.path.normcase(str(Path(value).expanduser().resolve()))
+
+
+def _runtime_info(site_id: str) -> dict[str, Any] | None:
+    running = _runtime_servers.get(site_id)
+    if not running:
+        return None
+    server, _thread, port = running
+    return {"running": True, "port": port, "url": f"http://127.0.0.1:{port}/"} if server else None
+
+
 def _local_source(workspace: Any, raw_source: Any) -> tuple[Path, Path]:
     if not isinstance(workspace, str) or not workspace.strip():
         raise HTTPException(status_code=422, detail="需要本地工作目录")
@@ -126,13 +145,19 @@ def _copy_site(source: Path, destination: Path) -> dict[str, Any]:
             temp.mkdir()
             for current, dirs, files in os.walk(source, followlinks=False):
                 current_path = Path(current)
-                dirs[:] = [name for name in dirs if name not in _SKIP_DIRS and not (current_path / name).is_symlink()]
+                dirs[:] = [name for name in dirs if name not in _SKIP_DIRS and not (current_path / name).is_symlink()
+                           and website_package_path_allowed((current_path / name).relative_to(source).as_posix() + "/index.html")]
                 relative = current_path.relative_to(source)
+                if len(relative.parts) > _SITE_PACKAGE_MAX_DEPTH:
+                    dirs[:] = []
+                    continue
                 target_dir = temp / relative
                 target_dir.mkdir(parents=True, exist_ok=True)
                 for name in files:
                     file = current_path / name
                     if file.is_symlink() or not file.is_file():
+                        continue
+                    if not website_package_path_allowed((relative / name).as_posix()):
                         continue
                     count += 1
                     total += file.stat().st_size
@@ -219,9 +244,12 @@ def _new_version(site_id: str, source: Path, *, workspace: Path | None = None) -
 
 
 @router.get("")
-async def list_sites() -> dict[str, Any]:
+async def list_sites(workspace: str | None = None) -> dict[str, Any]:
     records = _records()
-    sites = sorted(records.values(), key=lambda row: str(row.get("updated_at") or ""), reverse=True)
+    scope = _workspace_key(workspace) if workspace else ""
+    sites = [row for row in records.values() if not scope or _workspace_key(row.get("workspace")) == scope]
+    sites = sorted(sites, key=lambda row: str(row.get("updated_at") or ""), reverse=True)
+    sites = [{**row, "runtime": _runtime_info(str(row.get("id") or ""))} for row in sites]
     return {"sites": sites, "hosting": _settings()}
 
 
@@ -290,6 +318,115 @@ async def update_site_version(site_id: str, body: dict[str, Any]) -> dict[str, A
     workspace, source = _local_source(body.get("workspace") or current.get("workspace"), body.get("source_path") or current.get("source_path"))
     site, stats = _new_version(site_id, source, workspace=workspace)
     return {"site": site, "local_url": f"/api/artifact-sites/{site_id}/", "stats": stats}
+
+
+@router.get("/{site_id}/versions")
+async def list_site_versions(site_id: str) -> dict[str, Any]:
+    site = _site(site_id)
+    versions_root = _root() / site_id / "versions"
+    versions = []
+    if versions_root.is_dir():
+        for path in versions_root.iterdir():
+            match = re.fullmatch(r"v(\d{4,})", path.name)
+            if not match or not path.is_dir():
+                continue
+            number = int(match.group(1))
+            versions.append({
+                "version": number,
+                "current": number == int(site.get("version") or 0),
+                "published": number == int(site.get("published_version") or 0),
+                "created_at": datetime.fromtimestamp(path.stat().st_mtime, UTC).isoformat(),
+                "files": sum(1 for item in path.rglob("*") if item.is_file()),
+            })
+    versions.sort(key=lambda item: item["version"], reverse=True)
+    return {"site_id": site_id, "current_version": int(site.get("version") or 0), "versions": versions}
+
+
+@router.post("/{site_id}/rollback/{version}")
+async def rollback_site_version(site_id: str, version: int) -> dict[str, Any]:
+    site = _site(site_id)
+    source = (_root() / site_id / "versions" / f"v{version:04d}").resolve()
+    versions_root = (_root() / site_id / "versions").resolve()
+    if version < 1 or versions_root not in source.parents or not source.is_dir():
+        raise HTTPException(status_code=404, detail="历史版本不存在")
+    with _lock:
+        current_records = _records()
+        current = current_records.get(site_id)
+        if not isinstance(current, dict):
+            raise HTTPException(status_code=404, detail="站点不存在")
+        next_number = int(current.get("version") or 0) + 1
+        destination = versions_root / f"v{next_number:04d}"
+        shutil.copytree(source, destination, symlinks=False)
+        current = {**current, "version": next_number, "updated_at": datetime.now(UTC).isoformat(),
+                   "rollback_from": version, "published_version": current.get("published_version")}
+        current_records[site_id] = current
+        _write_json(_records_path(), current_records)
+    runtime = _runtime_servers.get(site_id)
+    if runtime:
+        _stop_runtime(site_id)
+        _start_runtime(site_id, next_number)
+    return {"site": current, "rolled_back_from": version, "local_url": f"/api/artifact-sites/{site_id}/"}
+
+
+class _QuietSiteHandler(SimpleHTTPRequestHandler):
+    def log_message(self, _format: str, *_args: Any) -> None:
+        return
+
+
+def _start_runtime(site_id: str, version: int, preferred_port: int = 0) -> dict[str, Any]:
+    version_dir = (_root() / site_id / "versions" / f"v{version:04d}").resolve()
+    versions_root = (_root() / site_id / "versions").resolve()
+    if versions_root not in version_dir.parents or not version_dir.is_dir():
+        raise HTTPException(status_code=404, detail="站点版本不存在")
+    _stop_runtime(site_id)
+    handler = lambda *args, **kwargs: _QuietSiteHandler(*args, directory=str(version_dir), **kwargs)
+    server: ThreadingHTTPServer
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", preferred_port), handler)
+    except OSError:
+        # A busy preferred port falls back to the OS-assigned free loopback port.
+        server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    server.daemon_threads = True
+    port = int(server.server_address[1])
+    thread = threading.Thread(target=server.serve_forever, name=f"atlas-site-{site_id[:8]}", daemon=True)
+    _runtime_servers[site_id] = (server, thread, port)
+    thread.start()
+    return {"running": True, "port": port, "url": f"http://127.0.0.1:{port}/", "version": version}
+
+
+def _stop_runtime(site_id: str) -> bool:
+    running = _runtime_servers.pop(site_id, None)
+    if not running:
+        return False
+    server, thread, _port = running
+    server.shutdown()
+    server.server_close()
+    if thread.is_alive():
+        thread.join(timeout=2)
+    return True
+
+
+@router.post("/{site_id}/run")
+async def run_site(site_id: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+    site = _site(site_id)
+    requested = (body or {}).get("port", 0)
+    try:
+        preferred_port = int(requested or 0)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=422, detail="端口必须是 0 到 65535 的整数")
+    if not 0 <= preferred_port <= 65535:
+        raise HTTPException(status_code=422, detail="端口必须是 0 到 65535 的整数")
+    with _lock:
+        runtime = _start_runtime(site_id, int(site.get("version") or 0), preferred_port)
+    return runtime
+
+
+@router.post("/{site_id}/stop")
+async def stop_site(site_id: str) -> dict[str, Any]:
+    _site(site_id)
+    with _lock:
+        stopped = _stop_runtime(site_id)
+    return {"running": False, "stopped": stopped}
 
 
 @router.post("/{site_id}/pages", status_code=201)

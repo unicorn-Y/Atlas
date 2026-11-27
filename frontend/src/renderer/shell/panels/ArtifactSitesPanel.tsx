@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../../services/api';
 import type { Artifact } from '../../../types/artifact';
 
-type Site = { id: string; title: string; version: number; published_version?: number | null; share_url?: string; local_url?: string; pages?: string[]; source_path: string };
+type Site = { id: string; title: string; version: number; published_version?: number | null; share_url?: string; local_url?: string; pages?: string[]; source_path: string; runtime?: { running: boolean; port: number; url: string } | null };
 type Hosting = { adapter: string; target_root: string; public_base_url: string; terms_title: string; terms_text: string; terms_url: string; terms_version: string };
+type SiteVersion = { version: number; current: boolean; published: boolean; created_at: string; files: number };
 
 function siteUrl(base: string, path: string) { return `${base.replace(/\/$/, '')}${path}`; }
 
@@ -20,12 +21,27 @@ export default function ArtifactSitesPanel({ apiBaseUrl, workspace, artifact, on
   const [publishSite, setPublishSite] = useState<Site | null>(null);
   const [termsRead, setTermsRead] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [versionsBySite, setVersionsBySite] = useState<Record<string, SiteVersion[]>>({});
+  const [historySite, setHistorySite] = useState('');
+  const requestGeneration = useRef(0);
 
   const refresh = async () => {
-    const value = await api<{ sites: Site[]; hosting: Hosting }>(apiBaseUrl, '/api/artifact-sites');
+    const generation = requestGeneration.current;
+    const query = workspace ? `?workspace=${encodeURIComponent(workspace)}` : '';
+    const value = await api<{ sites: Site[]; hosting: Hosting }>(apiBaseUrl, `/api/artifact-sites${query}`);
+    if (generation !== requestGeneration.current) return;
     setSites(value.sites ?? []); setHosting(value.hosting);
   };
-  useEffect(() => { void refresh().catch((error) => onToast(`读取站点失败：${String(error)}`)); }, [apiBaseUrl]);
+  useEffect(() => {
+    const generation = ++requestGeneration.current;
+    setSites([]); setVersionsBySite({}); setHistorySite(''); setPageSite(''); setPublishSite(null);
+    void (async () => {
+      const query = workspace ? `?workspace=${encodeURIComponent(workspace)}` : '';
+      const value = await api<{ sites: Site[]; hosting: Hosting }>(apiBaseUrl, `/api/artifact-sites${query}`);
+      if (generation === requestGeneration.current) { setSites(value.sites ?? []); setHosting(value.hosting); }
+    })().catch((error) => { if (generation === requestGeneration.current) onToast(`读取站点失败：${String(error)}`); });
+    return () => { if (requestGeneration.current === generation) requestGeneration.current += 1; };
+  }, [apiBaseUrl, workspace]);
 
   const run = async (action: () => Promise<void>) => {
     if (busy) return;
@@ -45,6 +61,24 @@ export default function ArtifactSitesPanel({ apiBaseUrl, workspace, artifact, on
     if (!artifact?.path || !workspace) return;
     await api(apiBaseUrl, `/api/artifact-sites/${site.id}/versions`, { method: 'POST', json: { workspace, source_path: artifact.path } });
     await refresh(); onToast(`已更新「${site.title}」；分享路径保持不变`);
+  });
+  const loadVersions = (site: Site) => run(async () => {
+    const value = await api<{ versions: SiteVersion[] }>(apiBaseUrl, `/api/artifact-sites/${site.id}/versions`);
+    setVersionsBySite((current) => ({ ...current, [site.id]: value.versions ?? [] }));
+    setHistorySite(historySite === site.id ? '' : site.id);
+  });
+  const rollback = (site: Site, version: number) => run(async () => {
+    const value = await api<{ site: Site; rolled_back_from: number }>(apiBaseUrl, `/api/artifact-sites/${site.id}/rollback/${version}`, { method: 'POST' });
+    await refresh(); setHistorySite('');
+    onToast(`已从 v${value.rolled_back_from.toString().padStart(4, '0')} 创建回滚版本 v${value.site.version.toString().padStart(4, '0')}`);
+  });
+  const runSite = (site: Site) => run(async () => {
+    const value = await api<{ port: number; url: string }>(apiBaseUrl, `/api/artifact-sites/${site.id}/run`, { method: 'POST', json: { port: 4173 } });
+    await refresh(); onToast(`站点运行中：127.0.0.1:${value.port}`);
+  });
+  const stopSite = (site: Site) => run(async () => {
+    await api(apiBaseUrl, `/api/artifact-sites/${site.id}/stop`, { method: 'POST' });
+    await refresh(); onToast(`已停止「${site.title}」`);
   });
   const saveHosting = () => run(async () => {
     const next = await api<Hosting>(apiBaseUrl, '/api/artifact-sites/hosting', { method: 'PUT', json: hosting });
@@ -74,11 +108,14 @@ export default function ArtifactSitesPanel({ apiBaseUrl, workspace, artifact, on
       {site.published_version && site.published_version !== site.version && <p className="mb-0 mt-1 text-[11px] text-warn">本地有较新版本；原分享 URL 仍指向已发布版本。</p>}
       <div className="mt-2 flex flex-wrap gap-2">
         <button type="button" onClick={() => onPreview(siteUrl(apiBaseUrl, `/api/artifact-sites/${site.id}/`))} className="rounded-md border border-line px-2 py-1 text-[11px] text-fg">本地打开</button>
+        {site.runtime?.running ? <><button type="button" onClick={() => onPreview(site.runtime!.url)} className="rounded-md border border-line px-2 py-1 text-[11px] text-brand">运行中 · 端口 {site.runtime.port}</button><button type="button" disabled={busy} onClick={() => stopSite(site)} className="rounded-md border border-line px-2 py-1 text-[11px] text-fg disabled:opacity-45">停止运行</button></> : <button type="button" disabled={busy} onClick={() => runSite(site)} className="rounded-md border border-line px-2 py-1 text-[11px] text-fg disabled:opacity-45">本地运行</button>}
+        <button type="button" disabled={busy} onClick={() => loadVersions(site)} className="rounded-md border border-line px-2 py-1 text-[11px] text-fg disabled:opacity-45">{historySite === site.id ? '收起版本' : '历史版本'}</button>
         {artifact?.path && <button type="button" disabled={busy || !workspace} onClick={() => updateVersion(site)} className="rounded-md border border-line px-2 py-1 text-[11px] text-fg disabled:opacity-45">用当前产物更新</button>}
         <button type="button" onClick={() => { setPageSite(pageSite === site.id ? '' : site.id); setPageSlug(''); setPageTitle(''); setPageContent(''); }} className="rounded-md border border-line px-2 py-1 text-[11px] text-fg">添加子页面</button>
         <button type="button" disabled={busy || !hosting.target_root || !hosting.public_base_url || !hosting.terms_text.trim()} onClick={() => { setPublishSite(site); setTermsRead(false); }} className="rounded-md border border-line px-2 py-1 text-[11px] text-fg disabled:opacity-45">预览条款并发布</button>
         {site.share_url && <button type="button" onClick={() => onPreview(site.share_url!)} className="rounded-md border border-line px-2 py-1 text-[11px] text-brand">打开分享链接</button>}
       </div>
+      {historySite === site.id && <div className="mt-3 grid gap-1 border-t border-line pt-2" aria-label="历史版本列表">{(versionsBySite[site.id] ?? []).map((version) => <div key={version.version} className="flex items-center gap-2 text-[10.5px] text-fg-3"><span className="flex-1">v{version.version.toString().padStart(4, '0')} · {version.files} 个文件{version.current ? ' · 当前' : ''}{version.published ? ' · 已发布' : ''}</span>{!version.current && <button type="button" disabled={busy} onClick={() => rollback(site, version.version)} className="rounded border border-line px-2 py-1 text-fg disabled:opacity-45">回滚到此版本</button>}</div>)}</div>}
       {pageSite === site.id && <div className="mt-3 grid gap-2 border-t border-line pt-3">
         <input aria-label="子页面路径" value={pageSlug} onChange={(event) => setPageSlug(event.target.value)} placeholder="页面路径，如 overview" className="rounded-md border border-line bg-surface px-2 py-1.5 text-[12px] text-fg" />
         <input aria-label="子页面标题" value={pageTitle} onChange={(event) => setPageTitle(event.target.value)} placeholder="页面标题" className="rounded-md border border-line bg-surface px-2 py-1.5 text-[12px] text-fg" />

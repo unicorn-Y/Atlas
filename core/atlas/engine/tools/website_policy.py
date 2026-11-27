@@ -23,6 +23,8 @@ from atlas.engine.tools.url_safety import _normalize_hostname as _normalize_host
 logger = logging.getLogger(__name__)
 
 _DEFAULT_WEBSITE_BLOCKLIST = {"enabled": False, "domains": [], "shared_files": []}
+_SITE_PACKAGE_IGNORED_DIRS = {".git", "node_modules", ".atlas-worktrees"}
+_SITE_PACKAGE_MAX_DEPTH = 20
 
 # Without this cache a 50-URL extract would mean 51 YAML parses of config.yaml.
 _CACHE_TTL_SECONDS = 30.0
@@ -34,6 +36,22 @@ _cached_policy_time: float = 0.0
 
 class WebsitePolicyError(Exception):
     """Raised when a website policy file is malformed."""
+
+
+def website_package_path_allowed(relative_path: str | Path) -> bool:
+    """Return whether a relative website asset is safe and bounded to package.
+
+    Environment files are excluded except the conventional, non-secret ``.env.example``.
+    Paths are interpreted as relative POSIX-style segments on every platform.
+    """
+    value = str(relative_path).replace("\\", "/")
+    parts = tuple(part for part in value.split("/") if part not in {"", "."})
+    if not parts or value.startswith("/") or any(part == ".." for part in parts):
+        return False
+    if len(parts) > _SITE_PACKAGE_MAX_DEPTH or any(part.lower() in _SITE_PACKAGE_IGNORED_DIRS for part in parts[:-1]):
+        return False
+    filename = parts[-1].lower()
+    return not (filename.startswith(".env") and filename != ".env.example")
 
 
 def _normalize_rule(rule: Any) -> Optional[str]:
