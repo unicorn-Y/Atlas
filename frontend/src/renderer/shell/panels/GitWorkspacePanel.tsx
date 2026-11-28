@@ -287,7 +287,7 @@ export default function GitWorkspacePanel({ root, conversationId, refreshKey, on
   return <section className="grid gap-3">
     <div className="flex items-center justify-between gap-2">
       <h3 className="m-0 flex items-center gap-1.5 text-[12.5px] font-semibold text-fg-2"><GitBranch size={13} />{t("Git 工作区")}</h3>
-      <button type="button" onClick={() => { setPrWizard(true); setSelected((old) => old.length ? old : paths); }} className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-brand hover:bg-hover"><GitPullRequest size={12} />{t("提交并开 PR")}</button>
+      {!root.startsWith('ssh://') && <button type="button" onClick={() => { setPrWizard(true); setSelected((old) => old.length ? old : paths); }} className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-brand hover:bg-hover"><GitPullRequest size={12} />{t("提交并开 PR")}</button>}
       <button type="button" aria-label={t("刷新 Git 工作区和历史")} onClick={() => void load()} disabled={loading || Boolean(busy)} className="rounded-md p-1 text-fg-3 hover:bg-hover hover:text-fg disabled:opacity-50">
         {loading ? <LoaderCircle size={13} className="spin" /> : <RefreshCw size={12} />}
       </button>
@@ -324,7 +324,7 @@ export default function GitWorkspacePanel({ root, conversationId, refreshKey, on
           <button type="button" className={action} onClick={() => setPendingBranch('')}>{t(`留在当前分支`)}</button></div>
       </div>}
 
-      {conversationId && <div className="grid gap-1.5 rounded-xl bg-sunken p-2.5">
+      {conversationId && !root.startsWith('ssh://') && <div className="grid gap-1.5 rounded-xl bg-sunken p-2.5">
         <strong className="text-[11.5px] text-fg-2">{t(`同步基线分支`)}</strong>
         <p className="m-0 text-[10.5px] text-fg-3">{t(`先 fetch 远端，再把会话的 base 分支合入当前 worktree。同步前检查未提交改动；有冲突时解决文件后继续，或中止。`)}</p>
         {workspace.status.length > 0 && <p role="status" className="m-0 text-[10.5px] text-danger">{t(`当前有 ${workspace.status.length} 个未提交改动，同步前请提交或 stash。`)}</p>}

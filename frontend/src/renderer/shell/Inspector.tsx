@@ -29,6 +29,7 @@ import AndroidEmulatorPanel from './panels/AndroidEmulatorPanel';
 import RepoTreemapPanel from './panels/RepoTreemapPanel';
 import TrajectoryPanel from './panels/TrajectoryPanel';
 import GoalPlanPanel from './panels/GoalPlanPanel';
+import InboxPanel from './panels/InboxPanel';
 import '../theme/theme.css';
 import { inspectorCssVars, inspectorSlotAttributes } from '../theme/tokens';
 import { InspectorLayoutPersistence, moveInspectorFloat, type InspectorLayoutSnapshot } from './inspectorLayout';
@@ -57,7 +58,7 @@ function commandForConversation(command: { id: string; text: string } | null, co
   return command;
 }
 // Diffs, file trees and a shell need room; the reading tabs keep the narrow column.
-const WIDE: InspectorTab[] = ['changes', 'rollout', 'android', 'files', 'treemap', 'preview', 'canvas', 'specs', 'terminal', 'browser', 'pluginui', 'stats', 'approvals'];
+const WIDE: InspectorTab[] = ['changes', 'rollout', 'android', 'files', 'treemap', 'preview', 'canvas', 'specs', 'terminal', 'browser', 'pluginui', 'stats', 'approvals', 'inbox'];
 const WIDTH_KEY = 'atlas.preference.inspector-width';
 const readWidth = (owner: string) => { try { const value = Number(localStorage.getItem(`${WIDTH_KEY}.${encodeURIComponent(owner)}`)); return value >= 180 ? value : null; } catch { return null; } };
 const widthLimits = () => {
@@ -219,7 +220,7 @@ export default function Inspector({ tab, onTab, onClose, fullScreenDiff = false,
   const memoryOwner = workspace?.trim() || worktree?.path || conversationId;
   const resize = useResizableWidth(memoryOwner);
   const tabs: Array<[InspectorTab, string]> = composeInspectorTabs([
-    ['overview', '任务概览'], ['artifacts', `产物${artifacts.length ? ` ${artifacts.length}` : ''}`], ['deliverables', '交付物'], ['activity', '步骤'], ['trajectory', '轨迹'], ['stats', '统计'], ['goals', '计划目标'], ['approvals', '审批审计'], ['changes', '改动'], ['rollout', '运行记录'], ['android', 'Android'], ['files', '文件'], ['treemap', '树图'], ['preview', '预览'], ['canvas', '画布'], ['specs', '规格'], ['terminal', '终端'], ['browser', '浏览器'], ['pluginui', '插件页面'], ['context', '上下文'], ['history', '会话检查'], ['processes', '进程'], ['dashboard', '看板'],
+    ['overview', '任务概览'], ['artifacts', `产物${artifacts.length ? ` ${artifacts.length}` : ''}`], ['deliverables', '交付物'], ['activity', '步骤'], ['trajectory', '轨迹'], ['stats', '统计'], ['goals', '计划目标'], ['approvals', '审批审计'], ['changes', '改动'], ['rollout', '运行记录'], ['android', 'Android'], ['files', '文件'], ['treemap', '树图'], ['preview', '预览'], ['canvas', '画布'], ['specs', '规格'], ['terminal', '终端'], ['browser', '浏览器'], ['pluginui', '插件页面'], ['context', '上下文'], ['history', '会话检查'], ['processes', '进程'], ['dashboard', '看板'], ['inbox', t('队列')],
   ], listInspectorTabs());
   const tabIds = ['tabs', ...tabs.map(([id]) => id)].join('|');
   const validLayoutTabs = useMemo(() => new Set(tabIds.split('|')), [tabIds]);
@@ -412,6 +413,7 @@ export default function Inspector({ tab, onTab, onClose, fullScreenDiff = false,
       {tab === 'processes' && <ProcessesPanel onToast={onToast} />}
 
       {tab === 'dashboard' && <SessionDashboardPanel apiBaseUrl={apiBaseUrl} conversationId={conversationId} messages={messages} steps={dashboardSteps} />}
+      {tab === 'inbox' && <InboxPanel apiBaseUrl={apiBaseUrl} conversationId={conversationId} />}
 
       {tab === 'context' && <ContextTab conversationTitle={conversationTitle} modelName={modelName} run={run} tools={tools} skills={skills} activeSkills={activeSkills}
         capabilities={capabilities} workspace={workspace} onChooseWorkspace={onChooseWorkspace} connected={connected}

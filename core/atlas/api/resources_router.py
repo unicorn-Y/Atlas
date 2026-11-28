@@ -1,14 +1,15 @@
-"""Local resource manager snapshot.
+"""Local resource manager snapshots.
 
-Read-only view of what the Atlas backend and its child processes are using:
-whole-machine CPU/memory, the current Python process itself, and the local
-process tree with a coarse role per process. Nothing here starts, stops or
-signals a process, and remote processes are never sampled -- the snapshot is
-limited to ``psutil.Process(os.getpid()).children(recursive=True) + self``.
+Read-only views of what the Atlas backend and its child processes are using:
+whole-machine CPU/memory and the local process tree (``/snapshot``), the
+on-disk footprint of Atlas' known data categories (``/storage``), and local
+interface/connection counters (``/network``). Nothing here starts, stops or
+signals a process, reads file contents, or samples a remote host.
 
 CPU is sampled twice: once to prime psutil's per-process counters and once
 after a short interval, so the reported percentages describe real activity
-rather than a meaningless first call.
+rather than a meaningless first call. Storage walks and the network counter
+sample are bounded and run in the worker pool because they block briefly.
 """
 
 from __future__ import annotations
@@ -16,9 +17,11 @@ from __future__ import annotations
 import logging
 import os
 import re
+import shutil
 import time
 from collections.abc import Mapping
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Annotated, Any
 
 import psutil
@@ -510,3 +513,545 @@ def get_resources_snapshot(
     without a container still answer, just without plugin attribution.
     """
     return build_snapshot(plugin_runtime=getattr(services, "plugin_runtime", None))
+
+
+# ---------------------------------------------------------------------------
+# Storage (disk footprint by known data category)
+# ---------------------------------------------------------------------------
+
+#: A storage walk stops at whichever bound is hit first; the affected category
+#: (and the global total) is flagged ``truncated`` instead of lying about a
+#: complete count. 50k stat calls and a 5 s wall-clock budget keep the endpoint
+#: responsive on a machine whose data root is a whole repository checkout.
+STORAGE_MAX_FILES = 50_000
+STORAGE_MAX_DEPTH = 12
+STORAGE_DEADLINE_SECONDS = 5.0
+
+#: SQLite WAL/SHM/journal files are transient; their bytes are reported under
+#: the dedicated ``sqlite`` category so ``data`` describes durable files.
+_SQLITE_SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
+
+#: Known DATA_ROOT-relative roots per category, in display order. Only roots
+#: that exist are reported. Nested roots (``data/logs``, ``engine/browser-profile``,
+#: …) are claimed by their category, so the parent walk does not count them
+#: twice. ``sqlite`` is derived from the ``data`` walk and is appended last.
+_STORAGE_CATEGORIES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("engine", ("engine",)),
+    ("data", ("data",)),
+    ("logs", ("data/logs", "logs")),
+    ("cache", ("cache", "data/cache")),
+    ("artifacts", ("artifacts", "data/artifacts")),
+    ("backups", ("data/backup", "backups")),
+    ("browser", ("engine/browser-profile", "data/browser", "browser")),
+    ("office", ("data/office", "office")),
+    ("upstream", ("data/upstream",)),
+)
+
+_STORAGE_SCAN_ORDER: tuple[str, ...] = tuple(
+    category for category, _roots in _STORAGE_CATEGORIES
+    if category not in {"data", "upstream"}
+) + ("data", "upstream")
+
+
+def _data_root() -> Path:
+    """Resolve DATA_ROOT at request time so tests can point it at a temp dir."""
+    from atlas.config import DATA_ROOT
+
+    return Path(DATA_ROOT)
+
+
+def _normalized(path: Path) -> str:
+    """Case-normalized absolute path for set membership, never resolving links."""
+    return os.path.normcase(os.path.abspath(str(path)))
+
+
+class _StorageBudget:
+    """Shared file/time budget for one storage snapshot."""
+
+    __slots__ = ("files", "max_files", "deadline", "exhausted")
+
+    def __init__(self, max_files: int, deadline_seconds: float) -> None:
+        self.max_files = max(0, int(max_files))
+        self.files = 0
+        self.deadline = time.monotonic() + max(0.0, float(deadline_seconds))
+        self.exhausted = False
+
+    def stop(self) -> bool:
+        """Whether the walk must stop before counting the next entry."""
+        if self.exhausted or self.files >= self.max_files:
+            self.exhausted = True
+            return True
+        return time.monotonic() >= self.deadline
+
+    def consume(self) -> None:
+        self.files += 1
+        if self.files >= self.max_files:
+            self.exhausted = True
+
+
+def _category_root(base: Path, relative: str) -> Path | None:
+    """An existing, real directory for ``base / relative``; ``None`` otherwise.
+
+    A symlinked root is not followed: the panel must not count a directory that
+    lives outside DATA_ROOT (or duplicate a target shared between categories).
+    """
+    candidate = base.joinpath(*relative.split("/"))
+    try:
+        if candidate.is_symlink() or not candidate.is_dir():
+            return None
+    except OSError:
+        return None
+    return candidate
+
+
+def _is_reparse_entry(entry: os.DirEntry[str]) -> bool:
+    """Symlink or Windows junction: never descend, never count its target.
+
+    Junctions are directory reparse points that ``is_symlink()`` does not
+    report; following one would attribute files outside DATA_ROOT to Atlas.
+    """
+    try:
+        if entry.is_symlink():
+            return True
+        probe = getattr(entry, "is_junction", None)
+        return bool(probe()) if callable(probe) else False
+    except OSError:
+        return True
+
+
+def _scan_tree(
+    root: Path,
+    *,
+    category: str,
+    claims: Mapping[str, str],
+    budget: _StorageBudget,
+    sidecar: dict[str, int] | None = None,
+) -> dict[str, Any]:
+    """Walk one category root without following symlinks or reading contents.
+
+    Returns ``{"bytes", "file_count", "truncated"}``. Directories claimed by a
+    different category are skipped, and files with a SQLite sidecar suffix are
+    accumulated into *sidecar* (when provided) instead of this category.
+    """
+    state = {"bytes": 0, "file_count": 0, "truncated": False}
+    stack: list[tuple[Path, int]] = [(root, 0)]
+
+    while stack:
+        if budget.stop():
+            state["truncated"] = True
+            break
+        directory, depth = stack.pop()
+        try:
+            entries = os.scandir(directory)
+        except OSError:
+            # An unreadable directory makes the count incomplete.
+            state["truncated"] = True
+            continue
+        try:
+            with entries as scanned:
+                for entry in scanned:
+                    if budget.stop():
+                        state["truncated"] = True
+                        break
+                    try:
+                        if _is_reparse_entry(entry):
+                            continue
+                        if entry.is_dir(follow_symlinks=False):
+                            if depth >= STORAGE_MAX_DEPTH:
+                                state["truncated"] = True
+                                continue
+                            path = Path(entry.path)
+                            owner = claims.get(_normalized(path))
+                            if owner is not None and owner != category:
+                                continue
+                            stack.append((path, depth + 1))
+                            continue
+                        if not entry.is_file(follow_symlinks=False):
+                            continue
+                        budget.consume()
+                        size = int(entry.stat(follow_symlinks=False).st_size)
+                    except OSError:
+                        continue
+                    if sidecar is not None and entry.name.endswith(_SQLITE_SIDECAR_SUFFIXES):
+                        sidecar["bytes"] += size
+                        sidecar["file_count"] += 1
+                        continue
+                    state["bytes"] += size
+                    state["file_count"] += 1
+        except OSError:
+            state["truncated"] = True
+    return state
+
+
+def _empty_storage_snapshot() -> dict[str, Any]:
+    return {
+        "schema_version": 1,
+        "generated_at": datetime.now(UTC).isoformat(),
+        "categories": [],
+        "total": {"bytes": 0, "file_count": 0, "truncated": False},
+        "disk": None,
+        "limits": {
+            "max_files": STORAGE_MAX_FILES,
+            "max_depth": STORAGE_MAX_DEPTH,
+            "deadline_seconds": STORAGE_DEADLINE_SECONDS,
+        },
+    }
+
+
+def _disk_usage(root: Path) -> dict[str, Any] | None:
+    try:
+        usage = shutil.disk_usage(root)
+    except OSError:
+        return None
+    total = int(usage.total)
+    free = int(usage.free)
+    used = int(usage.used)
+    return {
+        "total_bytes": total,
+        "free_bytes": free,
+        "used_bytes": used,
+        # Free percent is what the panel's remaining-space bar shows; used is
+        # provided too so a caller can render either convention.
+        "free_percent": round(free / total * 100, 1) if total > 0 else None,
+        "used_percent": round(used / total * 100, 1) if total > 0 else None,
+    }
+
+
+def build_storage_snapshot(
+    root: Path | str | None = None,
+    *,
+    max_files: int = STORAGE_MAX_FILES,
+    deadline_seconds: float = STORAGE_DEADLINE_SECONDS,
+) -> dict[str, Any]:
+    """Size the known DATA_ROOT categories, bounded and without file reads.
+
+    Categories are exclusive: a nested root claimed by another category (logs,
+    backups, upstream, the browser profile, …) is skipped by the parent walk, so
+    ``total`` is the sum of the rows rather than a double count. Only directories
+    that really exist appear; an empty DATA_ROOT yields an empty list.
+    """
+    from atlas.config import DATA_ROOT
+
+    base = Path(root if root is not None else DATA_ROOT)
+    snapshot = _empty_storage_snapshot()
+    snapshot["limits"] = {
+        "max_files": max_files,
+        "max_depth": STORAGE_MAX_DEPTH,
+        "deadline_seconds": deadline_seconds,
+    }
+    try:
+        if not base.is_dir():
+            return snapshot
+    except OSError:
+        return snapshot
+
+    roots: dict[str, list[Path]] = {}
+    for category, relatives in _STORAGE_CATEGORIES:
+        existing = [path for relative in relatives if (path := _category_root(base, relative))]
+        if existing:
+            roots[category] = existing
+    if not roots:
+        snapshot["disk"] = _disk_usage(base)
+        return snapshot
+
+    claims: dict[str, str] = {}
+    for category, paths in roots.items():
+        for path in paths:
+            claims[_normalized(path)] = category
+
+    budget = _StorageBudget(max_files, deadline_seconds)
+    sidecar = {"bytes": 0, "file_count": 0}
+    rows: dict[str, dict[str, Any]] = {}
+    data_truncated = False
+    for category in _STORAGE_SCAN_ORDER:
+        if category not in roots:
+            continue
+        stats = {"bytes": 0, "file_count": 0, "truncated": False}
+        for path in roots[category]:
+            part = _scan_tree(
+                path,
+                category=category,
+                claims=claims,
+                budget=budget,
+                # Sidecars are separated only inside ``data``; elsewhere they
+                # belong to the category that owns the directory.
+                sidecar=sidecar if category == "data" else None,
+            )
+            stats["bytes"] += part["bytes"]
+            stats["file_count"] += part["file_count"]
+            stats["truncated"] = stats["truncated"] or part["truncated"]
+        rows[category] = stats
+        if category == "data":
+            data_truncated = stats["truncated"]
+
+    categories = [
+        {"id": category, **rows[category]}
+        for category, _relatives in _STORAGE_CATEGORIES
+        if category in rows
+    ]
+    if sidecar["file_count"] or sidecar["bytes"]:
+        # Bytes claimed by WAL/SHM still exist on disk; keeping them in the
+        # total makes the sum match `du` while `data` stays the durable view.
+        categories.append({
+            "id": "sqlite",
+            "bytes": sidecar["bytes"],
+            "file_count": sidecar["file_count"],
+            "truncated": data_truncated,
+        })
+
+    total_bytes = sum(int(row["bytes"]) for row in categories)
+    total_files = sum(int(row["file_count"]) for row in categories)
+    snapshot["categories"] = categories
+    snapshot["total"] = {
+        "bytes": total_bytes,
+        "file_count": total_files,
+        "truncated": any(bool(row["truncated"]) for row in categories),
+    }
+    snapshot["disk"] = _disk_usage(base)
+    return snapshot
+
+
+@router.get("/api/resources/storage")
+def get_resources_storage() -> dict[str, Any]:
+    """Known DATA_ROOT categories with byte/file counts and disk headroom.
+
+    Declared ``def`` so the bounded directory walk runs in FastAPI's worker
+    pool. Any unexpected failure degrades to the empty shape instead of a 500:
+    a storage panel without numbers is preferable to a broken sheet.
+    """
+    try:
+        return build_storage_snapshot()
+    except Exception:  # noqa: BLE001 - the panel must render an empty state, not a 500
+        log.warning("resources.storage_snapshot_failed", exc_info=True)
+        return _empty_storage_snapshot()
+
+
+# ---------------------------------------------------------------------------
+# Network (interface counters and local connection aggregates)
+# ---------------------------------------------------------------------------
+
+#: One short interval between the two counter reads yields a real rate. 0.2 s is
+#: below the panel's poll cadence yet long enough for a stable delta.
+NETWORK_SAMPLE_SECONDS = 0.2
+
+#: The process table is a "top" list; the panel never needs every socket owner.
+NETWORK_TOP_PROCESSES = 10
+
+#: Resolving a name/role costs a process lookup. Connections beyond this many
+#: distinct PIDs are still counted, just attributed to ``other``.
+NETWORK_PID_LOOKUP_LIMIT = 200
+
+_ZERO_COUNTERS = {"bytes_sent": 0, "bytes_recv": 0, "packets_sent": 0, "packets_recv": 0}
+
+
+def _io_counters(per_interface: bool = False) -> Any:
+    try:
+        return psutil.net_io_counters(pernic=per_interface)
+    except _PSUTIL_ERRORS:
+        return None
+
+
+def _io_row(first: Any, second: Any, elapsed: float) -> dict[str, Any] | None:
+    if second is None:
+        return None
+    row = {
+        "bytes_sent": int(getattr(second, "bytes_sent", 0) or 0),
+        "bytes_recv": int(getattr(second, "bytes_recv", 0) or 0),
+        "packets_sent": int(getattr(second, "packets_sent", 0) or 0),
+        "packets_recv": int(getattr(second, "packets_recv", 0) or 0),
+        "send_bytes_per_sec": None,
+        "recv_bytes_per_sec": None,
+    }
+    if first is not None and elapsed > 0:
+        sent = int(getattr(second, "bytes_sent", 0) or 0) - int(getattr(first, "bytes_sent", 0) or 0)
+        recv = int(getattr(second, "bytes_recv", 0) or 0) - int(getattr(first, "bytes_recv", 0) or 0)
+        # Counters reset on adapter re-enable; a negative delta is not a rate.
+        row["send_bytes_per_sec"] = round(max(0, sent) / elapsed, 1)
+        row["recv_bytes_per_sec"] = round(max(0, recv) / elapsed, 1)
+    return row
+
+
+def _empty_network_snapshot(reason: str | None = None) -> dict[str, Any]:
+    return {
+        "schema_version": 1,
+        "generated_at": datetime.now(UTC).isoformat(),
+        "sample_seconds": NETWORK_SAMPLE_SECONDS,
+        "io": {"available": False, "total": None, "interfaces": []},
+        "connections": {
+            "available": False,
+            "total": 0,
+            "unattributed": 0,
+            "statuses": [],
+            "processes": [],
+            "by_role": [],
+        },
+        "reason": reason,
+    }
+
+
+def _process_identity(pid: int, self_pid: int) -> tuple[str, str]:
+    """Best-effort ``(name, role)`` for a socket owner; never raises."""
+    try:
+        process = psutil.Process(pid)
+        with process.oneshot():
+            name = str(process.name() or "")
+            cmdline = _display_cmdline(list(process.cmdline() or []))
+    except _PSUTIL_ERRORS:
+        return "", "other"
+    return name, classify_process_role(name, cmdline, pid=pid, self_pid=self_pid)
+
+
+def _connection_rows() -> list[Any] | None:
+    try:
+        return list(psutil.net_connections(kind="inet"))
+    except _PSUTIL_ERRORS:
+        return None
+
+
+def _connections_snapshot(rows: list[Any] | None) -> dict[str, Any]:
+    """Aggregate ``inet`` sockets by status, role and owning process.
+
+    Addresses are deliberately not returned: the panel only needs counts, and
+    peer IPs are private data that belongs on the machine, not in a response.
+    """
+    empty = {
+        "available": rows is not None,
+        "total": 0,
+        "unattributed": 0,
+        "statuses": [],
+        "processes": [],
+        "by_role": [],
+    }
+    if rows is None:
+        return empty
+
+    # psutil may report the same socket twice (dup'ed fd); dedupe identity only.
+    seen: set[tuple[Any, ...]] = set()
+    unique: list[Any] = []
+    for connection in rows:
+        key = (
+            getattr(connection, "family", None),
+            getattr(connection, "type", None),
+            getattr(connection, "laddr", None),
+            getattr(connection, "raddr", None),
+            getattr(connection, "status", None),
+            getattr(connection, "pid", None),
+        )
+        try:
+            if key in seen:
+                continue
+            seen.add(key)
+        except TypeError:
+            pass
+        unique.append(connection)
+
+    status_counts: dict[str, int] = {}
+    per_pid: dict[int, dict[str, int]] = {}
+    self_pid = os.getpid()
+    for connection in unique:
+        status = str(getattr(connection, "status", "") or "NONE")
+        status_counts[status] = status_counts.get(status, 0) + 1
+        pid = getattr(connection, "pid", None)
+        if not isinstance(pid, int) or pid <= 0:
+            continue
+        bucket = per_pid.setdefault(pid, {"connections": 0, "established": 0, "listen": 0})
+        bucket["connections"] += 1
+        if status == "ESTABLISHED":
+            bucket["established"] += 1
+        elif status == "LISTEN":
+            bucket["listen"] += 1
+
+    identities: dict[int, tuple[str, str]] = {}
+    role_counts: dict[str, int] = {}
+    for index, pid in enumerate(per_pid):
+        if index < NETWORK_PID_LOOKUP_LIMIT:
+            identity = _process_identity(pid, self_pid)
+        else:
+            identity = ("", "other")
+        identities[pid] = identity
+        role_counts[identity[1]] = role_counts.get(identity[1], 0) + per_pid[pid]["connections"]
+
+    processes = [
+        {
+            "pid": pid,
+            "name": identities[pid][0],
+            "role": identities[pid][1],
+            **bucket,
+        }
+        for pid, bucket in per_pid.items()
+    ]
+    processes.sort(key=lambda row: (-row["connections"], (row["name"] or "").casefold(), row["pid"]))
+    processes = processes[:NETWORK_TOP_PROCESSES]
+
+    return {
+        "available": True,
+        "total": len(unique),
+        "unattributed": len(unique) - sum(bucket["connections"] for bucket in per_pid.values()),
+        "statuses": [
+            {"status": status, "count": count}
+            for status, count in sorted(status_counts.items(), key=lambda item: (-item[1], item[0]))
+        ],
+        "processes": processes,
+        "by_role": [
+            {"role": role, "count": count}
+            for role, count in sorted(
+                role_counts.items(),
+                key=lambda item: (_ROLE_INDEX.get(item[0], len(ROLE_ORDER)), -item[1], item[0]),
+            )
+        ],
+    }
+
+
+def build_network_snapshot(*, sample_seconds: float = NETWORK_SAMPLE_SECONDS) -> dict[str, Any]:
+    """Two-pass interface counters plus deduped connection aggregates.
+
+    Never raises for permission failures: an unreadable connection table yields
+    ``connections.available = False`` with zeros, matching an OS where psutil
+    may only see its own sockets.
+    """
+    started = time.perf_counter()
+    first_total = _io_counters()
+    first_nics = _io_counters(per_interface=True)
+    if sample_seconds > 0:
+        time.sleep(min(1.0, float(sample_seconds)))
+    second_total = _io_counters()
+    second_nics = _io_counters(per_interface=True)
+    # perf_counter (not monotonic) because Windows' monotonic clock can be
+    # coarse enough that two adjacent reads measure as exactly zero seconds.
+    elapsed = time.perf_counter() - started
+
+    io_available = second_total is not None
+    interfaces: list[dict[str, Any]] = []
+    if isinstance(second_nics, Mapping):
+        first_map = first_nics if isinstance(first_nics, Mapping) else {}
+        for name in sorted(second_nics):
+            row = _io_row(first_map.get(name), second_nics.get(name), elapsed)
+            if row is not None:
+                interfaces.append({"name": str(name), **row})
+
+    snapshot = _empty_network_snapshot()
+    snapshot["generated_at"] = datetime.now(UTC).isoformat()
+    snapshot["sample_seconds"] = sample_seconds
+    snapshot["io"] = {
+        "available": io_available,
+        "total": _io_row(first_total, second_total, elapsed),
+        "interfaces": interfaces,
+    }
+    snapshot["connections"] = _connections_snapshot(_connection_rows())
+    snapshot.pop("reason", None)
+    return snapshot
+
+
+@router.get("/api/resources/network")
+def get_resources_network() -> dict[str, Any]:
+    """Local interface throughput and aggregated socket ownership counts.
+
+    Declared ``def`` because the two counter samples sleep briefly; FastAPI
+    keeps that off the event loop. No address is returned, and a permission
+    failure is an empty structure rather than an error.
+    """
+    try:
+        return build_network_snapshot()
+    except Exception:  # noqa: BLE001 - the panel must render an empty state, not a 500
+        log.warning("resources.network_snapshot_failed", exc_info=True)
+        return _empty_network_snapshot(reason="unavailable")

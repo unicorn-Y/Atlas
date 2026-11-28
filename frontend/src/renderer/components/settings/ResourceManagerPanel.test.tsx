@@ -2,7 +2,12 @@
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import ResourceManagerPanel, { mergeElectronMetrics, type ResourceSnapshot } from './ResourceManagerPanel';
+import ResourceManagerPanel, {
+  mergeElectronMetrics,
+  type NetworkSnapshot,
+  type ResourceSnapshot,
+  type StorageSnapshot,
+} from './ResourceManagerPanel';
 import type { ElectronAppMetric } from '../../../shared/ipc';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -48,6 +53,63 @@ const PLUGIN_SNAPSHOT: ResourceSnapshot = {
   ],
 };
 
+const STORAGE_SNAPSHOT: StorageSnapshot = {
+  schema_version: 1,
+  generated_at: '2026-11-27T12:00:00+00:00',
+  categories: [
+    { id: 'engine', bytes: 2 * MIB, file_count: 12, truncated: false },
+    { id: 'data', bytes: 512 * 1024, file_count: 4, truncated: false },
+    { id: 'upstream', bytes: 3 * GIB, file_count: 50_000, truncated: true },
+  ],
+  total: { bytes: 3 * GIB + 2 * MIB + 512 * 1024, file_count: 50_016, truncated: true },
+  disk: {
+    total_bytes: 100 * GIB,
+    free_bytes: 25 * GIB,
+    used_bytes: 75 * GIB,
+    free_percent: 25,
+    used_percent: 75,
+  },
+  limits: { max_files: 50_000, max_depth: 12, deadline_seconds: 5 },
+};
+
+const NETWORK_SNAPSHOT: NetworkSnapshot = {
+  schema_version: 1,
+  generated_at: '2026-11-27T12:00:00+00:00',
+  sample_seconds: 0.2,
+  io: {
+    available: true,
+    total: {
+      bytes_sent: 100 * MIB, bytes_recv: 400 * MIB, packets_sent: 10, packets_recv: 20,
+      send_bytes_per_sec: 1024, recv_bytes_per_sec: 2048,
+    },
+    interfaces: [
+      {
+        name: 'WLAN', bytes_sent: 100 * MIB, bytes_recv: 400 * MIB, packets_sent: 10, packets_recv: 20,
+        send_bytes_per_sec: 1024, recv_bytes_per_sec: 2048,
+      },
+      {
+        name: 'Loopback', bytes_sent: 0, bytes_recv: 0, packets_sent: 0, packets_recv: 0,
+        send_bytes_per_sec: 0, recv_bytes_per_sec: 0,
+      },
+    ],
+  },
+  connections: {
+    available: true,
+    total: 42,
+    unattributed: 2,
+    statuses: [
+      { status: 'ESTABLISHED', count: 21 },
+      { status: 'LISTEN', count: 7 },
+      { status: 'TIME_WAIT', count: 14 },
+    ],
+    processes: [
+      { pid: 8304, name: 'node.exe', role: 'mcp', connections: 9, established: 6, listen: 2 },
+      { pid: 22148, name: '', role: 'other', connections: 4, established: 3, listen: 0 },
+    ],
+    by_role: [{ role: 'mcp', count: 9 }, { role: 'other', count: 4 }],
+  },
+};
+
 let calls: string[] = [];
 let mounted: Array<{ container: HTMLDivElement; root: Root }> = [];
 
@@ -82,6 +144,55 @@ function stubFetch(body: ResourceSnapshot = SNAPSHOT) {
     calls.push(String(input));
     return { ok: true, status: 200, json: async () => body } as Response;
   }));
+}
+
+type ResourceOverrides = {
+  snapshot?: ResourceSnapshot;
+  storage?: StorageSnapshot | 'error';
+  network?: NetworkSnapshot | 'error';
+};
+
+/** Route each resource route to its own fixture; `'error'` makes the call reject. */
+function stubResources(overrides: ResourceOverrides = {}) {
+  calls = [];
+  const {
+    snapshot = SNAPSHOT,
+    storage = STORAGE_SNAPSHOT,
+    network = NETWORK_SNAPSHOT,
+  } = overrides;
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    calls.push(url);
+    if (url.endsWith('/api/resources/storage')) {
+      if (storage === 'error') throw new Error('存储不可用');
+      return { ok: true, status: 200, json: async () => storage } as Response;
+    }
+    if (url.endsWith('/api/resources/network')) {
+      if (network === 'error') throw new Error('网络不可用');
+      return { ok: true, status: 200, json: async () => network } as Response;
+    }
+    return { ok: true, status: 200, json: async () => snapshot } as Response;
+  }));
+}
+
+async function clickTab(container: ParentNode, label: string): Promise<void> {
+  const button = Array.from(container.querySelectorAll('[role="tab"]'))
+    .find((candidate) => candidate.textContent?.includes(label)) as HTMLButtonElement | undefined;
+  expect(button).toBeTruthy();
+  await act(async () => {
+    button!.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+}
+
+async function clickButton(container: ParentNode, label: string): Promise<void> {
+  const button = Array.from(container.querySelectorAll('button'))
+    .find((candidate) => candidate.textContent?.includes(label)) as HTMLButtonElement | undefined;
+  expect(button).toBeTruthy();
+  await act(async () => {
+    button!.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
 }
 
 /** Render and let the first fetch settle inside one act scope. */
@@ -368,6 +479,148 @@ describe('ResourceManagerPanel', () => {
     expect(Array.from(container.querySelectorAll('thead th')).map((cell) => cell.textContent)).toContain('插件');
     expect(dataRow(container, 5001)!.children[1].textContent).toBe('—');
     expect(container.querySelector('[aria-label="MCP 插件"]')!.textContent).toContain('beta');
+  });
+
+  it('switches between the process, storage and network tabs and fetches on demand', async () => {
+    stubResources();
+    const container = await renderPanel(
+      <ResourceManagerPanel apiBaseUrl="http://backend" pollIntervalMs={60_000} />,
+    );
+    expect(container.querySelector('[aria-label="进程列表"]')).not.toBeNull();
+    expect(calls).toEqual(['http://backend/api/resources/snapshot']);
+
+    await clickTab(container, '存储');
+    expect(calls).toContain('http://backend/api/resources/storage');
+    expect(container.querySelector('[role="tabpanel"][aria-label="存储"]')).not.toBeNull();
+    expect(container.querySelector('[aria-label="存储类别"]')).not.toBeNull();
+    expect(container.querySelector('[aria-label="进程列表"]')).toBeNull();
+
+    await clickTab(container, '网络');
+    expect(calls).toContain('http://backend/api/resources/network');
+    expect(container.querySelector('[role="tabpanel"][aria-label="网络"]')).not.toBeNull();
+    expect(container.querySelector('[aria-label="网络接口"]')).not.toBeNull();
+    expect(container.querySelector('[aria-label="连接最多的进程"]')).not.toBeNull();
+
+    await clickTab(container, '进程');
+    expect(container.querySelector('[aria-label="进程列表"]')).not.toBeNull();
+    expect(container.querySelector('[aria-label="存储类别"]')).toBeNull();
+  });
+
+  it('renders storage totals, disk headroom, categories and the truncation notice', async () => {
+    stubResources();
+    const container = await renderPanel(
+      <ResourceManagerPanel apiBaseUrl="http://backend" pollIntervalMs={60_000} />,
+    );
+    await clickTab(container, '存储');
+
+    const totalCard = container.querySelector('[aria-label="Atlas 存储占用"]')!;
+    expect(totalCard.textContent).toContain('3.0 GB');
+    expect(totalCard.textContent).toContain('50016 个文件');
+    expect(totalCard.textContent).toContain('部分结果');
+
+    const diskCard = container.querySelector('[aria-label="磁盘空间"]')!;
+    expect(diskCard.textContent).toContain('25.0 GB');
+    expect(diskCard.textContent).toContain('可用 25.0 GB / 100.0 GB');
+    expect(diskCard.querySelector('[role="img"]')!.getAttribute('aria-label')).toBe('磁盘可用空间 25%');
+
+    const table = container.querySelector('[aria-label="存储类别"]')!;
+    expect(table.textContent).toContain('引擎数据');
+    expect(table.textContent).toContain('2.0 MB');
+    expect(table.textContent).toContain('12');
+    expect(table.textContent).toContain('会话与配置');
+    expect(table.textContent).toContain('512.0 KB');
+    expect(table.textContent).toContain('上游源码镜像');
+    expect(table.textContent).toContain('部分结果');
+    expect(container.textContent).toContain('统计达到文件数或时间上限，数值为部分结果。');
+    expect(container.textContent).toContain('仅统计本机数据目录，不读取文件内容。');
+  });
+
+  it('renders interface counters, connection statuses and the top process table', async () => {
+    stubResources();
+    const container = await renderPanel(
+      <ResourceManagerPanel apiBaseUrl="http://backend" pollIntervalMs={60_000} />,
+    );
+    await clickTab(container, '网络');
+
+    const trafficCard = container.querySelector('[aria-label="网络流量"]')!;
+    expect(trafficCard.textContent).toContain('400.0 MB');
+    expect(trafficCard.textContent).toContain('接收 400.0 MB · 发送 100.0 MB');
+    expect(trafficCard.textContent).toContain('接收速率 2.0 KB/s · 发送速率 1.0 KB/s');
+
+    const connectionCard = container.querySelector('[aria-label="网络连接"]')!;
+    expect(connectionCard.querySelector('p')!.textContent).toBe('42');
+    expect(connectionCard.textContent).toContain('已建立 21 · 监听 7');
+
+    const interfaceTable = container.querySelector('[aria-label="网络接口"]')!;
+    expect(interfaceTable.textContent).toContain('WLAN');
+    expect(interfaceTable.textContent).toContain('Loopback');
+    expect(interfaceTable.textContent).toContain('400.0 MB');
+
+    const statusList = container.querySelector('[aria-label="连接状态"]')!;
+    expect(statusList.textContent).toContain('ESTABLISHED 21');
+    expect(statusList.textContent).toContain('LISTEN 7');
+
+    const processTable = container.querySelector('[aria-label="连接最多的进程"]')!;
+    const headers = Array.from(processTable.querySelectorAll('thead th')).map((cell) => cell.textContent);
+    expect(headers).toEqual(['PID', '名称', '角色', '连接数']);
+    expect(processTable.textContent).toContain('node.exe');
+    expect(processTable.textContent).toContain('MCP 服务');
+    expect(processTable.textContent).toContain('9');
+    // A protected owner keeps an explicit unknown marker instead of a blank cell.
+    expect(processTable.textContent).toContain('未知进程');
+  });
+
+  it('shows storage and network errors with retries, and recovers', async () => {
+    calls = [];
+    let storageAttempts = 0;
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      calls.push(url);
+      if (url.endsWith('/api/resources/storage')) {
+        storageAttempts += 1;
+        if (storageAttempts === 1) throw new Error('存储不可用');
+        return { ok: true, status: 200, json: async () => STORAGE_SNAPSHOT } as Response;
+      }
+      if (url.endsWith('/api/resources/network')) throw new Error('网络不可用');
+      return { ok: true, status: 200, json: async () => SNAPSHOT } as Response;
+    }));
+
+    const container = await renderPanel(
+      <ResourceManagerPanel apiBaseUrl="http://backend" pollIntervalMs={60_000} />,
+    );
+    await clickTab(container, '存储');
+    expect(container.querySelector('[role="alert"]')!.textContent).toContain('读取存储占用失败：存储不可用');
+
+    await clickButton(container, '重新读取存储');
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.querySelector('[aria-label="存储类别"]')).not.toBeNull();
+
+    await clickTab(container, '网络');
+    expect(container.querySelector('[role="alert"]')!.textContent).toContain('读取网络状态失败：网络不可用');
+    expect(Array.from(container.querySelectorAll('button')).some((button) => button.textContent?.includes('重新读取网络'))).toBe(true);
+  });
+
+  it('renders an empty network state when connection data is unavailable', async () => {
+    stubResources({
+      network: {
+        ...NETWORK_SNAPSHOT,
+        io: { available: false, total: null, interfaces: [] },
+        connections: {
+          available: false, total: 0, unattributed: 0,
+          statuses: [], processes: [], by_role: [],
+        },
+      },
+    });
+    const container = await renderPanel(
+      <ResourceManagerPanel apiBaseUrl="http://backend" pollIntervalMs={60_000} />,
+    );
+    await clickTab(container, '网络');
+
+    expect(container.querySelector('[aria-label="网络流量"]')!.textContent).toContain('网络流量不可用。');
+    expect(container.querySelector('[aria-label="网络连接"]')!.textContent).toContain('连接信息不可用（可能缺少权限）。');
+    expect(container.textContent).toContain('连接信息不可用（可能缺少权限）。');
+    expect(container.querySelector('[aria-label="网络接口"]')).toBeNull();
+    expect(container.querySelector('[aria-label="连接最多的进程"]')).toBeNull();
   });
 });
 

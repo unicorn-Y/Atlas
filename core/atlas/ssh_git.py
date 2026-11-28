@@ -648,3 +648,36 @@ async def switch_branch(
     ]
     _current, records = await status_snapshot(transport, target)
     return {"current": current, "branches": branches, "status": records}
+
+
+async def push_branch(
+    transport: Any,
+    target: GitTarget,
+    *,
+    timeout: float = COMMIT_TIMEOUT_SECONDS,
+) -> dict[str, Any]:
+    """Push the current branch upstream without force; never rewrite remote history."""
+    await ensure_repository(transport, target)
+    current_result = await execute(
+        transport, target, ["branch", "--show-current"], timeout=PROBE_TIMEOUT_SECONDS,
+        max_bytes=4096,
+    )
+    branch = _require_success(current_result, "branch")
+    if not branch:
+        raise RemoteGitError("cannot push a detached HEAD", code="selection-mismatch")
+    pushed = await execute(
+        transport, target, ["push", "-u", "origin", "HEAD"],
+        timeout=timeout, max_bytes=MAX_GIT_STDERR_BYTES,
+    )
+    if pushed.exit_code == 126 or pushed.exit_code == 127:
+        raise RemoteGitError(
+            (pushed.stderr or pushed.stdout).strip() or "git is unavailable on the remote host",
+            code="git-unavailable", exit_code=pushed.exit_code,
+        )
+    if pushed.exit_code:
+        raise RemoteGitError(
+            (pushed.stderr or pushed.stdout).strip() or "git push failed",
+            code="push-failed", exit_code=pushed.exit_code,
+        )
+    _current, records = await status_snapshot(transport, target)
+    return {"pushed": branch, "status": records}

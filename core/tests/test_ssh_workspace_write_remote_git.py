@@ -37,6 +37,7 @@ from atlas.api.workspace_router import (
     stage_git_paths,
     unstage_git_paths,
     update_git_branch,
+    push_git_branch,
     WorkspaceFileSave,
 )
 from atlas.ssh import (
@@ -338,6 +339,9 @@ class _FakeGitTransport:
             target = sub[-1]
             self.current_branch = target
             return {"exit_code": 0, "stdout": "", "stderr": ""}
+        if name == "push":
+            self.pushed = sub
+            return {"exit_code": 0, "stdout": "pushed\n", "stderr": ""}
         if name == "commit":
             self.commit_message = sub[sub.index("-m") + 1]
             self.staged.clear()
@@ -612,3 +616,15 @@ async def test_remote_git_history_and_branch_switch(monkeypatch):
     assert created["current"] == "feature/x"
     assert any(args[3:5] == ["switch", "-c"] and args[5] == "feature/x"
                for args in transport.commands)
+
+
+async def test_remote_git_push_uses_current_branch_without_force(monkeypatch):
+    transport = _FakeGitTransport()
+    _use_transport(monkeypatch, transport)
+
+    pushed = await push_git_branch(AppServices(), {"root": ROOT})
+
+    assert pushed["pushed"] == "main"
+    assert any(args[3:] == ["push", "-u", "origin", "HEAD"] for args in transport.commands)
+    for args in transport.commands:
+        assert "-f" not in args and "--force" not in args

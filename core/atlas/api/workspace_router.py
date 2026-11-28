@@ -1731,6 +1731,9 @@ async def commit_git_changes(services: Annotated[AppServices, Depends(get_app_se
 
 @router.post("/api/git/push")
 async def push_git_branch(services: Annotated[AppServices, Depends(get_app_services)], req: dict[str, Any]) -> dict[str, Any]:
+    remote_root = str(req.get("root", ""))
+    if remote_root.startswith("ssh://"):
+        return await _remote_git_push(remote_root)
     def _push() -> dict[str, Any]:
         base = _git_workspace(str(req.get("root", "")))
         branch = _git_run(base, "branch", "--show-current")
@@ -3429,6 +3432,7 @@ _REMOTE_GIT_HTTP_STATUS = {
     "selection-mismatch": 409,
     "stale-selection": 409,
     "commit-failed": 409,
+    "push-failed": 409,
     "git-unavailable": 503,
     "transport": 502,
     "git-error": 409,
@@ -3560,6 +3564,14 @@ async def _remote_git_switch_branch(
         )
 
     return await _await_remote_git(_switch())
+
+
+async def _remote_git_push(root: str) -> dict[str, Any]:
+    async def _push() -> dict[str, Any]:
+        target = await ssh_git.resolve_target(ssh_workspaces, root)
+        return await ssh_git.push_branch(ssh_workspaces, target)
+
+    return await _await_remote_git(_push())
 
 
 @router.get("/api/git/status")
