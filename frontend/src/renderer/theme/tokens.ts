@@ -11,13 +11,13 @@
 export const INSPECTOR_ROOT_ATTRIBUTE = 'data-atlas-inspector';
 export const INSPECTOR_SLOT_ATTRIBUTE = 'data-inspector-slot';
 export const APP_THEME_ATTRIBUTE = 'data-theme';
-export const appThemeIds = ['light', 'aurora', 'dark'] as const;
+export const appThemeIds = ['light', 'aurora', 'dark', 'zai'] as const;
 export type AppThemeId = (typeof appThemeIds)[number];
 
 /**
  * Wave 8 (W8-4): the app-wide theme contract, not just the Inspector's five
  * slots. Every region below resolves through the root variables declared for
- * `:root` / `[data-theme=light]` / `[data-theme=aurora]` / `[data-theme=dark]`
+ * `:root` / `[data-theme=light]` / `[data-theme=aurora]` / `[data-theme=dark]` / `[data-theme=zai]`
  * in `styles/app.css`, so switching the `<html data-theme>` attribute restyles
  * the shell, sidebar, composer, panels and message timeline together. Nothing
  * here introduces a region-local colour: a value is always `var(--…)`.

@@ -1,8 +1,9 @@
+import { t } from '../../services/i18n';
 import { useEffect, useState } from 'react';
 import { Check, ClipboardCopy } from 'lucide-react';
 
 /** A real clipboard action shared by message and code-block toolbars. */
-export default function ClipboardAction({ text, label = '复制消息' }: {
+export default function ClipboardAction({ text, label = t("复制消息") }: {
   text: string;
   label?: string;
 }) {

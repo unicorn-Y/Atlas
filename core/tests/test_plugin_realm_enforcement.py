@@ -98,7 +98,7 @@ async def test_preset_wires_plugin_mcp_ownership_into_realm():
     """The realm must know which MCP servers a plugin contributed (X8)."""
 
     class PluginRuntime:
-        def enabled_contributions(self):
+        def enabled_contributions(self, **_kwargs):
             return [
                 {"name": "docs", "mcp_servers": {"docs-server": {"command": "x"}}},
                 {"name": "calendar", "mcp_servers": {"cal-server": {}}},
@@ -125,7 +125,7 @@ async def test_preset_wires_plugin_mcp_ownership_into_realm():
 @pytest.mark.asyncio
 async def test_preset_realm_survives_plugin_runtime_failure():
     class BrokenRuntime:
-        def enabled_contributions(self):
+        def enabled_contributions(self, **_kwargs):
             raise RuntimeError("boom")
 
     request = RunRequest(

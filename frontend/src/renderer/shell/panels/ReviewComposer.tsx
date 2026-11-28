@@ -1,3 +1,4 @@
+import { t } from '../../services/i18n';
 import { isSubmitEnter } from '../../ui/inputModality';
 import { useState } from 'react';
 import { AlertTriangle, MessageSquarePlus, Send, X } from 'lucide-react';
@@ -31,13 +32,13 @@ export default function ReviewComposer({ state, disabledReason, onAdd, onRemove,
     else { onPublishNow(draft); setDraft(''); }
   };
   const reason = availability.reason ?? disabledReason;
-  return <section aria-label="代码评审评论" data-review-composer aria-busy={busy}
+  return <section aria-label={t("代码评审评论")} data-review-composer aria-busy={busy}
     className="mt-2 grid gap-2 rounded-xl bg-sunken p-2.5">
     <div className="flex flex-wrap items-center gap-2">
       <MessageSquarePlus size={14} className="shrink-0 text-brand" />
-      <b className="text-[12.5px] font-medium text-fg">代码评审评论</b>
-      <span className="rounded-full bg-overlay px-1.5 py-0.5 text-[10.5px] tabular-nums text-fg-3">{state.items.length} 条待发布</span>
-      <div role="tablist" aria-label="评审评论发布方式" className="ml-auto flex items-center gap-0.5 rounded-lg bg-overlay p-0.5">
+      <b className="text-[12.5px] font-medium text-fg">{t(`代码评审评论`)}</b>
+      <span className="rounded-full bg-overlay px-1.5 py-0.5 text-[10.5px] tabular-nums text-fg-3">{t(`${state.items.length} 条待发布`)}</span>
+      <div role="tablist" aria-label={t("评审评论发布方式")} className="ml-auto flex items-center gap-0.5 rounded-lg bg-overlay p-0.5">
         {([['queue', '排队'], ['publish', '立即发布']] as const).map(([mode, label]) =>
           <button key={mode} type="button" role="tab" aria-selected={state.mode === mode} disabled={busy}
             onClick={() => onModeChange(mode)}
@@ -45,19 +46,19 @@ export default function ReviewComposer({ state, disabledReason, onAdd, onRemove,
       </div>
     </div>
 
-    {state.items.length > 0 && <ul aria-label="待发布评审评论队列" className="m-0 grid max-h-40 list-none gap-1 overflow-auto p-0">
+    {state.items.length > 0 && <ul aria-label={t("待发布评审评论队列")} className="m-0 grid max-h-40 list-none gap-1 overflow-auto p-0">
       {state.items.map((item, index) => <li key={item.id} className="flex items-start gap-2 rounded-lg bg-overlay px-2 py-1.5 text-[12px] text-fg">
         <span className="shrink-0 tabular-nums text-fg-3">{index + 1}.</span>
         <span className="min-w-0 flex-1">
           <code className="mr-1 font-mono text-[11px] text-brand" title={item.path}>{item.path}{item.line ? `:${item.line}` : ''}</code>
           <span className="break-words text-fg-2">{item.text}</span>
         </span>
-        <button type="button" aria-label={`移除评审评论 ${index + 1}`} disabled={busy} onClick={() => onRemove(item.id)}
+        <button type="button" aria-label={t(`移除评审评论 ${index + 1}`)} disabled={busy} onClick={() => onRemove(item.id)}
           className="shrink-0 text-fg-3 hover:text-danger disabled:opacity-50"><X size={12} /></button>
       </li>)}
     </ul>}
 
-    <textarea value={draft} rows={2} aria-label="评审意见" disabled={busy}
+    <textarea value={draft} rows={2} aria-label={t("评审意见")} disabled={busy}
       onChange={(event) => setDraft(event.target.value)}
       onKeyDown={(event) => {
         if (isSubmitEnter(event) && (event.ctrlKey || event.metaKey)) { event.preventDefault(); submit(); }
@@ -67,25 +68,25 @@ export default function ReviewComposer({ state, disabledReason, onAdd, onRemove,
 
     <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
       {reason && <span role="status" className="min-w-0 flex-1 text-fg-3">{reason}</span>}
-      {!reason && <span className="min-w-0 flex-1 text-fg-3">{state.mode === 'queue' ? '先排队，检查完再一次性发布。' : '发布后会作为一条消息发给 Atlas。'}</span>}
+      {!reason && <span className="min-w-0 flex-1 text-fg-3">{state.mode === 'queue' ? t("先排队，检查完再一次性发布。") : t("发布后会作为一条消息发给 Atlas。")}</span>}
       {state.items.length > 0 && <button type="button" disabled={busy} onClick={onClear}
-        className="rounded-md px-1.5 py-0.5 text-fg-3 hover:bg-hover hover:text-fg disabled:opacity-50">清空</button>}
-      {state.items.length > 0 && <button type="button" aria-label={`发布队列（${state.items.length}）`} disabled={!availability.canPublishQueue}
+        className="rounded-md px-1.5 py-0.5 text-fg-3 hover:bg-hover hover:text-fg disabled:opacity-50">{t("清空")}</button>}
+      {state.items.length > 0 && <button type="button" aria-label={t(`发布队列（${state.items.length}）`)} disabled={!availability.canPublishQueue}
         onClick={onPublishQueue}
-        className="rounded-md bg-overlay px-2 py-1 text-fg-2 hover:bg-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-45">发布队列（{state.items.length}）</button>}
+        className="rounded-md bg-overlay px-2 py-1 text-fg-2 hover:bg-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-45">{t(`发布队列（${state.items.length}）`)}</button>}
       <button type="button" data-review-submit disabled={!availability.canSubmit} onClick={submit}
         className="primary-fill inline-flex h-7 items-center gap-1 rounded-lg px-2.5 disabled:cursor-not-allowed disabled:opacity-45">
         {busy ? <span className="spin" aria-hidden="true">◌</span> : <Send size={12} />}
-        {busy ? '正在发布…' : state.mode === 'queue' ? '加入队列' : '立即发布'}
+        {busy ? t("正在发布…") : state.mode === 'queue' ? t("加入队列") : t("立即发布")}
       </button>
     </div>
 
     {state.error && <div role="alert" className="inspector-error flex items-center gap-2 px-2.5 py-1.5 text-[11.5px]">
       <AlertTriangle size={13} className="shrink-0" />
-      <span className="min-w-0 flex-1">评注未发布，内容仍保留：{state.error}</span>
+      <span className="min-w-0 flex-1">{t(`评注未发布，内容仍保留：${state.error}`)}</span>
       {state.items.length > 0 && <button type="button" disabled={busy} onClick={onPublishQueue}
-        className="shrink-0 underline underline-offset-2 disabled:opacity-50">重试发布</button>}
-      <button type="button" aria-label="关闭评审错误" onClick={onDismissError}
+        className="shrink-0 underline underline-offset-2 disabled:opacity-50">{t("重试发布")}</button>}
+      <button type="button" aria-label={t("关闭评审错误")} onClick={onDismissError}
         className="shrink-0 text-fg-3 hover:text-fg"><X size={12} /></button>
     </div>}
   </section>;

@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { ConversationMessage } from '@atlas/backend-adapter';
 import ConversationMessageView from '../../components/ConversationMessage';
@@ -125,28 +126,28 @@ export default function SessionHistoryPanel({
     if (status === 'grew') setLoadError('');
   };
 
-  return <section aria-label="会话历史" className="grid min-h-0 gap-3">
+  return <section aria-label={t("会话历史")} className="grid min-h-0 gap-3">
     <div className="flex flex-wrap items-center gap-2">
-      <label className="text-xs text-fg-3">角色
-        <select aria-label="按角色筛选" value={role} onChange={event => changeRole(event.target.value as SessionHistoryRoleFilter)} className="ml-2 rounded-md border border-line bg-card px-2 py-1 text-fg">
-          <option value="all">全部</option><option value="user">用户</option><option value="assistant">助手</option><option value="system">系统</option>
+      <label className="text-xs text-fg-3">{t("角色")}
+        <select aria-label={t("按角色筛选")} value={role} onChange={event => changeRole(event.target.value as SessionHistoryRoleFilter)} className="ml-2 rounded-md border border-line bg-card px-2 py-1 text-fg">
+          <option value="all">{t(`全部`)}</option><option value="user">{t(`用户`)}</option><option value="assistant">{t(`助手`)}</option><option value="system">{t(`系统`)}</option>
         </select>
       </label>
-      <label className="text-xs text-fg-3">类型
-        <input aria-label="按类型筛选" type="search" value={query} onChange={event => changeQuery(event.target.value)} placeholder="输入消息类型" className="ml-2 rounded-md border border-line bg-card px-2 py-1 text-fg" />
+      <label className="text-xs text-fg-3">{t("类型")}
+        <input aria-label={t("按类型筛选")} type="search" value={query} onChange={event => changeQuery(event.target.value)} placeholder={t("输入消息类型")} className="ml-2 rounded-md border border-line bg-card px-2 py-1 text-fg" />
       </label>
       <span className="ml-auto text-[11px] tabular-nums text-fg-3" data-history-counts="">
-        {`显示 ${windowed.rows.length} / ${filtered.length} · 已载入 ${total}`}
+        {t(`显示 ${windowed.rows.length} / ${filtered.length} · 已载入 ${total}`)}
       </span>
     </div>
 
-    {(pager.hasMore || loadError) && <button type="button" aria-label="查看更早" disabled={pager.loadingOlder} onClick={() => { void requestOlder(); }} className="justify-self-center rounded-lg border border-line px-3 py-1.5 text-xs text-fg disabled:opacity-50">
-      {pager.loadingOlder ? '正在加载…' : '查看更早'}
+    {(pager.hasMore || loadError) && <button type="button" aria-label={t("查看更早")} disabled={pager.loadingOlder} onClick={() => { void requestOlder(); }} className="justify-self-center rounded-lg border border-line px-3 py-1.5 text-xs text-fg disabled:opacity-50">
+      {pager.loadingOlder ? t("正在加载…") : t("查看更早")}
     </button>}
 
     {loadError && <div role="alert" className="grid gap-1 rounded-lg bg-danger-soft px-3 py-2 text-[11.5px] text-danger">
-      <span>{`更早的历史加载失败：${loadError}`}</span>
-      <button type="button" onClick={() => { void requestOlder(); }} className="justify-self-start rounded-md bg-sunken px-2 py-1 text-[11px] text-fg hover:bg-hover">重试</button>
+      <span>{t(`更早的历史加载失败：${loadError}`)}</span>
+      <button type="button" onClick={() => { void requestOlder(); }} className="justify-self-start rounded-md bg-sunken px-2 py-1 text-[11px] text-fg hover:bg-hover">{t(`重试`)}</button>
     </div>}
 
     <ol className="grid min-h-0 gap-2 overflow-y-auto" aria-live="polite" aria-busy={pager.loadingOlder || undefined}
@@ -160,14 +161,14 @@ export default function SessionHistoryPanel({
         <ConversationMessageView id={row.message.id} role={row.message.role === 'user' ? 'user' : 'assistant'} content={row.message.content} username={username} createdAt={row.message.created_at} />
       </li>)}
       {windowed.hidden > 0 && <li className="px-2 py-2">
-        <button type="button" aria-label={`显示更多历史消息（还有 ${windowed.hidden} 条）`} onClick={() => setVisibleLimit(current => current + size)}
+        <button type="button" aria-label={t(`显示更多历史消息（还有 ${windowed.hidden} 条）`)} onClick={() => setVisibleLimit(current => current + size)}
           className="pressable rounded-lg border border-line px-3 py-1.5 text-[11.5px] text-fg-2 hover:bg-hover hover:text-fg">
-          {`显示更多（还有 ${windowed.hidden} 条）`}
+          {t(`显示更多（还有 ${windowed.hidden} 条）`)}
         </button>
       </li>}
       {windowed.rows.length === 0 && <li className="grid gap-1 px-2 py-4 text-sm text-fg-3">
-        <span>{pager.loadingOlder ? '正在加载历史消息…' : total === 0 ? (pager.hasMore ? '还没有加载到历史消息' : '没有历史消息') : '没有匹配的历史记录'}</span>
-        {total === 0 && pager.hasMore && !pager.loadingOlder && <button type="button" onClick={() => { void requestOlder(); }} className="justify-self-start rounded-lg border border-line px-2.5 py-1 text-[11.5px] text-fg-2 hover:bg-hover">加载更早的消息</button>}
+        <span>{pager.loadingOlder ? t("正在加载历史消息…") : total === 0 ? (pager.hasMore ? t("还没有加载到历史消息") : t("没有历史消息")) : t("没有匹配的历史记录")}</span>
+        {total === 0 && pager.hasMore && !pager.loadingOlder && <button type="button" onClick={() => { void requestOlder(); }} className="justify-self-start rounded-lg border border-line px-2.5 py-1 text-[11.5px] text-fg-2 hover:bg-hover">{t(`加载更早的消息`)}</button>}
       </li>}
     </ol>
   </section>;

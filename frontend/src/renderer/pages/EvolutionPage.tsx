@@ -1,3 +1,4 @@
+import { t } from '../services/i18n';
 import { useCallback, useEffect, useState } from 'react';
 import {
   GitBranch, ListChecks, LoaderCircle, Pause, Play, RadioTower, RefreshCw, Scale, ScrollText, Sparkles, X,
@@ -273,69 +274,69 @@ export default function EvolutionPage({ apiBaseUrl, connected = true, onToast }:
   return <div className="screen page"><div className="page-inner">
     <header className="page-head">
       <div>
-        <h1>自动追新</h1>
-        <p>查看已接入的上游来源、跟进记录和更新建议。</p>
+        <h1>{t(`自动追新`)}</h1>
+        <p>{t(`查看已接入的上游来源、跟进记录和更新建议。`)}</p>
       </div>
       <div className="btns">
         <Button variant="ghost" onClick={() => void refreshAll()}
           disabled={!connected || checkBusy || refreshing}>
-          {refreshing ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}刷新
+          {refreshing ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}{t("刷新")}
         </Button>
         <Button variant="primary" onClick={() => void checkNow()} disabled={!connected || checkBusy}>
           {connected && checkBusy ? <LoaderCircle className="animate-spin" /> : <Sparkles />}
-          {checkBusy ? '正在检查上游…' : '检查上游动态'}
+          {checkBusy ? t("正在检查上游…") : t("检查上游动态")}
         </Button>
       </div>
     </header>
 
-    {!connected && <PageState icon={RadioTower} title="追新服务尚未连接">连接后可以检查上游动态和查看更新建议。</PageState>}
+    {!connected && <PageState icon={RadioTower} title={t("追新服务尚未连接")}>{t(`连接后可以检查上游动态和查看更新建议。`)}</PageState>}
     {connected && checkSummary && checkSummary.errors.length > 0 && <div role="alert" className="error-note">
-      <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">有 {checkSummary.errors.length} 个来源这次没读成功：{checkSummary.errors.join('；')}</span>
-      <Button variant="ghost" size="sm" onClick={() => void checkNow()} disabled={checkBusy}>重试</Button>
-      <Button variant="ghost" size="icon" aria-label="关闭检查提示" onClick={() => setCheckSummary(null)}><X size={15} /></Button>
+      <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{t(`有 ${checkSummary.errors.length} 个来源这次没读成功：${checkSummary.errors.join('；')}`)}</span>
+      <Button variant="ghost" size="sm" onClick={() => void checkNow()} disabled={checkBusy}>{t(`重试`)}</Button>
+      <Button variant="ghost" size="icon" aria-label={t("关闭检查提示")} onClick={() => setCheckSummary(null)}><X size={15} /></Button>
     </div>}
 
     {connected && <div className="grid gap-3">
       <UpstreamPanel apiBaseUrl={apiBaseUrl} onToast={onToast} />
 
-      <Section icon={RadioTower} title="上游来源" count={sources.length} open={open.sources}
-        hint="监视哪些仓库" onToggle={() => setOpen((value) => ({ ...value, sources: !value.sources }))}
+      <Section icon={RadioTower} title={t("上游来源")} count={sources.length} open={open.sources}
+        hint={t("监视哪些仓库")} onToggle={() => setOpen((value) => ({ ...value, sources: !value.sources }))}
         loading={loading.sources} error={errors.sources}
         onRetry={() => void loadSources()} onDismissError={() => setSection('sources', { error: '' })}>
         <SourceList sources={sources} busy={sourceBusy} onAdd={(source) => void addSource(source)}
           onRemove={(id) => void removeSource(id)} />
       </Section>
 
-      <Section icon={ListChecks} title="上游能力差异" count={diffs.length} open={open.diffs}
-        hint="新能力 / 上游更强 / 已具备 / 上游移除" onToggle={() => setOpen((value) => ({ ...value, diffs: !value.diffs }))}
+      <Section icon={ListChecks} title={t("上游能力差异")} count={diffs.length} open={open.diffs}
+        hint={t("新能力 / 上游更强 / 已具备 / 上游移除")} onToggle={() => setOpen((value) => ({ ...value, diffs: !value.diffs }))}
         loading={loading.diffs} error={errors.diffs}
         onRetry={() => void loadDiffs()} onDismissError={() => setSection('diffs', { error: '' })}>
         <DiffList diffs={diffs} counts={counts} />
       </Section>
 
-      <Section icon={Scale} title="对标建议（KEEP / UPGRADE / REPLACE）" count={parityRows.length} open={open.parity}
-        hint="和 Atlas 现状逐项对比" onToggle={() => setOpen((value) => ({ ...value, parity: !value.parity }))}
+      <Section icon={Scale} title={t("对标建议（KEEP / UPGRADE / REPLACE）")} count={parityRows.length} open={open.parity}
+        hint={t("和 Atlas 现状逐项对比")} onToggle={() => setOpen((value) => ({ ...value, parity: !value.parity }))}
         loading={loading.parity} error={errors.parity}
         onRetry={() => void loadParity()} onDismissError={() => setSection('parity', { error: '' })}>
         <ParitySuggestions rows={parityRows} patchProposal={patchProposal} />
       </Section>
 
-      <Section icon={ScrollText} title="任务书草稿" count={drafts.length} open={open.drafts}
-        hint="批准后隔离施工" onToggle={() => setOpen((value) => ({ ...value, drafts: !value.drafts }))}
+      <Section icon={ScrollText} title={t("任务书草稿")} count={drafts.length} open={open.drafts}
+        hint={t("批准后隔离施工")} onToggle={() => setOpen((value) => ({ ...value, drafts: !value.drafts }))}
         loading={loading.drafts} error={errors.drafts}
         onRetry={() => void loadDrafts()} onDismissError={() => setSection('drafts', { error: '' })}>
         <DraftList drafts={drafts} busyId={draftBusyId} generating={generating}
           onApprove={(draft) => void approve(draft)} onGenerate={() => void generate()} />
       </Section>
 
-      <Section icon={GitBranch} title="隔离分支" count={branches.length} open={open.branches}
-        hint="合并需要人工执行" onToggle={() => setOpen((value) => ({ ...value, branches: !value.branches }))}
+      <Section icon={GitBranch} title={t("隔离分支")} count={branches.length} open={open.branches}
+        hint={t("合并需要人工执行")} onToggle={() => setOpen((value) => ({ ...value, branches: !value.branches }))}
         loading={loading.branches} error={errors.branches}
         onRetry={() => void loadBranches()} onDismissError={() => setSection('branches', { error: '' })}>
         <BranchStatus branches={branches} note={branchNote} />
       </Section>
 
-      <Section icon={Sparkles} title="Curator 整理台" count={curatorStatus?.candidate_count ?? candidates.length}
+      <Section icon={Sparkles} title={t("Curator 整理台")} count={curatorStatus?.candidate_count ?? candidates.length}
         open={open.candidates} hint={curatorStatus?.automatic_changes ?? '候选自动整理；已安装技能只生成建议'}
         onToggle={() => setOpen((value) => ({ ...value, candidates: !value.candidates }))}
         loading={curatorLoading || loading.candidates} error={curatorError || errors.candidates}
@@ -343,31 +344,31 @@ export default function EvolutionPage({ apiBaseUrl, connected = true, onToast }:
         onDismissError={() => { setCuratorError(''); setSection('candidates', { error: '' }); }}>
         <div className="mb-3 grid gap-2 rounded-xl bg-sunken p-3 text-[12px] leading-relaxed text-fg-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="m-0 tabular-nums">自动整理：<b className="font-medium text-fg">{curatorStatus?.status === 'paused' ? '已暂停' : '运行中'}</b>
-              {' · '}候选 {curatorStatus?.candidate_count ?? 0}
-              {curatorStatus?.last_maintenance_at ? ` · 最近整理 ${curatorStatus.last_maintenance_at}` : ' · 尚未整理'}
+            <p className="m-0 tabular-nums">{t("自动整理：")}<b className="font-medium text-fg">{curatorStatus?.status === 'paused' ? t("已暂停") : t("运行中")}</b>
+              {' · '}{t("候选")} {curatorStatus?.candidate_count ?? 0}
+              {curatorStatus?.last_maintenance_at ? t(` · 最近整理 ${curatorStatus.last_maintenance_at}`) : t(" · 尚未整理")}
             </p>
             <div className="flex flex-wrap gap-2">
               <Button type="button" variant="ghost" size="sm" className="px-2" disabled={curatorBusy || curatorLoading}
                 onClick={() => void toggleCuratorPause()}>
                 {curatorStatus?.auto_maintenance_paused ? <Play size={14} /> : <Pause size={14} />}
-                {curatorStatus?.auto_maintenance_paused ? '恢复自动整理' : '暂停自动整理'}
+                {curatorStatus?.auto_maintenance_paused ? t("恢复自动整理") : t("暂停自动整理")}
               </Button>
               <Button type="button" variant="ghost" size="sm" className="px-2" disabled={curatorBusy || curatorLoading}
                 onClick={() => void maintainSkillCandidates()}>
                 {curatorBusy ? <LoaderCircle size={14} className="animate-spin" /> : <RefreshCw size={14} />}
-                手动整理
+                {t("手动整理")}
               </Button>
             </div>
           </div>
-          {curatorStatus && <p className="m-0 tabular-nums">状态计数：{Object.entries(curatorStatus.counts).map(([status, count]) => `${status} ${count}`).join(' · ') || '暂无候选'}。置顶候选会跳过自动整理。</p>}
+          {curatorStatus && <p className="m-0 tabular-nums">{t(`状态计数：${Object.entries(curatorStatus.counts).map(([status, count]) => `${status} ${count}`).join(' · ') || '暂无候选'}。置顶候选会跳过自动整理。`)}</p>}
           {curatorStatus?.installed_audit_error && <p role="status" className="m-0 text-fg-3">{curatorStatus.installed_audit_error}</p>}
           {curatorStatus?.installed_suggestions.length ? <div className="grid gap-1">
-            <b className="font-medium text-fg">已安装技能审阅建议（不会自动修改）：</b>
+            <b className="font-medium text-fg">{t(`已安装技能审阅建议（不会自动修改）：`)}</b>
             {curatorStatus.installed_suggestions.map((suggestion, index) => <p key={`${suggestion.name}:${suggestion.kind}:${suggestion.version ?? index}`} className="m-0 [overflow-wrap:anywhere]">
               {suggestion.name}{suggestion.version ? ` ${suggestion.version}` : suggestion.versions ? ` (${suggestion.versions.join(', ')})` : ''}：{suggestion.reason} {suggestion.action}
             </p>)}
-          </div> : <p className="m-0">已安装技能没有重复或过期建议；审计只提示，不会自动卸载、归档或改写。</p>}
+          </div> : <p className="m-0">{t(`已安装技能没有重复或过期建议；审计只提示，不会自动卸载、归档或改写。`)}</p>}
         </div>
         <SkillCandidates candidates={candidates} busyId={candidateBusyId}
           onApprove={(candidate) => void approveCandidateSkill(candidate)}

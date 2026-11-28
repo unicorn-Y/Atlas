@@ -1,3 +1,4 @@
+import { localizeTable, t } from '../services/i18n';
 import { create } from 'zustand';
 import { todoEditMessage, type TodoItem } from '../components/runInsights';
 import { BackendAdapter, BackendError } from '@atlas/backend-adapter';
@@ -11,14 +12,17 @@ import { api } from '../services/api';
 import { recordPendingCommand, settlePendingCommand } from '../services/pendingCommandLedger';
 import { notificationIsSilent, shouldNotify, type NotificationKind } from '../services/notificationsSettings';
 import { createPersistentSlice, type PersistentSlice } from './persistentSlice';
+import { conversationProjectionStore, projectionEpochForRunId, projectionRunFromAgentRun } from './conversationProjection';
 type SetPersistent = (partial: Partial<PersistentSlice> | ((state: PersistentSlice) => Partial<PersistentSlice>)) => void;
 
 const desktopApiBaseUrl = typeof window === 'undefined' ? undefined : window.atlasDesktop?.apiBaseUrl;
 
 /** Extra context picked in the composer: @files from the workspace, #conversations, and quoted messages. */
 export interface ContextRefs { files: string[]; conversations: string[]; quotes?: string[] }
+/** One image/video the user sent, retained for the live user row (small inline copy or `atlas-attachment://` ref). */
+export interface PromptMedia { kind: 'image' | 'video'; url: string; name?: string; mime?: string }
 /** What the user sends: text, images (data URLs), other files, and referenced context. */
-export interface Outgoing { content: string; attachments: string[]; files: RunFile[]; refs?: ContextRefs; /** Explicit $skill references for this message only. */ messageSkills?: string[]; /** One-off role for this message only. */ profileId?: string; /** Persistent agent that owns this run (run.start carries agent_id). */ agentId?: string }
+export interface Outgoing { content: string; attachments: string[]; files: RunFile[]; /** Bounded media echo of this message; unlike `attachments`, survives slimPrompt. */ media?: PromptMedia[]; refs?: ContextRefs; /** Explicit $skill references for this message only. */ messageSkills?: string[]; /** One-off role for this message only. */ profileId?: string; /** Persistent agent that owns this run (run.start carries agent_id). */ agentId?: string }
 export interface QueuedMessage extends Outgoing {
   id: string;
   /** Run settings frozen when this item was queued. */
@@ -34,6 +38,8 @@ export type FollowUpMode = 'steer' | 'redirect' | 'queue';
 export interface PendingRunOverrides { model?: string; tool_allow?: string[]; tool_deny?: string[] }
 /** 一次「在 Atlas 内打开工作区文件」的请求；nonce 递增，同一文件也能重复触发。 */
 export interface FileOpenRequest { file: string; line: number | null; column: number | null; nonce: number }
+/** Model context a plugin UI page asked the host to include in the active conversation. */
+export interface PluginUiContext { text: string; plugin?: string; surface?: string; receivedAt: number }
 
 export const backend = new BackendAdapter({ baseUrl: desktopApiBaseUrl || import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8765' });
 
@@ -225,6 +231,8 @@ interface AtlasState extends PersistentSlice {
   /** C6R: 内部「打开工作区文件」请求;FilesPanel 订阅消费并定位行(/review 打开文件等)。 */
   fileOpenRequest: FileOpenRequest | null;
   requestFileOpen: (file: string, line?: number | null, column?: number | null) => void;
+  /** 插件页面通过受控桥接请求加入的模型上下文；由 installMcpAppBridge 写入。 */
+  pendingPluginContext: PluginUiContext | null;
 }
 
 const terminal = new Set<AgentRunStatus>(['completed', 'failed', 'cancelled']);
@@ -241,6 +249,14 @@ export const MAX_RETAINED_ARTIFACTS = 500;
 export const MAX_RETAINED_ANSWERS = 1_000;
 /** 可重试提示词的保留上限。 */
 export const MAX_RETAINED_RUN_PROMPTS = 60;
+/** 运行中的用户行最多回显 4 个媒体（与 Composer 单条消息的图片上限一致）。 */
+export const MAX_PROMPT_MEDIA_ITEMS = 4;
+/** 超过这个长度的 data URL 不再内联保留，改写为内容寻址的 `atlas-attachment://` 引用。 */
+export const MAX_PROMPT_INLINE_MEDIA_CHARS = 64 * 1024;
+/** 每条提示词内联保留的 data URL 总字符上限；引用不计入。 */
+export const MAX_PROMPT_INLINE_MEDIA_TOTAL_CHARS = 128 * 1024;
+/** 文件附件转 data URL 后再计算摘要的 Base64 上限，避免为超大视频占用主线程。 */
+const MAX_PROMPT_MEDIA_FILE_BASE64_CHARS = 8 * 1024 * 1024;
 
 /** 终端运行的 LRU 淘汰：活跃运行与当前运行始终保留，多余的最旧运行被移除。 */
 function pruneRuns(runs: AgentRun[], activeRunId: string | null): AgentRun[] {
@@ -268,12 +284,207 @@ function capAnswers(answers: Record<string, string>): Record<string, string> {
   return next;
 }
 
-/** 提示词只保留可重试的元信息：Base64 原图/附件在运行开始后立即释放。 */
+const DATA_URL_MIME = /^data:([^;,]+)/i;
+const MEDIA_EXTENSION = /\.(?:png|jpe?g|gif|webp|avif|bmp|svg|mp4|webm|mov|m4v|ogv)(?:$|[?#])/i;
+const VIDEO_EXTENSION = /\.(?:mp4|webm|mov|m4v|ogv)(?:$|[?#])/i;
+
+function promptMediaKind(mime: string, hint: string): PromptMedia['kind'] | null {
+  const type = mime.trim().toLowerCase();
+  if (type.startsWith('video/')) return 'video';
+  if (type.startsWith('image/')) return 'image';
+  if (VIDEO_EXTENSION.test(hint)) return 'video';
+  if (MEDIA_EXTENSION.test(hint)) return 'image';
+  // `atlas-attachment://` refs are only written for downscaled images; blob URLs come from the image picker.
+  if (hint.startsWith('atlas-attachment://') || hint.startsWith('blob:')) return 'image';
+  return null;
+}
+
+function base64Bytes(encoded: string): Uint8Array | null {
+  try {
+    const binary = atob(encoded);
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+    return bytes;
+  } catch {
+    return null;
+  }
+}
+
+/** SHA-256 of the decoded payload, as the same `atlas-attachment://` ref the Host persists. */
+async function contentAddressedMediaRef(dataUrl: string): Promise<string | null> {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) return null;
+  const comma = dataUrl.indexOf(',');
+  if (comma < 0 || !/;base64/i.test(dataUrl.slice(0, comma))) return null;
+  const bytes = base64Bytes(dataUrl.slice(comma + 1));
+  if (!bytes) return null;
+  try {
+    // Copy into a plain ArrayBuffer so the digest accepts it regardless of the decoded buffer type.
+    const copy = new Uint8Array(new ArrayBuffer(bytes.byteLength));
+    copy.set(bytes);
+    const digest = await subtle.digest('SHA-256', copy.buffer as ArrayBuffer);
+    const hex = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+    return `atlas-attachment://${hex}`;
+  } catch {
+    return null;
+  }
+}
+
+/** A media file already staged in IndexedDB can be referenced without re-reading its bytes. */
+function stagedMediaRef(file: RunFile): string | null {
+  const stagingId = (file as RunFile & { stagingId?: unknown }).stagingId;
+  if (typeof stagingId !== 'string') return null;
+  const match = /^sha256:([0-9a-f]{64})$/i.exec(stagingId);
+  return match ? `atlas-attachment://${match[1].toLowerCase()}` : null;
+}
+
+/** Add one media entry under the item and dedupe caps. */
+function pushPromptMedia(target: PromptMedia[], seen: Set<string>, entry: PromptMedia): void {
+  if (target.length >= MAX_PROMPT_MEDIA_ITEMS) return;
+  const key = `${entry.kind}\0${entry.url}`;
+  if (!entry.url || seen.has(key)) return;
+  seen.add(key);
+  target.push(entry);
+}
+
+/**
+ * Synchronous subset of {@link buildPromptMedia}: refs and small data URLs only.
+ * startRun uses it so the live row appears in the same tick; large inline
+ * payloads are upgraded to refs asynchronously once their digest is ready.
+ */
+export function initialPromptMedia(attachments: string[], files: RunFile[] = [], previous?: PromptMedia[]): PromptMedia[] {
+  const media: PromptMedia[] = [];
+  const seen = new Set<string>();
+  for (const raw of attachments) {
+    if (media.length >= MAX_PROMPT_MEDIA_ITEMS) break;
+    if (typeof raw !== 'string' || !raw.trim()) continue;
+    const url = raw.trim();
+    const mime = DATA_URL_MIME.exec(url)?.[1]?.trim().toLowerCase() ?? '';
+    const kind = promptMediaKind(mime, url);
+    if (!kind) continue;
+    if (url.startsWith('data:')) {
+      if (url.length <= MAX_PROMPT_INLINE_MEDIA_CHARS) pushPromptMedia(media, seen, { kind, url, ...(mime ? { mime } : {}) });
+    } else if (url.startsWith('atlas-attachment://') || url.startsWith('blob:')) {
+      pushPromptMedia(media, seen, { kind, url, ...(mime ? { mime } : {}) });
+    }
+  }
+  for (const file of files) {
+    if (media.length >= MAX_PROMPT_MEDIA_ITEMS) break;
+    const mime = typeof file.mime === 'string' ? file.mime : '';
+    const kind = promptMediaKind(mime, typeof file.name === 'string' ? file.name : '');
+    if (!kind) continue;
+    const name = typeof file.name === 'string' ? file.name : undefined;
+    const staged = stagedMediaRef(file);
+    if (staged) {
+      pushPromptMedia(media, seen, { kind, url: staged, ...(name ? { name } : {}), ...(mime ? { mime } : {}) });
+      continue;
+    }
+    if (typeof file.data_base64 !== 'string' || !file.data_base64) continue;
+    const url = `data:${mime || 'application/octet-stream'};base64,${file.data_base64}`;
+    if (url.length <= MAX_PROMPT_INLINE_MEDIA_CHARS) {
+      pushPromptMedia(media, seen, { kind, url, ...(name ? { name } : {}), ...(mime ? { mime } : {}) });
+    }
+  }
+  // Retried runs only keep refs (their payloads were already released); reuse them for the new live row.
+  if (!media.length && previous?.length) return clampPromptMedia(previous);
+  return clampPromptMedia(media);
+}
+
+/**
+ * Full media echo kept with a live prompt: small inline copies plus content-addressed
+ * references. Large payloads become `atlas-attachment://<sha256>` (the same digest the
+ * renderer staged), so runPrompts never pins multi-megabyte Base64.
+ */
+export async function buildPromptMedia(attachments: string[], files: RunFile[] = [], previous?: PromptMedia[]): Promise<PromptMedia[]> {
+  const media: PromptMedia[] = [];
+  const seen = new Set<string>();
+  for (const raw of attachments) {
+    if (media.length >= MAX_PROMPT_MEDIA_ITEMS) break;
+    if (typeof raw !== 'string' || !raw.trim()) continue;
+    const url = raw.trim();
+    const mime = DATA_URL_MIME.exec(url)?.[1]?.trim().toLowerCase() ?? '';
+    const kind = promptMediaKind(mime, url);
+    if (!kind) continue;
+    if (url.startsWith('data:')) {
+      if (url.length <= MAX_PROMPT_INLINE_MEDIA_CHARS) {
+        pushPromptMedia(media, seen, { kind, url, ...(mime ? { mime } : {}) });
+      } else {
+        const ref = await contentAddressedMediaRef(url);
+        if (ref) pushPromptMedia(media, seen, { kind, url: ref, ...(mime ? { mime } : {}) });
+      }
+    } else if (url.startsWith('atlas-attachment://') || url.startsWith('blob:')) {
+      pushPromptMedia(media, seen, { kind, url, ...(mime ? { mime } : {}) });
+    }
+  }
+  for (const file of files) {
+    if (media.length >= MAX_PROMPT_MEDIA_ITEMS) break;
+    const mime = typeof file.mime === 'string' ? file.mime : '';
+    const kind = promptMediaKind(mime, typeof file.name === 'string' ? file.name : '');
+    if (!kind) continue;
+    const name = typeof file.name === 'string' ? file.name : undefined;
+    const staged = stagedMediaRef(file);
+    if (staged) {
+      pushPromptMedia(media, seen, { kind, url: staged, ...(name ? { name } : {}), ...(mime ? { mime } : {}) });
+      continue;
+    }
+    if (typeof file.data_base64 !== 'string' || !file.data_base64 || file.data_base64.length > MAX_PROMPT_MEDIA_FILE_BASE64_CHARS) continue;
+    const url = `data:${mime || 'application/octet-stream'};base64,${file.data_base64}`;
+    if (url.length <= MAX_PROMPT_INLINE_MEDIA_CHARS) {
+      pushPromptMedia(media, seen, { kind, url, ...(name ? { name } : {}), ...(mime ? { mime } : {}) });
+    } else {
+      const ref = await contentAddressedMediaRef(url);
+      if (ref) pushPromptMedia(media, seen, { kind, url: ref, ...(name ? { name } : {}), ...(mime ? { mime } : {}) });
+    }
+  }
+  if (!media.length && previous?.length) return clampPromptMedia(previous);
+  return clampPromptMedia(media);
+}
+
+function samePromptMedia(left: readonly PromptMedia[] | undefined, right: readonly PromptMedia[] | undefined): boolean {
+  if (left === right) return true;
+  if (!left || !right || left.length !== right.length) return false;
+  return left.every((entry, index) => entry.kind === right[index].kind && entry.url === right[index].url
+    && entry.name === right[index].name && entry.mime === right[index].mime);
+}
+
+/** Enforce the media budget on anything kept in runPrompts: refs always, inline data URLs only within limits. */
+export function clampPromptMedia(media: readonly PromptMedia[] | undefined): PromptMedia[] {
+  if (!media?.length) return [];
+  const kept: PromptMedia[] = [];
+  const seen = new Set<string>();
+  let inlineChars = 0;
+  for (const entry of media) {
+    if (kept.length >= MAX_PROMPT_MEDIA_ITEMS) break;
+    if (!entry || (entry.kind !== 'image' && entry.kind !== 'video') || typeof entry.url !== 'string') continue;
+    const url = entry.url.trim();
+    if (!url || !/^(?:data:|atlas-attachment:\/\/[0-9a-f]{64}$|blob:)/i.test(url)) continue;
+    const key = `${entry.kind}\0${url}`;
+    if (seen.has(key)) continue;
+    if (url.startsWith('data:')) {
+      if (url.length > MAX_PROMPT_INLINE_MEDIA_CHARS || inlineChars + url.length > MAX_PROMPT_INLINE_MEDIA_TOTAL_CHARS) continue;
+      inlineChars += url.length;
+    }
+    seen.add(key);
+    kept.push({
+      kind: entry.kind,
+      url,
+      ...(typeof entry.name === 'string' && entry.name ? { name: entry.name } : {}),
+      ...(typeof entry.mime === 'string' && entry.mime ? { mime: entry.mime } : {}),
+    });
+  }
+  return kept;
+}
+
+/**
+ * 提示词只保留可重试的元信息：Base64 原图/附件在运行开始后立即释放；
+ * 媒体回显走 `media`（小图内联 + 引用），所以 live 用户行仍能看到已发送内容。
+ */
 export function slimPrompt(prompt: Outgoing): Outgoing {
   return {
     ...prompt,
     attachments: [],
     files: prompt.files.map((file) => ({ name: file.name, mime: file.mime, data_base64: '' })),
+    ...(prompt.media ? { media: clampPromptMedia(prompt.media) } : {}),
   };
 }
 
@@ -442,7 +653,7 @@ function notifyDesktop(title: string, body: string, kind: NotificationKind, onCl
   const notification = new Notification(title, { body, silent: notificationIsSilent() });
   notification.onclick = () => { window.focus(); onClick(); notification.close(); };
 }
-const RUN_OUTCOME: Record<string, string> = { 'run.completed': '已完成', 'run.failed': '出错了', 'run.cancelled': '已停止' };
+const RUN_OUTCOME: Record<string, string> = localizeTable({ 'run.completed': '已完成', 'run.failed': '出错了', 'run.cancelled': '已停止' });
 /**
  * 错误横幅的两行文案：`error` 是给用户看的中文主行，`errorDetail` 收原始报错（多为英文），
  * 在横幅的「详细信息」里展开。适配器抛的 BackendError 自带这一对；其它 Error 中文原样显示，
@@ -483,6 +694,7 @@ export const useAtlasStore = create<AtlasState>((set, get) => {
     worktreeRequests: {},
     initOpen: false, initBusy: false, initApplying: false, initError: null, initProposal: null,
     fileOpenRequest: null,
+    pendingPluginContext: null,
 
     initialize: () => {
       if (initializing) return initializing;
@@ -513,7 +725,7 @@ export const useAtlasStore = create<AtlasState>((set, get) => {
         if (skills.status === 'fulfilled') set({ skills: skills.value });
         if (capabilities.status === 'fulfilled') set({ capabilities: capabilities.value });
         const failed = [configuration, toolList, skills, capabilities].find((result): result is PromiseRejectedResult => result.status === 'rejected');
-        if (failed) fail(failed.reason, '部分后端数据读取失败');
+        if (failed) fail(failed.reason, t("部分后端数据读取失败"));
         // Roles and recipes are extras; the app works without them if the backend predates them.
         const [profiles, recipes] = await Promise.all([backend.getProfiles().catch(() => []), backend.getRecipes().catch(() => [])]);
         set((state) => ({ profiles, recipes, profileId: profiles.some((profile) => profile.id === state.profileId) ? state.profileId : 'default' }));
@@ -524,12 +736,12 @@ export const useAtlasStore = create<AtlasState>((set, get) => {
       try {
         const loaded = await withRetry(() => backend.getConversations());
         // Older conversations carry the backend's English placeholder title.
-        const conversations = (await migrateLegacyFlags(loaded)).map((item) => item.title === 'New conversation' ? { ...item, title: '新对话' } : item);
+        const conversations = (await migrateLegacyFlags(loaded)).map((item) => item.title === 'New conversation' ? { ...item, title: t("新对话") } : item);
         set({ conversations, ...flags(conversations), conversationsLoading: false });
         const first = conversations.find((item) => !item.archived);
         if (firstLoad && first && !selectedId && !get().activeConversationId) await get().openConversation(first);
       } catch (error) {
-        fail(error, '无法读取会话列表');
+        fail(error, t("无法读取会话列表"));
         set({ conversationsLoading: false });
       }
       await extras;
@@ -579,7 +791,7 @@ export const useAtlasStore = create<AtlasState>((set, get) => {
       try {
         await reloadMessages(conversation.id);
       } catch (error) {
-        if (get().activeConversationId === conversation.id) fail(error, '无法读取对话历史');
+        if (get().activeConversationId === conversation.id) fail(error, t("无法读取对话历史"));
       } finally {
         if (get().loadingMessagesConversationId === conversation.id) set({ loadingMessagesConversationId: null });
       }
@@ -607,7 +819,7 @@ export const useAtlasStore = create<AtlasState>((set, get) => {
           };
         });
       } catch (error) {
-        if (get().activeConversationId === conversationId) fail(error, '无法读取更早的消息');
+        if (get().activeConversationId === conversationId) fail(error, t("无法读取更早的消息"));
       } finally {
         if (get().loadingEarlierConversationId === conversationId) set({ loadingEarlierConversationId: null });
       }
@@ -660,7 +872,7 @@ export const useAtlasStore = create<AtlasState>((set, get) => {
           activeConversationId: conversation.id, activeRunId: null, paused: false, error: null, errorDetail: null, draftWorkspace: null,
         }));
       } catch (error) {
-        fail(error, '无法创建新对话');
+        fail(error, t("无法创建新对话"));
       } finally {
         set({ creatingConversation: false });
       }
@@ -708,7 +920,7 @@ export const useAtlasStore = create<AtlasState>((set, get) => {
           return { model, conversationModels };
         });
       }
-      catch (error) { fail(error, '切换模型失败'); }
+      catch (error) { fail(error, t("切换模型失败")); }
     },
 
     applySkill: (name) => set((state) => {
@@ -723,7 +935,7 @@ export const useAtlasStore = create<AtlasState>((set, get) => {
     }),
     refreshSkills: async () => {
       try { set({ skills: await backend.getSkills() }); }
-      catch (error) { fail(error, '读取技能库失败'); }
+      catch (error) { fail(error, t("读取技能库失败")); }
     },
 
     saveProviderSettings: async (baseUrl, apiKey) => {
@@ -780,7 +992,7 @@ export const useAtlasStore = create<AtlasState>((set, get) => {
 
     loadProviders: async () => {
       try { set({ providers: await backend.getProviders() }); }
-      catch (error) { fail(error, '无法读取服务商列表'); }
+      catch (error) { fail(error, t("无法读取服务商列表")); }
     },
 
     saveProviderConfig: async (providerId, baseUrl) => {
@@ -843,7 +1055,7 @@ export const useAtlasStore = create<AtlasState>((set, get) => {
       set({ reasoningStages: config });
       try {
         set({ reasoningStages: await backend.saveReasoningStages(config), error: null, errorDetail: null });
-      } catch (error) { fail(error, '思考量分配没能保存'); }
+      } catch (error) { fail(error, t("思考量分配没能保存")); }
     },
 
     testModelConnection: async (model) => {
@@ -852,7 +1064,7 @@ export const useAtlasStore = create<AtlasState>((set, get) => {
         const result = await backend.testConnection(model);
         set({ connectionTest: { ok: result.ok, message: result.message }, error: null, errorDetail: null });
       } catch (error) {
-        set({ connectionTest: { ok: false, message: errorText(error, '连接测试失败') } });
+        set({ connectionTest: { ok: false, message: errorText(error, t("连接测试失败")) } });
       } finally { set({ settingsBusy: false }); }
     },
 
@@ -923,6 +1135,25 @@ export const useAtlasStore = create<AtlasState>((set, get) => {
       });
       const run = get().getRun(event.runId);
       if (!run) return;
+      // Projection cache: every WS event is a delta once a snapshot exists for the conversation.
+      // A gap (dropped/reordered event) is recovered immediately from the run's full event tail,
+      // which is the same source a reconnect snapshot would use.
+      const projectionConversationId = run.conversationId;
+      if (conversationProjectionStore.has(projectionConversationId)) {
+        const projectionEpoch = projectionEpochForRunId(run.id);
+        const projectionResult = conversationProjectionStore.applyDelta(projectionConversationId, event, {
+          seq: event.sequence,
+          epoch: projectionEpoch,
+        });
+        if (projectionResult === 'gap' || projectionResult === 'epoch-change') {
+          const projectedMessages = conversationProjectionStore.getSnapshot(projectionConversationId)
+            .messages.map((message) => message.message);
+          conversationProjectionStore.applySnapshot(projectionConversationId, {
+            messages: projectedMessages,
+            run: projectionRunFromAgentRun(run),
+          }, { seq: run.lastEventSequence, epoch: projectionEpoch });
+        }
+      }
       if (['run.started', 'run.paused', 'run.resumed', 'input.required', 'approval.required', 'run.completed', 'run.failed', 'run.cancelled'].includes(event.type)) {
         window.dispatchEvent(new Event('atlas:session-status-activity'));
       }
@@ -945,7 +1176,7 @@ export const useAtlasStore = create<AtlasState>((set, get) => {
       if (event.type === 'subtask.background_completed' && childId && background) {
         const summary = typeof event.data.summary === 'string' ? event.data.summary : '后台子任务已完成。';
         const childTitle = typeof event.data.title === 'string' ? event.data.title : childId;
-        notifyDesktop(`Atlas 子任务完成：${childTitle}`, `${title} · ${summary}`.slice(0, 240), 'completion', () => {
+        notifyDesktop(t(`Atlas 子任务完成：${childTitle}`), `${title} · ${summary}`.slice(0, 240), 'completion', () => {
           const conversation = get().conversations.find((item) => item.id === run.conversationId);
           if (conversation) void get().openConversation(conversation).then(() => {
             setTimeout(() => window.dispatchEvent(new CustomEvent('atlas:open-subtask', { detail: { subtaskId: childId } })), 80);
@@ -976,7 +1207,7 @@ export const useAtlasStore = create<AtlasState>((set, get) => {
           });
         }
         dispatchQueue(run.conversationId);
-        void reloadMessages(run.conversationId).catch((error) => fail(error, '无法读取对话历史'));
+        void reloadMessages(run.conversationId).catch((error) => fail(error, t("无法读取对话历史")));
         // The run may have created a worktree or remembered a directory for the conversation.
         void get().refreshConversations();
       }
@@ -1013,8 +1244,12 @@ export const useAtlasStore = create<AtlasState>((set, get) => {
     }),
 
     sendMessage: async (content, attachments = [], files = [], refs, profileId, agentId, messageSkills) => {
-      const message = content.trim() || (attachments.length || files.length ? '请查看附件。' : refs?.quotes?.length ? '请结合引用的消息回答。' : '');
+      const pendingContext = get().pendingPluginContext;
+      const base = content.trim() || (attachments.length || files.length ? '请查看附件。' : refs?.quotes?.length ? '请结合引用的消息回答。' : '');
+      // A plugin page's updateModelContext applies to the next user message only.
+      const message = pendingContext?.text ? `[插件上下文]\n${pendingContext.text}\n[/插件上下文]\n\n${base}` : base;
       if (!message) return;
+      if (pendingContext) set({ pendingPluginContext: null });
       if (typeof Notification !== 'undefined' && Notification.permission === 'default') void Notification.requestPermission().catch(() => undefined);
       if (!get().activeConversationId) await get().createConversation(message.slice(0, 40) || '新对话');
       const conversationId = get().activeConversationId;
@@ -1543,7 +1778,19 @@ async function startRun(conversationId: string, item: QueuedMessage) {
   const interrupted = [...get().runs].reverse().find((candidate) =>
     candidate.conversationId === conversationId && candidate.status === 'failed',
   );
-  set((current) => ({ runPrompts: capRunPrompts({ ...current.runPrompts, [run.id]: slimPrompt({ content, attachments, files, refs: item.refs, ...(item.agentId ? { agentId: item.agentId } : {}) }) }, run.id), nextRunMode: 'act', pendingRunOverrides: null }));
+  // 媒体回显只保留小图 / 内容寻址引用：同步先挂上可立即显示的媒体，大 data URL 稍后换算成引用替换。
+  const initialMedia = initialPromptMedia(attachments, files, item.media);
+  set((current) => ({ runPrompts: capRunPrompts({ ...current.runPrompts, [run.id]: slimPrompt({ content, attachments, files, media: initialMedia, refs: item.refs, ...(item.agentId ? { agentId: item.agentId } : {}) }) }, run.id), nextRunMode: 'act', pendingRunOverrides: null }));
+  if (attachments.length || files.length) {
+    void buildPromptMedia(attachments, files, item.media).then((media) => {
+      const existing = get().runPrompts[run.id];
+      if (!existing || samePromptMedia(existing.media, media)) return;
+      set((state) => {
+        const prompt = state.runPrompts[run.id];
+        return prompt ? { runPrompts: { ...state.runPrompts, [run.id]: { ...prompt, media } } } : {};
+      });
+    }).catch(() => undefined);
+  }
   // 流式 delta 按 ~12.5Hz 合并进 store；其余事件先冲出攒着的 delta 再立即透传，顺序不变。
   const buffer = createEventBuffer((events) => { for (const event of events) get().appendEvent(event); });
   const handleEvent = (envelope: RuntimeEventEnvelope) => {
@@ -1633,7 +1880,7 @@ async function startRun(conversationId: string, item: QueuedMessage) {
         return { queue: { ...state.queue, [conversationId]: pending.some((entry) => entry.id === item.id) ? pending.map((entry) => entry.id === item.id ? restored : entry) : [restored, ...pending] }, queuePaused: { ...state.queuePaused, [conversationId]: true }, queuePauseReason: { ...state.queuePauseReason, [conversationId]: 'error' } };
       });
       const current = get().getRun(run.id);
-      if (current && !terminal.has(current.status)) get().appendEvent({ id: `${run.id}:transport-failure`, runId: run.id, sequence: current.lastEventSequence + 1, type: 'run.failed', timestamp: new Date().toISOString(), data: { detail: errorText(error, '运行启动失败') } });
+      if (current && !terminal.has(current.status)) get().appendEvent({ id: `${run.id}:transport-failure`, runId: run.id, sequence: current.lastEventSequence + 1, type: 'run.failed', timestamp: new Date().toISOString(), data: { detail: errorText(error, t("运行启动失败")) } });
     })
     .finally(() => buffer.dispose());
 }
@@ -1655,7 +1902,7 @@ async function reattachActiveRun(conversationId: string) {
       if (get().getRun(item.run_id)) continue;
       const conversation = get().conversations.find((entry) => entry.id === conversationId);
       const timestamp = new Date().toISOString();
-      const run: AgentRun = { id: item.run_id, conversationId, title: conversation?.title ?? '运行中的任务', status: 'running', phase: 'execution', startedAt: timestamp, updatedAt: timestamp, lastEventSequence: 0, events: [], background: get().activeConversationId !== conversationId };
+      const run: AgentRun = { id: item.run_id, conversationId, title: conversation?.title ?? t("运行中的任务"), status: 'running', phase: 'execution', startedAt: timestamp, updatedAt: timestamp, lastEventSequence: 0, events: [], background: get().activeConversationId !== conversationId };
       set((state) => state.activeConversationId === conversationId
         ? { runs: pruneRuns([...state.runs, run], run.id), activeRunId: run.id, busy: true }
         : { runs: pruneRuns([...state.runs, run], state.activeRunId), busy: true });
@@ -1684,7 +1931,7 @@ async function reattachActiveRun(conversationId: string) {
         // A rejected follow must not leave the run pinned as busy forever: mark it failed
         // (unless it already finished) and recompute every derived busy/paused field, even
         // for a background run whose activeRunId belongs to another conversation.
-        set((state) => runAttachFailureState(state, item.run_id, errorPatch(error, '恢复运行中的任务失败')));
+        set((state) => runAttachFailureState(state, item.run_id, errorPatch(error, t("恢复运行中的任务失败"))));
       }).finally(() => buffer.dispose());
     }
   } finally {
@@ -1718,3 +1965,101 @@ function download(filename: string, text: string, type: string) {
   link.click();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+
+// -- MCP App / plugin UI write-back bridge --------------------------------
+// Plugin pages and MCP Apps dispatch DOM events instead of calling store
+// actions directly, so the iframe component and the store stay decoupled.
+// The iframe validates the postMessage boundary; these listeners re-check the
+// payload shape and size because any same-document script can dispatch a
+// CustomEvent with the same name.
+
+export const MCP_APP_MESSAGE_EVENT = 'atlas:mcp-app:ui/message';
+export const MCP_APP_CONTEXT_EVENT = 'atlas:mcp-app:ui/update-model-context';
+/** Mirrors the iframe bridge cap; one host event may carry at most 32 KiB of text. */
+export const MCP_APP_MAX_TEXT_BYTES = 32 * 1024;
+
+let disposeMcpAppBridge: (() => void) | null = null;
+
+function bridgeText(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const text = value.trim();
+  if (!text) return null;
+  try {
+    if (new TextEncoder().encode(text).length > MCP_APP_MAX_TEXT_BYTES) return null;
+  } catch {
+    if (text.length > MCP_APP_MAX_TEXT_BYTES) return null;
+  }
+  return text;
+}
+
+/** MCP Apps send `content: ContentBlock[]`; plugin pages send a flat `text`. */
+function bridgeContentText(value: unknown): string | null {
+  if (typeof value === 'string') return bridgeText(value);
+  if (!Array.isArray(value)) return null;
+  const parts = value.flatMap((part) => (
+    part && typeof part === 'object' && (part as { type?: unknown }).type === 'text'
+      && typeof (part as { text?: unknown }).text === 'string'
+      ? [(part as { text: string }).text]
+      : []
+  ));
+  return parts.length ? bridgeText(parts.join('\n')) : null;
+}
+
+function bridgeDetailText(detail: Record<string, unknown> | undefined): string | null {
+  if (!detail) return null;
+  return bridgeText(detail.text) ?? bridgeContentText(detail.content) ?? bridgeContentText(detail.message);
+}
+
+function bridgeLabel(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value.trim().slice(0, 200) : undefined;
+}
+
+/**
+ * Install the store side of the plugin page / MCP App bridge. Idempotent: the
+ * second call returns the existing disposer instead of stacking listeners.
+ * In a renderer this runs automatically at module load; tests can call the
+ * returned disposer and install again.
+ */
+export function installMcpAppBridge(): () => void {
+  if (typeof window === 'undefined') return () => undefined;
+  if (disposeMcpAppBridge) return disposeMcpAppBridge;
+
+  const onMessage = (event: Event) => {
+    const detail = (event as CustomEvent<Record<string, unknown> | undefined>).detail;
+    const text = bridgeDetailText(detail);
+    if (!text) return;
+    // ZCode semantics: a page's sendMessage() is the user acting in the page;
+    // the panel shows the message source next to the iframe.
+    Promise.resolve(useAtlasStore.getState().sendMessage(text))
+      .catch((error: unknown) => useAtlasStore.setState(errorPatch(error, '插件页面消息发送失败')));
+  };
+
+  const onContext = (event: Event) => {
+    const detail = (event as CustomEvent<Record<string, unknown> | undefined>).detail;
+    const text = bridgeDetailText(detail);
+    if (!text) return;
+    const plugin = bridgeLabel(detail?.plugin);
+    const surface = bridgeLabel(detail?.surface);
+    // The Composer/MessageThread are owned by another change; until they read
+    // this field it is held here (latest update wins) and surfaced in reports.
+    useAtlasStore.setState({
+      pendingPluginContext: {
+        text,
+        ...(plugin ? { plugin } : {}),
+        ...(surface ? { surface } : {}),
+        receivedAt: Date.now(),
+      },
+    });
+  };
+
+  window.addEventListener(MCP_APP_MESSAGE_EVENT, onMessage);
+  window.addEventListener(MCP_APP_CONTEXT_EVENT, onContext);
+  disposeMcpAppBridge = () => {
+    window.removeEventListener(MCP_APP_MESSAGE_EVENT, onMessage);
+    window.removeEventListener(MCP_APP_CONTEXT_EVENT, onContext);
+    disposeMcpAppBridge = null;
+  };
+  return disposeMcpAppBridge;
+}
+
+if (typeof window !== 'undefined') installMcpAppBridge();

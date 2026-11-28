@@ -38,6 +38,9 @@ class PairingStore:
                 updated REAL NOT NULL);
               CREATE TABLE IF NOT EXISTS device_tokens (
                 device_id TEXT PRIMARY KEY, token_hash TEXT NOT NULL, updated REAL NOT NULL);
+              CREATE TABLE IF NOT EXISTS relay_challenges (
+                id TEXT PRIMARY KEY, device_id TEXT NOT NULL, challenge_hash TEXT NOT NULL,
+                expires REAL NOT NULL, used INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL);
             """)
             columns = {str(row[1]) for row in db.execute("PRAGMA table_info(pairing_requests)")}
             if "credential_hash" not in columns:
@@ -195,6 +198,66 @@ class PairingStore:
     def revoke_credential(self, device_id: str) -> None:
         with self._connection() as db:
             db.execute("DELETE FROM device_tokens WHERE device_id=?", (device_id,))
+
+    # ------------------------------------------------------------------
+    # Relay handshake challenges
+    # ------------------------------------------------------------------
+    # A paired device already holds a long-lived credential.  The relay also
+    # accepts a short-lived, single-use challenge for browser tabs that must
+    # not persist the credential; both are verified against this store so a
+    # revoked pairing closes both paths at once.
+    def create_relay_challenge(self, device_id: str, ttl: int = 60) -> dict[str, Any]:
+        """Mint a one-time challenge for an already paired device."""
+        device_id = str(device_id or "").strip()
+        if not device_id or not self.has_credential(device_id):
+            raise ValueError("设备尚未完成配对，无法创建 relay 挑战")
+        ttl = max(10, min(int(ttl), 300))
+        now = self.clock()
+        challenge_id, challenge = uuid.uuid4().hex, secrets.token_urlsafe(32)
+        with self._connection() as db:
+            db.execute("DELETE FROM relay_challenges WHERE expires<? OR used=1", (now,))
+            db.execute(
+                "INSERT INTO relay_challenges"
+                "(id,device_id,challenge_hash,expires,created) VALUES(?,?,?,?,?)",
+                (challenge_id, device_id, self._hash(challenge), now + ttl, now),
+            )
+        return {
+            "challenge_id": challenge_id,
+            "device_id": device_id,
+            "challenge": challenge,
+            "expires_at": now + ttl,
+        }
+
+    def verify_relay_challenge(
+        self, device_id: str, challenge: str, *, consume: bool = True,
+    ) -> bool:
+        """Check (and by default consume) one relay challenge for a device."""
+        device_id = str(device_id or "").strip()
+        challenge = str(challenge or "")
+        if not device_id or not challenge:
+            return False
+        digest = self._hash(challenge)
+        now = self.clock()
+        with self._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT id,challenge_hash FROM relay_challenges WHERE device_id=? "
+                "AND used=0 AND expires>=? ORDER BY created DESC",
+                (device_id, now),
+            ).fetchall()
+            matched = next(
+                (
+                    item for item in row
+                    if secrets.compare_digest(str(item["challenge_hash"]), digest)
+                ),
+                None,
+            )
+            if matched is None:
+                db.commit()
+                return False
+            if consume:
+                db.execute("UPDATE relay_challenges SET used=1 WHERE id=?", (matched["id"],))
+        return True
 
     def pending_commands(self, device_id: str) -> list[dict[str, Any]]:
         now = self.clock()

@@ -8,12 +8,73 @@ the permission generation checks and emergency release can be tested for real.
 
 from __future__ import annotations
 
+import copy
 import json
 import threading
 from pathlib import Path
 from typing import Any
 
+from ..ax_tree import locate_element as locate_ax_element
 from .base import CuaDriver
+
+
+def _default_ax_tree(windows: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    window = (windows or [{}])[0] if windows else {}
+    pid = int(window.get("pid") or 4242)
+    window_id = int(window.get("window_id") or 101)
+    bounds = dict(
+        window.get("bounds") or {"x": 0, "y": 0, "width": 800, "height": 600}
+    )
+
+    def node(
+        node_id: str,
+        name: str,
+        role: str,
+        automation_id: str | None,
+        children: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        path = [int(part) for part in node_id.split(".")] if node_id != "0" else []
+        locator: dict[str, Any] = (
+            {"strategy": "automation_id", "automation_id": automation_id}
+            if automation_id
+            else {"strategy": "name_role", "name": name, "role": role}
+        )
+        locator.update({"path": path, "node_id": node_id})
+        return {
+            "node_id": node_id,
+            "name": name,
+            "role": role,
+            "automation_id": automation_id,
+            "class_name": None,
+            "bounds": dict(bounds),
+            "enabled": True,
+            "offscreen": False,
+            "patterns": [],
+            "locator": locator,
+            "children": children or [],
+        }
+
+    button = node("0.0", "OK", "Button", "ok-button")
+    edit = node("0.1", "Search", "Edit", None)
+    root = node(
+        "0", str(window.get("title") or "Fake window"), "Window", "fake-window", [button, edit]
+    )
+    return {
+        "ok": True,
+        "tree_id": "fake-tree",
+        "backend": "fake",
+        "platform": "fake",
+        "window_id": window_id,
+        "pid": pid,
+        "root": root,
+        "node_count": 3,
+        "truncated": False,
+        "truncation_reasons": [],
+        "unreadable_nodes": 0,
+        "limits": {},
+        "elapsed_ms": 0.0,
+        "synthetic_root": False,
+    }
 
 
 class FakeCuaDriver(CuaDriver):
@@ -27,9 +88,13 @@ class FakeCuaDriver(CuaDriver):
         fail_on: set[str] | None = None,
         block_on: str | None = None,
         windows: list[dict[str, Any]] | None = None,
+        ax_tree: dict[str, Any] | None = None,
+        launched_pid: int = 4321,
     ) -> None:
         super().__init__(artifact_dir=artifact_dir, guard=guard)
         self.calls: list[dict[str, Any]] = []
+        self.launched_pid = int(launched_pid)
+        self._ax_tree = ax_tree or _default_ax_tree(windows)
         self.held_keys: set[str] = set()
         self.held_buttons: set[str] = set()
         self.release_count = 0
@@ -63,7 +128,14 @@ class FakeCuaDriver(CuaDriver):
             raise RuntimeError(f"fake driver failed {action}")
 
     def capabilities(self) -> dict[str, Any]:
-        return {**super().capabilities(), "driver": self.name, "fake": True}
+        base = super().capabilities()
+        base["features"] = {
+            "ax_tree": True,
+            "element_locator": True,
+            "open_application": True,
+            "helper_broker": True,
+        }
+        return {**base, "driver": self.name, "fake": True}
 
     def screenshot(self, **kwargs: Any) -> dict[str, Any]:
         self._check_guard()
@@ -242,6 +314,85 @@ class FakeCuaDriver(CuaDriver):
         self._check_guard()
         self._record("write_clipboard", text=text)
         return {"action": "write", "characters": len(text)}
+
+    def ax_tree(self, **kwargs: Any) -> dict[str, Any]:
+        self._check_guard()
+        self._record("ax_tree", **kwargs)
+        self._maybe_fail("ax_tree")
+        result = copy.deepcopy(self._ax_tree)
+        requested_window = kwargs.get("window_id")
+        if requested_window is not None:
+            result["window_id"] = requested_window
+        else:
+            result["window_id"] = self._ax_tree.get("window_id")
+        requested_pid = kwargs.get("pid")
+        if requested_pid is not None:
+            result["pid"] = requested_pid
+        result["limits"] = {
+            "max_depth": kwargs.get("max_depth"),
+            "max_nodes": kwargs.get("max_nodes"),
+            "timeout_seconds": kwargs.get("timeout_seconds"),
+        }
+        return result
+
+    def locate_element(self, *, locator: Any = None, **kwargs: Any) -> dict[str, Any]:
+        self._check_guard()
+        self._record("locate_element", locator=locator, **kwargs)
+        self._maybe_fail("locate_element")
+        tree = copy.deepcopy(self._ax_tree)
+        node = locate_ax_element(
+            tree,
+            locator,
+            automation_id=kwargs.get("automation_id"),
+            name=kwargs.get("name"),
+            role=kwargs.get("role"),
+            path=kwargs.get("path"),
+        )
+        return {
+            "ok": True,
+            "driver": self.name,
+            "tree_id": tree.get("tree_id"),
+            "node_id": node.get("node_id"),
+            "locator": node.get("locator"),
+            "element": node,
+        }
+
+    def open_application(
+        self,
+        *,
+        application: str | None = None,
+        executable: str | None = None,
+        args: list[str] | tuple[str, ...] | None = None,
+        **_: Any,
+    ) -> dict[str, Any]:
+        self._check_guard()
+        self._record(
+            "open_application",
+            application=application,
+            executable=executable,
+            args=list(args or ()),
+        )
+        self._maybe_fail("open_application")
+        window = next(
+            (
+                dict(item)
+                for item in self.windows
+                if int(item.get("pid") or 0) == self.launched_pid
+            ),
+            None,
+        )
+        return {
+            "action": "open_application",
+            "application": str(application or ""),
+            "executable": executable or f"{application}.exe",
+            "args": list(args or ()),
+            "pid": self.launched_pid,
+            "window": window,
+            "windows": [window] if window else [],
+            "window_found": window is not None,
+            "launch_method": "create_process",
+            "driver": self.name,
+        }
 
     def release_input(self) -> dict[str, Any]:
         keys = sorted(self.held_keys)

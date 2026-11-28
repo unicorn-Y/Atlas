@@ -1,3 +1,4 @@
+import { t } from '../../services/i18n';
 /** 待审批列表：把多条请求排成可读的卡片栈；状态与决定全部由调用方持有。 */
 import { cn } from '../../ui/cn';
 import { ApprovalCard } from './ApprovalCard';
@@ -34,30 +35,30 @@ export interface ApprovalPanelProps {
  * @returns 无副作用的面板；单条卡片通过 requestKey 绑定回调。
  */
 export function ApprovalPanel({
-  approvals, onAllow, onReject, onAlways, title = '待审批操作', emptyLabel = '没有待审批的操作',
+  approvals, onAllow, onReject, onAlways, title = t("待审批操作"), emptyLabel = '没有待审批的操作',
   allowLabel, rejectLabel, allowAlwaysLabel, permissionMode, onChangePermissionMode, className,
 }: ApprovalPanelProps) {
   if (approvals.length === 0 && emptyLabel === null) return null;
   return <section className={cn('flex w-full flex-col gap-2.5', className)} data-approval-panel="">
     <header className="flex items-baseline justify-between gap-2 px-1">
       <h2 className="m-0 text-[13px] font-semibold text-heading">{title}</h2>
-      <span className="text-[12px] text-fg-3">{approvals.length} 项</span>
+      <span className="text-[12px] text-fg-3">{t(`${approvals.length} 项`)}</span>
     </header>
     {onChangePermissionMode !== undefined && <div className="flex flex-wrap items-center gap-2 rounded-lg bg-sunken px-3 py-2 text-[12px]">
       <label className="flex items-center gap-2 text-fg-2">
-        权限模式
-        <select aria-label="审批期间切换权限模式" value={permissionMode ?? 'ask_writes'}
+        {t("权限模式")}
+        <select aria-label={t("审批期间切换权限模式")} value={permissionMode ?? 'ask_writes'}
           onChange={(event) => onChangePermissionMode(event.currentTarget.value as NonNullable<ApprovalPanelProps['permissionMode']>, false)}
           className="rounded-md border border-line bg-card px-2 py-1 text-fg">
-          <option value="read_only">只读</option><option value="ask_writes">写入时询问</option>
-          <option value="ask_each">每次询问</option><option value="full_access">完全访问</option>
+          <option value="read_only">{t(`只读`)}</option><option value="ask_writes">{t(`写入时询问`)}</option>
+          <option value="ask_each">{t(`每次询问`)}</option><option value="full_access">{t(`完全访问`)}</option>
         </select>
       </label>
       <label className="flex items-center gap-1.5 text-fg-2">
-        <input type="checkbox" aria-label="记住 Full Access" onChange={(event) => {
+        <input type="checkbox" aria-label={t("记住 Full Access")} onChange={(event) => {
           if (event.currentTarget.checked) onChangePermissionMode('full_access', true);
         }} />
-        记住 Full Access
+        {t("记住 Full Access")}
       </label>
     </div>}
     {approvals.length === 0

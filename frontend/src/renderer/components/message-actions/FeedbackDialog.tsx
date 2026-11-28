@@ -1,3 +1,4 @@
+import { t } from '../../services/i18n';
 import { Button } from '../../ui/Button';
 import { Dialog } from '../../ui/Dialog';
 import { Checkbox } from '../primitives/Checkbox';
@@ -39,17 +40,17 @@ export function FeedbackDialog({ trajectory }: { trajectory?: TrajectorySummary 
     >
       <div className="grid gap-1">
         <div className="flex items-center gap-2">
-          <h2 className="m-0 text-[15px] font-semibold text-heading">{negative ? '告诉我们哪里不对' : '记录这次好评'}</h2>
-          <Tag tone={negative ? 'danger' : 'success'}>{negative ? '点踩' : '点赞'}</Tag>
+          <h2 className="m-0 text-[15px] font-semibold text-heading">{negative ? t("告诉我们哪里不对") : t("记录这次好评")}</h2>
+          <Tag tone={negative ? 'danger' : 'success'}>{negative ? t("点踩") : t("点赞")}</Tag>
         </div>
         <p className="m-0 text-[12px] leading-[1.5] text-fg-3">
           {negative
-            ? '选择最接近的原因，可以补充说明；这些记录只用于本地复盘与改进。'
-            : '可以补充说明哪些地方做得好；点赞不会附带轨迹摘要。'}
+            ? t("选择最接近的原因，可以补充说明；这些记录只用于本地复盘与改进。")
+            : t("可以补充说明哪些地方做得好；点赞不会附带轨迹摘要。")}
         </p>
       </div>
 
-      {negative && <div role="group" aria-label="反馈原因" className="flex flex-wrap gap-1.5">
+      {negative && <div role="group" aria-label={t("反馈原因")} className="flex flex-wrap gap-1.5">
         {FEEDBACK_REASONS.map((reason) => {
           const active = view.reasons.includes(reason.id);
           return <button
@@ -66,9 +67,9 @@ export function FeedbackDialog({ trajectory }: { trajectory?: TrajectorySummary 
       </div>}
 
       <label className="grid gap-1">
-        <span className="text-[12px] font-medium text-fg-2">补充说明（可选）</span>
+        <span className="text-[12px] font-medium text-fg-2">{t(`补充说明（可选）`)}</span>
         <Textarea
-          aria-label="补充说明"
+          aria-label={t("补充说明")}
           rows={4}
           maxRows={6}
           maxLength={feedbackNoteLimit}
@@ -85,13 +86,13 @@ export function FeedbackDialog({ trajectory }: { trajectory?: TrajectorySummary 
           checked={view.includeTrajectory}
           disabled={view.submitting || !trajectory}
           onChange={(checked) => feedbackDialog.setIncludeTrajectory(checked)}
-          label="附带本轮脱敏轨迹摘要"
-          description="只包含轮次、事件数、工具名称和错误数，不包含任何消息正文、参数或路径；摘要 ID 保存在本地反馈账本，便于复盘。"
+          label={t("附带本轮脱敏轨迹摘要")}
+          description={t("只包含轮次、事件数、工具名称和错误数，不包含任何消息正文、参数或路径；摘要 ID 保存在本地反馈账本，便于复盘。")}
         />
         <span className="pl-6 font-mono text-[10.5px] text-fg-3" data-trajectory-id>
           {trajectory
-            ? `${view.includeTrajectory ? 'ID' : '可用摘要'}：${trajectory.id} · ${trajectory.events} 个事件 · ${trajectory.tools.length} 个工具`
-            : '这一轮还没有可用的轨迹摘要'}
+            ? t(`${view.includeTrajectory ? 'ID' : '可用摘要'}：${trajectory.id} · ${trajectory.events} 个事件 · ${trajectory.tools.length} 个工具`)
+            : t("这一轮还没有可用的轨迹摘要")}
         </span>
       </div>}
 
@@ -99,12 +100,12 @@ export function FeedbackDialog({ trajectory }: { trajectory?: TrajectorySummary 
 
       <div className="flex items-center justify-between gap-2">
         <span className="min-w-0 truncate text-[11px] text-fg-3" title={reasonLabels.join('、')}>
-          {reasonLabels.length ? `已选：${reasonLabels.join('、')}` : negative ? '可以只选原因，不写说明' : '点赞会立刻记录'}
+          {reasonLabels.length ? t(`已选：${reasonLabels.join('、')}`) : negative ? t("可以只选原因，不写说明") : t("点赞会立刻记录")}
         </span>
         <span className="flex gap-2">
-          <Button type="button" variant="ghost" disabled={view.submitting} onClick={() => feedbackDialog.close()}>取消</Button>
+          <Button type="button" variant="ghost" disabled={view.submitting} onClick={() => feedbackDialog.close()}>{t(`取消`)}</Button>
           <Button type="submit" variant="primary" disabled={view.submitting}>
-            {view.submitting ? '正在提交…' : negative ? '提交反馈' : '记录点赞'}
+            {view.submitting ? t("正在提交…") : negative ? t("提交反馈") : t("记录点赞")}
           </Button>
         </span>
       </div>

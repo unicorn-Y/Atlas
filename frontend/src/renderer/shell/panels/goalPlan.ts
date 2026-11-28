@@ -1,3 +1,4 @@
+import { t } from '../../services/i18n';
 import type { AgentEvent } from '../../../types/runtime';
 
 /* Plan Mode progress ------------------------------------------------- */
@@ -169,15 +170,15 @@ export interface GoalActionInput {
 
 /** The button state is data-driven; when it cannot act it carries the reason instead of guessing. */
 export function goalActionState({ connected, hasGoal, status, busy = false }: GoalActionInput): GoalActionState {
-  if (!connected) return { action: null, disabled: true, label: '暂停', reason: '后端未连接，无法暂停或继续目标。' };
-  if (!hasGoal) return { action: null, disabled: true, label: '暂停', reason: '当前没有可以暂停的目标。' };
-  if (busy) return { action: null, disabled: true, label: '处理中', reason: '正在处理上一个操作。' };
+  if (!connected) return { action: null, disabled: true, label: t("暂停"), reason: '后端未连接，无法暂停或继续目标。' };
+  if (!hasGoal) return { action: null, disabled: true, label: t("暂停"), reason: '当前没有可以暂停的目标。' };
+  if (busy) return { action: null, disabled: true, label: t("处理中"), reason: '正在处理上一个操作。' };
   switch (status) {
-    case 'active': return { action: 'pause', disabled: false, label: '暂停' };
-    case 'paused': return { action: 'resume', disabled: false, label: '继续' };
-    case 'done': return { action: null, disabled: true, label: '暂停', reason: '目标已达成，不能再暂停或继续。' };
-    case 'cleared': return { action: null, disabled: true, label: '暂停', reason: '目标已清除，不能再暂停或继续。' };
-    default: return { action: null, disabled: true, label: '暂停', reason: '目标状态未知，暂不能操作。' };
+    case 'active': return { action: 'pause', disabled: false, label: t("暂停") };
+    case 'paused': return { action: 'resume', disabled: false, label: t("继续") };
+    case 'done': return { action: null, disabled: true, label: t("暂停"), reason: '目标已达成，不能再暂停或继续。' };
+    case 'cleared': return { action: null, disabled: true, label: t("暂停"), reason: '目标已清除，不能再暂停或继续。' };
+    default: return { action: null, disabled: true, label: t("暂停"), reason: '目标状态未知，暂不能操作。' };
   }
 }
 
@@ -185,13 +186,13 @@ export interface GoalStatusMeta { label: string; cssVar: string; blocked: boolea
 
 /** `blocked` is a derived presentation of paused + a blocked verdict, matching the Goals page. */
 export function goalStatusMeta(status?: string | null, verdict?: string | null): GoalStatusMeta {
-  if (status === 'paused' && verdict === 'blocked') return { label: '卡住了', cssVar: 'var(--danger)', blocked: true };
+  if (status === 'paused' && verdict === 'blocked') return { label: t("卡住了"), cssVar: 'var(--danger)', blocked: true };
   switch (status) {
-    case 'active': return { label: '进行中', cssVar: 'var(--brand)', blocked: false };
-    case 'paused': return { label: '已暂停', cssVar: 'var(--fg-3)', blocked: false };
-    case 'done': return { label: '已达成', cssVar: 'var(--ok)', blocked: false };
-    case 'cleared': return { label: '已清除', cssVar: 'var(--fg-3)', blocked: false };
-    default: return { label: '未开始', cssVar: 'var(--fg-3)', blocked: false };
+    case 'active': return { label: t("进行中"), cssVar: 'var(--brand)', blocked: false };
+    case 'paused': return { label: t("已暂停"), cssVar: 'var(--fg-3)', blocked: false };
+    case 'done': return { label: t("已达成"), cssVar: 'var(--ok)', blocked: false };
+    case 'cleared': return { label: t("已清除"), cssVar: 'var(--fg-3)', blocked: false };
+    default: return { label: t("未开始"), cssVar: 'var(--fg-3)', blocked: false };
   }
 }
 

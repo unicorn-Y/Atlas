@@ -90,7 +90,7 @@ async def ws_chat(
     Event types: run.started, run.status, run.phase, message.delta,
     message.completed, tool.started, tool.completed, approval.required,
     approval.responded, artifact.updated, run.paused, run.resumed,
-    run.completed, run.failed, run.cancelled
+    run.completed, run.failed, run.cancelled, run.stalled
     """
     conn_id = str(uuid.uuid4())
     await services.runtime_mgr.connect(ws, conn_id)

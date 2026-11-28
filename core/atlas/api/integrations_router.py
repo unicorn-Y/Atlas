@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -15,7 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel
 
 from atlas.api.app_services import AppServices
-from atlas.api.dependencies import get_app_services
+from atlas.api.dependencies import get_app_services, get_optional_app_services
 from atlas.config import get_config
 from atlas.connectors.authorization_flows import TRANSPORT, authorize_connector
 from atlas.connectors.registry import (
@@ -28,6 +29,7 @@ from atlas.credentials.connector_credentials import (
     ConnectorCredentialNotConfigured,
     connector_credentials,
 )
+from atlas.origin_guard import TOKEN_HEADER, is_trusted
 from atlas.runtime import hub_control
 from atlas.ssh import ssh_workspaces
 
@@ -103,17 +105,101 @@ async def update_busy_status(req: dict[str, Any], services: Annotated[AppService
     return result
 
 
+def _require_trusted_origin(request: Request) -> None:
+    """Mirror of the app-level OriginGuard rule for standalone mounts.
+
+    Idle-task mutation also exists behind the composed app middleware; this
+    keeps a router-only mount from becoming an unauthenticated local actuator.
+    """
+    trusted = is_trusted(
+        request.headers.get("origin"),
+        request.headers.get(TOKEN_HEADER),
+        fetch_site=request.headers.get("sec-fetch-site"),
+    )
+    if not trusted:
+        raise HTTPException(status_code=403, detail="Requests from this origin are not allowed")
+
+
 def _idle_queue():
     from atlas.background_tasks import IdleTaskQueue
     return IdleTaskQueue(get_config().db_path.parent / "idle-tasks.db")
 
 
+def _idle_task(queue, task_id: str):
+    task = queue.get(task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="idle task not found")
+    return task
+
+
+def _idle_transition_error(exc: Exception) -> HTTPException:
+    from atlas.background_tasks import IdleTaskNotFoundError, IdleTaskTransitionError
+    if isinstance(exc, IdleTaskNotFoundError):
+        return HTTPException(status_code=404, detail="idle task not found")
+    if isinstance(exc, IdleTaskTransitionError):
+        return HTTPException(
+            status_code=409,
+            detail=f"任务当前状态为 {exc.current}，不能转为 {exc.target}",
+        )
+    return HTTPException(status_code=409, detail=str(exc))
+
+
+def _idle_manager(services: AppServices):
+    manager = getattr(services, "runtime_mgr", None)
+    if manager is None or not hasattr(manager, "runs"):
+        raise HTTPException(status_code=503, detail="runtime manager is not available")
+    return manager
+
+
+# Keep strong references to resume tasks so the loop cannot collect them
+# mid-flight (RUF006); each task drops itself on completion.
+_IDLE_RESUME_TASKS: set[asyncio.Task[Any]] = set()
+
+
+async def _resume_idle_run(queue, task_id: str, manager: Any, run: Any) -> None:
+    """Continue a paused task's original run after a service restart."""
+    from atlas.background_tasks import IdleTaskNotFoundError, IdleTaskTransitionError
+    from atlas.api.run_drive import resume_run_after_restart
+
+    taken = False
+    try:
+        taken = await resume_run_after_restart(run, manager)
+    except asyncio.CancelledError:
+        raise
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError,
+            ImportError, LookupError, TimeoutError, sqlite3.Error):
+        taken = False
+    if taken:
+        try:
+            queue.mark_resume_pending(task_id, False)
+        except (IdleTaskNotFoundError, IdleTaskTransitionError):
+            return
+        return
+    try:
+        run.status = "failed"
+        queue.finish(
+            task_id, "failed",
+            "无法从原运行恢复：缺少可重放的请求上下文，或工作区规则需要重新确认信任",
+        )
+    except (IdleTaskNotFoundError, IdleTaskTransitionError):
+        return
+
+
 @router.get("/api/idle-tasks")
 async def list_idle_tasks() -> dict[str, Any]:
-    return {"tasks": _idle_queue().list()}
+    tasks = _idle_queue().list()
+    return {
+        "tasks": tasks,
+        "counts": {
+            status: sum(1 for task in tasks if task.get("status") == status)
+            for status in ("queued", "running", "paused", "failed")
+        },
+        "resident": sum(1 for task in tasks if task.get("resident")),
+    }
 
 
-@router.post("/api/idle-tasks", status_code=201)
+@router.post("/api/idle-tasks", status_code=201,
+             dependencies=[Depends(_require_trusted_origin)])
 async def add_idle_task(req: dict[str, Any]) -> dict[str, Any]:
     import uuid
     try:
@@ -127,7 +213,8 @@ async def add_idle_task(req: dict[str, Any]) -> dict[str, Any]:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-@router.put("/api/idle-tasks/order")
+@router.put("/api/idle-tasks/order",
+            dependencies=[Depends(_require_trusted_origin)])
 async def reorder_idle_tasks(req: dict[str, Any]) -> dict[str, Any]:
     try:
         _idle_queue().reorder(req.get("ids", []))
@@ -136,17 +223,172 @@ async def reorder_idle_tasks(req: dict[str, Any]) -> dict[str, Any]:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-@router.delete("/api/idle-tasks/{task_id}")
-async def remove_idle_task(task_id: str) -> dict[str, Any]:
-    _idle_queue().remove(task_id)
+@router.delete("/api/idle-tasks/{task_id}",
+               dependencies=[Depends(_require_trusted_origin)])
+async def remove_idle_task(
+    task_id: str,
+    services: Annotated[AppServices | None, Depends(get_optional_app_services)],
+) -> dict[str, Any]:
+    """Delete a task; a live idle run is cancelled first, never orphaned."""
+    queue = _idle_queue()
+    task = queue.get(task_id)
+    if task is None:
+        return {"deleted": False}
+    if task.get("status") in {"running", "paused"}:
+        manager = getattr(services, "runtime_mgr", None) if services is not None else None
+        if manager is None:
+            raise HTTPException(status_code=503, detail="runtime manager is not available")
+        run_id = str(task.get("run_id") or "")
+        run = manager.runs.get(run_id) if run_id else None
+        if run is not None and str(getattr(run, "status", "")) not in {
+            "completed", "failed", "cancelled",
+        }:
+            from atlas.api import gateway_run_controller
+            outcome = await gateway_run_controller.cancel(manager, run_id)
+            if outcome.error:
+                raise HTTPException(status_code=409, detail=outcome.error)
+    queue.remove(task_id)
     return {"deleted": True}
 
 
-@router.post("/api/idle-tasks/{task_id}/run-now")
+@router.post("/api/idle-tasks/{task_id}/run-now",
+             dependencies=[Depends(_require_trusted_origin)])
 async def run_idle_task_now(task_id: str) -> dict[str, Any]:
     if not _idle_queue().request_run_now(task_id):
         raise HTTPException(status_code=404, detail="queued task not found")
     return {"queued": True}
+
+
+@router.post("/api/idle-tasks/{task_id}/pause",
+             dependencies=[Depends(_require_trusted_origin)])
+async def pause_idle_task(
+    task_id: str,
+    services: Annotated[AppServices, Depends(get_app_services)],
+) -> dict[str, Any]:
+    """Pause a running idle task and its live run, retaining run/overlay."""
+    from atlas.api import gateway_run_controller
+
+    queue = _idle_queue()
+    task = _idle_task(queue, task_id)
+    if task["status"] == "paused":
+        return {"task": task, "already": True}
+    if task["status"] != "running":
+        raise HTTPException(
+            status_code=409, detail=f"任务当前状态为 {task['status']}，不能暂停",
+        )
+    run_id = str(task.get("run_id") or "")
+    if not run_id:
+        raise HTTPException(status_code=409, detail="任务还没有绑定运行，无法暂停")
+    manager = _idle_manager(services)
+    outcome = await gateway_run_controller.pause(manager, run_id)
+    if outcome.error:
+        raise HTTPException(status_code=409, detail=outcome.error)
+    try:
+        row = queue.mark_paused(task_id, run_id)
+    except (ValueError, LookupError) as exc:
+        raise _idle_transition_error(exc) from exc
+    return {"task": row}
+
+
+@router.post("/api/idle-tasks/{task_id}/resume",
+             dependencies=[Depends(_require_trusted_origin)])
+async def resume_idle_task(
+    task_id: str,
+    services: Annotated[AppServices, Depends(get_app_services)],
+) -> dict[str, Any]:
+    """Continue the original run: live pause, or replay after a restart."""
+    from atlas.api import gateway_run_controller
+
+    queue = _idle_queue()
+    task = _idle_task(queue, task_id)
+    if task["status"] == "running":
+        return {"task": task, "already": True}
+    if task["status"] != "paused":
+        raise HTTPException(
+            status_code=409, detail=f"任务当前状态为 {task['status']}，不能续跑",
+        )
+    run_id = str(task.get("run_id") or "")
+    if not run_id:
+        raise HTTPException(status_code=409, detail="任务没有原始运行记录，无法续跑；请重试")
+    manager = _idle_manager(services)
+    run = manager.runs.get(run_id)
+    if run is None:
+        raise HTTPException(
+            status_code=409,
+            detail="原运行已不在运行时内存中，无法从原 run 续跑；请使用重试重新排队。",
+        )
+    run_status = str(getattr(run, "status", "") or "")
+    if run_status == "paused":
+        outcome = await gateway_run_controller.resume(manager, run_id)
+        if outcome.error:
+            raise HTTPException(status_code=409, detail=outcome.error)
+        try:
+            row = queue.mark_running(task_id, run_id, reset_timer=False)
+        except (ValueError, LookupError) as exc:
+            raise _idle_transition_error(exc) from exc
+        return {"task": row, "resumed_from_run": run_id}
+    if run_status == "running":
+        # The run was restarted outside the queue loop; adopt it again.
+        try:
+            row = queue.mark_running(task_id, run_id, reset_timer=False)
+        except (ValueError, LookupError) as exc:
+            raise _idle_transition_error(exc) from exc
+        return {"task": row, "already": True}
+    if run_status != "failed":
+        raise HTTPException(
+            status_code=409,
+            detail=f"原运行状态为 {run_status}，无法从原 run 续跑；请使用重试重新排队。",
+        )
+    if not str(getattr(run, "conversation_id", "") or "").strip():
+        raise HTTPException(status_code=409, detail="原运行缺少会话上下文，无法续跑；请重试")
+    if str(getattr(run, "executor", "atlas") or "atlas") != "atlas":
+        raise HTTPException(status_code=409, detail="原运行由外部执行器驱动，无法在这里续跑；请重试")
+    if not str(getattr(run, "user_input", "") or "").strip():
+        raise HTTPException(status_code=409, detail="原运行没有可重放的原始请求，无法续跑；请重试")
+    # Prevent the queue loop from treating the restart-recovered run as a
+    # terminal failure while resume_run_after_restart rebuilds its context.
+    run.status = "running"
+    try:
+        row = queue.mark_running(task_id, run_id, resume_pending=True)
+    except (ValueError, LookupError) as exc:
+        run.status = "failed"
+        raise _idle_transition_error(exc) from exc
+    resume_task = asyncio.create_task(
+        _resume_idle_run(queue, task_id, manager, run),
+        name=f"atlas-idle-resume-{run_id}",
+    )
+    _IDLE_RESUME_TASKS.add(resume_task)
+    resume_task.add_done_callback(_IDLE_RESUME_TASKS.discard)
+    return {"task": row, "resumed_from_run": run_id}
+
+
+@router.post("/api/idle-tasks/{task_id}/retry",
+             dependencies=[Depends(_require_trusted_origin)])
+async def retry_idle_task(
+    task_id: str,
+    services: Annotated[AppServices | None, Depends(get_optional_app_services)],
+) -> dict[str, Any]:
+    """Re-queue a failed/cancelled task at its existing queue position."""
+    from atlas.background_tasks import IDLE_TASK_RETRYABLE_STATUSES
+
+    queue = _idle_queue()
+    task = _idle_task(queue, task_id)
+    if task["status"] not in IDLE_TASK_RETRYABLE_STATUSES:
+        raise HTTPException(
+            status_code=409, detail=f"任务当前状态为 {task['status']}，不能重试",
+        )
+    run_id = str(task.get("run_id") or "")
+    manager = getattr(services, "runtime_mgr", None) if services is not None else None
+    run = manager.runs.get(run_id) if manager is not None and run_id else None
+    if run is not None and str(getattr(run, "status", "")) in {"running", "paused", "waiting"}:
+        raise HTTPException(
+            status_code=409, detail="原运行仍在进行；请先暂停或取消原运行再重试。",
+        )
+    try:
+        row = queue.retry(task_id)
+    except (ValueError, LookupError) as exc:
+        raise _idle_transition_error(exc) from exc
+    return {"task": row}
 
 
 @router.get("/api/mail-trigger")

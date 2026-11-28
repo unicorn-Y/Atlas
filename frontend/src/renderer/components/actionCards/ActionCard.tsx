@@ -1,3 +1,4 @@
+import { t } from '../../services/i18n';
 import { useEffect, useRef, useState } from 'react';
 import type { ActionCardAction, ActionCardDispatch, ActionCardFields, ActionCardProposal } from './contracts.js';
 import type { ActionCardPolicy } from './policy.js';
@@ -41,23 +42,23 @@ export function ActionCard({ card, dispatch, policy }: {
     const verbCheck = checkActionVerb(policy, card, action.verb);
     const payloadCheck = checkActionPayload(policy, card, action.verb, action.payload);
     if (!verbCheck.ok || !payloadCheck.ok) {
-      setError(verbCheck.reason ?? payloadCheck.reason ?? '操作未通过安全校验。');
+      setError(verbCheck.reason ?? payloadCheck.reason ?? t("操作未通过安全校验。"));
       return;
     }
     attempted.current.add(action.verb);
     setConfirmVerb(undefined);
     setBusyVerb(action.verb);
-    setMessage('正在执行…');
+    setMessage(t("正在执行…"));
     setError('');
     const run = generation.current;
     try {
       const payload: ActionCardFields | undefined = action.payload;
       await dispatch({ cardId: card.cardId, action: card.action, verb: action.verb, ...(payload ? { payload } : {}) });
       if (run !== generation.current) return;
-      setMessage('操作已提交');
+      setMessage(t("操作已提交"));
     } catch (cause) {
       if (run !== generation.current) return;
-      setError(cause instanceof Error ? cause.message : '操作未能提交');
+      setError(cause instanceof Error ? cause.message : t("操作未能提交"));
       setMessage('');
     } finally {
       if (run === generation.current) setBusyVerb(undefined);
@@ -98,7 +99,7 @@ export function ActionCard({ card, dispatch, policy }: {
           payloadReason: payloadCheck.reason,
         });
         const disabled = reason !== undefined || busyVerb !== undefined || attemptedAlready;
-        const label = busyVerb === action.verb ? '处理中…' : attemptedAlready ? '已执行' : action.label;
+        const label = busyVerb === action.verb ? t("处理中…") : attemptedAlready ? t("已执行") : action.label;
         return <span key={action.verb} className="inline-flex" title={disabled && reason ? reason : undefined}>
           <button type="button" disabled={disabled} aria-describedby={disabled && reason ? `action-card-${card.cardId}-${action.verb}-reason` : undefined}
             className="rounded-lg border border-line bg-surface px-3 py-1.5 text-[12px] text-fg hover:bg-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand disabled:cursor-not-allowed disabled:opacity-50"
@@ -107,16 +108,16 @@ export function ActionCard({ card, dispatch, policy }: {
         </span>;
       })}
     </div>
-    {confirmedAction && <div role="group" aria-label="确认执行操作" className="grid gap-2 border-t border-warn bg-warn-soft px-3.5 py-2.5">
-      <p className="m-0 text-[12px] text-fg">确认执行“{confirmedAction.label}”？此操作只提交一次。</p>
+    {confirmedAction && <div role="group" aria-label={t("确认执行操作")} className="grid gap-2 border-t border-warn bg-warn-soft px-3.5 py-2.5">
+      <p className="m-0 text-[12px] text-fg">{t(`确认执行“${confirmedAction.label}”？此操作只提交一次。`)}</p>
       <div className="flex flex-wrap gap-2">
         <button type="button" disabled={busyVerb !== undefined} onClick={() => void execute(confirmedAction)}
-          className="rounded-lg bg-brand px-3 py-1.5 text-[12px] font-medium text-on-primary hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50">确认执行</button>
+          className="rounded-lg bg-brand px-3 py-1.5 text-[12px] font-medium text-on-primary hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50">{t("确认执行")}</button>
         <button type="button" disabled={busyVerb !== undefined} onClick={() => setConfirmVerb(undefined)}
-          className="rounded-lg border border-line px-3 py-1.5 text-[12px] text-fg hover:bg-hover">取消</button>
+          className="rounded-lg border border-line px-3 py-1.5 text-[12px] text-fg hover:bg-hover">{t("取消")}</button>
       </div>
     </div>}
-    {error && <p role="alert" className="m-0 border-t border-line px-3.5 py-2 text-[12px] text-danger">执行失败：{error}</p>}
+    {error && <p role="alert" className="m-0 border-t border-line px-3.5 py-2 text-[12px] text-danger">{t(`执行失败：${error}`)}</p>}
     <span className={error ? 'sr-only' : 'px-3.5 pb-2 text-[11px] text-fg-3'} role="status" aria-live="polite">{message}</span>
   </section>;
 }
@@ -128,7 +129,7 @@ function disabledReason(card: ActionCardProposal, action: ActionCardAction, chec
 }): string | undefined {
   if (card.disabledReason) return card.disabledReason;
   if (action.disabled === true) return action.unavailableReason ?? `${action.label} 当前不可用。`;
-  if (!checks.hasDispatch) return '此卡片尚未连接到可用操作。';
+  if (!checks.hasDispatch) return t("此卡片尚未连接到可用操作。");
   if (checks.verbReason) return checks.verbReason;
   if (checks.payloadReason) return checks.payloadReason;
   return action.unavailableReason;
@@ -137,5 +138,5 @@ function disabledReason(card: ActionCardProposal, action: ActionCardAction, chec
 function displayValue(value: unknown): string {
   if (typeof value === 'string') return value.slice(0, 1000);
   if (value === null || typeof value === 'number' || typeof value === 'boolean') return String(value);
-  try { return JSON.stringify(value).slice(0, 1000); } catch { return '[无法显示]'; }
+  try { return JSON.stringify(value).slice(0, 1000); } catch { return t("[无法显示]"); }
 }

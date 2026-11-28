@@ -14,6 +14,7 @@ from atlas.api.agent_skills_router import router as agent_skills_router
 from atlas.api.app_services import AppServices
 from atlas.api.approval_router import router as approval_router
 from atlas.api.artifact_sites_router import router as artifact_sites_router
+from atlas.api.attachments_router import router as attachments_router
 from atlas.api.automation_router import automation_router
 from atlas.api.browser_router import router as browser_router
 from atlas.api.capability_probes_router import router as capability_probes_router
@@ -31,6 +32,7 @@ from atlas.api.diagnostics_router import router as diagnostics_router
 from atlas.api.deepseek_import_router import router as deepseek_import_router
 from atlas.api.deepseek_account_router import router as deepseek_account_router
 from atlas.api.dns_router import router as dns_router
+from atlas.api.estop_router import router as estop_router
 from atlas.api.evolution_router import evolution_router
 from atlas.api.expert_mode_router import router as expert_mode_router
 from atlas.api.extension_packages_router import router as extension_packages_router
@@ -53,19 +55,23 @@ from atlas.api.mcp_resources_lazy_router import router as mcp_resources_router
 from atlas.api.memory_library_router import router as memory_library_router
 from atlas.api.memory_router import router as memory_router
 from atlas.api.mobile_preview_router import router as mobile_preview_router
+from atlas.api.moa_router import router as moa_router
 from atlas.api.model_catalog_preferences_router import router as model_catalog_preferences_router
 from atlas.api.model_routes_router import router as model_routes_router
 from atlas.api.models_settings_router import router as models_settings_router
 from atlas.api.network_settings_router import router as network_settings_router
 from atlas.api.websearch_settings_router import websearch_settings_router
 from atlas.api.notion_integration_router import router as notion_integration_router
+from atlas.api.openai_compat_production import build_openai_compat_router
 from atlas.api.feedback_router import router as feedback_router
+from atlas.api.feedback_tickets_router import router as feedback_tickets_router
 from atlas.api.office_router import router as office_router
 from atlas.api.output_style_settings_router import router as output_style_settings_router
 from atlas.api.personal_todos_router import router as personal_todos_router
 from atlas.api.pets_router import router as pets_router
 from atlas.api.plan_simulate_router import router as plan_simulate_router
 from atlas.api.plugins_router import router as plugins_router
+from atlas.api.plugins_ui_router import router as plugins_ui_router
 from atlas.api.portal_router import router as portal_router
 from atlas.api.projects_router import router as projects_router
 from atlas.api.quick_write_router import router as quick_write_router
@@ -75,6 +81,8 @@ from atlas.api.records_router import router as records_router
 from atlas.api.remote_router import RemoteAccessSurfaceGuard
 from atlas.api.remote_router import router as remote_router
 from atlas.api.remote_tasks_router import router as remote_tasks_router
+from atlas.api.resources_router import router as resources_router
+from atlas.api.task_index_router import router as task_index_router
 from atlas.api.remote_tasks_router import start_remote_tasks, stop_remote_tasks
 from atlas.api.run_limits_router import router as run_limits_router
 from atlas.api.run_replay_router import router as run_replay_router
@@ -88,6 +96,7 @@ from atlas.api.terminal_pty_router import router as terminal_pty_router
 from atlas.api.secrets_router import router as secrets_router
 from atlas.api.settings_export_router import router as settings_export_router
 from atlas.api.shares_router import router as shares_router
+from atlas.api.side_question_router import router as side_question_router
 from atlas.api.skills_market_router import router as skills_market_router
 from atlas.api.skills_router import router as skills_router
 from atlas.api.standing_orders_router import router as standing_orders_router
@@ -208,6 +217,7 @@ def create_app(
         cluster_router,
         skills_market_router,
         evolution_router,
+        estop_router,
         upstream_router,
         channel_router,
         automation_router,
@@ -217,6 +227,8 @@ def create_app(
         local_models_router,
         agent_skills_router,
         conversations_router,
+        task_index_router,
+        side_question_router,
         deliverables_router,
         team_router,
         office_router,
@@ -231,6 +243,7 @@ def create_app(
         memory_router,
         models_settings_router,
         plugins_router,
+        plugins_ui_router,
         recipe_templates_router,
         extension_packages_router,
         settings_export_router,
@@ -240,6 +253,7 @@ def create_app(
         maintenance_router,
     model_routes_router,
     plan_simulate_router,
+    moa_router,
         external_history_router,
         forge_router,
         deepseek_import_router,
@@ -267,6 +281,7 @@ def create_app(
         records_router,
         remote_router,
         remote_tasks_router,
+        resources_router,
         dashboard_router,
         skills_router,
         runtime_router,
@@ -275,6 +290,7 @@ def create_app(
         session_extras_router,
         scheduling_router,
         feedback_router,
+        feedback_tickets_router,
         terminal_pty_router,
         tools_router,
         usage_router,
@@ -283,6 +299,7 @@ def create_app(
         voice_router,
         u4_router,
         artifact_sites_router,
+        attachments_router,
         workspace_router,
         workbench_router,
         library_router,
@@ -291,6 +308,10 @@ def create_app(
         ultraplan_router,
     ):
         app.include_router(router)
+    # OpenAI-compatible surface (``/v1/chat/completions`` and ``/v1/responses``).
+    # The transport is in ``openai_compat_router``; this binds it to the app's
+    # live orchestrator so external OpenAI clients can drive Atlas locally.
+    app.include_router(build_openai_compat_router(services))
     app.include_router(memory_library_router)
     app.include_router(scenario_bundles_router)
     app.include_router(standing_orders_router)

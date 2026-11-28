@@ -1,3 +1,4 @@
+import { t } from '../../services/i18n';
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../../services/api';
 import { usePanelAlive } from './panelLifecycle';
@@ -149,24 +150,24 @@ export default function RunReplayPanel({ apiBaseUrl }: { apiBaseUrl: string }) {
   return (
     <div className="grid gap-2">
       <div className="flex flex-wrap items-center gap-2">
-        <strong className="text-[12px]">运行回放</strong>
-        <span className="text-[10.5px] text-fg-3">{visible.length} 次运行</span>
+        <strong className="text-[12px]">{t(`运行回放`)}</strong>
+        <span className="text-[10.5px] text-fg-3">{t(`${visible.length} 次运行`)}</span>
         <input
           value={filter}
           onChange={(event) => setFilter(event.target.value)}
-          placeholder="按 run id 过滤"
+          placeholder={t("按 run id 过滤")}
           className="ml-auto w-40 rounded border border-line bg-surface px-2 py-1 text-[11px]"
         />
         <button type="button" onClick={() => void loadRuns()} disabled={busy} className="rounded border border-line px-2.5 py-1 text-[11px] disabled:opacity-50">
-          {busy ? '读取中…' : '刷新'}
+          {busy ? t("读取中…") : t("刷新")}
         </button>
       </div>
       <p className="m-0 text-[11px] text-fg-3">
-        读的是每次运行已经写下的日志，只回放、不重跑。想恢复某次中断的运行，要在那次运行自己的入口点恢复，这里不会替你执行。
+        {t("读的是每次运行已经写下的日志，只回放、不重跑。想恢复某次中断的运行，要在那次运行自己的入口点恢复，这里不会替你执行。")}
       </p>
       {error ? <p role="alert" className="m-0 text-[11.5px] text-danger">{error}</p> : null}
 
-      {visible.length === 0 && !busy ? <p className="m-0 text-[11.5px] text-fg-3">还没有可回放的运行记录。</p> : null}
+      {visible.length === 0 && !busy ? <p className="m-0 text-[11.5px] text-fg-3">{t(`还没有可回放的运行记录。`)}</p> : null}
 
       <ul className="grid max-h-72 gap-1 overflow-auto">
         {visible.map((run) => (
@@ -178,8 +179,8 @@ export default function RunReplayPanel({ apiBaseUrl }: { apiBaseUrl: string }) {
             >
               <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] ${STATUS_TONE[run.status] ?? 'bg-sunken text-fg-3'}`}>{run.status}</span>
               <span className="min-w-0 flex-1 truncate font-mono text-fg-1">{run.run_id}</span>
-              <span className="shrink-0 text-[10.5px] text-fg-3">{run.event_count} 事件</span>
-              {run.bad_lines ? <span className="shrink-0 text-[10.5px] text-danger">{run.bad_lines} 行损坏</span> : null}
+              <span className="shrink-0 text-[10.5px] text-fg-3">{t(`${run.event_count} 事件`)}</span>
+              {run.bad_lines ? <span className="shrink-0 text-[10.5px] text-danger">{t(`${run.bad_lines} 行损坏`)}</span> : null}
               <span className="shrink-0 text-[10.5px] text-fg-3">{run.duration_ms ? `${(run.duration_ms / 1000).toFixed(1)}s` : ''}</span>
               <span className="shrink-0 text-[10.5px] text-fg-3">{clock(run.start_time)}</span>
             </button>
@@ -192,19 +193,19 @@ export default function RunReplayPanel({ apiBaseUrl }: { apiBaseUrl: string }) {
           <div className="flex flex-wrap items-center gap-2">
             <strong className="font-mono text-[11.5px]">{detail.run_id}</strong>
             <span className={`rounded-full px-2 py-0.5 text-[10px] ${STATUS_TONE[detail.status ?? ''] ?? 'bg-surface text-fg-3'}`}>
-              {detail.status ?? '未知'}
+              {detail.status ?? t("未知")}
             </span>
-            <span className="text-[10.5px] text-fg-3">
-              {detail.timeline_count} 个时间点{(detail.timeline_truncated || detail.truncated) ? '（已截断）' : ''}
-              {detail.model ? ` · ${detail.model}` : ''}
-              {detail.summary?.model_requests ? ` · ${detail.summary.model_requests} 次模型请求` : ''}
-              {detail.summary?.tool_calls ? ` · ${detail.summary.tool_calls} 次工具调用` : ''}
-              {typeof detail.cost_usd === 'number'
-                ? ` · $${detail.cost_usd.toFixed(4)}`
-                : detail.summary?.cost?.recorded === false ? ' · 未记录成本' : ''}
-              {checkpoints.length ? ` · ${checkpoints.length} 个检查点` : ''}
-            </span>
-            <button type="button" onClick={() => { setSelected(null); setDetail(null); setCheckpoints([]); }} className="ml-auto rounded border border-line px-2 py-0.5 text-[10.5px]">收起</button>
+            <span className="text-[10.5px] text-fg-3">{t(`
+ ${detail.timeline_count} 个时间点${(detail.timeline_truncated || detail.truncated) ? t("（已截断）") : ''}
+ ${detail.model ? ` · ${detail.model}` : ''}
+ ${detail.summary?.model_requests ? t(` · ${detail.summary.model_requests} 次模型请求`) : ''}
+ ${detail.summary?.tool_calls ? t(` · ${detail.summary.tool_calls} 次工具调用`) : ''}
+ ${typeof detail.cost_usd === 'number'
+ ? ` · $${detail.cost_usd.toFixed(4)}`
+ : detail.summary?.cost?.recorded === false ? t(" · 未记录成本") : ''}
+ ${checkpoints.length ? t(` · ${checkpoints.length} 个检查点`) : ''}
+ `)}</span>
+            <button type="button" onClick={() => { setSelected(null); setDetail(null); setCheckpoints([]); }} className="ml-auto rounded border border-line px-2 py-0.5 text-[10.5px]">{t(`收起`)}</button>
           </div>
           <ol className="grid max-h-80 gap-0.5 overflow-auto">
             {detail.timeline.map((item) => (
@@ -222,14 +223,14 @@ export default function RunReplayPanel({ apiBaseUrl }: { apiBaseUrl: string }) {
           </ol>
           {checkpoints.length ? (
             <details className="text-[11px]">
-              <summary className="cursor-pointer text-fg-2">检查点（中断后可从这里恢复，共 {checkpoints.length} 个）</summary>
+              <summary className="cursor-pointer text-fg-2">{t(`检查点（中断后可从这里恢复，共 ${checkpoints.length} 个）`)}</summary>
               <ul className="mt-1 grid gap-0.5">
                 {checkpoints.map((mark) => (
                   <li key={mark.id} className="flex items-center gap-2">
                     <span className="w-7 shrink-0 text-right font-mono text-fg-3">{mark.sequence}</span>
                     <span className="shrink-0 rounded bg-surface px-1.5 py-0.5 text-[10px] text-fg-2">{mark.kind}</span>
                     <span className="min-w-0 flex-1 truncate text-fg-2">{mark.phase ?? mark.tool_name ?? mark.state ?? '—'}</span>
-                    {mark.replay_safe ? <span className="shrink-0 text-[10px] text-[var(--ok)]">可重放</span> : null}
+                    {mark.replay_safe ? <span className="shrink-0 text-[10px] text-[var(--ok)]">{t(`可重放`)}</span> : null}
                   </li>
                 ))}
               </ul>

@@ -19,7 +19,7 @@ except ModuleNotFoundError:  # pragma: no cover - Python 3.10 compatibility
     import tomli as tomllib  # type: ignore[no-redef]
 
 import structlog
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 
 from atlas.api.app_services import AppServices
 from atlas.api.dependencies import get_app_services
@@ -583,3 +583,24 @@ async def retry_memory_diagnostics() -> dict[str, Any]:
         return {"reset": TurnQueue(path.parent).reset_attempts()}
     except sqlite3.Error as exc:
         return {"reset": 0, "error": f"{type(exc).__name__}: {exc}"}
+
+
+@router.post("/api/diagnostics/bundle")
+async def create_diagnostics_bundle_endpoint(
+    services: Annotated[AppServices, Depends(get_app_services)],
+) -> dict[str, Any]:
+    """Write one redacted diagnostics zip (report + logs + device snapshot).
+
+    The archive stays under ``DATA_ROOT/data/diagnostics``; the response returns
+    its local path so a feedback ticket can reference it. No bytes leave the
+    machine and the report's privacy flags describe the same policy.
+    """
+    from atlas.diagnostics_bundle import create_diagnostics_bundle
+
+    report = await get_diagnostics(services)
+    try:
+        return create_diagnostics_bundle(report)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"无法写入诊断包：{exc}") from exc

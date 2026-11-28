@@ -1,3 +1,4 @@
+import { t } from '../../services/i18n';
 /**
  * Microphone capture with a single release path.
  *
@@ -115,7 +116,7 @@ export class MicrophoneCapture {
   }
 
   async start(): Promise<MicrophoneAcquisition> {
-    if (this.disposed) throw new VoiceCaptureError('cancelled', '录音已取消。');
+    if (this.disposed) throw new VoiceCaptureError('cancelled', t("录音已取消。"));
     let acquired: MicrophoneAcquisition;
     try {
       acquired = await this.acquire();
@@ -124,7 +125,7 @@ export class MicrophoneCapture {
     }
     if (this.disposed) {
       stopTracks(acquired.stream);
-      throw new VoiceCaptureError('cancelled', '录音已取消。');
+      throw new VoiceCaptureError('cancelled', t("录音已取消。"));
     }
     this.stream = acquired.stream;
     try {
@@ -158,14 +159,14 @@ export class MicrophoneCapture {
   async stop(maxDurationSeconds: number): Promise<{ audio: ArrayBuffer; durationSeconds: number; usedFallback: boolean }> {
     if (!this.stream || !this.context || !(maxDurationSeconds > 0)) {
       await this.release();
-      throw new VoiceCaptureError('empty', '没有正在进行的录音。');
+      throw new VoiceCaptureError('empty', t("没有正在进行的录音。"));
     }
     const sourceRate = this.context.sampleRate;
     const chunks = this.chunks.slice();
     this.chunks = [];
     await this.release();
     const total = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
-    if (total === 0) throw new VoiceCaptureError('empty', '没有采集到音频。');
+    if (total === 0) throw new VoiceCaptureError('empty', t("没有采集到音频。"));
     const samples = new Float32Array(total);
     let offset = 0;
     for (const chunk of chunks) {
@@ -175,7 +176,7 @@ export class MicrophoneCapture {
     const maxFrames = Math.floor(maxDurationSeconds * sourceRate);
     const trimmed = samples.length > maxFrames ? samples.subarray(0, maxFrames) : samples;
     const resampled = resampleLinear(trimmed, sourceRate, TARGET_SAMPLE_RATE);
-    if (resampled.length === 0) throw new VoiceCaptureError('empty', '没有采集到音频。');
+    if (resampled.length === 0) throw new VoiceCaptureError('empty', t("没有采集到音频。"));
     return {
       audio: encodeWavPcm16(resampled),
       durationSeconds: resampled.length / TARGET_SAMPLE_RATE,

@@ -344,3 +344,10 @@ enabled = true
 # [lifecycle.restart_when_idle]
 # minimum_idle_seconds = 300.0
 # cgroup_cleanup = false             # 仅在 ExecStopPost 或显式运维调用时开启
+
+# OpenAI 兼容 API（/v1/chat/completions、/v1/responses）的执行权限。
+# 外部客户端没有交互审批通道，因此只接受 full_access / read_only / plan；
+# 默认 full_access 保持既有客户端行为，read_only 适合只读查询。
+# [openai_compat]
+# permission_mode = "full_access"
+# workspace_trusted = true

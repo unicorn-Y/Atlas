@@ -1,3 +1,4 @@
+import { t } from '../../services/i18n';
 import { Component, Fragment, type ErrorInfo, type ReactNode } from 'react';
 import { RotateCcw, TriangleAlert } from 'lucide-react';
 import { cn } from '../../ui/cn';
@@ -99,8 +100,8 @@ function SlotFailureCard({
     <div className="flex items-start gap-2.5">
       <TriangleAlert aria-hidden className={cn('mt-0.5 shrink-0 text-warn', compact ? 'size-4' : 'size-[18px]')} />
       <div className="min-w-0 flex-1">
-        <p className="m-0 text-[13px] font-medium text-fg">插槽「{slotName}」加载失败{owner ? <span className="font-normal text-fg-3"> · {owner}</span> : null}</p>
-        <p className="m-0 mt-0.5 text-[11.5px] leading-[1.45] text-fg-3">这一块已隔离，其他面板与对话不受影响。可以重载插槽；若反复失败，展开详情复制错误给插件作者。</p>
+        <p className="m-0 text-[13px] font-medium text-fg">{t(`插槽「${slotName}」加载失败`)}{owner ? <span className="font-normal text-fg-3"> · {owner}</span> : null}</p>
+        <p className="m-0 mt-0.5 text-[11.5px] leading-[1.45] text-fg-3">{t(`这一块已隔离，其他面板与对话不受影响。可以重载插槽；若反复失败，展开详情复制错误给插件作者。`)}</p>
         <pre className="mt-1 mb-0 max-h-24 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] text-fg-2">{error.message || error.name}</pre>
       </div>
     </div>
@@ -110,10 +111,10 @@ function SlotFailureCard({
         onClick={onReload}
         className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-brand px-2.5 text-[12px] font-medium text-on-primary hover:brightness-[1.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
       >
-        <RotateCcw aria-hidden className="size-3.5" />重载插槽
+        <RotateCcw aria-hidden className="size-3.5" />{t("重载插槽")}
       </button>
       {stack && <details className="min-w-0 basis-full">
-        <summary className="cursor-pointer text-[11.5px] text-fg-3 hover:text-fg">查看详情</summary>
+        <summary className="cursor-pointer text-[11.5px] text-fg-3 hover:text-fg">{t(`查看详情`)}</summary>
         <pre className="mt-1 mb-0 max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-[10.5px] leading-[1.45] text-fg-3">{stack}</pre>
       </details>}
     </div>

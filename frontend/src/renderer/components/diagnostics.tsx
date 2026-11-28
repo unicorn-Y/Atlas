@@ -1,3 +1,4 @@
+import { localizeTable, t } from '../services/i18n';
 import { cn } from '../ui/cn';
 import type { LspDiagnosticItem } from './timeline';
 
@@ -5,13 +6,13 @@ import type { LspDiagnosticItem } from './timeline';
 export const DIAGNOSTIC_TONE: Record<string, string> = {
   error: 'text-red-500', warning: 'text-amber-500', information: 'text-sky-500', hint: 'text-fg-3',
 };
-export const SEVERITY_LABEL: Record<string, string> = { error: '错误', warning: '警告', information: '提示', hint: '建议' };
+export const SEVERITY_LABEL: Record<string, string> = localizeTable({ error: '错误', warning: '警告', information: '提示', hint: t("建议") });
 
 /** 一次诊断列表的头部摘要：按严重级给一排小圆点。 */
 export function SeverityDots({ diagnostics }: { diagnostics: LspDiagnosticItem[] }) {
   const counts = new Map<string, number>();
   for (const item of diagnostics) counts.set(item.severity, (counts.get(item.severity) ?? 0) + 1);
-  return <span aria-label="问题级别" className="flex items-center gap-0.5">
+  return <span aria-label={t("问题级别")} className="flex items-center gap-0.5">
     {[...counts.entries()].map(([severity, count]) =>
       <span key={severity} title={`${SEVERITY_LABEL[severity] ?? severity} ${count}`}
         className={cn('size-1.5 rounded-full bg-current', DIAGNOSTIC_TONE[severity] ?? 'text-fg-3')} />)}

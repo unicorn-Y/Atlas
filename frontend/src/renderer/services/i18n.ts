@@ -1,12 +1,13 @@
 import { messages as zhCN } from './locales/zh-CN';
 
-export type Locale = 'zh-CN' | 'en-US';
+export type Locale = 'zh-CN' | 'en-US' | 'ja-JP' | 'ko-KR' | 'ru-RU';
+export const SUPPORTED_LOCALES: readonly Locale[] = ['zh-CN', 'en-US', 'ja-JP', 'ko-KR', 'ru-RU'];
 export type LocaleNamespace = string;
 
 const KEY = 'atlas.preference.locale';
 const SLOT_PATTERN = /__U26_SLOT_(\d+)__/g;
 const namespaceCatalogs = new Map<LocaleNamespace, Partial<Record<Locale, Record<string, string>>>>();
-const namespaceEnglishPatterns = new Map<LocaleNamespace, ReturnType<typeof compilePatterns>>();
+const namespacePatternCache = new Map<string, ReturnType<typeof compilePatterns>>();
 export type LocaleNamespaceLoader = () => Promise<{ messages: Record<string, string> } | Record<string, string>>;
 interface DeferredNamespace { loader: LocaleNamespaceLoader; generation: number; promise?: Promise<boolean>; loaded: boolean; failed: boolean }
 const deferredNamespaces = new Map<string, DeferredNamespace>();
@@ -15,46 +16,104 @@ const catalogListeners = new Set<() => void>();
 let catalogRevision = 0;
 
 function namespaceKey(namespace: LocaleNamespace, locale: Locale): string { return `${namespace}\u0000${locale}`; }
+function namespacePatternKey(namespace: LocaleNamespace, locale: Locale): string { return `${namespace}\u0000patterns\u0000${locale}`; }
+function invalidateNamespacePatterns(namespace: LocaleNamespace): void {
+  for (const key of [...namespacePatternCache.keys()]) {
+    if (key.startsWith(`${namespace}\u0000patterns\u0000`)) namespacePatternCache.delete(key);
+  }
+}
 function notifyCatalog(): void { catalogRevision += 1; for (const listener of [...catalogListeners]) listener(); }
 function isStringCatalog(value: unknown): value is Record<string, string> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     && Object.values(value).every(item => typeof item === 'string');
 }
 
+/** Runtime guard for persisted preferences, `navigator.language`, and DOM event payloads. */
+export function isLocale(value: unknown): value is Locale {
+  return typeof value === 'string' && (SUPPORTED_LOCALES as readonly string[]).includes(value);
+}
+
 /**
- * en-US 目录约 590 KB：中文默认模式下不再同步导入、复制 7,700+ 项或编译
- * 900+ 条正则。只有真正切换到英文时才 `import('./locales/en-US')` 懒加载。
+ * Map a BCP 47 language tag to a bundled locale by primary subtag.
+ * ja → ja-JP, ko → ko-KR, ru → ru-RU, zh variants → zh-CN, en variants → en-US;
+ * anything else keeps the Chinese source default.
  */
-let englishCatalog: Record<string, string> = {};
-let englishPatterns: ReturnType<typeof compilePatterns> = [];
-let englishLoaded = false;
-let englishLoading: Promise<void> | null = null;
+export function detectLocale(language?: string): Locale {
+  const tag = (language ?? (typeof navigator !== 'undefined' ? navigator.language : '') ?? '').toLowerCase();
+  const prefix = tag.split(/[-_]/)[0];
+  if (prefix === 'ja') return 'ja-JP';
+  if (prefix === 'ko') return 'ko-KR';
+  if (prefix === 'ru') return 'ru-RU';
+  if (prefix === 'en') return 'en-US';
+  return 'zh-CN';
+}
+
+function legacyLocale(value: string): Locale | undefined {
+  if (value === 'zh') return 'zh-CN';
+  if (value === 'en') return 'en-US';
+  if (value === 'ja') return 'ja-JP';
+  if (value === 'ko') return 'ko-KR';
+  if (value === 'ru') return 'ru-RU';
+  return undefined;
+}
+
+/**
+ * 每个非中文目录都保持懒加载：中文是源语言，不需要恒等映射。切换到
+ * ja/ko/ru 时只加载对应目录；首次渲染若目录尚未就绪则回退到 en-US
+ * （已加载时）或中文原文，目录落地后通过 `subscribeLocaleCatalog` 重绘。
+ */
+interface LocaleCatalogState {
+  messages: Record<string, string>;
+  patterns: ReturnType<typeof compilePatterns>;
+  loaded: boolean;
+}
+type BundledLocale = Exclude<Locale, 'zh-CN'>;
+const localeCatalogStates: Record<Locale, LocaleCatalogState> = {
+  'zh-CN': { messages: zhCN, patterns: [], loaded: true },
+  'en-US': { messages: {}, patterns: [], loaded: false },
+  'ja-JP': { messages: {}, patterns: [], loaded: false },
+  'ko-KR': { messages: {}, patterns: [], loaded: false },
+  'ru-RU': { messages: {}, patterns: [], loaded: false },
+};
+const localeLoaders: Record<BundledLocale, () => Promise<{ messages: Record<string, string> }>> = {
+  'en-US': () => import('./locales/en-US'),
+  'ja-JP': () => import('./locales/ja-JP'),
+  'ko-KR': () => import('./locales/ko-KR'),
+  'ru-RU': () => import('./locales/ru-RU'),
+};
+const localeLoading = new Map<Locale, Promise<void>>();
 
 export function isLocaleMessagesLoaded(locale: Locale): boolean {
-  return locale !== 'en-US' || englishLoaded;
+  return localeCatalogStates[locale]?.loaded ?? false;
 }
 
 /** 懒加载某个语言的完整目录；中文已静态内置，立即完成。 */
 export function loadLocaleMessages(locale: Locale): Promise<void> {
-  if (locale !== 'en-US' || englishLoaded) return Promise.resolve();
-  if (englishLoading) return englishLoading;
-  englishLoading = import('./locales/en-US')
+  const state = localeCatalogStates[locale];
+  if (!state || locale === 'zh-CN' || state.loaded) return Promise.resolve();
+  const inflight = localeLoading.get(locale);
+  if (inflight) return inflight;
+  const loader = localeLoaders[locale as BundledLocale];
+  if (!loader) return Promise.resolve();
+  const loading = loader()
     .then((module) => {
-      englishCatalog = module.messages;
-      englishPatterns = compilePatterns(englishCatalog);
-      englishLoaded = true;
-      englishLoading = null;
+      state.messages = module.messages;
+      state.patterns = compilePatterns(module.messages);
+      state.loaded = true;
+      localeLoading.delete(locale);
       // Components that render `t()` copy need a rerender once the catalog lands;
-      // without this they would keep the Chinese source until an unrelated update.
+      // without this they would keep the source copy until an unrelated update.
       notifyCatalog();
     })
     .catch((error: unknown) => {
-      englishLoading = null;
-      // A missing catalog must never break the UI: fall back to the Chinese source.
-      // Failure state is intentionally not cached, so the next caller retries.
-      if (typeof console !== 'undefined') console.warn('en-US locale load failed', error);
+      localeLoading.delete(locale);
+      // A missing catalog must never break the UI: fall back to English or the
+      // Chinese source. Failure state is intentionally not cached, so the next
+      // caller retries.
+      if (typeof console !== 'undefined') console.warn(`${locale} locale load failed`, error);
     });
-  return englishLoading;
+  localeLoading.set(locale, loading);
+  return loading;
 }
 
 /**
@@ -99,7 +158,7 @@ export function registerLocaleNamespace(namespace: LocaleNamespace, locale: Loca
   const catalogs = namespaceCatalogs.get(namespace) ?? {};
   catalogs[locale] = { ...catalogs[locale], ...messages };
   namespaceCatalogs.set(namespace, catalogs);
-  namespaceEnglishPatterns.delete(namespace);
+  invalidateNamespacePatterns(namespace);
   const key = namespaceKey(namespace, locale);
   deferredNamespaces.delete(key);
   notifyNamespace(key);
@@ -146,7 +205,7 @@ export function loadLocaleNamespace(namespace: LocaleNamespace, locale: Locale):
     const catalogs = namespaceCatalogs.get(namespace) ?? {};
     catalogs[locale] = { ...catalogs[locale], ...messages };
     namespaceCatalogs.set(namespace, catalogs);
-    namespaceEnglishPatterns.delete(namespace);
+    invalidateNamespacePatterns(namespace);
     entry.loaded = true;
     notifyNamespace(key);
     notifyCatalog();
@@ -176,7 +235,7 @@ export function subscribeLocalePreference(listener: () => void): () => void {
   if (typeof window === 'undefined') return () => undefined;
   const onChange = (event: Event): void => {
     const locale = (event as CustomEvent<unknown>).detail;
-    if (locale === 'zh-CN' || locale === 'en-US') listener();
+    if (isLocale(locale)) listener();
   };
   window.addEventListener('atlas:locale-change', onChange);
   return () => window.removeEventListener('atlas:locale-change', onChange);
@@ -297,14 +356,14 @@ export function observeLocalizedCopy(root: HTMLElement, locale: Locale): () => v
   let stop = false;
   let currentLocale = locale;
   const apply = () => { if (!stop) localizeNode(root, currentLocale); };
-  if (currentLocale === 'en-US' && !englishLoaded) {
-    // 首次进入英文模式：先按中文原样渲染，目录就绪后只重跑一次整树本地化。
-    void loadLocaleMessages(locale).then(apply);
+  if (currentLocale !== 'zh-CN' && !isLocaleMessagesLoaded(currentLocale)) {
+    // 首次进入非中文模式：先按中文原样渲染，目录就绪后只重跑一次整树本地化。
+    void loadLocaleMessages(currentLocale).then(apply);
   }
   apply();
   const observer = typeof MutationObserver === 'undefined' ? undefined : new MutationObserver((records) => {
-    // While the lazy English catalog is in flight the tree is intentionally untouched.
-    if (currentLocale === 'en-US' && !englishLoaded) return;
+    // While a lazy catalog is in flight the tree is intentionally untouched.
+    if (currentLocale !== 'zh-CN' && !isLocaleMessagesLoaded(currentLocale)) return;
     for (const record of records) {
       if (record.type === 'attributes' && record.target.nodeType === Node.ELEMENT_NODE) localizeAttributes(record.target as Element, currentLocale);
       else if (record.type === 'characterData') localizeNode(record.target, currentLocale);
@@ -314,9 +373,9 @@ export function observeLocalizedCopy(root: HTMLElement, locale: Locale): () => v
   observer?.observe(root, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['aria-label', 'title', 'placeholder'] });
   const onLocaleChange = (event: Event) => {
     const detail = (event as CustomEvent<unknown>).detail;
-    if (detail !== 'zh-CN' && detail !== 'en-US') return;
+    if (!isLocale(detail)) return;
     currentLocale = detail;
-    if (detail === 'en-US' && !englishLoaded) void loadLocaleMessages(detail).then(apply);
+    if (detail !== 'zh-CN' && !isLocaleMessagesLoaded(detail)) void loadLocaleMessages(detail).then(apply);
     else apply();
   };
   if (typeof window !== 'undefined') window.addEventListener('atlas:locale-change', onLocaleChange);
@@ -324,13 +383,26 @@ export function observeLocalizedCopy(root: HTMLElement, locale: Locale): () => v
 }
 
 export function readLocale(): Locale {
-  try { return localStorage.getItem(KEY) === 'en-US' || (!localStorage.getItem(KEY) && localStorage.getItem('atlas.preference.u4-appearance')?.includes('"language":"en"')) ? 'en-US' : 'zh-CN'; }
-  catch { return 'zh-CN'; }
+  try {
+    const stored = localStorage.getItem(KEY);
+    if (isLocale(stored)) return stored;
+    if (!stored) {
+      const legacy = /"language":"(zh|en|ja|ko|ru)"/.exec(localStorage.getItem('atlas.preference.u4-appearance') ?? '');
+      const mapped = legacy ? legacyLocale(legacy[1]) : undefined;
+      if (mapped) return mapped;
+      // Only auto-select the newly bundled locales. zh-CN stays the default
+      // for an unset preference, so existing Chinese/English behavior and the
+      // stored user choice are untouched.
+      const detected = detectLocale();
+      if (detected === 'ja-JP' || detected === 'ko-KR' || detected === 'ru-RU') return detected;
+    }
+  } catch { /* storage can be unavailable; keep the source locale */ }
+  return 'zh-CN';
 }
 
 export function saveLocale(locale: Locale): void {
   try { localStorage.setItem(KEY, locale); } catch { /* storage can be unavailable */ }
-  if (locale === 'en-US') void loadLocaleMessages(locale);
+  if (locale !== 'zh-CN') void loadLocaleMessages(locale);
   if (typeof document !== 'undefined') {
     document.documentElement.lang = locale;
     document.body.dataset.language = locale;
@@ -338,24 +410,44 @@ export function saveLocale(locale: Locale): void {
   if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('atlas:locale-change', { detail: locale }));
 }
 
-export function t(source: string, locale: Locale = readLocale()): string {
-  if (locale !== 'en-US') return zhCN[source] ?? source;
-  if (!englishLoaded) return source;
-  const exact = englishCatalog[source];
+/** Explicit alias for `saveLocale`: switch the renderer locale and start loading its catalog. */
+export function setLocale(locale: Locale): void { saveLocale(locale); }
+
+function lookupLocaleCopy(source: string, locale: Locale): string | undefined {
+  const state = localeCatalogStates[locale];
+  if (!state || locale === 'zh-CN' || !state.loaded) return undefined;
+  const exact = state.messages[source];
   if (exact !== undefined) return exact;
-  return translatePattern(source, englishPatterns) ?? source;
+  return translatePattern(source, state.patterns);
+}
+
+export function t(source: string, locale: Locale = readLocale()): string {
+  if (locale === 'zh-CN') return zhCN[source] ?? source;
+  const localized = lookupLocaleCopy(source, locale);
+  if (localized !== undefined) return localized;
+  // Missing ja/ko/ru entries fall back to the English catalog when it is
+  // available, then to the Chinese source. A missing catalog is never fatal.
+  if (locale !== 'en-US') {
+    const fallback = lookupLocaleCopy(source, 'en-US');
+    if (fallback !== undefined) return fallback;
+  }
+  return zhCN[source] ?? source;
+}
+
+function namespacePatterns(namespace: LocaleNamespace, locale: Locale): ReturnType<typeof compilePatterns> {
+  const key = namespacePatternKey(namespace, locale);
+  const cached = namespacePatternCache.get(key);
+  if (cached) return cached;
+  const patterns = compilePatterns(namespaceCatalogs.get(namespace)?.[locale] ?? {});
+  namespacePatternCache.set(key, patterns);
+  return patterns;
 }
 
 export function tn(namespace: LocaleNamespace, source: string, locale: Locale = readLocale()): string {
   const scoped = namespaceCatalogs.get(namespace)?.[locale]?.[source];
   if (scoped !== undefined) return scoped;
-  if (locale === 'en-US') {
-    let patterns = namespaceEnglishPatterns.get(namespace);
-    if (!patterns) {
-      patterns = compilePatterns(namespaceCatalogs.get(namespace)?.['en-US'] ?? {});
-      namespaceEnglishPatterns.set(namespace, patterns);
-    }
-    const translated = translatePattern(source, patterns);
+  if (locale !== 'zh-CN') {
+    const translated = translatePattern(source, namespacePatterns(namespace, locale));
     if (translated !== undefined) return translated;
   }
   return t(source, locale);
@@ -370,4 +462,44 @@ export function tnf(
 ): string {
   return tn(namespace, source, locale).replace(/\{(\w+)\}/g, (match, name: string) =>
     Object.prototype.hasOwnProperty.call(values, name) ? String(values[name]) : match);
+}
+
+/**
+ * Wrap a module-level label table so string values resolve through `t()` on
+ * every property access instead of freezing the locale at import time.
+ * Arrays, nested objects and `{ label, hint }` rows are supported.
+ */
+export function localizeTable<T>(value: T): T {
+  const proxies = new WeakMap<object, unknown>();
+  const wrap = (input: unknown): unknown => {
+    if (typeof input === 'string') return t(input);
+    if (Array.isArray(input)) {
+      const cached = proxies.get(input);
+      if (cached) return cached;
+      const proxy = new Proxy(input, {
+        get(target, property, receiver) {
+          const current = Reflect.get(target, property, receiver);
+          return typeof property === 'string' && /^\d+$/.test(property) ? wrap(current) : current;
+        },
+      });
+      proxies.set(input, proxy);
+      return proxy;
+    }
+    if (input && typeof input === 'object') {
+      const prototype = Object.getPrototypeOf(input);
+      if (prototype !== Object.prototype && prototype !== null) return input;
+      const cached = proxies.get(input);
+      if (cached) return cached;
+      const proxy = new Proxy(input, {
+        get(target, property, receiver) {
+          const current = Reflect.get(target, property, receiver);
+          return typeof current === 'string' ? t(current) : current && typeof current === 'object' ? wrap(current) : current;
+        },
+      });
+      proxies.set(input, proxy);
+      return proxy;
+    }
+    return input;
+  };
+  return wrap(value) as T;
 }

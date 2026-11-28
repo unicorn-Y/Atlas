@@ -41,12 +41,18 @@ import {
   isRunnablePath,
   isTrustedAppUrl,
   isTrustedAuxiliaryPageUrl,
+  isTrustedSenderEvent,
   type IpcSenderPolicy,
 } from './securityBridge/index.js';
 import { BROWSER_SITE_PERMISSIONS, browserPermissionOrigin, normalizeBrowserSitePermissions } from './securityBridge/webviewPolicy.js';
+import { createElectronBrowserHost, registerBrowserHostIpc } from './browserHostElectron.js';
+import type { BrowserHost } from './browserHost.js';
 import { checkReleaseUpdate, createUpdateLifecycleStore, downloadVerifiedInstaller, launchVerifiedInstaller, setReleasePreference } from './releaseUpdate.js';
 import { DesktopUpdateCoordinator } from './updateCoordinator.js';
 import { clipboardImageLimits, readClipboardImage, readWslWindowsClipboardImage, wslPathToWindowsPath } from './clipboardImage.js';
+import { disposeCuaOverlay, hideCuaOverlay, showCuaOverlay } from './cuaOverlay.js';
+import { disposeResourceManagerWindow, openResourceManagerWindow } from './resourceManagerWindow.js';
+import { projectAppMetrics } from './appMetrics.js';
 import { readHostDeviceInfo } from './deviceInfo.js';
 import { FileDragGrants, validateDroppedPaths } from './fileDrag.js';
 import { OwnerScopedFileActions } from './fileActions/index.js';
@@ -54,13 +60,20 @@ import { initialUpdateChannelState, packagedUpdateChannel, isUpdateChannel } fro
 import { applyTitlebarAppearance, bindTitlebarAppearance, isTitlebarColor, resolveTitlebarAppearance, TITLEBAR_HEIGHT } from './titlebar.js';
 import { assertReleaseIntegrity } from './releaseIntegrity.js';
 import {
+  APP_METRICS_CHANNEL,
   BACKEND_LIFECYCLE_CHANNEL,
   BACKEND_STARTUP_CHANNEL,
+  BROWSER_HOST_EVENT_CHANNEL,
+  CUA_OVERLAY_HIDE_CHANNEL,
+  CUA_OVERLAY_SHOW_CHANNEL,
+  RESOURCE_MANAGER_OPEN_CHANNEL,
   UPDATE_CHANNEL_CHANGED,
   type AtlasDeepLink,
   type BackendStartupProgress,
   type BackendLifecycleEvent,
   type CaptureWindowOption,
+  type CuaOverlayContent,
+  type ElectronAppMetric,
   type GlobalShortcutState,
   type PlatformEditorId,
   type PlatformSettingsState,
@@ -343,6 +356,9 @@ let backendSafeModeActive = false;
 
 /** Session for pages shown in the browser panel. Separate from the app's, so they never get the backend token. */
 export const BROWSER_PARTITION = 'persist:atlas-browser';
+
+/** Main-window WebContentsView host; recreated with the window, disposed when it closes. */
+let browserHost: BrowserHost | null = null;
 
 type BrowserSitePermission = typeof BROWSER_SITE_PERMISSIONS[number];
 let browserSitePermissionState: Record<string, Partial<Record<BrowserSitePermission, boolean>>> = {};
@@ -1537,6 +1553,15 @@ export function createWindow() {
   }
   const bounds = restoredWindowBounds();
   windowRef = new BrowserWindow(mainWindowOptions({ bounds, mainDir: here, guiHidden: GUI_HIDDEN, icon: themeIcon('dark') }));
+  const hostWindow = windowRef;
+  browserHost?.dispose();
+  browserHost = createElectronBrowserHost({
+    getWindow: () => (hostWindow.isDestroyed() ? null : hostWindow),
+    partition: BROWSER_PARTITION,
+    onEvent: (event) => {
+      if (!hostWindow.isDestroyed()) hostWindow.webContents.send(BROWSER_HOST_EVENT_CHANNEL, event);
+    },
+  });
   registerStreamingWindow(windowRef);
   windowRef.once('ready-to-show', () => { if (!GUI_HIDDEN && !explicitQuit && !process.argv.includes('--background')) windowRef?.show(); });
   windowRef.setAlwaysOnTop(platformPreferences.alwaysOnTop);
@@ -1654,7 +1679,11 @@ export function createWindow() {
   });
   windowRef.on('closed', () => {
     windowRef = null;
+    browserHost?.dispose();
+    browserHost = null;
     disposeVoiceHud();
+    // The overlay has no owner renderer left; never leave an orphan always-on-top window.
+    disposeCuaOverlay();
   });
 }
 
@@ -1741,6 +1770,58 @@ ipcMain.on('pet-overlay:ready', (event) => {
 ipcMain.on('pet-overlay:hide', (event) => {
   if (isAuxiliarySender(event, petOverlayWindow)) petOverlayWindow?.close();
 });
+// Cross-window CUA step overlay. Only the app shell may drive it; the payload is
+// re-normalised and bounded inside cuaOverlay, never trusted as rendered HTML.
+// Each operation event renews the window, but a stale step must not sit on top
+// of the desktop forever: ZCode bounds one trigger to ten seconds.
+let cuaOverlayHideTimer: ReturnType<typeof setTimeout> | null = null;
+const CUA_OVERLAY_VISIBLE_MS = 10_000;
+function scheduleCuaOverlayHide(): void {
+  if (cuaOverlayHideTimer) clearTimeout(cuaOverlayHideTimer);
+  cuaOverlayHideTimer = setTimeout(() => {
+    cuaOverlayHideTimer = null;
+    hideCuaOverlay();
+  }, CUA_OVERLAY_VISIBLE_MS);
+  cuaOverlayHideTimer.unref?.();
+}
+ipcMain.on(CUA_OVERLAY_SHOW_CHANNEL, (event, content: unknown) => {
+  if (!isTrustedSenderEvent(event, APP_SENDER_POLICY)) return;
+  showCuaOverlay(content && typeof content === 'object' ? content as CuaOverlayContent : undefined);
+  scheduleCuaOverlayHide();
+});
+ipcMain.on(CUA_OVERLAY_HIDE_CHANNEL, (event) => {
+  if (!isTrustedSenderEvent(event, APP_SENDER_POLICY)) return;
+  if (cuaOverlayHideTimer) {
+    clearTimeout(cuaOverlayHideTimer);
+    cuaOverlayHideTimer = null;
+  }
+  hideCuaOverlay();
+});
+// Independent Resource Manager window: same renderer, ?sheet=resources. The app
+// guards and backend token are attached before its first load.
+ipcMain.on(RESOURCE_MANAGER_OPEN_CHANNEL, (event) => {
+  if (!isTrustedSenderEvent(event, APP_SENDER_POLICY)) return;
+  openResourceManagerWindow({
+    devServerUrl: process.env.VITE_DEV_SERVER_URL,
+    rendererFile: path.join(here, '../../dist/index.html'),
+    preloadPath: path.join(here, '../preload/index.cjs'),
+    onCreated: (win) => {
+      backendTokenGuard.watch(win.webContents, (url) => isTrustedAppUrl(url, APP_TRUST));
+      guardAppPageNavigation(win);
+    },
+  });
+});
+// Electron's own process metrics (Browser/renderer/GPU/utility). Only the trusted
+// app bundle may read them; the projection keeps command lines and paths in main.
+ipcMain.handle(APP_METRICS_CHANNEL, (event): ElectronAppMetric[] => {
+  assertTrustedAppSender(event);
+  try {
+    return projectAppMetrics(app.getAppMetrics());
+  } catch {
+    // A metrics sample is best-effort: an unavailable source yields no extra rows.
+    return [];
+  }
+});
 ipcMain.handle('side-chat:open-window', (event, conversationId: unknown, initialQuestion?: unknown) => {
   assertTrustedAppSender(event);
   if (typeof conversationId !== 'string') throw new Error('无效的会话 ID。');
@@ -1825,6 +1906,16 @@ ipcMain.handle('browser:site-permissions:set', (event, rawOrigin: unknown, rawPe
   else delete browserSitePermissionState[origin];
   saveBrowserSitePermissions();
   return { ok: true, origin, permissions };
+});
+
+// The WebContentsView host is main-window-only; conversation windows keep the
+// <webview> fallback because their coordinate space is not the host's contentView.
+registerBrowserHostIpc({
+  getHost: () => browserHost,
+  assertTrustedSender: (event) => {
+    assertTrustedAppSender(event);
+    if (!windowRef || senderWindow(event) !== windowRef) throw new Error('浏览器宿主只在主窗口可用。');
+  },
 });
 
 ipcMain.handle('platform:get-settings', (event) => {
@@ -2713,6 +2804,8 @@ app.on('before-quit', (event) => {
   shutdownStarted = true;
   releaseUpdateCoordinator?.dispose();
   streamThrottle.dispose();
+  disposeCuaOverlay();
+  disposeResourceManagerWindow();
   if (pendingRetry) { clearTimeout(pendingRetry); pendingRetry = null; }
   if (trayRefreshTimer) { clearInterval(trayRefreshTimer); trayRefreshTimer = null; }
   trayController?.dispose();

@@ -4,6 +4,7 @@
  * 渲染总是先写进调用方提供的 canvas；取消后不再触碰任何 DOM 尺寸，
  * `page.cleanup()` 放在 finally，确保异常路径也不泄漏页面资源。
  */
+import { t } from '../../../../services/i18n';
 import type { PDFPageProxy, PageViewport } from 'pdfjs-dist';
 import type { PdfDocument } from './runtime';
 
@@ -51,7 +52,7 @@ export async function renderPdfPage(
     canvas.style.setProperty('--pdf-page-width', `${viewport.width}px`);
     canvas.style.setProperty('--pdf-page-height', `${viewport.height}px`);
     const context = canvas.getContext('2d');
-    if (context === null) throw new Error('PDF 画布没有 2D 上下文');
+    if (context === null) throw new Error(t("PDF 画布没有 2D 上下文"));
     const task = page.render({
       canvasContext: context,
       viewport,

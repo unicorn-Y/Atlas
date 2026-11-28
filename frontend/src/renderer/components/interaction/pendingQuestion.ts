@@ -1,3 +1,4 @@
+import { t } from '../../services/i18n';
 /**
  * Pending `user-question` domain (Atlas's `input.required` channel).
  *
@@ -201,7 +202,7 @@ export function isDraftComplete(state: PendingQuestionState): boolean {
 
 /** Human-readable answer for one question (used by the answered summary). */
 export function answerText(_question: PendingQuestion, answer: PendingAnswer | undefined): string {
-  if (!answer || answer.skipped) return '已跳过';
+  if (!answer || answer.skipped) return t("已跳过");
   const values = [...answer.selected];
   const custom = answer.custom.trim();
   if (custom && !values.includes(custom)) values.push(custom);

@@ -1,4 +1,5 @@
 /** 源码预览的注册入口。 */
+import { t } from '../../../../services/i18n';
 import type { DocumentPreviewDefinition } from '../document/contract';
 import { CodeBody } from './CodeBody';
 import { CODE_EXTENSIONS } from './language';
@@ -14,7 +15,7 @@ export function codePreviewDefinition(): DocumentPreviewDefinition {
     id: CODE_PREVIEW_ID,
     extensions: CODE_EXTENSIONS,
     priority: 'builtin',
-    title: () => '源码',
+    title: () => t('源码'),
     loading: 'text',
     wrap: true,
     sourceLines: true,

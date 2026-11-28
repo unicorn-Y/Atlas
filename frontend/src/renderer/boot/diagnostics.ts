@@ -9,10 +9,11 @@
  */
 
 import type { BootErrorInfo } from './runtime';
+import { t } from '../services/i18n';
 
 export const BOOT_DIAGNOSTICS_ATTR = 'data-atlas-boot-diagnostics';
 
-const TITLE = 'Atlas 启动清单异常';
+const title = () => t('Atlas 启动清单异常');
 
 export interface BootDiagnosticActions {
   onRetry?: () => void;
@@ -52,7 +53,7 @@ export function showBootDiagnostics(
   panel.setAttribute('data-atlas-boot-error', error.code);
   panel.setAttribute('role', 'dialog');
   panel.setAttribute('aria-modal', 'true');
-  panel.setAttribute('aria-label', TITLE);
+  panel.setAttribute('aria-label', title());
   panel.style.cssText = [
     'position:fixed', 'inset:0', 'z-index:2147483647', 'display:flex',
     'align-items:center', 'justify-content:center', 'padding:24px',
@@ -67,7 +68,7 @@ export function showBootDiagnostics(
   ].join(';');
   panel.append(card);
 
-  appendText(document, card, 'h1', TITLE, 'margin:0;font-size:20px;line-height:1.3;');
+  appendText(document, card, 'h1', title(), 'margin:0;font-size:20px;line-height:1.3;');
   appendText(
     document,
     card,

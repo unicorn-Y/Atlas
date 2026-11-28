@@ -1,3 +1,4 @@
+import { localizeTable, t } from '../services/i18n';
 /**
  * Reusable session-list surface and the pure helpers shared by the sidebar.
  *
@@ -15,10 +16,10 @@ import { cn } from '../ui/cn';
 
 export type SessionStatusFilter = 'all' | 'running' | 'waiting' | 'completed' | 'failed' | 'unread' | 'archived' | 'worktree';
 
-export const SESSION_STATUS_LABELS: Record<SessionStatusFilter, string> = {
+export const SESSION_STATUS_LABELS: Record<SessionStatusFilter, string> = localizeTable({
   all: '全部会话', running: '运行中', waiting: '等待中', completed: '已完成', failed: '失败',
   unread: '未读', archived: '已归档', worktree: '工作树',
-};
+});
 
 /** The sidebar waits this long after the last keystroke before hitting the FTS endpoint. */
 export const SESSION_SEARCH_DEBOUNCE_MS = 300;
@@ -39,13 +40,13 @@ export function relativeSessionTime(value?: string | null, now: number = Date.no
   if (!Number.isFinite(time)) return '';
   const diff = Math.max(0, now - time);
   const minute = 60_000;
-  if (diff < minute) return '刚刚';
-  if (diff < 60 * minute) return `${Math.floor(diff / minute)} 分钟前`;
-  if (diff < 24 * 60 * minute) return `${Math.floor(diff / (60 * minute))} 小时前`;
-  if (diff < 7 * 24 * 60 * minute) return `${Math.floor(diff / (24 * 60 * minute))} 天前`;
-  if (diff < 30 * 24 * 60 * minute) return `${Math.floor(diff / (7 * 24 * 60 * minute))} 周前`;
-  if (diff < 365 * 24 * 60 * minute) return `${Math.floor(diff / (30 * 24 * 60 * minute))} 个月前`;
-  return `${Math.floor(diff / (365 * 24 * 60 * minute))} 年前`;
+  if (diff < minute) return t("刚刚");
+  if (diff < 60 * minute) return t(`${Math.floor(diff / minute)} 分钟前`);
+  if (diff < 24 * 60 * minute) return t(`${Math.floor(diff / (60 * minute))} 小时前`);
+  if (diff < 7 * 24 * 60 * minute) return t(`${Math.floor(diff / (24 * 60 * minute))} 天前`);
+  if (diff < 30 * 24 * 60 * minute) return t(`${Math.floor(diff / (7 * 24 * 60 * minute))} 周前`);
+  if (diff < 365 * 24 * 60 * minute) return t(`${Math.floor(diff / (30 * 24 * 60 * minute))} 个月前`);
+  return t(`${Math.floor(diff / (365 * 24 * 60 * minute))} 年前`);
 }
 
 export interface SessionFilterContext {
@@ -143,11 +144,11 @@ export interface SessionBadge { kind: SessionBadgeKind; label: string; short: st
 
 /** The primary status marker, mirroring the rule the sidebar row uses for its dot. */
 export function primarySessionBadge(context: SessionFilterContext): SessionBadge | null {
-  if (context.waiting) return { kind: 'waiting', label: '等待输入或审批', short: '等待', tone: 'brand' };
-  if (context.running) return { kind: 'running', label: '正在运行', short: '运行中', tone: 'brand' };
-  if (context.failed) return { kind: 'failed', label: '运行失败', short: '失败', tone: 'danger' };
-  if (context.completed) return { kind: 'completed', label: '已完成', short: '完成', tone: 'ok' };
-  if (context.unread) return { kind: 'unread', label: '有新结果', short: '未读', tone: 'ok' };
+  if (context.waiting) return { kind: 'waiting', label: t("等待输入或审批"), short: '等待', tone: 'brand' };
+  if (context.running) return { kind: 'running', label: t("正在运行"), short: '运行中', tone: 'brand' };
+  if (context.failed) return { kind: 'failed', label: t("运行失败"), short: '失败', tone: 'danger' };
+  if (context.completed) return { kind: 'completed', label: t("已完成"), short: '完成', tone: 'ok' };
+  if (context.unread) return { kind: 'unread', label: t("有新结果"), short: '未读', tone: 'ok' };
   return null;
 }
 
@@ -156,7 +157,7 @@ export function sessionBadges(context: SessionFilterContext): SessionBadge[] {
   const primary = primarySessionBadge(context);
   if (primary) badges.push(primary);
   if (context.unread && primary && primary.kind !== 'unread') {
-    badges.push({ kind: 'unread', label: '有新结果', short: '未读', tone: 'ok' });
+    badges.push({ kind: 'unread', label: t("有新结果"), short: '未读', tone: 'ok' });
   }
   return badges;
 }
@@ -366,20 +367,20 @@ export function ActiveTasksBar({ apiBaseUrl, connected = true, onNavigate, pollM
   const counts = useMemo(() => summary, [summary]);
   const degraded = unavailable.length > 0;
   const quiet = counts.total === 0 && !counts.failedSchedules && !degraded;
-  return <section aria-label="全局活跃任务" title={degraded ? `部分任务状态不可用：${unavailable.join('、')}` : '运行中的子代理、后台任务、待决审批与定时任务'}
+  return <section aria-label={t("全局活跃任务")} title={degraded ? `部分任务状态不可用：${unavailable.join('、')}` : '运行中的子代理、后台任务、待决审批与定时任务'}
     className={cn(quiet ? 'sr-only' : 'scroll-contain mx-1 mb-1.5 flex h-7 items-center gap-1.5 overflow-x-auto rounded-lg bg-sunken px-2.5 text-[12px] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden', className)}>
     <span className="flex shrink-0 items-center gap-1.5" aria-live="polite">
       <i aria-hidden="true" className={cn('size-1.5 shrink-0 rounded-full',
         degraded ? 'bg-warn' : counts.total === 0 ? 'bg-fg-3' : 'bg-brand', refreshing && 'motion-safe:animate-pulse')} />
-      <span className="text-fg-2">{counts.total === 0 && !degraded ? '空闲' : counts.total === 0 ? '状态未知' : '活跃'}</span>
+      <span className="text-fg-2">{counts.total === 0 && !degraded ? t("空闲") : counts.total === 0 ? t("状态未知") : t("活跃")}</span>
     </span>
-    {counts.runningSubagents > 0 && <TaskChip icon={Bot} label="子代理" count={counts.runningSubagents} tone="brand" onClick={onNavigate ? () => onNavigate('subagents') : undefined} title={`${counts.runningSubagents} 个子代理运行中`} />}
-    {counts.backgroundJobs > 0 && <TaskChip icon={ListChecks} label="后台任务" count={counts.backgroundJobs} onClick={onNavigate ? () => onNavigate('jobs') : undefined} title={`${counts.backgroundJobs} 个后台任务运行中`} />}
-    {counts.pendingApprovals > 0 && <TaskChip icon={ShieldQuestion} label="待审批" count={counts.pendingApprovals} tone="danger" onClick={onNavigate ? () => onNavigate('approvals') : undefined} title={`${counts.pendingApprovals} 个审批等待决定`} />}
-    {counts.activeSchedules > 0 && <TaskChip icon={CalendarClock} label="计划任务" count={counts.activeSchedules} tone={counts.failedSchedules > 0 ? 'danger' : 'neutral'} onClick={onNavigate ? () => onNavigate('schedules') : undefined} title={`${counts.activeSchedules} 个计划任务启用${counts.failedSchedules ? `，${counts.failedSchedules} 个最近失败` : ''}`} />}
-    {counts.failedSchedules > 0 && <span className="shrink-0 rounded bg-danger-soft px-1.5 text-[11px] tabular-nums text-danger">{counts.failedSchedules} 失败</span>}
-    {degraded && <button type="button" onClick={() => { setRefreshing(true); setAttempt((value) => value + 1); }} title={`以下来源不可用：${unavailable.join('、')}；点击立即重试`}
-      className="pressable ml-auto shrink-0 rounded px-1 text-[11px] text-fg-3 hover:text-fg" aria-label={`部分任务状态不可用（${unavailable.join('、')}）`}>降级</button>}
+    {counts.runningSubagents > 0 && <TaskChip icon={Bot} label={t("子代理")} count={counts.runningSubagents} tone="brand" onClick={onNavigate ? () => onNavigate('subagents') : undefined} title={t(`${counts.runningSubagents} 个子代理运行中`)} />}
+    {counts.backgroundJobs > 0 && <TaskChip icon={ListChecks} label={t("后台任务")} count={counts.backgroundJobs} onClick={onNavigate ? () => onNavigate('jobs') : undefined} title={t(`${counts.backgroundJobs} 个后台任务运行中`)} />}
+    {counts.pendingApprovals > 0 && <TaskChip icon={ShieldQuestion} label={t("待审批")} count={counts.pendingApprovals} tone="danger" onClick={onNavigate ? () => onNavigate('approvals') : undefined} title={t(`${counts.pendingApprovals} 个审批等待决定`)} />}
+    {counts.activeSchedules > 0 && <TaskChip icon={CalendarClock} label={t("计划任务")} count={counts.activeSchedules} tone={counts.failedSchedules > 0 ? 'danger' : 'neutral'} onClick={onNavigate ? () => onNavigate('schedules') : undefined} title={t(`${counts.activeSchedules} 个计划任务启用${counts.failedSchedules ? `，${counts.failedSchedules} 个最近失败` : ''}`)} />}
+    {counts.failedSchedules > 0 && <span className="shrink-0 rounded bg-danger-soft px-1.5 text-[11px] tabular-nums text-danger">{t(`${counts.failedSchedules} 失败`)}</span>}
+    {degraded && <button type="button" onClick={() => { setRefreshing(true); setAttempt((value) => value + 1); }} title={t(`以下来源不可用：${unavailable.join('、')}；点击立即重试`)}
+      className="pressable ml-auto shrink-0 rounded px-1 text-[11px] text-fg-3 hover:text-fg" aria-label={t(`部分任务状态不可用（${unavailable.join('、')}）`)}>{t("降级")}</button>}
   </section>;
 }
 
@@ -398,9 +399,9 @@ export interface SessionListProps {
 }
 
 /** Compact flat list used by the mobile/search dialog; the main sidebar keeps its rich rows. */
-export function SessionList({ conversations, activeId, running = [], unread = [], waiting = [], activityStatus = {}, onOpen, emptyText = '没有匹配的会话。', loading = false, maxHeight = 'min(55vh,420px)', showBadges = true }: SessionListProps) {
+export function SessionList({ conversations, activeId, running = [], unread = [], waiting = [], activityStatus = {}, onOpen, emptyText = t("没有匹配的会话。"), loading = false, maxHeight = 'min(55vh,420px)', showBadges = true }: SessionListProps) {
   if (!conversations.length) {
-    return <p className="m-0 px-2 py-3 text-[12px] text-fg-3">{loading ? '正在加载…' : emptyText}</p>;
+    return <p className="m-0 px-2 py-3 text-[12px] text-fg-3">{loading ? t("正在加载…") : emptyText}</p>;
   }
   return <div className="scroll-contain overflow-auto" style={{ maxHeight }}>
     {conversations.map((conversation) => {
@@ -412,7 +413,7 @@ export function SessionList({ conversations, activeId, running = [], unread = []
         activityStatus: activityStatus[conversation.id],
       };
       const badges = showBadges ? sessionBadges(context) : [];
-      const title = conversation.title || '新对话';
+      const title = conversation.title || t("新对话");
       const stamp = conversation.updated_at;
       const relative = relativeSessionTime(stamp);
       return <button key={conversation.id} type="button" onClick={() => onOpen(conversation)}

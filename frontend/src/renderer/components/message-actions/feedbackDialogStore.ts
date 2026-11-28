@@ -1,3 +1,4 @@
+import { t } from '../../services/i18n';
 import { useSyncExternalStore } from 'react';
 import { feedbackState } from './feedbackState';
 import { trajectoryPayload, type TrajectorySummary } from './trajectorySnapshot';
@@ -121,7 +122,7 @@ export class FeedbackDialogStore {
       ...(attach ? trajectoryPayload(attach) : {}),
     });
     if (result.ok) {
-      this.showToast('已记录反馈，谢谢', 'success');
+      this.showToast(t("已记录反馈，谢谢"), 'success');
       this.publish({ ...INITIAL, toast: this.view.toast });
       return true;
     }

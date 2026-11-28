@@ -1,3 +1,4 @@
+import { t } from '../../services/i18n';
 import { ESCAPE_PRIORITY, registerEscapeHandler } from '../../ui/escapeLayers';
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent, type SyntheticEvent } from 'react';
 import { createPortal } from 'react-dom';
@@ -43,21 +44,21 @@ function downloadBlob(blob: Blob, filename: string): void {
 }
 
 function canvasPng(image: HTMLImageElement): Promise<Blob> {
-  if (!image.naturalWidth || !image.naturalHeight) return Promise.reject(new Error('图片尚未加载完成'));
+  if (!image.naturalWidth || !image.naturalHeight) return Promise.reject(new Error(t("图片尚未加载完成")));
   const canvas = document.createElement('canvas');
   canvas.width = image.naturalWidth;
   canvas.height = image.naturalHeight;
   const context = canvas.getContext('2d');
-  if (!context) return Promise.reject(new Error('浏览器无法创建图片画布'));
+  if (!context) return Promise.reject(new Error(t("浏览器无法创建图片画布")));
   context.drawImage(image, 0, 0);
-  return new Promise((resolve, reject) => canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error('无法将图片转换为 PNG')), 'image/png'));
+  return new Promise((resolve, reject) => canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error(t("无法将图片转换为 PNG"))), 'image/png'));
 }
 
 function pngDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onload = () => typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('图片编码失败'));
-    reader.onerror = () => reject(new Error('图片编码失败'));
+    reader.onload = () => typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error(t("图片编码失败")));
+    reader.onerror = () => reject(new Error(t("图片编码失败")));
     reader.readAsDataURL(blob);
   });
 }
@@ -149,7 +150,7 @@ export default function ImagePreview({ src, alt = '', title, onAttachAnnotatedIm
   const copyPng = async () => {
     setCopyStatus('');
     try {
-      if (!imageRef.current || !navigator.clipboard?.write || typeof ClipboardItem === 'undefined') throw new Error('此浏览器不支持图片剪贴板');
+      if (!imageRef.current || !navigator.clipboard?.write || typeof ClipboardItem === 'undefined') throw new Error(t("此浏览器不支持图片剪贴板"));
       const png = await exportPng();
       await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
       setCopyStatus('PNG 图片已复制到剪贴板。');
@@ -174,7 +175,7 @@ export default function ImagePreview({ src, alt = '', title, onAttachAnnotatedIm
 
   if (!usable || (loadFailed && !open)) {
     return <span role="img" aria-label={alt || '图片无法显示'} title={title} className="inline-flex rounded-md bg-sunken px-2 py-1 text-[12px] text-fg-3">
-      {alt || '图片无法显示'}
+      {alt || t("图片无法显示")}
     </span>;
   }
 
@@ -188,22 +189,22 @@ export default function ImagePreview({ src, alt = '', title, onAttachAnnotatedIm
       <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} onKeyDown={onDialogKeyDown}
         className="flex h-full max-h-[95vh] w-full max-w-[96vw] flex-col text-white">
         <div className="flex min-h-11 items-center justify-between gap-3">
-          <h2 id={titleId} className="min-w-0 flex-1 truncate text-sm font-medium">{alt || '图片预览'}</h2>
+          <h2 id={titleId} className="min-w-0 flex-1 truncate text-sm font-medium">{alt || t("图片预览")}</h2>
           <div className="flex shrink-0 items-center gap-1">
-            <button type="button" aria-label="缩小图片" title="缩小" disabled={zoom <= 0.25} onClick={() => setZoom((value) => Math.max(0.25, Number((value / 1.25).toFixed(3))))}
+            <button type="button" aria-label={t("缩小图片")} title={t("缩小")} disabled={zoom <= 0.25} onClick={() => setZoom((value) => Math.max(0.25, Number((value / 1.25).toFixed(3))))}
               className="grid size-9 place-items-center rounded-lg hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white disabled:opacity-40"><Minus size={17} /></button>
-            <button type="button" aria-label="重置图片缩放" title={`重置缩放（${Math.round(zoom * 100)}%）`} onClick={() => setZoom(1)}
+            <button type="button" aria-label={t("重置图片缩放")} title={t(`重置缩放（${Math.round(zoom * 100)}%）`)} onClick={() => setZoom(1)}
               className="grid size-9 place-items-center rounded-lg px-2 text-[11px] hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"><RotateCcw size={15} /></button>
-            <button type="button" aria-label="放大图片" title="放大" disabled={zoom >= 4} onClick={() => setZoom((value) => Math.min(4, Number((value * 1.25).toFixed(3))))}
+            <button type="button" aria-label={t("放大图片")} title={t("放大")} disabled={zoom >= 4} onClick={() => setZoom((value) => Math.min(4, Number((value * 1.25).toFixed(3))))}
               className="grid size-9 place-items-center rounded-lg hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white disabled:opacity-40"><Plus size={17} /></button>
             <span aria-live="polite" className="w-12 text-center text-xs text-white/75">{Math.round(zoom * 100)}%</span>
-            <button type="button" aria-label="下载图片" title="下载图片" disabled={downloading} onClick={() => void download()}
+            <button type="button" aria-label={t("下载图片")} title={t("下载图片")} disabled={downloading} onClick={() => void download()}
               className="grid size-9 place-items-center rounded-lg hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white disabled:opacity-50"><Download size={16} /></button>
-            <button type="button" aria-label="复制 PNG 图片" title="复制为 PNG" onClick={() => void copyPng()}
+            <button type="button" aria-label={t("复制 PNG 图片")} title={t("复制为 PNG")} onClick={() => void copyPng()}
               className="grid size-9 place-items-center rounded-lg hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"><Clipboard size={16} /></button>
-            {onAttachAnnotatedImage && <button type="button" aria-label="将图片添加到输入框" title="将图片添加到输入框" onClick={() => void attachPng()}
+            {onAttachAnnotatedImage && <button type="button" aria-label={t("将图片添加到输入框")} title={t("将图片添加到输入框")} onClick={() => void attachPng()}
               className="grid size-9 place-items-center rounded-lg hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"><ImagePlus size={16} /></button>}
-            <button ref={closeRef} type="button" aria-label="关闭图片预览" title="关闭" onClick={close}
+            <button ref={closeRef} type="button" aria-label={t("关闭图片预览")} title={t("关闭")} onClick={close}
               className="grid size-9 place-items-center rounded-lg hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"><X size={18} /></button>
           </div>
         </div>
@@ -218,7 +219,7 @@ export default function ImagePreview({ src, alt = '', title, onAttachAnnotatedIm
   ) : null;
 
   return <>
-    <button ref={triggerRef} type="button" aria-label={`放大图片${alt ? `：${alt}` : ''}`} title={title || '点击放大图片'} onClick={() => { setZoom(1); setOpen(true); }}
+    <button ref={triggerRef} type="button" aria-label={t(`放大图片${alt ? `：${alt}` : ''}`)} title={title || '点击放大图片'} onClick={() => { setZoom(1); setOpen(true); }}
       className="my-1 inline-block max-w-full cursor-zoom-in rounded-lg p-0 align-middle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand">
       <img src={src} alt={alt} onError={() => setLoadFailed(true)} className="max-h-[28rem] max-w-full rounded-lg object-contain" />
     </button>

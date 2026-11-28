@@ -1,3 +1,4 @@
+import { t } from '../../services/i18n';
 // Adapted interaction patterns from zai-org/ZCode@aac4755666d09fdcd70272fcf063c077a639015c: packages/ui/src/TaskListItem.tsx (Apache-2.0).
 // This details view is Atlas-specific and only displays fields present in its conversation summary.
 import { useEffect, useState } from 'react';
@@ -104,15 +105,15 @@ export default function SidebarConversationDetails({ conversation, open, onOpenC
     ['最近更新', date(metadata.updated_at)],
   ] : [];
 
-  return <Dialog open={open && Boolean(conversation)} onOpenChange={onOpenChange} label="会话信息" className="w-[min(520px,calc(100vw-28px))] border border-line bg-overlay p-0 shadow-2xl">
+  return <Dialog open={open && Boolean(conversation)} onOpenChange={onOpenChange} label={t("会话信息")} className="w-[min(520px,calc(100vw-28px))] border border-line bg-overlay p-0 shadow-2xl">
     {conversation && <div className="max-h-[78vh] overflow-auto">
       <header className="sticky top-0 z-10 flex items-start gap-3 border-b border-line bg-overlay px-5 py-4">
         <div className="min-w-0 flex-1">
-          <div className="text-[12px] text-fg-3">会话信息</div>
-          <h2 className="mt-0.5 truncate text-[16px] font-semibold text-heading">{conversation.title || '未命名会话'}</h2>
-          <p className="mt-1 text-[12px] text-fg-2" aria-live="polite">状态：{status}</p>
+          <div className="text-[12px] text-fg-3">{t(`会话信息`)}</div>
+          <h2 className="mt-0.5 truncate text-[16px] font-semibold text-heading">{conversation.title || t("未命名会话")}</h2>
+          <p className="mt-1 text-[12px] text-fg-2" aria-live="polite">{t(`状态：${status}`)}</p>
         </div>
-        <button aria-label="关闭会话信息" onClick={() => onOpenChange(false)} className="grid size-7 shrink-0 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg"><X size={15} /></button>
+        <button aria-label={t("关闭会话信息")} onClick={() => onOpenChange(false)} className="grid size-7 shrink-0 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg"><X size={15} /></button>
       </header>
       <dl className="grid gap-0 px-5 py-2">
         {rows.filter(([, value]) => value).map(([label, value]) => <div key={label} className="grid grid-cols-[112px_minmax(0,1fr)] gap-3 border-b border-line/70 py-2.5 last:border-0">
@@ -120,31 +121,31 @@ export default function SidebarConversationDetails({ conversation, open, onOpenC
           <dd className="m-0 break-all text-[12.5px] text-fg">{value}</dd>
         </div>)}
       </dl>
-      <section className="border-t border-line px-5 py-3" aria-label="会话统计">
-        <h3 className="m-0 text-[13px] font-medium text-heading">轮次与用量</h3>
-        {statsError ? <p role="status" className="mb-0 text-[12px] text-danger">统计加载失败：{statsError}</p>
+      <section className="border-t border-line px-5 py-3" aria-label={t("会话统计")}>
+        <h3 className="m-0 text-[13px] font-medium text-heading">{t(`轮次与用量`)}</h3>
+        {statsError ? <p role="status" className="mb-0 text-[12px] text-danger">{t(`统计加载失败：${statsError}`)}</p>
           : stats ? <dl className="mt-2 grid grid-cols-2 gap-x-4 gap-y-2 text-[12px]">
-            <div><dt className="text-fg-3">用户轮次</dt><dd className="m-0 text-fg">{stats.user_turns}</dd></div>
-            <div><dt className="text-fg-3">运行记录</dt><dd className="m-0 text-fg">{stats.runs}</dd></div>
-            <div><dt className="text-fg-3">输入 Token</dt><dd className="m-0 text-fg">{stats.input_tokens.toLocaleString()}</dd></div>
-            <div><dt className="text-fg-3">输出 Token</dt><dd className="m-0 text-fg">{stats.output_tokens.toLocaleString()}</dd></div>
-            <div className="col-span-2"><dt className="text-fg-3">估算费用（USD）</dt><dd className="m-0 text-fg">{stats.est_cost == null ? '暂无价格数据' : `$${stats.est_cost.toFixed(4)}`}</dd></div>
-          </dl> : <p role="status" className="mb-0 text-[12px] text-fg-3">正在加载统计…</p>}
+            <div><dt className="text-fg-3">{t(`用户轮次`)}</dt><dd className="m-0 text-fg">{stats.user_turns}</dd></div>
+            <div><dt className="text-fg-3">{t(`运行记录`)}</dt><dd className="m-0 text-fg">{stats.runs}</dd></div>
+            <div><dt className="text-fg-3">{t(`输入 Token`)}</dt><dd className="m-0 text-fg">{stats.input_tokens.toLocaleString()}</dd></div>
+            <div><dt className="text-fg-3">{t(`输出 Token`)}</dt><dd className="m-0 text-fg">{stats.output_tokens.toLocaleString()}</dd></div>
+            <div className="col-span-2"><dt className="text-fg-3">{t(`估算费用（USD）`)}</dt><dd className="m-0 text-fg">{stats.est_cost == null ? t("暂无价格数据") : `$${stats.est_cost.toFixed(4)}`}</dd></div>
+          </dl> : <p role="status" className="mb-0 text-[12px] text-fg-3">{t(`正在加载统计…`)}</p>}
       </section>
-      <section className="border-t border-line px-5 py-3" aria-label="会话内文本查找">
-        <label className="grid gap-1.5 text-[13px] font-medium text-heading" htmlFor="conversation-transcript-search">查找会话内容</label>
+      <section className="border-t border-line px-5 py-3" aria-label={t("会话内文本查找")}>
+        <label className="grid gap-1.5 text-[13px] font-medium text-heading" htmlFor="conversation-transcript-search">{t(`查找会话内容`)}</label>
         <input id="conversation-transcript-search" type="search" value={query} onChange={(event) => setQuery(event.target.value)}
-          placeholder="输入要查找的文字" className="mt-2 h-8 w-full rounded-md bg-sunken px-2.5 text-[12px] text-fg outline-none focus:ring-1 focus:ring-brand" />
-        {searching && <p role="status" className="mb-0 text-[11px] text-fg-3">正在查找…</p>}
-        {searchError && <p role="status" className="mb-0 text-[11px] text-danger">查找失败：{searchError}</p>}
-        {query.trim() && !searching && !searchError && !results.length && <p className="mb-0 text-[11px] text-fg-3">没有匹配内容。</p>}
+          placeholder={t("输入要查找的文字")} className="mt-2 h-8 w-full rounded-md bg-sunken px-2.5 text-[12px] text-fg outline-none focus:ring-1 focus:ring-brand" />
+        {searching && <p role="status" className="mb-0 text-[11px] text-fg-3">{t(`正在查找…`)}</p>}
+        {searchError && <p role="status" className="mb-0 text-[11px] text-danger">{t(`查找失败：${searchError}`)}</p>}
+        {query.trim() && !searching && !searchError && !results.length && <p className="mb-0 text-[11px] text-fg-3">{t(`没有匹配内容。`)}</p>}
         {results.length > 0 && <ul className="mt-2 mb-0 grid max-h-56 gap-1.5 overflow-auto p-0">
           {results.map((result) => <li key={result.id} className="list-none rounded-md bg-sunken px-2.5 py-2">
-            <div className="mb-1 text-[10.5px] text-fg-3">{result.role === 'user' ? '你' : result.role === 'assistant' ? '助手' : result.role} · {date(result.created_at) ?? '时间未知'}</div>
+            <div className="mb-1 text-[10.5px] text-fg-3">{result.role === 'user' ? '你' : result.role === 'assistant' ? t("助手") : result.role} · {date(result.created_at) ?? t("时间未知")}</div>
             <p className="m-0 whitespace-pre-wrap break-words text-[11.5px] text-fg-2">{result.snippet}</p>
           </li>)}
         </ul>}
-        {results.length === 50 && <p className="mb-0 text-[10.5px] text-fg-3">仅显示最近 50 条匹配。</p>}
+        {results.length === 50 && <p className="mb-0 text-[10.5px] text-fg-3">{t(`仅显示最近 50 条匹配。`)}</p>}
       </section>
     </div>}
   </Dialog>;

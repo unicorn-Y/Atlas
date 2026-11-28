@@ -13,6 +13,7 @@ is JSON-safe and secret-scrubbed by the manager.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -87,13 +88,75 @@ def _error(exc: McpError) -> HTTPException:
     return HTTPException(status_code=502, detail=exc.as_dict())
 
 
+#: States where the manager has a failure record worth classifying. A running
+#: or starting server never carries the diagnostic fields.
+_FAILURE_STATES = frozenset(
+    {
+        "failed",
+        "error",
+        "unreachable",
+        "auth-needed",
+        "auth_needed",
+        "authorization_required",
+        "needs_authorization",
+    }
+)
+
+
+def _failure_evidence(server: Mapping[str, Any]) -> Any:
+    """Pick the most specific already-scrubbed failure record for one server."""
+    error = server.get("error")
+    if isinstance(error, Mapping) and error:
+        return error
+    registration_error = server.get("registration_error")
+    if isinstance(registration_error, Mapping) and registration_error:
+        return registration_error
+    stats = server.get("stats")
+    if isinstance(stats, Mapping):
+        message = stats.get("last_error")
+        if message:
+            return {"message": message, "code": stats.get("last_error_code")}
+    message = server.get("last_error")
+    if message:
+        return {"message": message}
+    return None
+
+
+def _with_failure_diagnostics(server: Mapping[str, Any]) -> dict[str, Any]:
+    """Add ``failure_kind``/``request_id``/``detail`` only for failed servers.
+
+    The manager keeps only scrubbed error payloads on its records, so this is
+    classification over safe data, not over credentials. ``failure_fields``
+    applies a second content-based scrub and bounds ``detail`` to 500 chars.
+    """
+    row = dict(server)
+    if str(row.get("state") or "").casefold() not in _FAILURE_STATES:
+        return row
+    from atlas.mcp.diagnostics import failure_fields
+
+    row.update(failure_fields(_failure_evidence(row)))
+    return row
+
+
+def _status_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """Copy a manager status snapshot with per-server diagnostics attached."""
+    status = dict(payload)
+    servers = status.get("servers")
+    if isinstance(servers, list):
+        status["servers"] = [
+            _with_failure_diagnostics(server) if isinstance(server, Mapping) else server
+            for server in servers
+        ]
+    return status
+
+
 @router.get("/api/mcp/manager/servers")
 async def list_mcp_servers(
     services: Annotated[AppServices, Depends(get_app_services)],
 ) -> dict[str, Any]:
     """List every managed server with its state and counters."""
     manager = _manager(services)
-    status = manager.status()
+    status = _status_payload(manager.status())
     return {
         "count": len(status["servers"]),
         "context": status.get("context"),
@@ -108,7 +171,7 @@ async def mcp_status(
     services: Annotated[AppServices, Depends(get_app_services)],
 ) -> dict[str, Any]:
     """Full manager snapshot: servers, accounts, shared tools, registry state."""
-    return _manager(services).status()
+    return _status_payload(_manager(services).status())
 
 
 @router.get("/api/mcp/manager/health")
@@ -140,7 +203,7 @@ async def get_mcp_server(
 ) -> dict[str, Any]:
     manager = _manager(services)
     try:
-        return manager.status_for(name)
+        return _with_failure_diagnostics(manager.status_for(name))
     except McpError as exc:
         raise _error(exc) from exc
 

@@ -1,3 +1,4 @@
+import { t } from '../../services/i18n';
 import type { ReactNode } from 'react';
 import { SlotRegistry } from './ownership';
 import { SlotOutlet } from './SlotOutlet';
@@ -51,7 +52,7 @@ export function ConversationSlotOutlet({ conversationId, apiBaseUrl, connected }
   return <SlotOutlet
     registry={conversationSlots}
     context={{ conversationId, apiBaseUrl, connected }}
-    label="对话流扩展插槽"
+    label={t("对话流扩展插槽")}
     nameOf={(key) => labels.get(key) ?? key}
     className="mx-auto w-[min(760px,100%)]"
   />;

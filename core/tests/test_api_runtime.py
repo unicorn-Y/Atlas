@@ -284,6 +284,10 @@ _LIFESPAN_WIRED_ELSEWHERE = frozenset({
     # Bound by install_terminal_pty_lifecycle(app), which the lifespan calls;
     # the assignment lives in the installer rather than in the lifespan body.
     "terminal_pty_manager",
+    # Bound by start_scheduling_services() through scheduling_lifecycle.py's
+    # _set_value(services, "scheduling_services_handle", handle); the lifespan
+    # calls the starter, so the assignment is outside its AST scope.
+    "scheduling_services_handle",
 })
 _LIFESPAN_LEGACY_SINGLETON_FIELDS = frozenset({
     "sandbox_manager", "skill_catalog_provider", "agent_skill_collections",

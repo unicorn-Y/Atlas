@@ -5,6 +5,7 @@
  * 读取时显示字节进度并在超过上限时降级；旧二进制 Office 格式直接使用面板
  * 已有的隔离 iframe 作为 `fallback`，不白屏、不伪造内容。
  */
+import { t } from '../../../services/i18n';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { AlertTriangle, RotateCcw } from 'lucide-react';
 import { backend } from '../../../store/useAtlasStore';
@@ -45,11 +46,11 @@ async function fetchPreviewBytes(
   const response = await fetch(url, { signal });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const declared = Number(response.headers.get('Content-Length') ?? 0);
-  if (declared > MAX_NATIVE_PREVIEW_BYTES) throw new Error(`文件 ${(declared / 1_048_576).toFixed(1)} MB，超过原生预览上限`);
+  if (declared > MAX_NATIVE_PREVIEW_BYTES) throw new Error(t(`文件 ${(declared / 1_048_576).toFixed(1)} MB，超过原生预览上限`));
   const reader = response.body?.getReader();
   if (reader === undefined) {
     const buffer = await response.arrayBuffer();
-    if (buffer.byteLength > MAX_NATIVE_PREVIEW_BYTES) throw new Error('文件超过原生预览上限');
+    if (buffer.byteLength > MAX_NATIVE_PREVIEW_BYTES) throw new Error(t("文件超过原生预览上限"));
     onProgress(buffer.byteLength, buffer.byteLength);
     return new Uint8Array(buffer);
   }
@@ -59,7 +60,7 @@ async function fetchPreviewBytes(
     const { done, value } = await reader.read();
     if (done) break;
     loaded += value.byteLength;
-    if (loaded > MAX_NATIVE_PREVIEW_BYTES) { await reader.cancel(); throw new Error('文件超过原生预览上限'); }
+    if (loaded > MAX_NATIVE_PREVIEW_BYTES) { await reader.cancel(); throw new Error(t("文件超过原生预览上限")); }
     chunks.push(value);
     onProgress(loaded, declared);
   }
@@ -108,34 +109,34 @@ function NativeDocumentPreview({ file, workspace, fallback, kind, onCiteToChat, 
     return <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-office-legacy-fallback>
       <div role="note" className="flex shrink-0 items-center gap-2 border-b border-line bg-warn-soft px-2.5 py-1.5 text-[11px] text-fg-2">
         <AlertTriangle size={12} className="shrink-0 text-warn" />
-        <span className="min-w-0 flex-1 truncate">旧二进制 Office 格式不做前端解析；下面是隔离预览，失败时可用外部程序打开。</span>
+        <span className="min-w-0 flex-1 truncate">{t(`旧二进制 Office 格式不做前端解析；下面是隔离预览，失败时可用外部程序打开。`)}</span>
         {onOpenExternal !== undefined && <button type="button" onClick={() => { onOpenExternal(file.path); }}
-          className="shrink-0 rounded px-1.5 py-0.5 text-[11px] text-brand hover:bg-hover">用外部程序打开</button>}
+          className="shrink-0 rounded px-1.5 py-0.5 text-[11px] text-brand hover:bg-hover">{t("用外部程序打开")}</button>}
       </div>
       {workspace && !workspace.startsWith('ssh://')
-        ? <iframe title={`隔离预览 ${file.path}`} src={backend.officePreviewUrl(workspace, file.path)} sandbox=""
+        ? <iframe title={t(`隔离预览 ${file.path}`)} src={backend.officePreviewUrl(workspace, file.path)} sandbox=""
           className="min-h-0 w-full flex-1 border-0 bg-white" />
         : <>{fallback}</>}
     </div>;
   }
   if (!workspace || workspace.startsWith('ssh://')) {
     if (fallback !== undefined && fallback !== null) return <>{fallback}</>;
-    return <p role="alert" className="m-0 p-4 text-[12px] text-danger">远程工作区不能读取原始字节。</p>;
+    return <p role="alert" className="m-0 p-4 text-[12px] text-danger">{t(`远程工作区不能读取原始字节。`)}</p>;
   }
   if (state.kind === 'loading') {
     const ratio = state.total > 0 ? state.loaded / state.total : 0;
     return <div className="flex min-h-0 flex-1 flex-col">
-      {state.total > 0 && <ProgressBar value={ratio} label={`读取文件 ${Math.round(ratio * 100)}%（${(state.loaded / 1_048_576).toFixed(1)} / ${(state.total / 1_048_576).toFixed(1)} MB）`} />}
-      <LoadingIndicator label="正在读取文件…" detail={state.total > 0 ? undefined : `${(state.loaded / 1_048_576).toFixed(1)} MB`} />
+      {state.total > 0 && <ProgressBar value={ratio} label={t(`读取文件 ${Math.round(ratio * 100)}%（${(state.loaded / 1_048_576).toFixed(1)} / ${(state.total / 1_048_576).toFixed(1)} MB）`)} />}
+      <LoadingIndicator label={t("正在读取文件…")} detail={state.total > 0 ? undefined : `${(state.loaded / 1_048_576).toFixed(1)} MB`} />
     </div>;
   }
   if (state.kind === 'failed') {
     return <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <div role="alert" className="flex shrink-0 items-center gap-2 border-b border-line bg-warn-soft px-2.5 py-1.5 text-[11px] text-fg-2">
         <AlertTriangle size={12} className="shrink-0 text-warn" />
-        <span className="min-w-0 flex-1 truncate">原生预览不可用：{state.message}；已保留隔离预览入口。</span>
+        <span className="min-w-0 flex-1 truncate">{t(`原生预览不可用：${state.message}；已保留隔离预览入口。`)}</span>
         <button type="button" onClick={() => { setState({ kind: 'loading', loaded: 0, total: 0 }); setAttempt((value) => value + 1); }}
-          className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 hover:bg-hover"><RotateCcw size={11} />重试</button>
+          className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 hover:bg-hover"><RotateCcw size={11} />{t("重试")}</button>
       </div>
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{fallback}</div>
     </div>;

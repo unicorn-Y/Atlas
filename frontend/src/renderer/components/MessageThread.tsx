@@ -1,13 +1,18 @@
+import { t } from '../services/i18n';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type MutableRefObject } from 'react';
 import { Virtuoso, type StateSnapshot, type VirtuosoHandle } from 'react-virtuoso';
 import { ArrowDown, BookOpenText, History, ListChecks, Search } from 'lucide-react';
 import type { ConversationMessage as ConversationMessageData } from '@atlas/backend-adapter';
 import { useAtlasStore } from '../store/useAtlasStore';
+import { useConversationProjectionFeed } from '../store/useConversationProjection';
 import { TimelineRow } from './ConversationActivity';
+import { ConversationNodeRenderer } from './conversation/ConversationNodeRenderer';
 import ConversationMessage from './ConversationMessage';
 import Mark from './Mark';
-import { attachHistoryResult, historyStep, todoEditNotice, type Step, type TimelineItem } from './timeline';
-import { TimelineProjection } from './timelineProjection';
+import { aggregateJournalHooksByTurn, attachHistoryResult, historyStep, todoEditNotice, type SessionJournalRow, type Step, type TimelineItem } from './timeline';
+import { extractSentMedia, messageText, type SentMediaItem } from './media/SentMediaGallery';
+import TurnHookSummary from './hooks/TurnHookSummary';
+import { api } from '../services/api';
 import { structuredComponent } from './StructuredComponentCard';
 import { isTodoEdit } from './runInsights';
 import { Button } from '../ui/Button';
@@ -65,12 +70,12 @@ type ThreadRow =
   | { kind: 'load-earlier'; id: string }
   | { kind: 'history-chunk'; id: string; count: number }
   | { kind: 'truncated'; id: string; count: number }
-  | { kind: 'history'; id: string; message: ConversationMessageData; continued?: boolean }
+  | { kind: 'history'; id: string; message: ConversationMessageData; continued?: boolean; text?: string; media?: SentMediaItem[] }
   | { kind: 'unreadable'; id: string; messageType: string }
   | { kind: 'subtask'; id: string; activity: Record<string, unknown> }
   | { kind: 'recap'; id: string; summary: string; createdAt: string }
   | { kind: 'empty'; id: string }
-  | { kind: 'timeline'; id: string; item: TimelineItem; firstInTurn: boolean; last: boolean };
+  | { kind: 'timeline'; id: string; item: TimelineItem; firstInTurn: boolean; last: boolean; /** Media the live prompt carried; only set for the run's own user row. */ media?: SentMediaItem[] };
 
 type ThreadDisplayRow =
   | { kind: 'row'; id: string; row: ThreadRow }
@@ -86,6 +91,7 @@ function timelineClass(item: TimelineItem): ThreadClassId {
     case 'checks': case 'review': case 'lsp': return 'checks';
     case 'component': return 'messages';
     case 'extension': return 'messages';
+    case 'hooks': return 'status';
     case 'artifact': case 'done': return 'files';
     case 'cancelled': case 'notice': case 'failed': return 'status';
   }
@@ -191,7 +197,7 @@ function collectSearchText(value: unknown, output: string[], key = '') {
 }
 
 function searchTextForRow(row: ThreadRow): string {
-  if (row.kind === 'history') return row.message.content;
+  if (row.kind === 'history') return row.text ?? (typeof row.message.content === 'string' ? row.message.content : '');
   if (row.kind !== 'timeline') return '';
   const values: string[] = [];
   collectSearchText(row.item, values);
@@ -269,18 +275,31 @@ export interface MessageThreadProps {
   onToast?: (message: string) => void;
 }
 
-export default function MessageThread({ history, componentSelections = {}, username, historyActions, emptyState, footerNote, threadRef, setTab, onOpenBrowser, focusMode = false, focusSummary = '', tuiFullscreen = false, onToast }: MessageThreadProps) {
+export default function MessageThread({ history: historyProp, componentSelections = {}, username, historyActions, emptyState, footerNote, threadRef, setTab, onOpenBrowser, focusMode = false, focusSummary = '', tuiFullscreen = false, onToast }: MessageThreadProps) {
   const [conversationView, setConversationView] = useState<'chat' | 'trajectory'>('chat');
   // 窄选择器：只有当前会话的运行事件/正文变化才重渲染这里，别的会话流式输出不打扰。
   const conversationId = useAtlasStore((state) => state.activeConversationId);
   const workspaceKey = useAtlasStore((state) => state.conversations.find((item) => item.id === state.activeConversationId)?.workspace ?? state.draftWorkspace ?? '');
   const activeRunId = useAtlasStore((state) => state.activeRunId);
-  const events = useAtlasStore((state) => state.runs.find((run) => run.id === state.activeRunId)?.events ?? EMPTY_EVENTS);
-  const truncatedCount = useAtlasStore((state) => {
-    const run = state.runs.find((item) => item.id === state.activeRunId);
-    return run?.eventsTruncated ? (run.droppedEventCount ?? 0) : 0;
-  });
-  const runStatus = useAtlasStore((state) => state.runs.find((run) => run.id === state.activeRunId)?.status);
+  const activeRun = useAtlasStore((state) => state.runs.find((run) => run.id === state.activeRunId));
+  // The conversation projection is the render input for the transcript: the feed writes the
+  // snapshot on conversation switch/history load, appendEvent folds later WS events as deltas.
+  const projection = useConversationProjectionFeed({ conversationId, messages: historyProp, run: activeRun });
+  const projectedHistory = useMemo(
+    () => projection.messages.map((entry) => entry.message),
+    [projection.messages],
+  );
+  // Until the first snapshot (first render of a conversation) fall back to the caller's history.
+  const history = projection.hasSnapshot ? projectedHistory : historyProp;
+  // The live run's own user row echoes the media captured in runPrompts, using the same gallery as history.
+  const livePromptMedia = useAtlasStore((state) => state.activeRunId ? state.runPrompts[state.activeRunId]?.media : undefined);
+  const liveSentMedia = useMemo(
+    () => livePromptMedia?.length ? extractSentMedia([], { images: livePromptMedia }) : [],
+    [livePromptMedia],
+  );
+  const events = activeRun?.events ?? EMPTY_EVENTS;
+  const truncatedCount = activeRun?.eventsTruncated ? (activeRun.droppedEventCount ?? 0) : 0;
+  const runStatus = activeRun?.status;
   const working = useAtlasStore((state) => state.busy && !state.paused);
   const maintenanceBusy = useAtlasStore((state) => state.backendStarting || state.initBusy || state.initApplying);
   const answers = useAtlasStore((state) => state.answers);
@@ -291,6 +310,37 @@ export default function MessageThread({ history, componentSelections = {}, usern
   const loadingEarlier = useAtlasStore((state) => state.loadingEarlierConversationId === conversationId);
   const loading = useAtlasStore((state) => state.loadingMessagesConversationId === conversationId && Boolean(conversationId));
   const loadEarlier = useAtlasStore((state) => state.loadEarlier);
+
+  // Hook executions are streamed live; the durable journal is what a reopened
+  // conversation reads. Load it beside the stored messages and aggregate it
+  // per turn for the history footer.
+  const [historyHookRows, setHistoryHookRows] = useState<SessionJournalRow[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    setHistoryHookRows([]);
+    if (!conversationId || !apiBaseUrl) return () => { cancelled = true; };
+    void api<SessionJournalRow[]>(
+      apiBaseUrl,
+      `/api/conversations/${encodeURIComponent(conversationId)}/session-events?kind=hook.ran&limit=200`,
+    ).then((rows) => {
+      if (!cancelled) setHistoryHookRows(Array.isArray(rows) ? rows : []);
+    }).catch(() => {
+      // History decoration must never break the transcript.
+      if (!cancelled) setHistoryHookRows([]);
+    });
+    return () => { cancelled = true; };
+  }, [apiBaseUrl, conversationId]);
+  const historyHookAggregates = useMemo(() => {
+    const older = historyHookRows.filter((row) => {
+      const payload = row.payload && typeof row.payload === 'object' && !Array.isArray(row.payload)
+        ? row.payload as Record<string, unknown> : {};
+      // The active run renders its own live anchor; its journal rows must not
+      // duplicate it in the history section.
+      const turn = String(payload.turn_id ?? payload.run_id ?? '');
+      return !activeRunId || turn !== activeRunId;
+    });
+    return aggregateJournalHooksByTurn(older);
+  }, [activeRunId, historyHookRows]);
 
   const [scrollParent, setScrollParent] = useState<HTMLDivElement | null>(null);
   const [scrollSpeed, setScrollSpeed] = useState(() => {
@@ -382,19 +432,17 @@ export default function MessageThread({ history, componentSelections = {}, usern
     };
   }, []);
 
-  const timelineProjectionRef = useRef<{ runId: string | null; projection: TimelineProjection } | null>(null);
-  const timelineItems = useMemo(() => {
-    if (timelineProjectionRef.current?.runId !== activeRunId) {
-      timelineProjectionRef.current = { runId: activeRunId, projection: new TimelineProjection() };
-    }
-    const items = timelineProjectionRef.current.projection.project(events);
+  // The projection already holds the normalized timeline; this memo only applies the focus-mode
+  // compaction on top. Deltas update projection.timeline, never this component's render pass.
+  const timelineItems = useMemo<readonly TimelineItem[]>(() => {
+    const items = projection.timeline;
     if (!focusMode || !working) return focusMode ? [] : items;
     const compact: TimelineItem[] = items.filter((item) => item.kind === 'user' || item.kind === 'reply');
     const userIndex = compact.reduce((found, item, index) => item.kind === 'user' ? index : found, -1);
     const insertAt = compact.findIndex((item, index) => index > userIndex && item.kind === 'reply');
-    compact.splice(insertAt < 0 ? compact.length : insertAt, 0, { kind: 'notice', id: 'focus-summary', tone: 'switch', text: focusSummary || '正在处理当前请求' });
+    compact.splice(insertAt < 0 ? compact.length : insertAt, 0, { kind: 'notice', id: 'focus-summary', tone: 'switch', text: focusSummary || t("正在处理当前请求") });
     return compact;
-  }, [activeRunId, events, focusMode, working, focusSummary]);
+  }, [focusMode, focusSummary, projection.timeline, working]);
   // The placeholder only covers the gap before anything streams; once thinking text arrives the
   // reasoning row takes over (keeping both stacked them on top of each other).
   const hasPendingInteraction = runStatus === 'waiting' || hasPendingRunInteraction(events, answers);
@@ -471,10 +519,18 @@ export default function MessageThread({ history, componentSelections = {}, usern
       const createdAt = message.created_at ?? '';
       const startedAt = previousAt;
       previousAt = createdAt || previousAt;
-      if (typeof message.content !== 'string') {
-        flushSteps();
-        rows.push({ kind: 'unreadable', id: unreadableId, messageType: String(message.role || '未知') });
-        continue;
+      const rawContent: unknown = message.content;
+      const textContent = messageText(rawContent);
+      // Multimodal user turns keep their prompt in text blocks and their images in
+      // image_url blocks. Treat that shape as readable instead of dropping the row.
+      const sentMedia = message.role === 'user' ? extractSentMedia(rawContent, metadata) : [];
+      if (typeof rawContent !== 'string') {
+        const readableUserMedia = message.role === 'user' && Array.isArray(rawContent) && Boolean(textContent || sentMedia.length);
+        if (!readableUserMedia) {
+          flushSteps();
+          rows.push({ kind: 'unreadable', id: unreadableId, messageType: String(message.role || '未知') });
+          continue;
+        }
       }
       if (message.role === 'system' && metadata.display_kind === 'subtask_activity') {
         flushSteps();
@@ -560,11 +616,23 @@ export default function MessageThread({ history, componentSelections = {}, usern
       }
       flushSteps();
       if (message.role === 'user') historyHeaded = false;
-      rows.push({ kind: 'history', id: `h-${message.id}`, message });
+      rows.push({ kind: 'history', id: `h-${message.id}`, message,
+        ...(typeof rawContent === 'string' ? {} : { text: textContent }),
+        ...(sentMedia.length ? { media: sentMedia } : {}) });
     }
     flushSteps();
+    // Durable hook history lives in the session journal, not in messages. One
+    // footer anchor per recorded turn keeps a reopened chat readable; the
+    // active run (if any) is streamed live and excluded above.
+    if (history.length && historyHookAggregates.length) {
+      for (const [index, aggregate] of historyHookAggregates.entries()) {
+        const id = `history-hooks-${index}`;
+        rows.push({ kind: 'timeline', id, item: { kind: 'hooks', id, aggregate }, firstInTurn: false, last: false });
+      }
+    }
     return rows;
-  }, [visibleHistory, hiddenHistoryCount, hasEarlier, truncatedCount, focusMode, selectedComponents]);
+  }, [visibleHistory, hiddenHistoryCount, hasEarlier, truncatedCount, focusMode, selectedComponents,
+    history.length, historyHookAggregates]);
 
   // Streaming deltas only change `timelineItems`; the stored history rows are reused instead of
   // rebuilding the whole 200+ turn transcript on every token.
@@ -580,10 +648,11 @@ export default function MessageThread({ history, componentSelections = {}, usern
       if (item.kind === 'user') headed = false;
       const firstInTurn = item.kind !== 'user' && !headed;
       if (item.kind !== 'user') headed = true;
-      rows.push({ kind: 'timeline', id: `t-${item.id}`, item, firstInTurn, last: index === timelineItems.length - 1 });
+      const media = item.kind === 'user' && !item.steered && liveSentMedia.length ? liveSentMedia : undefined;
+      rows.push({ kind: 'timeline', id: `t-${item.id}`, item, firstInTurn, last: index === timelineItems.length - 1, ...(media ? { media } : {}) });
     }
     return rows;
-  }, [selectedComponents, timelineItems]);
+  }, [liveSentMedia, selectedComponents, timelineItems]);
 
   const rows = useMemo<ThreadRow[]>(() => {
     const output = [...historyRows];
@@ -787,34 +856,44 @@ export default function MessageThread({ history, componentSelections = {}, usern
       case 'load-earlier':
         return <div className="flex justify-center py-2">
           {loadingEarlier
-            ? <span className="flex items-center gap-2 text-[12.5px] text-fg-2">正在载入更早的消息…</span>
-            : <Button size="sm" variant="ghost" className="tabular-nums" onClick={() => void loadEarlier(conversationId).then(() => growHistoryBudget(Number.MAX_SAFE_INTEGER))}><History size={14} />载入更早的消息</Button>}
+            ? <span className="flex items-center gap-2 text-[12.5px] text-fg-2">{t(`正在载入更早的消息…`)}</span>
+            : <Button size="sm" variant="ghost" className="tabular-nums" onClick={() => void loadEarlier(conversationId).then(() => growHistoryBudget(Number.MAX_SAFE_INTEGER))}><History size={14} />{t("载入更早的消息")}</Button>}
         </div>;
       case 'history-chunk':
         return <div className="flex justify-center py-2">
           <Button size="sm" variant="ghost" className="tabular-nums" onClick={() => growHistoryBudget(historyBudget + HISTORY_RENDER_CHUNK)}>
-            <History size={14} />显示更早的 {Math.min(row.count, HISTORY_RENDER_CHUNK)} 条消息（还有 {row.count} 条）
+            <History size={14} />{t("显示更早的")} {Math.min(row.count, HISTORY_RENDER_CHUNK)} {t("条消息（还有")} {row.count} {t("条）")}
           </Button>
         </div>;
       case 'truncated':
         return <div className="my-3 flex items-center gap-2 text-[12.5px] tabular-nums text-fg-2" role="note">
-          <History size={13} className="shrink-0 text-fg-2" />已折叠早期事件（{row.count} 条）
+          <History size={13} className="shrink-0 text-fg-2" />{t("已折叠早期事件（")}{row.count} {t("条）")}
         </div>;
       case 'history':
-        if (row.message.role === 'user' && isTodoEdit(row.message.content)) return <div className="my-3 flex items-center gap-2 text-[12.5px] text-fg-2">
-          <ListChecks size={13} className="shrink-0 text-brand" /><span>{todoEditNotice(row.message.content)}</span>
+        if (row.message.role === 'user' && isTodoEdit(row.text ?? '')) return <div className="my-3 flex items-center gap-2 text-[12.5px] text-fg-2">
+          <ListChecks size={13} className="shrink-0 text-brand" /><span>{todoEditNotice(row.text ?? '')}</span>
         </div>;
         const metadata = row.message.metadata && typeof row.message.metadata === 'object' ? row.message.metadata as Record<string, unknown> : {};
         const memoryCitations = Array.isArray(metadata.memory_citations) ? metadata.memory_citations.filter((ref): ref is string => typeof ref === 'string') : [];
-        return <ConversationMessage id={String(row.message.id)} role={row.message.role === 'user' ? 'user' : 'assistant'} content={row.message.content} username={username} continued={row.continued} actions={historyActions(row.message)} memoryCitations={memoryCitations} createdAt={row.message.created_at} />;
+        const content = row.text ?? (typeof row.message.content === 'string' ? row.message.content : '');
+        return <ConversationMessage id={String(row.message.id)} role={row.message.role === 'user' ? 'user' : 'assistant'} content={content} username={username} continued={row.continued} actions={historyActions(row.message)} memoryCitations={memoryCitations} createdAt={row.message.created_at} media={row.media} />;
       case 'unreadable':
-        return <div className="my-2 truncate rounded-lg border border-line/70 bg-sunken/50 px-3 py-2 text-[12px] text-fg-3" role="note" aria-label="无法读取的历史消息" title={`消息类型：${row.messageType}`}>无法读取此历史消息（{row.messageType}）</div>;
+        return <div className="my-2 truncate rounded-lg border border-line/70 bg-sunken/50 px-3 py-2 text-[12px] text-fg-3" role="note" aria-label={t("无法读取的历史消息")} title={t(`消息类型：${row.messageType}`)}>{t(`无法读取此历史消息（${row.messageType}）`)}</div>;
       case 'subtask': return <SubtaskActivityCard activity={row.activity} />;
-      case 'recap': return <article className="my-3 rounded-xl bg-card px-3.5 py-3 ring-1 ring-line shadow-[inset_0_1px_0_var(--surface-edge)]" aria-label="自动回顾"><div className="flex items-center gap-2 text-[11px] font-medium tabular-nums text-brand"><BookOpenText size={13} className="shrink-0" />本轮自动回顾{row.createdAt ? ` · ${new Date(row.createdAt).toLocaleString()}` : ''}</div><div className="mt-2 whitespace-pre-wrap [overflow-wrap:anywhere] text-[12.5px] leading-relaxed text-fg-2">{row.summary}</div></article>;
+      case 'recap': return <article className="my-3 rounded-xl bg-card px-3.5 py-3 ring-1 ring-line shadow-[inset_0_1px_0_var(--surface-edge)]" aria-label={t("自动回顾")}><div className="flex items-center gap-2 text-[11px] font-medium tabular-nums text-brand"><BookOpenText size={13} className="shrink-0" />{t("本轮自动回顾")}{row.createdAt ? ` · ${new Date(row.createdAt).toLocaleString()}` : ''}</div><div className="mt-2 whitespace-pre-wrap [overflow-wrap:anywhere] text-[12.5px] leading-relaxed text-fg-2">{row.summary}</div></article>;
       case 'empty':
         return emptyState;
       case 'timeline':
-        return <TimelineRow item={row.item} context={context} firstInTurn={row.firstInTurn} last={row.last} />;
+        if (row.item.kind === 'user' && row.media?.length) {
+          // Same component as stored history, so the live row shows the sent gallery immediately.
+          return <ConversationMessage id={row.item.id} role="user" content={row.item.content} username={username}
+            note={row.item.steered ? '插话' : undefined} createdAt={row.item.timestamp} media={row.media} />;
+        }
+        if (row.item.kind === 'hooks') return <TurnHookSummary aggregate={row.item.aggregate} />;
+        // Built-in nodes resolve to TimelineRow; extension nodes go through the node registry.
+        // Legacy extension registrations that bypassed the registry still render via the fallback.
+        return <ConversationNodeRenderer item={row.item} context={context} firstInTurn={row.firstInTurn} last={row.last}
+          fallback={<TimelineRow item={row.item} context={context} firstInTurn={row.firstInTurn} last={row.last} />} />;
       default:
         return null;
     }
@@ -906,16 +985,16 @@ export default function MessageThread({ history, componentSelections = {}, usern
     <div className="z-20 shrink-0 px-3 @min-[520px]:px-8">
       <div className="mx-auto grid w-full max-w-[740px] gap-2 border-b border-line/70 py-2">
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1">
-          <div className="flex min-w-0 items-center gap-0.5" role="group" aria-label="会话视图">
-            <Button size="sm" variant={conversationView === 'chat' ? 'secondary' : 'ghost'} aria-pressed={conversationView === 'chat'} onClick={() => selectView('chat')}>对话</Button>
-            <Button size="sm" variant={conversationView === 'trajectory' ? 'secondary' : 'ghost'} aria-pressed={conversationView === 'trajectory'} onClick={() => selectView('trajectory')}>轨迹</Button>
+          <div className="flex min-w-0 items-center gap-0.5" role="group" aria-label={t("会话视图")}>
+            <Button size="sm" variant={conversationView === 'chat' ? 'secondary' : 'ghost'} aria-pressed={conversationView === 'chat'} onClick={() => selectView('chat')}>{t(`对话`)}</Button>
+            <Button size="sm" variant={conversationView === 'trajectory' ? 'secondary' : 'ghost'} aria-pressed={conversationView === 'trajectory'} onClick={() => selectView('trajectory')}>{t(`轨迹`)}</Button>
           </div>
           <div className="flex min-w-0 flex-wrap items-center gap-0.5">
             {conversationView === 'chat' && <>
-              {!atLatest && !searchOpen && <Button size="sm" variant="ghost" onClick={goToLatest}><ArrowDown aria-hidden="true" />最新消息</Button>}
+              {!atLatest && !searchOpen && <Button size="sm" variant="ghost" onClick={goToLatest}><ArrowDown aria-hidden="true" />{t("最新消息")}</Button>}
               <ThreadPresentationControls settings={presentation} onChange={(settings) => { saveScrollState(); setPresentation(settings); }} hasReasoning={hasReasoning} />
             </>}
-            <Button ref={searchButtonRef} size="sm" variant={searchOpen ? 'secondary' : 'ghost'} onClick={openSearch} aria-label="在当前对话中查找" aria-expanded={searchOpen} aria-controls={searchOpen ? 'thread-search' : undefined} aria-keyshortcuts="Control+f Meta+f"><Search aria-hidden="true" />查找</Button>
+            <Button ref={searchButtonRef} size="sm" variant={searchOpen ? 'secondary' : 'ghost'} onClick={openSearch} aria-label={t("在当前对话中查找")} aria-expanded={searchOpen} aria-controls={searchOpen ? 'thread-search' : undefined} aria-keyshortcuts="Control+f Meta+f"><Search aria-hidden="true" />{t("查找")}</Button>
           </div>
         </div>
         {searchOpen && <ConversationSearch query={searchQuery}
@@ -927,11 +1006,11 @@ export default function MessageThread({ history, componentSelections = {}, usern
         />}
       </div>
     </div>
-    <div ref={bindScrollParent} role="region" aria-label="任务活动" aria-describedby="thread-keyboard-help"
+    <div ref={bindScrollParent} role="region" aria-label={t("任务活动")} aria-describedby="thread-keyboard-help"
       aria-keyshortcuts={tuiFullscreen ? 'PageUp PageDown Escape Control+Shift+C Control+O' : 'Control+O'}
       tabIndex={0} onKeyDown={onThreadKeyDown} data-thread-view={conversationView}
       className="scroll-contain min-h-0 flex-1 overflow-auto px-3 pt-2 @min-[520px]:px-8 focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand focus-visible:outline-offset-[-2px]">
-    <span id="thread-keyboard-help" className="sr-only">对话活动区域。{tuiFullscreen ? '全屏时按 Page Up 或 Page Down 翻页；按 Escape 退出；选中对话文字后按 Ctrl+Shift+C 复制。' : ''}焦点在此区域时，按 Ctrl 加 O 在常规、思考和详细显示方式间切换。按 Tab 访问消息操作与活动设置。</span>
+    <span id="thread-keyboard-help" className="sr-only">{t(`对话活动区域。${tuiFullscreen ? '全屏时按 Page Up 或 Page Down 翻页；按 Escape 退出；选中对话文字后按 Ctrl+Shift+C 复制。' : ''}焦点在此区域时，按 Ctrl 加 O 在常规、思考和详细显示方式间切换。按 Tab 访问消息操作与活动设置。`)}</span>
     {conversationView === 'trajectory' ? <ConversationTrajectory events={events} messages={history} conversationId={conversationId} runStatus={runStatus} eventsTruncated={truncatedCount > 0} droppedEventCount={truncatedCount} /> : <>
     <div className="mx-auto w-full max-w-[740px] pb-8">
       {scrollParent && !loading && <Virtuoso
@@ -951,13 +1030,13 @@ export default function MessageThread({ history, componentSelections = {}, usern
         firstItemIndex={firstItemIndex}
         restoreStateFrom={readScrollSnapshot(scrollStateKey)}
       />}
-      {loading && <p className="py-6 text-center text-[13px] text-fg-2" role="status">正在载入这段对话…</p>}
+      {loading && <p className="py-6 text-center text-[13px] text-fg-2" role="status">{t(`正在载入这段对话…`)}</p>}
       {!focusMode && presentation.show.tools && <ComputerUseTrail events={events} />}
-      {!focusMode && thinking && <div className="my-5 flex items-center gap-3 text-[13px] text-fg-2" aria-label="Atlas 正在思考">
-        <Mark className="size-[26px]" working />正在想…
+      {!focusMode && thinking && <div className="my-5 flex items-center gap-3 text-[13px] text-fg-2" aria-label={t("Atlas 正在思考")}>
+        <Mark className="size-[26px]" working />{t("正在想…")}
       </div>}
       {!focusMode && <ConversationSlotOutlet conversationId={conversationId} apiBaseUrl={apiBaseUrl} connected={connected} />}
-      {screenReaderAnnouncement && <div className="sr-only" role="status" aria-live={presentation.announceCompletedReplies ? 'polite' : 'off'} aria-atomic="true">Atlas 回复：{screenReaderAnnouncement}</div>}
+      {screenReaderAnnouncement && <div className="sr-only" role="status" aria-live={presentation.announceCompletedReplies ? 'polite' : 'off'} aria-atomic="true">{t(`Atlas 回复：${screenReaderAnnouncement}`)}</div>}
       {!focusMode && footerNote}
     </div>
     <FeedbackHost events={events} conversationId={conversationId} />
@@ -976,7 +1055,7 @@ function SubtaskActivityCard({ activity }: { activity: Record<string, unknown> }
   const detail = String(activity.summary ?? activity.text ?? '');
   if (!subtaskId) return null;
   return <article data-subtask-card={subtaskId} tabIndex={-1} className="my-3 rounded-xl bg-card px-3.5 py-3 ring-1 ring-line shadow-[inset_0_1px_0_var(--surface-edge)] outline-none focus-visible:ring-2 focus-visible:ring-brand">
-    <div className="flex items-center gap-2"><span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-fg">子任务：{title}</span><span className="shrink-0 rounded-full bg-brand/10 px-2 py-0.5 text-[10.5px] text-brand">{status}</span></div>
+    <div className="flex items-center gap-2"><span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-fg">{t(`子任务：${title}`)}</span><span className="shrink-0 rounded-full bg-brand/10 px-2 py-0.5 text-[10.5px] text-brand">{status}</span></div>
     {detail && <p className="mb-0 mt-1.5 whitespace-pre-wrap [overflow-wrap:anywhere] text-[12px] leading-5 text-fg-2">{detail}</p>}
   </article>;
 }

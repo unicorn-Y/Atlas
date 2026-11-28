@@ -1,3 +1,4 @@
+import { t } from '../../services/i18n';
 import { useEffect, useState } from 'react';
 import { MessageCircle, Puzzle, Trash2 } from 'lucide-react';
 import type { InstalledSkillRecord } from '../../services/skillsMarketApi';
@@ -30,7 +31,7 @@ export default function InstalledSkillCard({ skill, busy, onToggle, onUninstall,
 }) {
   // 后端还没补 enabled 字段时按「已启用」对待，避免老数据看起来全部被关掉了。
   const enabled = skill.enabled !== false;
-  return <article className={cn('px-4 py-3 transition-[background-color,opacity] duration-150 ease-[var(--ease-out)] hover:bg-hover [&+&]:shadow-[inset_0_1px_0_var(--line)]', busy && 'opacity-60')} aria-label={`已安装技能 ${skill.name}`}>
+  return <article className={cn('px-4 py-3 transition-[background-color,opacity] duration-150 ease-[var(--ease-out)] hover:bg-hover [&+&]:shadow-[inset_0_1px_0_var(--line)]', busy && 'opacity-60')} aria-label={t(`已安装技能 ${skill.name}`)}>
     <div className="flex min-w-0 flex-wrap items-center gap-2">
       <Puzzle size={15} className="shrink-0 text-brand" />
       <span className="min-w-0 flex-1 truncate text-[13.5px] font-medium text-fg" title={skill.name}>{skill.name}</span>
@@ -45,11 +46,11 @@ export default function InstalledSkillCard({ skill, busy, onToggle, onUninstall,
     </div>
     {skill.description && <p className="m-0 mt-1 line-clamp-2 text-[12.5px] leading-relaxed text-fg-2">{skill.description}</p>}
     <div className="mt-2 flex flex-wrap items-center gap-1.5">
-      <span className="min-w-0 break-words text-[11.5px] text-fg-3">来源 {skill.source || '本地'}</span>
+      <span className="min-w-0 break-words text-[11.5px] text-fg-3">{t(`来源 ${skill.source || '本地'}`)}</span>
       <span className="flex-1" />
       {onTryInConversation && <Button variant="secondary" size="sm" className="px-2" disabled={busy}
-        onClick={() => onTryInConversation(skill.name)}><MessageCircle size={13} />在对话里试用</Button>}
-      <ConfirmActionButton label="卸载" confirmLabel="再点一次确认卸载" disabled={busy} onConfirm={onUninstall} />
+        onClick={() => onTryInConversation(skill.name)}><MessageCircle size={13} />{t("在对话里试用")}</Button>}
+      <ConfirmActionButton label={t("卸载")} confirmLabel={t("再点一次确认卸载")} disabled={busy} onConfirm={onUninstall} />
     </div>
   </article>;
 }

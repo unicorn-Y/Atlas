@@ -2,6 +2,7 @@
  * 文档预览注册表：按后缀路由（精确、忽略大小写、最长后缀优先），
  * 没有命中时退回纯文本回退项，再不行就进入“不可预览”。
  */
+import { t } from '../../../../services/i18n';
 import type { DocumentPreviewDefinition, DocumentResolution } from './contract';
 import { documentFileName, matchedSuffixLength, normalizeSuffix } from './suffix';
 import { NO_VIEWER_REASON, UNVIEWABLE_BINARY_REASON, unviewableBinaryPath } from './unviewable';
@@ -89,35 +90,35 @@ export class DocumentPreviewRegistry {
    */
   register(definition: DocumentPreviewDefinition): () => void {
     if (definition.id.trim().length === 0) {
-      throw new Error('documentPreviews: 预览实现的 id 不能为空');
+      throw new Error(t("documentPreviews: 预览实现的 id 不能为空"));
     }
     if (this.registered.has(definition.id)) {
-      throw new Error(`documentPreviews: 重复的预览实现 "${definition.id}"`);
+      throw new Error(t(`documentPreviews: 重复的预览实现 "${definition.id}"`));
     }
     const declared = new Set<string>();
     for (const extension of definition.extensions) {
       const normalized = normalizeSuffix(extension);
       if (normalized.length === 0) {
-        throw new Error(`documentPreviews: "${definition.id}" 声明了空后缀`);
+        throw new Error(t(`documentPreviews: "${definition.id}" 声明了空后缀`));
       }
       declared.add(normalized);
     }
     if (declared.size === 0 && definition.fallback !== true) {
-      throw new Error(`documentPreviews: "${definition.id}" 需要至少一个文件后缀`);
+      throw new Error(t(`documentPreviews: "${definition.id}" 需要至少一个文件后缀`));
     }
     for (const extension of definition.binaryExtensions ?? []) {
       if (!declared.has(normalizeSuffix(extension))) {
         throw new Error(
-          `documentPreviews: "${definition.id}" 的二进制后缀 "${extension}" 不在 extensions 中`,
+          t(`documentPreviews: "${definition.id}" 的二进制后缀 "${extension}" 不在 extensions 中`),
         );
       }
     }
     const status = definition.status ?? 'ready';
     if (status !== 'ready' && (definition.reason ?? '').trim().length === 0) {
-      throw new Error(`documentPreviews: "${definition.id}" 是 ${status} 实现，必须给出原因`);
+      throw new Error(t(`documentPreviews: "${definition.id}" 是 ${status} 实现，必须给出原因`));
     }
     if (status === 'ready' && definition.renderer === undefined) {
-      throw new Error(`documentPreviews: "${definition.id}" 缺少渲染组件`);
+      throw new Error(t(`documentPreviews: "${definition.id}" 缺少渲染组件`));
     }
     const registered: DocumentPreviewDefinition = {
       ...definition,

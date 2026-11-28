@@ -102,6 +102,8 @@ def _http_error(exc: Exception) -> HTTPException:
 
 
 class CreateSessionBody(BaseModel):
+    # ``cwd`` is either a local directory or an ``ssh://alias/absolute/path``
+    # workspace; the latter starts the local OpenSSH client with that remote cwd.
     cwd: str
     shell: str | None = "powershell"
     cols: int = 80

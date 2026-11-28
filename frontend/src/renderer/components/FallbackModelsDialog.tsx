@@ -1,3 +1,4 @@
+import { t } from '../services/i18n';
 import { useEffect, useState, type FormEvent } from 'react';
 import { ArrowDown, ArrowUp } from 'lucide-react';
 import { api } from '../services/api';
@@ -44,7 +45,7 @@ export default function FallbackModelsDialog({ apiBaseUrl, currentModel, onClose
     setError('');
     try {
       await api(apiBaseUrl, '/api/models/fallback', { method: 'PUT', json: { chain } });
-      onToast('备用模型顺序已保存');
+      onToast(t("备用模型顺序已保存"));
       onClose();
     } catch (cause) { setError(message(cause)); }
     finally { setSaving(false); }
@@ -52,10 +53,10 @@ export default function FallbackModelsDialog({ apiBaseUrl, currentModel, onClose
   const visible = (config?.models ?? []).filter(id => id !== currentModel);
   const ordered = [...chain.filter(id => visible.includes(id)), ...visible.filter(id => !chain.includes(id))];
 
-  return <EditorDialog title="备用模型链" description={'主模型为 ' + (currentModel || '自动选择') + '。失败时会按下方顺序尝试已选模型。'}
-    onClose={onClose} onSubmit={(event) => void save(event)} submitLabel="保存顺序" busy={saving} submitDisabled={loading || !config} error={error}>
-    {loading && <p role="status" className="m-0 text-[13px] text-fg-2">正在读取备用模型…</p>}
-    {!loading && !config && <Button size="sm" variant="secondary" onClick={() => setRetry(value => value + 1)}>重试读取</Button>}
+  return <EditorDialog title={t("备用模型链")} description={'主模型为 ' + (currentModel || '自动选择') + '。失败时会按下方顺序尝试已选模型。'}
+    onClose={onClose} onSubmit={(event) => void save(event)} submitLabel={t("保存顺序")} busy={saving} submitDisabled={loading || !config} error={error}>
+    {loading && <p role="status" className="m-0 text-[13px] text-fg-2">{t(`正在读取备用模型…`)}</p>}
+    {!loading && !config && <Button size="sm" variant="secondary" onClick={() => setRetry(value => value + 1)}>{t(`重试读取`)}</Button>}
     {!loading && config && (ordered.length ? <ul className="m-0 grid list-none gap-2 p-0">
       {ordered.map(id => {
         const index = chain.indexOf(id);
@@ -65,12 +66,12 @@ export default function FallbackModelsDialog({ apiBaseUrl, currentModel, onClose
             <span className="min-w-0 [overflow-wrap:anywhere]">{id}</span>
           </label>
           {index >= 0 && <div className="flex items-center gap-1">
-            <span className="mr-1 text-[11.5px] tabular-nums text-fg-2">第 {index + 1} 顺位</span>
+            <span className="mr-1 text-[11.5px] tabular-nums text-fg-2">{t(`第 ${index + 1} 顺位`)}</span>
             <Button size="icon-sm" variant="ghost" aria-label={id + ' 上移'} disabled={index === 0} onClick={() => move(index, -1)}><ArrowUp /></Button>
             <Button size="icon-sm" variant="ghost" aria-label={id + ' 下移'} disabled={index === chain.length - 1} onClick={() => move(index, 1)}><ArrowDown /></Button>
           </div>}
         </li>;
       })}
-    </ul> : <div className="rounded-lg bg-sunken p-3 text-[13px] text-fg-2">还没有可用的备用模型。配置其他模型后即可在这里选择。</div>)}
+    </ul> : <div className="rounded-lg bg-sunken p-3 text-[13px] text-fg-2">{t(`还没有可用的备用模型。配置其他模型后即可在这里选择。`)}</div>)}
   </EditorDialog>;
 }

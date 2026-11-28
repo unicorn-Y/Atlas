@@ -1,3 +1,4 @@
+import { localizeTable, t } from '../../services/i18n';
 /** 一张审批卡片的纯展示组件：数据进、回调出，不直接发请求或走 IPC。 */
 import { type KeyboardEvent, type ReactNode, useState } from 'react';
 import { Check, Clock3, ShieldAlert, X } from 'lucide-react';
@@ -8,14 +9,14 @@ import type {
   ApprovalSubject, ApprovalWarningContent, PendingApprovalStatus,
 } from './pendingApproval';
 
-const STATUS_LABEL: Readonly<Record<PendingApprovalStatus, string>> = {
+const STATUS_LABEL: Readonly<Record<PendingApprovalStatus, string>> = localizeTable({
   idle: '等待审批',
   pending: '等待审批',
   approved: '已允许',
   denied: '已拒绝',
   cancelled: '已取消',
   expired: '已过期',
-};
+});
 
 const STATUS_TONE: Readonly<Record<PendingApprovalStatus, string>> = {
   idle: 'bg-warn-soft',
@@ -105,7 +106,7 @@ export function ApprovalCard({
     <div role="status" className={cn('flex items-center gap-2 border-b border-line px-4 py-2 text-[12px] font-medium text-fg', STATUS_TONE[status])}>
       <span className={cn('inline-flex shrink-0', STATUS_ICON_TONE[status])}><StatusIcon status={status} /></span>{STATUS_LABEL[status]}
     </div>
-    <div className="flex flex-col gap-2 px-4 pt-3 pb-3" role="group" aria-label="审批详情">
+    <div className="flex flex-col gap-2 px-4 pt-3 pb-3" role="group" aria-label={t("审批详情")}>
       {subject !== undefined && <div className="flex items-start gap-2.5 text-[15px] text-heading">
         {subject.icon !== undefined && <img src={subject.icon} alt="" width={40} height={40}
           draggable={false} className="size-10 shrink-0 rounded-lg object-contain" />}
@@ -116,21 +117,21 @@ export function ApprovalCard({
       {description !== undefined && <p className="m-0 [overflow-wrap:anywhere] text-[13px] leading-5 text-fg-2">{description}</p>}
       {detail !== undefined && <div className="scroll-contain overflow-x-auto rounded-lg bg-code px-3 py-2.5 font-mono text-[12.5px] leading-[1.6] text-fg-2 ring-1 ring-line ring-inset">{detail}</div>}
     </div>
-    <div role="group" aria-label="审批操作" className="flex flex-wrap justify-end gap-2 border-t border-line bg-sunken/40 px-4 py-2.5">
+    <div role="group" aria-label={t("审批操作")} className="flex flex-wrap justify-end gap-2 border-t border-line bg-sunken/40 px-4 py-2.5">
       {onRejectFeedback !== undefined && <label className="mr-auto flex min-w-[12rem] flex-1 items-center gap-2 text-[12px] text-fg-3">
-        <span className="sr-only">拒绝反馈（可选）</span>
-        <input aria-label="拒绝反馈（可选）" value={feedback} disabled={!answerable}
-          onChange={(event) => setFeedback(event.currentTarget.value)} placeholder="补充拒绝原因（可选）"
+        <span className="sr-only">{t(`拒绝反馈（可选）`)}</span>
+        <input aria-label={t("拒绝反馈（可选）")} value={feedback} disabled={!answerable}
+          onChange={(event) => setFeedback(event.currentTarget.value)} placeholder={t("补充拒绝原因（可选）")}
           className="w-full rounded-md border border-line bg-card px-2.5 py-1.5 text-[12px] text-fg outline-none focus-visible:ring-2 focus-visible:ring-brand" />
       </label>}
       <Button variant="danger" disabled={!answerable} onClick={() => {
         if (onRejectFeedback !== undefined) answer(() => onRejectFeedback(feedback.trim()));
         else answer(onReject);
-      }}>{rejectLabel ?? '拒绝'}</Button>
+      }}>{rejectLabel ?? t("拒绝")}</Button>
       <Button variant={risky || onAlways === undefined ? 'primary' : 'secondary'} disabled={!answerable}
-        onClick={() => { answer(onAllow); }}>{allowLabel ?? '允许一次'}</Button>
+        onClick={() => { answer(onAllow); }}>{allowLabel ?? t("允许一次")}</Button>
       {onAlways !== undefined && <Button variant={risky ? 'secondary' : 'primary'} disabled={!answerable}
-        onClick={() => { answer(onAlways); }}>{allowAlwaysLabel ?? '始终允许'}</Button>}
+        onClick={() => { answer(onAlways); }}>{allowAlwaysLabel ?? t("始终允许")}</Button>}
     </div>
   </div>;
 }

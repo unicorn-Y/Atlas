@@ -78,8 +78,16 @@ class CuaDriver:
                 "hotkey",
                 "window_list",
                 "focus_window",
+                "ax_tree",
+                "locate_element",
+                "open_application",
             ],
             "coordinate_spaces": ["physical", "logical"],
+            "features": {
+                "ax_tree": False,
+                "element_locator": False,
+                "open_application": False,
+            },
         }
 
     # -- driver surface ---------------------------------------------------
@@ -162,6 +170,42 @@ class CuaDriver:
 
     def write_clipboard(self, *, text: str) -> dict[str, Any]:
         raise self._unsupported("write_clipboard")
+
+    def ax_tree(
+        self,
+        *,
+        window_id: int | None = None,
+        pid: int | None = None,
+        max_depth: int | None = None,
+        max_nodes: int | None = None,
+        timeout_seconds: float | None = None,
+        **_: Any,
+    ) -> dict[str, Any]:
+        raise self._unsupported("ax_tree")
+
+    def locate_element(
+        self,
+        *,
+        window_id: int | None = None,
+        pid: int | None = None,
+        locator: Any = None,
+        automation_id: str | None = None,
+        name: str | None = None,
+        role: str | None = None,
+        path: list[int] | tuple[int, ...] | None = None,
+        **_: Any,
+    ) -> dict[str, Any]:
+        raise self._unsupported("locate_element")
+
+    def open_application(
+        self,
+        *,
+        application: str | None = None,
+        executable: str | None = None,
+        args: list[str] | tuple[str, ...] | None = None,
+        **_: Any,
+    ) -> dict[str, Any]:
+        raise self._unsupported("open_application")
 
     def _unsupported(self, method: str) -> CuaDriverError:
         return CuaDriverError(

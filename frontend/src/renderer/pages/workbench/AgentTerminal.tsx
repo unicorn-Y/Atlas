@@ -1,3 +1,4 @@
+import { t } from '../../services/i18n';
 import { useEffect, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
@@ -58,8 +59,8 @@ export default function AgentTerminal({ url, label, active }: { url: string; lab
       let data: { type?: string; data?: string; code?: number; error?: string };
       try { data = JSON.parse(String(message.data)); } catch { return; }
       if (data.type === 'output' && data.data) term.write(data.data);
-      else if (data.type === 'exit') { setStatus('closed'); setNotice(`已退出（代码 ${data.code ?? '?'}）`); }
-      else if (data.type === 'error') setNotice(data.error === 'pywinpty is not installed' ? '后端缺少 pywinpty，终端不可用。' : data.error ?? '终端出错了');
+      else if (data.type === 'exit') { setStatus('closed'); setNotice(t(`已退出（代码 ${data.code ?? '?'}）`)); }
+      else if (data.type === 'error') setNotice(data.error === 'pywinpty is not installed' ? t("后端缺少 pywinpty，终端不可用。") : data.error ?? t("终端出错了"));
     };
     socket.onclose = () => { if (!disposed) setStatus('closed'); };
     const input = term.onData((data) => { if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'input', data })); });
@@ -76,7 +77,7 @@ export default function AgentTerminal({ url, label, active }: { url: string; lab
     <div className="flex min-w-0 items-center gap-2 text-[12px] text-fg-3">
       <span className={cn('size-1.5 shrink-0 rounded-full', status === 'open' ? 'bg-ok' : status === 'connecting' ? 'bg-brand' : 'bg-fg-3')} />
       <span className="min-w-0 flex-1 truncate" title={label}>{label}</span>
-      <button type="button" onClick={() => setRound((value) => value + 1)} className="inline-flex shrink-0 items-center gap-1 rounded-lg px-1.5 py-0.5 pressable hover:bg-hover hover:text-fg"><RotateCcw size={12} />{status === 'closed' ? '重新打开' : '重开'}</button>
+      <button type="button" onClick={() => setRound((value) => value + 1)} className="inline-flex shrink-0 items-center gap-1 rounded-lg px-1.5 py-0.5 pressable hover:bg-hover hover:text-fg"><RotateCcw size={12} />{status === 'closed' ? t("重新打开") : t("重开")}</button>
     </div>
     {notice && <p role="status" className="m-0 rounded-lg bg-sunken px-3 py-2 text-[12.5px] text-fg-2 ring-1 ring-line [overflow-wrap:anywhere]">{notice}</p>}
     <div ref={hostRef} className="min-h-[260px] flex-1 overflow-hidden rounded-xl bg-code p-2 ring-1 ring-line" aria-label={label} />

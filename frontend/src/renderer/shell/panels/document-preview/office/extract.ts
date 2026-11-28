@@ -1,3 +1,4 @@
+import { t } from '../../../../services/i18n';
 /**
  * Office 文档的只读文本提取：docx / pptx / odt / odp。
  *
@@ -373,10 +374,10 @@ export async function parseOffice(
   options: { readonly signal?: AbortSignal } = {},
 ): Promise<OfficePreview> {
   options.signal?.throwIfAborted();
-  if (bytes.byteLength > limits.maxBytes) throw new OfficePreviewError('tooLarge', '文件超过预览大小上限');
-  if (isLegacyOffice(format)) throw new OfficePreviewError('legacy', '旧二进制 Office 格式需要外部程序或隔离渲染');
+  if (bytes.byteLength > limits.maxBytes) throw new OfficePreviewError('tooLarge', t("文件超过预览大小上限"));
+  if (isLegacyOffice(format)) throw new OfficePreviewError('legacy', t("旧二进制 Office 格式需要外部程序或隔离渲染"));
   if (!(OFFICE_PARSEABLE_FORMATS as readonly string[]).includes(format)) {
-    throw new OfficePreviewError('unsupported', `不支持的 Office 格式：${format}`);
+    throw new OfficePreviewError('unsupported', t(`不支持的 Office 格式：${format}`));
   }
   let entries: Map<string, Uint8Array>;
   try { entries = await readZip(bytes); }

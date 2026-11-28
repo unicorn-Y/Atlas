@@ -1,3 +1,4 @@
+import { t } from '../../../../services/i18n';
 /**
  * 把预览器的引用描述格式化成输入框里的一段 Markdown。
  *
@@ -30,9 +31,9 @@ export function formatDocumentCitation(citation: DocumentCitation): string {
   const selection = citation.selection?.trim().slice(0, MAX_CITATION_SELECTION);
   switch (citation.kind) {
     case 'pdf-page':
-      return `${head} · 第 ${citation.page ?? 1} 页（${name}）`;
+      return t(`${head} · 第 ${citation.page ?? 1} 页（${name}）`);
     case 'office-slide':
-      return `${head} · 第 ${citation.page ?? 1} 张幻灯片${citation.slideElementId ? ` · 元素 ${citation.slideElementId}` : ''}${citation.fingerprint ? ` · 内容指纹 ${citation.fingerprint}` : ''}${selection ? `：\n\n${selection.split('\n').map((line) => `> ${line}`).join('\n')}` : ''}（${name}）`;
+      return t(`${head} · 第 ${citation.page ?? 1} 张幻灯片${citation.slideElementId ? ` · 元素 ${citation.slideElementId}` : ''}${citation.fingerprint ? ` · 内容指纹 ${citation.fingerprint}` : ''}${selection ? `：\n\n${selection.split('\n').map((line) => `> ${line}`).join('\n')}` : ''}（${name}）`);
     case 'excel-sheet': {
       const where = [`工作表「${citation.sheet ?? 'Sheet1'}」`];
       if (citation.rows !== undefined) where.push(lines(citation.rows));

@@ -1,3 +1,4 @@
+import { t } from '../../services/i18n';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AgentEvent } from '../../../types/runtime';
 import MermaidBlock from '../../components/MermaidBlock';
@@ -47,7 +48,7 @@ function widgetsFrom(events: AgentEvent[]): CanvasWidget[] {
     const content = String(data.content || '').slice(0, 100000);
     const prior = widgets.get(id);
     widgets.set(id, {
-      id, title: String(data.title || '共享画布').slice(0, 120), format,
+      id, title: String(data.title || t("共享画布")).slice(0, 120), format,
       content: data.mode === 'append' && prior?.format === format ? `${prior.content}${content}`.slice(-100000) : content,
     });
   }
@@ -62,7 +63,7 @@ function TableView({ content }: { content: string }) {
       return { columns: value.columns.slice(0, 40).map(String), rows: value.rows.slice(0, 500) };
     } catch { return null; }
   }, [content]);
-  if (!table) return <p role="alert" className="text-danger">表格数据格式错误；需要包含 columns 和 rows 数组的 JSON。</p>;
+  if (!table) return <p role="alert" className="text-danger">{t(`表格数据格式错误；需要包含 columns 和 rows 数组的 JSON。`)}</p>;
   return <div className="overflow-auto"><table className="w-full border-collapse text-left text-[12px]"><thead><tr>{table.columns.map((column, index) => <th key={`${index}:${column}`} className="border-b border-line bg-sunken px-2 py-1.5 font-medium text-fg">{column}</th>)}</tr></thead><tbody>{table.rows.map((row, rowIndex) => {
     const values = Array.isArray(row) ? row : table.columns.map((column) => row && typeof row === 'object' ? (row as Record<string, unknown>)[column] : '');
     return <tr key={rowIndex}>{table.columns.map((_column, columnIndex) => <td key={columnIndex} className="border-b border-line px-2 py-1.5 text-fg-2">{String(values[columnIndex] ?? '')}</td>)}</tr>;
@@ -108,18 +109,18 @@ export default function AgentCanvasPanel({ events, onSendFollowUpMessage }: { ev
     window.addEventListener('message', onFrameMessage);
     return () => window.removeEventListener('message', onFrameMessage);
   }, [onFrameMessage]);
-  if (!current) return <Empty title="等待 Agent 推送画布" body="Agent 可以在任务执行时创建 Mermaid 图表、HTML 视图和数据表，并持续更新内容。" />;
-  return <section className="flex h-full min-h-0 flex-col gap-3" aria-label="Agent 共享画布">
-    <header className="flex min-w-0 items-center gap-2"><div className="flex min-w-0 flex-1 gap-1 overflow-x-auto" role="tablist" aria-label="共享画布列表">
+  if (!current) return <Empty title={t("等待 Agent 推送画布")} body={t("Agent 可以在任务执行时创建 Mermaid 图表、HTML 视图和数据表，并持续更新内容。")} />;
+  return <section className="flex h-full min-h-0 flex-col gap-3" aria-label={t("Agent 共享画布")}>
+    <header className="flex min-w-0 items-center gap-2"><div className="flex min-w-0 flex-1 gap-1 overflow-x-auto" role="tablist" aria-label={t("共享画布列表")}>
       {widgets.map((widget) => <button key={widget.id} role="tab" aria-selected={widget.id === current.id} onClick={() => setActiveId(widget.id)} className={`shrink-0 rounded-md px-2.5 py-1.5 text-[12px] ${widget.id === current.id ? 'bg-brand-soft text-brand' : 'text-fg-3 hover:bg-hover'}`}>{widget.title}</button>)}
-    </div><span className="shrink-0 text-[10.5px] text-fg-3">{current.format === 'mermaid' ? '图表' : current.format === 'html' ? 'HTML' : '表格'}</span></header>
+    </div><span className="shrink-0 text-[10.5px] text-fg-3">{current.format === 'mermaid' ? t("图表") : current.format === 'html' ? 'HTML' : t("表格")}</span></header>
     <div className="min-h-0 flex-1 overflow-auto rounded-xl border border-line bg-surface p-3" aria-live="polite" key={`${current.id}:${current.format}`}>
       {current.format === 'mermaid' ? <MermaidBlock source={current.content} />
         : current.format === 'table' ? <TableView content={current.content} />
-          : <iframe ref={iframeRef} title={`共享画布：${current.title}`} sandbox="allow-scripts" srcDoc={widgetBridgeHtml(current.content)} onLoad={() => {
+          : <iframe ref={iframeRef} title={t(`共享画布：${current.title}`)} sandbox="allow-scripts" srcDoc={widgetBridgeHtml(current.content)} onLoad={() => {
             iframeRef.current?.contentWindow?.postMessage({ source: 'atlas-host', type: 'state', payload: widgetStates[current.id] ?? {} }, '*');
           }} className="h-full min-h-80 w-full border-0 bg-white" />}
     </div>
-    <details className="shrink-0 text-[11px] text-fg-3"><summary className="cursor-pointer">查看画布源内容</summary><pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded-lg bg-sunken p-2 font-mono">{current.content}</pre></details>
+    <details className="shrink-0 text-[11px] text-fg-3"><summary className="cursor-pointer">{t(`查看画布源内容`)}</summary><pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded-lg bg-sunken p-2 font-mono">{current.content}</pre></details>
   </section>;
 }

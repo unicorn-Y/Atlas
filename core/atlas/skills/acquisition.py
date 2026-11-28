@@ -501,6 +501,54 @@ def _security_scan(files: dict[str, str], manifest: dict[str, Any]) -> dict[str,
     }
 
 
+def _merge_ast_audit(security: dict[str, Any], files: dict[str, str]) -> dict[str, Any]:
+    """Add the tree-level AST gate to the regex/pattern scan.
+
+    ``_security_scan`` is the fast first pass. The AST auditor knows dangerous
+    call shapes the regex pass cannot see, so the production install gate runs
+    both and fails closed on an auditor error.
+    """
+    if security.get("result") == "BLOCK":
+        return security
+    import tempfile
+    from pathlib import Path
+
+    from atlas.skills.security_audit import AuditVerdict, audit_skill_tree
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="atlas-skill-audit-") as temporary:
+            root = Path(temporary)
+            for name, content in files.items():
+                target = root / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content, encoding="utf-8")
+            audit = audit_skill_tree(root)
+    except (OSError, ValueError, RuntimeError) as exc:
+        return {
+            **security,
+            "result": "BLOCK",
+            "risks": [*security.get("risks", []), "ast_audit_error"],
+            "note": f"{security.get('note', '')} AST audit failed closed: {exc}".strip(),
+        }
+    rules = sorted({finding.rule for finding in audit.findings})
+    verdict = getattr(audit.verdict, "value", audit.verdict)
+    if audit.blocked:
+        return {
+            **security,
+            "result": "BLOCK",
+            "risks": [*security.get("risks", []), *rules],
+            "note": f"{security.get('note', '')} AST audit verdict: {verdict}.".strip(),
+        }
+    if verdict == AuditVerdict.CAUTION.value and rules:
+        return {
+            **security,
+            "result": "WARN" if security.get("result") != "WARN" else security["result"],
+            "risks": [*security.get("risks", []), *(f"ast:{rule}" for rule in rules)],
+            "note": f"{security.get('note', '')} AST audit verdict: {verdict}.".strip(),
+        }
+    return security
+
+
 def prepare_acquisition(record: dict[str, Any], files: dict[str, str]) -> Acquisition:
     _validate_files(files)
     manifest, dependencies = _parse_manifest(files["SKILL.md"], str(record.get("name", "")))
@@ -538,6 +586,7 @@ def prepare_acquisition(record: dict[str, Any], files: dict[str, str]) -> Acquis
             security = _security_scan(normalized, manifest)
     else:
         security = _security_scan(normalized, manifest)
+    security = _merge_ast_audit(security, normalized)
     return Acquisition(
         record={
             **record,

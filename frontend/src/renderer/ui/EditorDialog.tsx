@@ -1,3 +1,4 @@
+import { t } from '../services/i18n';
 import type { FormEventHandler, ReactNode } from 'react';
 import { LoaderCircle, X } from 'lucide-react';
 import { Button } from './Button';
@@ -24,7 +25,7 @@ export function EditorDialog({ title, description, children, onClose, onSubmit, 
           <h2 className="m-0 text-[19px] font-semibold tracking-tight text-heading [overflow-wrap:anywhere]">{title}</h2>
           {description && <p className="mb-0 mt-1 max-w-[55ch] text-[12.5px] leading-relaxed text-fg-2">{description}</p>}
         </div>
-        <Button type="button" size="icon-sm" variant="ghost" aria-label="关闭编辑器" disabled={busy} onClick={onClose}><X /></Button>
+        <Button type="button" size="icon-sm" variant="ghost" aria-label={t("关闭编辑器")} disabled={busy} onClick={onClose}><X /></Button>
       </header>
       <div className="editor-dialog-body min-h-0 min-w-0 overflow-auto overscroll-contain px-5 py-4 sm:px-6">
         <fieldset disabled={busy || disabled} className="m-0 min-w-0 border-0 p-0">
@@ -34,7 +35,7 @@ export function EditorDialog({ title, description, children, onClose, onSubmit, 
       <footer className="grid shrink-0 gap-3 border-t border-line bg-overlay px-5 py-3 sm:px-6">
         {error && <p role="alert" className="m-0 max-h-20 overflow-auto rounded-lg bg-danger-soft px-3 py-2 text-[12.5px] leading-relaxed text-danger [overflow-wrap:anywhere]">{error}</p>}
         <div className="flex flex-wrap justify-end gap-2">
-          <Button type="button" variant="ghost" disabled={busy} onClick={onClose}>取消</Button>
+          <Button type="button" variant="ghost" disabled={busy} onClick={onClose}>{t(`取消`)}</Button>
           <Button type="submit" variant={submitVariant} disabled={busy || disabled || submitDisabled}>
             {busy && <LoaderCircle className="animate-spin" />}
             {busy ? busyLabel : submitLabel}

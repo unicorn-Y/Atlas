@@ -1,3 +1,4 @@
+import { t } from '../services/i18n';
 import { isSubmitEnter } from '../ui/inputModality';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { CircleAlert, LoaderCircle, Plus, RefreshCw, Send, Square, Trash2, Users, X } from 'lucide-react';
@@ -85,21 +86,21 @@ export default function GroupsView({ onToast }: { onToast: (text: string) => voi
     const text = input.trim();
     if (!text || !selected || busy) return;
     setInput('');
-    if (!await sendGroupTurn(selected, text)) onToast(friendlyError(useAtlasStore.getState().groupsError || '这条没有发出去'));
+    if (!await sendGroupTurn(selected, text)) onToast(friendlyError(useAtlasStore.getState().groupsError || t("这条没有发出去")));
   };
 
   const create = async () => {
     if (!name.trim() || !members.length) return;
     if (await createGroup(name.trim(), members)) {
       setName(''); setMembers([]); setCreating(false);
-      onToast('群聊已创建');
+      onToast(t("群聊已创建"));
     }
   };
 
   const saveRoutes = async () => {
     if (!group) return;
     const invalid = topicRoutes.some((route) => (!route.keywords.split(',').map((value) => value.trim()).filter(Boolean).length && !route.role.trim()) || !route.agentIds.length);
-    if (invalid) { onToast('每条话题规则都要设置关键词或角色，并选择至少一个 Agent'); return; }
+    if (invalid) { onToast(t("每条话题规则都要设置关键词或角色，并选择至少一个 Agent")); return; }
     const saved = await updateGroup(group.id, {
       topic_routes: topicRoutes.map((route) => ({
         id: route.id,
@@ -110,8 +111,8 @@ export default function GroupsView({ onToast }: { onToast: (text: string) => voi
       default_route: defaultRoute,
       route_fallback: routeFallback,
     });
-    if (saved) { setRouteEditor(false); onToast('群组路由规则已保存'); }
-    else onToast(friendlyError(useAtlasStore.getState().groupsError || '保存群组路由失败'));
+    if (saved) { setRouteEditor(false); onToast(t("群组路由规则已保存")); }
+    else onToast(friendlyError(useAtlasStore.getState().groupsError || t("保存群组路由失败")));
   };
 
   const toggleTargets = (current: string[], agentId: string) => current.includes(agentId)
@@ -119,29 +120,29 @@ export default function GroupsView({ onToast }: { onToast: (text: string) => voi
   const memberNames = (group?.members ?? []).map((member) => agentName(member.agent_id)).join('、');
 
   if (groupsAvailable === false) return <div className="screen page"><div className="page-inner">
-    <header className="page-head"><div><h1>群聊</h1><p>把几个 Agent 拉进同一个房间，@谁谁说话。</p></div></header>
-    <PageState icon={Users} title="群聊服务未就绪">后端启用群聊服务后，可以在这里创建房间。</PageState>
+    <header className="page-head"><div><h1>{t(`群聊`)}</h1><p>{t(`把几个 Agent 拉进同一个房间，@谁谁说话。`)}</p></div></header>
+    <PageState icon={Users} title={t("群聊服务未就绪")}>{t(`后端启用群聊服务后，可以在这里创建房间。`)}</PageState>
   </div></div>;
 
   return <div className="screen page"><div className="page-inner flex h-full min-h-0 w-full flex-col">
     <header className="page-head">
-      <div className="min-w-0 flex-1"><h1>群聊</h1><p>邀请常驻 Agent 加入房间，或用 @ 指定谁来回复。</p></div>
-      <div className="btns"><Button variant="primary" onClick={() => setCreating(true)}><Plus size={15} />新建群聊</Button></div>
+      <div className="min-w-0 flex-1"><h1>{t(`群聊`)}</h1><p>{t(`邀请常驻 Agent 加入房间，或用 @ 指定谁来回复。`)}</p></div>
+      <div className="btns"><Button variant="primary" onClick={() => setCreating(true)}><Plus size={15} />{t("新建群聊")}</Button></div>
     </header>
 
     {!groups.length && !creating && (groupsLoading || groupsAvailable === null
-      ? <PageState icon={LoaderCircle} title="正在读取群聊" tone="loading" />
-      : groupsError ? <PageState icon={CircleAlert} title="暂时读不到群聊" tone="error"
-          action={<Button size="sm" variant="secondary" onClick={() => void loadGroups()}>重试</Button>}>{friendlyError(groupsError)}</PageState>
-        : <PageState icon={Users} title="还没有群聊">创建群聊后，可以邀请常驻 Agent 一起讨论。</PageState>)}
+      ? <PageState icon={LoaderCircle} title={t("正在读取群聊")} tone="loading" />
+      : groupsError ? <PageState icon={CircleAlert} title={t("暂时读不到群聊")} tone="error"
+          action={<Button size="sm" variant="secondary" onClick={() => void loadGroups()}>{t(`重试`)}</Button>}>{friendlyError(groupsError)}</PageState>
+        : <PageState icon={Users} title={t("还没有群聊")}>{t(`创建群聊后，可以邀请常驻 Agent 一起讨论。`)}</PageState>)}
 
     {Boolean(groups.length || creating) && <div className={cn('min-h-0 flex-1', groups.length ? 'page-split page-split-fill [--page-rail:244px]' : 'flex flex-col')}>
       {groups.length > 0 && <aside className={cn(surface, 'flex min-h-0 flex-col overflow-hidden')}>
         <header className="flex items-center gap-2 px-3.5 pb-2 pt-3">
           <Users size={15} className="shrink-0 text-brand" />
-          <h2 className="m-0 min-w-0 flex-1 truncate text-[13px] font-semibold text-heading">群聊</h2>
+          <h2 className="m-0 min-w-0 flex-1 truncate text-[13px] font-semibold text-heading">{t(`群聊`)}</h2>
           <span className="tabular-nums text-[11.5px] text-fg-3">{groups.length}</span>
-          <Button size="icon-sm" variant="ghost" aria-label="新建群聊" onClick={() => setCreating(true)}><Plus /></Button>
+          <Button size="icon-sm" variant="ghost" aria-label={t("新建群聊")} onClick={() => setCreating(true)}><Plus /></Button>
         </header>
         <div className="min-h-0 flex-1 overflow-auto scroll-contain px-1.5 pb-2">
           {groups.map((item) => <button key={item.id} type="button" aria-current={item.id === selected}
@@ -152,11 +153,11 @@ export default function GroupsView({ onToast }: { onToast: (text: string) => voi
             <span className="shrink-0 tabular-nums text-[11px] text-fg-3">{(item.members ?? []).length}</span>
           </button>)}
           {!groups.length && !groupsLoading && (groupsAvailable === null
-            ? <p className="m-0 px-2.5 py-1 text-[12.5px] leading-[1.6] text-fg-3">正在读取…</p>
+            ? <p className="m-0 px-2.5 py-1 text-[12.5px] leading-[1.6] text-fg-3">{t(`正在读取…`)}</p>
             : <div className="mt-1 rounded-xl bg-sunken px-3 py-4 text-center ring-1 ring-line">
                 <Users size={18} className="mx-auto mb-2 text-fg-3" />
-                <b className="block text-[13px] font-medium text-fg">还没有群聊</b>
-                <p className="mx-auto mb-2 mt-1 text-[11.5px] leading-[1.5] text-fg-3">建一个房间，把常驻 Agent 拉进来。</p>
+                <b className="block text-[13px] font-medium text-fg">{t(`还没有群聊`)}</b>
+                <p className="mx-auto mb-2 mt-1 text-[11.5px] leading-[1.5] text-fg-3">{t(`建一个房间，把常驻 Agent 拉进来。`)}</p>
 
               </div>)}
         </div>
@@ -167,13 +168,13 @@ export default function GroupsView({ onToast }: { onToast: (text: string) => voi
         {creating && <div className="border-b border-line px-4 py-3.5">
           <form className="grid gap-3" onSubmit={(event) => { event.preventDefault(); void create(); }}>
             <div className="flex items-center justify-between gap-2">
-              <h3 className="m-0 text-[14px] font-semibold text-heading">新建群聊</h3>
-              <Button size="icon-sm" variant="ghost" aria-label="取消新建" onClick={() => setCreating(false)}><X /></Button>
+              <h3 className="m-0 text-[14px] font-semibold text-heading">{t(`新建群聊`)}</h3>
+              <Button size="icon-sm" variant="ghost" aria-label={t("取消新建")} onClick={() => setCreating(false)}><X /></Button>
             </div>
-            <label className="grid max-w-[360px] gap-1 text-[12.5px] text-fg-2">群名称
-              <input autoFocus required value={name} onChange={(event) => setName(event.target.value)} placeholder="比如：项目评审室" className={field} />
+            <label className="grid max-w-[360px] gap-1 text-[12.5px] text-fg-2">{t("群名称")}
+              <input autoFocus required value={name} onChange={(event) => setName(event.target.value)} placeholder={t("比如：项目评审室")} className={field} />
             </label>
-            <div className="text-[12.5px] text-fg-2">成员（选 persistent Agent）
+            <div className="text-[12.5px] text-fg-2">{t("成员（选 persistent Agent）")}
               <div className="mt-1.5 flex flex-wrap gap-1.5">
                 {persistent.map((agent) => {
                   const on = members.includes(agent.id);
@@ -183,12 +184,12 @@ export default function GroupsView({ onToast }: { onToast: (text: string) => voi
                     {agent.name}
                   </button>;
                 })}
-                {!persistent.length && <span className="text-[12.5px] text-fg-3">还没有 persistent Agent，先去 Agents 页创建。</span>}
+                {!persistent.length && <span className="text-[12.5px] text-fg-3">{t(`还没有 persistent Agent，先去 Agents 页创建。`)}</span>}
               </div>
             </div>
             <div className="flex gap-2">
-              <Button type="submit" variant="secondary" disabled={!name.trim() || members.length < 1}>创建</Button>
-              <Button variant="ghost" onClick={() => setCreating(false)}>取消</Button>
+              <Button type="submit" variant="secondary" disabled={!name.trim() || members.length < 1}>{t(`创建`)}</Button>
+              <Button variant="ghost" onClick={() => setCreating(false)}>{t(`取消`)}</Button>
             </div>
           </form>
         </div>}
@@ -198,57 +199,57 @@ export default function GroupsView({ onToast }: { onToast: (text: string) => voi
             <Users size={15} className="shrink-0 text-fg-3" />
             <b className="min-w-0 max-w-[40%] truncate text-[13.5px] font-medium text-fg" title={group.name}>{group.name}</b>
             <span className="min-w-0 flex-1 truncate text-[12px] text-fg-3" title={memberNames}>{memberNames}</span>
-            <Button size="sm" variant={routeEditor ? 'secondary' : 'ghost'} aria-expanded={routeEditor} onClick={() => setRouteEditor((value) => !value)}>话题路由</Button>
-            <Button size="sm" variant="ghost" disabled={busy} aria-label="停止群聊回合" onClick={() => void stopGroup(group.id).then(() => onToast('已请求停止'))}><Square />停止</Button>
-            <Button size="icon-sm" variant="ghost" aria-label="刷新时间线" onClick={() => void loadGroupTimeline(group.id)}><RefreshCw /></Button>
-            <Button size="icon-sm" variant={confirmDelete ? 'danger' : 'ghost'} aria-label="解散群聊"
-              onClick={() => { if (!confirmDelete) { setConfirmDelete(true); return; } void deleteGroup(group.id); setSelected(''); onToast('群聊已解散'); }}>
+            <Button size="sm" variant={routeEditor ? 'secondary' : 'ghost'} aria-expanded={routeEditor} onClick={() => setRouteEditor((value) => !value)}>{t(`话题路由`)}</Button>
+            <Button size="sm" variant="ghost" disabled={busy} aria-label={t("停止群聊回合")} onClick={() => void stopGroup(group.id).then(() => onToast(t("已请求停止")))}><Square />{t("停止")}</Button>
+            <Button size="icon-sm" variant="ghost" aria-label={t("刷新时间线")} onClick={() => void loadGroupTimeline(group.id)}><RefreshCw /></Button>
+            <Button size="icon-sm" variant={confirmDelete ? 'danger' : 'ghost'} aria-label={t("解散群聊")}
+              onClick={() => { if (!confirmDelete) { setConfirmDelete(true); return; } void deleteGroup(group.id); setSelected(''); onToast(t("群聊已解散")); }}>
               <Trash2 />
             </Button>
           </header>
-          {routeEditor && <section className="max-h-[38vh] shrink-0 overflow-auto scroll-contain border-b border-line px-4 py-3" aria-label="群组话题路由设置">
+          {routeEditor && <section className="max-h-[38vh] shrink-0 overflow-auto scroll-contain border-b border-line px-4 py-3" aria-label={t("群组话题路由设置")}>
             <div className="rounded-xl bg-sunken p-3 shadow-[inset_0_0_0_1px_var(--line)]">
               <div className="mb-2 flex items-center justify-between gap-2">
-                <SectionTitle hint="按关键词或角色把消息分给特定成员">群组路由规则</SectionTitle>
-                <Button size="sm" variant="ghost" onClick={() => setTopicRoutes((current) => current.concat([{ id: `topic-${Date.now().toString(36)}`, keywords: '', role: '', agentIds: [], priority: '0', enabled: true }]))}><Plus />添加规则</Button>
+                <SectionTitle hint={t("按关键词或角色把消息分给特定成员")}>{t(`群组路由规则`)}</SectionTitle>
+                <Button size="sm" variant="ghost" onClick={() => setTopicRoutes((current) => current.concat([{ id: `topic-${Date.now().toString(36)}`, keywords: '', role: '', agentIds: [], priority: '0', enabled: true }]))}><Plus />{t("添加规则")}</Button>
               </div>
               <div className="mb-3 rounded-lg bg-raised p-2.5 ring-1 ring-line">
-                <div className="mb-1 text-[11.5px] text-fg-3">未命中规则时的默认 Agent（留空则广播给全员）</div>
+                <div className="mb-1 text-[11.5px] text-fg-3">{t(`未命中规则时的默认 Agent（留空则广播给全员）`)}</div>
                 <div className="flex flex-wrap gap-1">{group.members?.map((member) => <button key={member.agent_id} type="button" aria-pressed={defaultRoute.includes(member.agent_id)} onClick={() => setDefaultRoute((current) => toggleTargets(current, member.agent_id))}
                   className={cn('pressable rounded-md px-2 py-1 text-[11.5px] ring-1', defaultRoute.includes(member.agent_id) ? 'bg-selected font-medium text-fg ring-line-strong' : 'bg-sunken text-fg-3 ring-line')}>{agentName(member.agent_id)}</button>)}</div>
-                <label className="mt-2 flex flex-wrap items-center gap-2 text-[11.5px] text-fg-2">规则优先级冲突时
-                  <select className={cn(field, 'h-8 w-auto px-2 text-[12px]')} value={routeFallback} onChange={(event) => setRouteFallback(event.target.value as 'broadcast' | 'default')}><option value="broadcast">广播给所有成员</option><option value="default">使用默认 Agent</option></select>
+                <label className="mt-2 flex flex-wrap items-center gap-2 text-[11.5px] text-fg-2">{t("规则优先级冲突时")}
+                  <select className={cn(field, 'h-8 w-auto px-2 text-[12px]')} value={routeFallback} onChange={(event) => setRouteFallback(event.target.value as 'broadcast' | 'default')}><option value="broadcast">{t(`广播给所有成员`)}</option><option value="default">{t(`使用默认 Agent`)}</option></select>
                 </label>
               </div>
-              {!topicRoutes.length && <p className="m-0 text-[12px] text-fg-3">还没有话题规则。显式 @成员仍会优先路由。</p>}
+              {!topicRoutes.length && <p className="m-0 text-[12px] text-fg-3">{t(`还没有话题规则。显式 @成员仍会优先路由。`)}</p>}
               <div className="grid gap-2">{topicRoutes.map((route, index) => <div key={route.id} className="rounded-lg bg-raised p-2.5 ring-1 ring-line">
                 <div className="mb-2 grid grid-cols-[minmax(180px,1fr)_minmax(120px,0.7fr)_100px_auto_auto] gap-2">
-                  <label className="grid gap-1 text-[10.5px] text-fg-3">话题关键词（逗号分隔）<input className={cn(field, 'h-8 px-2 text-[12px]')} value={route.keywords} onChange={(event) => setTopicRoutes((current) => current.map((item, i) => i === index ? Object.assign({}, item, { keywords: event.target.value }) : item))} placeholder="部署, 发布" /></label>
-                  <label className="grid gap-1 text-[10.5px] text-fg-3">角色（可选）<input className={cn(field, 'h-8 px-2 text-[12px]')} value={route.role} onChange={(event) => setTopicRoutes((current) => current.map((item, i) => i === index ? Object.assign({}, item, { role: event.target.value }) : item))} placeholder="ops" /></label>
-                  <label className="grid gap-1 text-[10.5px] text-fg-3">优先级<input className={cn(field, 'h-8 px-2 text-[12px] tabular-nums')} type="number" step={1} value={route.priority} onChange={(event) => setTopicRoutes((current) => current.map((item, i) => i === index ? Object.assign({}, item, { priority: event.target.value }) : item))} /></label>
-                  <label className="flex items-center gap-1 text-[11px] text-fg-2"><input type="checkbox" checked={route.enabled} onChange={(event) => setTopicRoutes((current) => current.map((item, i) => i === index ? Object.assign({}, item, { enabled: event.target.checked }) : item))} />启用</label>
-                  <button type="button" className="pressable self-end rounded-lg px-2 py-1 text-danger hover:bg-hover" aria-label={`删除路由规则 ${route.id}`} onClick={() => setTopicRoutes((current) => current.filter((_, i) => i !== index))}><Trash2 size={14} /></button>
+                  <label className="grid gap-1 text-[10.5px] text-fg-3">{t("话题关键词（逗号分隔）")}<input className={cn(field, 'h-8 px-2 text-[12px]')} value={route.keywords} onChange={(event) => setTopicRoutes((current) => current.map((item, i) => i === index ? Object.assign({}, item, { keywords: event.target.value }) : item))} placeholder={t("部署, 发布")} /></label>
+                  <label className="grid gap-1 text-[10.5px] text-fg-3">{t("角色（可选）")}<input className={cn(field, 'h-8 px-2 text-[12px]')} value={route.role} onChange={(event) => setTopicRoutes((current) => current.map((item, i) => i === index ? Object.assign({}, item, { role: event.target.value }) : item))} placeholder="ops" /></label>
+                  <label className="grid gap-1 text-[10.5px] text-fg-3">{t("优先级")}<input className={cn(field, 'h-8 px-2 text-[12px] tabular-nums')} type="number" step={1} value={route.priority} onChange={(event) => setTopicRoutes((current) => current.map((item, i) => i === index ? Object.assign({}, item, { priority: event.target.value }) : item))} /></label>
+                  <label className="flex items-center gap-1 text-[11px] text-fg-2"><input type="checkbox" checked={route.enabled} onChange={(event) => setTopicRoutes((current) => current.map((item, i) => i === index ? Object.assign({}, item, { enabled: event.target.checked }) : item))} />{t("启用")}</label>
+                  <button type="button" className="pressable self-end rounded-lg px-2 py-1 text-danger hover:bg-hover" aria-label={t(`删除路由规则 ${route.id}`)} onClick={() => setTopicRoutes((current) => current.filter((_, i) => i !== index))}><Trash2 size={14} /></button>
                 </div>
                 <div className="flex flex-wrap gap-1">{group.members?.map((member) => <button key={member.agent_id} type="button" aria-pressed={route.agentIds.includes(member.agent_id)} onClick={() => setTopicRoutes((current) => current.map((item, i) => i === index ? Object.assign({}, item, { agentIds: toggleTargets(item.agentIds, member.agent_id) }) : item))}
                   className={cn('pressable rounded-md px-2 py-1 text-[11.5px] ring-1', route.agentIds.includes(member.agent_id) ? 'bg-selected font-medium text-fg ring-line-strong' : 'bg-sunken text-fg-3 ring-line')}>{agentName(member.agent_id)}</button>)}</div>
               </div>)}</div>
-              <div className="mt-3 flex justify-end gap-2"><Button size="sm" variant="ghost" onClick={() => setRouteEditor(false)}>取消</Button><Button size="sm" variant="secondary" onClick={() => void saveRoutes()}>保存路由</Button></div>
+              <div className="mt-3 flex justify-end gap-2"><Button size="sm" variant="ghost" onClick={() => setRouteEditor(false)}>{t(`取消`)}</Button><Button size="sm" variant="secondary" onClick={() => void saveRoutes()}>{t(`保存路由`)}</Button></div>
             </div>
           </section>}
-          <div className="min-h-0 flex-1 overflow-auto scroll-contain px-5 py-4" aria-label="群聊时间线">
+          <div className="min-h-0 flex-1 overflow-auto scroll-contain px-5 py-4" aria-label={t("群聊时间线")}>
             <div className="mx-auto grid w-[min(720px,100%)] gap-3">
               {timeline.map((entry, index) => <GroupBubble key={entry.id ?? index} entry={entry} agentName={agentName} />)}
-              {!timeline.length && <div className="empty py-16"><Users size={22} /><b>还没有消息</b>在下面说一句，成员们会按顺序轮流接话。</div>}
+              {!timeline.length && <div className="empty py-16"><Users size={22} /><b>{t(`还没有消息`)}</b>{t("在下面说一句，成员们会按顺序轮流接话。")}</div>}
             </div>
           </div>
           <div className="border-t border-line px-4 py-3">
             <div className="mx-auto flex w-[min(720px,100%)] items-end gap-2 rounded-xl bg-raised p-2 shadow-[inset_0_1px_0_var(--surface-edge)] ring-1 ring-line">
-              <textarea aria-label="群聊消息" rows={1} value={input} disabled={busy}
+              <textarea aria-label={t("群聊消息")} rows={1} value={input} disabled={busy}
                 onChange={(event) => setInput(event.target.value)}
                 onKeyDown={(event) => { if (isSubmitEnter(event) && !event.shiftKey) { event.preventDefault(); void submit(); } }}
                 placeholder={busy ? '成员们正在接话…' : '说一句，或 @某个成员点名它（Shift+Enter 换行）'}
                 className="h-auto max-h-32 min-h-[38px] min-w-0 flex-1 resize-none bg-transparent px-1.5 py-1 text-[13.5px] leading-[1.55] text-fg outline-none placeholder:text-fg-2 disabled:opacity-60" />
-              <Button size="icon" variant="secondary" className="text-brand" aria-label="发送" disabled={!input.trim() || busy} onClick={() => void submit()}>
+              <Button size="icon" variant="secondary" className="text-brand" aria-label={t("发送")} disabled={!input.trim() || busy} onClick={() => void submit()}>
                 {busy ? <LoaderCircle className="spin" /> : <Send />}
               </Button>
             </div>

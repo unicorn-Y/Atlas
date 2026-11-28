@@ -1,3 +1,4 @@
+import { t } from '../../../services/i18n';
 import { useEffect, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
@@ -294,11 +295,11 @@ export default function PtyTerminalView({ cwd, active, deliveryKey, onSendToAtla
         if (payload.type === 'output' && payload.data) writeChunk(payload.data);
         else if (payload.type === 'exit') {
           setStatus('closed');
-          setNotice(`终端已退出（代码 ${payload.code ?? '?'}）`);
+          setNotice(t(`终端已退出（代码 ${payload.code ?? '?'}）`));
         } else if (payload.type === 'error') {
           setNotice(payload.error === 'pywinpty is not installed'
-            ? '后端缺少 pywinpty，终端不可用。在 core 环境里安装 pywinpty 后重启 Atlas。'
-            : payload.error ?? '终端出错了');
+            ? t("后端缺少 pywinpty，终端不可用。在 core 环境里安装 pywinpty 后重启 Atlas。")
+            : payload.error ?? t("终端出错了"));
         }
       };
       socket.onclose = () => { if (!disposed) setStatus('closed'); };
@@ -317,7 +318,7 @@ export default function PtyTerminalView({ cwd, active, deliveryKey, onSendToAtla
         transportRef.current = {
           send: (data) => {
             void client.input(session.id, data).catch((error: unknown) => {
-              if (!disposed) setNotice(error instanceof Error ? error.message : '写入终端失败');
+              if (!disposed) setNotice(error instanceof Error ? error.message : t("写入终端失败"));
             });
           },
           resize: (cols, rows) => { void client.resize(session.id, cols, rows).catch(() => undefined); },
@@ -348,7 +349,7 @@ export default function PtyTerminalView({ cwd, active, deliveryKey, onSendToAtla
                   terminalExited = true;
                   reconnectPollRef.current = null;
                   setStatus('closed');
-                  setNotice(`终端已退出（代码 ${chunk.exit_code ?? '?'}）`);
+                  setNotice(t(`终端已退出（代码 ${chunk.exit_code ?? '?'}）`));
                   break;
                 }
               } catch (error) {
@@ -358,12 +359,12 @@ export default function PtyTerminalView({ cwd, active, deliveryKey, onSendToAtla
                 if (failures <= reconnectDelays.length) {
                   // A transient poll failure is not a dead session: retry before
                   // declaring the terminal closed (the server ring replays the gap).
-                  setNotice('连接暂时中断，正在重连…');
+                  setNotice(t("连接暂时中断，正在重连…"));
                   await new Promise((resolve) => window.setTimeout(resolve, reconnectDelays[failures - 1]));
                   continue;
                 }
                 setStatus('closed');
-                setNotice(error instanceof Error ? `与终端后端断开：${error.message}` : '与终端后端断开');
+                setNotice(error instanceof Error ? t(`与终端后端断开：${error.message}`) : t("与终端后端断开"));
                 break;
               }
             }
@@ -373,7 +374,7 @@ export default function PtyTerminalView({ cwd, active, deliveryKey, onSendToAtla
           if (disposed || terminalExited || pollRunning || !reconnecting) return;
           polling = true;
           setStatus('connecting');
-          setNotice('正在重新连接…');
+          setNotice(t("正在重新连接…"));
           void poll();
         };
         term.write('\r\n\x1b[2m────── ↓ 新会话 ──────\x1b[0m\r\n');
@@ -385,7 +386,7 @@ export default function PtyTerminalView({ cwd, active, deliveryKey, onSendToAtla
           return;
         }
         setStatus('closed');
-        setNotice(error instanceof Error ? error.message : '终端创建失败');
+        setNotice(error instanceof Error ? error.message : t("终端创建失败"));
       }
     };
 
@@ -479,37 +480,37 @@ export default function PtyTerminalView({ cwd, active, deliveryKey, onSendToAtla
   return <div className="flex h-full min-h-0 flex-col gap-2">
     <div className="flex min-h-8 items-center gap-2 text-[11.5px] text-fg-3">
       <span className={cn('size-1.5 shrink-0 rounded-full', status === 'open' ? 'bg-ok' : status === 'connecting' ? 'bg-brand' : 'bg-fg-3')} />
-      <span className="min-w-0 flex-1 truncate" title={cwd}>{transportLabel || '正在连接'} · {cwd}</span>
+      <span className="min-w-0 flex-1 truncate" title={cwd}>{transportLabel || t("正在连接")} · {cwd}</span>
       {selection.trim() && <button type="button" onClick={() => { onSendToAtlas(selection); termRef.current?.clearSelection(); }}
-        className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-hover hover:text-fg"><MessageSquarePlus size={12} />发给 Atlas</button>}
-      <button type="button" aria-label="搜索终端输出" title="搜索终端输出（Ctrl+F）" aria-pressed={searchOpen}
+        className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-hover hover:text-fg"><MessageSquarePlus size={12} />{t("发给 Atlas")}</button>}
+      <button type="button" aria-label={t("搜索终端输出")} title={t("搜索终端输出（Ctrl+F）")} aria-pressed={searchOpen}
         onClick={() => setSearchOpen((value) => !value)} className="grid size-6 place-items-center rounded-md hover:bg-hover hover:text-fg"><Search size={13} /></button>
-      <button type="button" aria-label="清屏" title="清屏" onClick={clear}
+      <button type="button" aria-label={t("清屏")} title={t("清屏")} onClick={clear}
         className="grid size-6 place-items-center rounded-md hover:bg-hover hover:text-fg"><Eraser size={13} /></button>
-      <button type="button" aria-label="重开终端" title="结束当前会话并重开" onClick={() => setGeneration((value) => value + 1)}
+      <button type="button" aria-label={t("重开终端")} title={t("结束当前会话并重开")} onClick={() => setGeneration((value) => value + 1)}
         className="grid size-6 place-items-center rounded-md hover:bg-hover hover:text-fg"><RotateCcw size={13} /></button>
       {status === 'closed' && reconnectPollRef.current && <button type="button" onClick={() => reconnectPollRef.current?.()}
-        className="rounded-md border border-line px-2 py-1 text-[11px] hover:bg-hover">重新连接</button>}
+        className="rounded-md border border-line px-2 py-1 text-[11px] hover:bg-hover">{t("重新连接")}</button>}
     </div>
     {notice && <p role="status" className="m-0 rounded-lg bg-sunken px-3 py-2 text-[12px] text-fg-2">{notice}</p>}
     {searchOpen && <div className="flex items-center gap-1 rounded-lg bg-sunken px-2 py-1" data-terminal-search>
       <Search size={13} className="shrink-0 text-fg-3" />
-      <input ref={searchInputRef} value={query} aria-label="搜索终端输出" placeholder="搜索终端输出"
+      <input ref={searchInputRef} value={query} aria-label={t("搜索终端输出")} placeholder={t("搜索终端输出")}
         onChange={(event) => { setQuery(event.target.value); setMatchCursor(0); }}
         onKeyDown={(event) => {
           if (isSubmitEnter(event)) { event.preventDefault(); navigate(event.shiftKey ? -1 : 1); }
           if (event.key === 'Escape') { event.preventDefault(); setSearchOpen(false); termRef.current?.focus(); }
         }}
         className="min-w-0 flex-1 bg-transparent text-[12px] text-fg outline-none" />
-      <span className="shrink-0 text-[11px] text-fg-3" data-match-count>{matches.length ? `${Math.min(matchCursor + 1, matches.length)}/${matches.length}` : query.trim() ? '无匹配' : ''}</span>
-      <button type="button" aria-label="上一个匹配" title="上一个匹配" disabled={!matches.length} onClick={() => navigate(-1)}
+      <span className="shrink-0 text-[11px] text-fg-3" data-match-count>{matches.length ? `${Math.min(matchCursor + 1, matches.length)}/${matches.length}` : query.trim() ? t("无匹配") : ''}</span>
+      <button type="button" aria-label={t("上一个匹配")} title={t("上一个匹配")} disabled={!matches.length} onClick={() => navigate(-1)}
         className="grid size-5 place-items-center rounded text-fg-3 hover:bg-hover hover:text-fg disabled:opacity-40"><ChevronUp size={12} /></button>
-      <button type="button" aria-label="下一个匹配" title="下一个匹配" disabled={!matches.length} onClick={() => navigate(1)}
+      <button type="button" aria-label={t("下一个匹配")} title={t("下一个匹配")} disabled={!matches.length} onClick={() => navigate(1)}
         className="grid size-5 place-items-center rounded text-fg-3 hover:bg-hover hover:text-fg disabled:opacity-40"><ChevronDown size={12} /></button>
-      <button type="button" aria-label="关闭搜索" onClick={() => setSearchOpen(false)}
+      <button type="button" aria-label={t("关闭搜索")} onClick={() => setSearchOpen(false)}
         className="grid size-5 place-items-center rounded text-fg-3 hover:bg-hover hover:text-fg"><X size={12} /></button>
       {currentMatch && <span className="hidden max-w-[40%] truncate text-[11px] text-fg-3 lg:inline" title={currentMatch.text}>{currentMatch.text}</span>}
     </div>}
-    <div ref={hostRef} className="min-h-[220px] flex-1 overflow-hidden rounded-xl bg-[#1c1c1e] p-2" aria-label="终端" data-terminal-host data-generation={generation} data-mirror-version={matchVersion} />
+    <div ref={hostRef} className="min-h-[220px] flex-1 overflow-hidden rounded-xl bg-[#1c1c1e] p-2" aria-label={t("终端")} data-terminal-host data-generation={generation} data-mirror-version={matchVersion} />
   </div>;
 }

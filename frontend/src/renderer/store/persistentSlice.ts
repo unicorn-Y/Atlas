@@ -1,3 +1,4 @@
+import { localizeTable } from '../services/i18n';
 /** Persistent-Atlas store slice: agents / groups / channels / devices /
  * localModels / automations. Added in W9 without touching the semantics of the
  * existing conversation/run slices; mounted by spreading it into
@@ -436,9 +437,9 @@ export function createPersistentSlice(
 }
 
 /** Status badge metadata shared by the agents list and the activity tab. */
-export const AGENT_STATUS_META: Record<AgentStatus, { label: string; className: string }> = {
+export const AGENT_STATUS_META: Record<AgentStatus, { label: string; className: string }> = localizeTable({
   idle: { label: '空闲', className: 'text-fg-3' },
   working: { label: '工作中', className: 'text-brand' },
   waiting_user: { label: '等你确认', className: 'text-danger' },
   offline: { label: '离线', className: 'text-fg-3' },
-};
+});

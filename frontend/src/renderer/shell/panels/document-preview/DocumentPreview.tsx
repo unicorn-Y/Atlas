@@ -1,3 +1,4 @@
+import { t } from '../../../services/i18n';
 /**
  * DocumentPreview：按注册表路由后渲染对应 Body。
  *
@@ -119,9 +120,9 @@ export function DocumentPreview({ path, content, load, onClose, highlightLine, c
     } else if (definition.renderer === undefined) {
       body = unviewable(NO_VIEWER_REASON);
     } else if (contentState.state === 'loading') {
-      body = <p role="status" className="m-0 grid min-h-0 flex-1 place-items-center p-6 text-[12.5px] text-fg-3">正在读取文件…</p>;
+      body = <p role="status" className="m-0 grid min-h-0 flex-1 place-items-center p-6 text-[12.5px] text-fg-3">{t(`正在读取文件…`)}</p>;
     } else if (contentState.state === 'failed') {
-      body = <p role="alert" className="m-0 grid min-h-0 flex-1 place-items-center p-6 text-[12.5px] text-danger">读取文件失败：{contentState.message}</p>;
+      body = <p role="alert" className="m-0 grid min-h-0 flex-1 place-items-center p-6 text-[12.5px] text-danger">{t(`读取文件失败：${contentState.message}`)}</p>;
     } else if (contentState.state === 'absent') {
       body = unviewable('没有可读取的内容。');
     } else {

@@ -1,3 +1,4 @@
+import { t } from '../../services/i18n';
 import type { ReactNode } from 'react';
 import { HeartPulse, Radio } from 'lucide-react';
 import { AGENT_STATUS_META } from '../../store/persistentSlice';
@@ -29,8 +30,8 @@ export function StatusBadge({ status, className }: { status?: AgentStatus | stri
 export function AgentMarkers({ agent }: { agent: PersistentAgentRecord }) {
   const channels = agent.agent?.channels ?? [];
   return <span className="flex shrink-0 items-center gap-1.5 text-fg-3">
-    {agent.agent?.heartbeat?.enabled && <HeartPulse size={12} className="text-brand" aria-label="心跳已开启" />}
-    {channels.slice(0, 2).map((binding) => <Radio key={`${binding.channel}:${binding.target}`} size={12} aria-label={`渠道 ${binding.channel}`} />)}
+    {agent.agent?.heartbeat?.enabled && <HeartPulse size={12} className="text-brand" aria-label={t("心跳已开启")} />}
+    {channels.slice(0, 2).map((binding) => <Radio key={`${binding.channel}:${binding.target}`} size={12} aria-label={t(`渠道 ${binding.channel}`)} />)}
     {channels.length > 2 && <span className="tabular-nums text-[10.5px]">+{channels.length - 2}</span>}
   </span>;
 }

@@ -1,3 +1,4 @@
+import { t } from '../../services/i18n';
 import { Children, isValidElement, useCallback, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import ReactMarkdown from 'react-markdown';
@@ -74,7 +75,7 @@ export function AccessibleContextMenu({ label, items, x, y, onClose, restoreFocu
       await item.onSelect();
       close('select', item.restoreFocus !== false);
     } catch {
-      setError('操作失败，请重试。');
+      setError(t("操作失败，请重试。"));
     }
   };
 
@@ -175,23 +176,23 @@ export function CsvMarkdownTable({ children }: { children?: ReactNode }) {
   const table = <table onClick={toggleRow} className="w-full">{children}</table>;
   return <div ref={tableRoot} className="my-3 overflow-x-auto">
     <div className="mb-1 flex justify-end">
-      <button type="button" onClick={() => { setExpanded(true); setSelectedRows([]); }} aria-label="放大并批注表格" title="放大并批注表格"
-        className="inline-flex min-h-7 items-center gap-1 rounded-md px-2 text-[11.5px] text-fg-3 hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand"><Maximize2 size={12} />放大与批注</button>
-      <button type="button" onClick={() => { void navigator.clipboard.writeText(currentRows().map((row) => row.join('\t')).join('\n')).then(() => setCopyTableStatus('已复制完整表格（TSV）')).catch(() => setCopyTableStatus('复制表格失败')); }} aria-label="复制完整表格" title="复制完整表格"
-        className="inline-flex min-h-7 items-center rounded-md px-2 text-[11.5px] text-fg-3 hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand">复制整表</button>
+      <button type="button" onClick={() => { setExpanded(true); setSelectedRows([]); }} aria-label={t("放大并批注表格")} title={t("放大并批注表格")}
+        className="inline-flex min-h-7 items-center gap-1 rounded-md px-2 text-[11.5px] text-fg-3 hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand"><Maximize2 size={12} />{t("放大与批注")}</button>
+      <button type="button" onClick={() => { void navigator.clipboard.writeText(currentRows().map((row) => row.join('\t')).join('\n')).then(() => setCopyTableStatus('已复制完整表格（TSV）')).catch(() => setCopyTableStatus('复制表格失败')); }} aria-label={t("复制完整表格")} title={t("复制完整表格")}
+        className="inline-flex min-h-7 items-center rounded-md px-2 text-[11.5px] text-fg-3 hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand">{t("复制整表")}</button>
       {copyTableStatus && <span role="status" className="self-center text-[11px] text-fg-3">{copyTableStatus}</span>}
-      <button type="button" onClick={exportCurrentCsv} aria-label="导出表格为 CSV" title="导出表格为 CSV"
+      <button type="button" onClick={exportCurrentCsv} aria-label={t("导出表格为 CSV")} title={t("导出表格为 CSV")}
         className="inline-flex min-h-7 items-center rounded-md px-2 text-[11.5px] text-fg-3 hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand">
-        导出 CSV
+        {t("导出 CSV")}
       </button>
     </div>
     {table}
     {expanded && createPortal(<div className="fixed inset-0 z-[100] grid place-items-center bg-black/55 p-4" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setExpanded(false); }}>
       <section role="dialog" aria-modal="true" aria-labelledby="table-dialog-title" className="flex max-h-[92vh] w-[min(1100px,96vw)] flex-col overflow-hidden rounded-2xl border border-line bg-panel shadow-2xl">
-        <header className="flex items-center gap-2 border-b border-line px-4 py-3"><Maximize2 size={15} className="text-brand"/><h2 id="table-dialog-title" className="m-0 flex-1 text-[14px] font-semibold text-heading">表格放大查看与区域批注</h2><button type="button" aria-label="关闭表格" onClick={() => setExpanded(false)} className="grid size-8 place-items-center rounded-md text-fg-3 hover:bg-hover"><X size={16}/></button></header>
-        <div className="min-h-0 flex-1 overflow-auto p-4"><p className="mt-0 text-[12px] text-fg-3">点击表格行选择要讨论的区域；可多选。选择行数：{selectedRows.length}</p><div className="overflow-auto rounded-lg border border-line [&_table]:border-collapse [&_table]:text-[12px] [&_th]:sticky [&_th]:top-0 [&_th]:bg-sunken [&_th]:p-2 [&_td]:p-2 [&_td]:align-top [&_tr]:border-b [&_tr]:border-line">{table}</div>
-          <label className="mt-4 grid gap-1 text-[12px] text-fg-2">区域批注<textarea value={comment} onChange={(event) => setComment(event.target.value)} rows={3} placeholder="例如：把这一行的状态更新为已完成，并说明依据。" className="rounded-lg border border-line bg-surface p-2.5 text-[13px] text-fg" /></label>
-        </div><footer className="flex justify-end gap-2 border-t border-line px-4 py-3"><button type="button" onClick={() => setExpanded(false)} className="rounded-lg px-3 py-1.5 text-[12px] text-fg-2 hover:bg-hover">关闭</button><button type="button" onClick={() => void sendComment()} className="rounded-lg bg-brand px-3 py-1.5 text-[12px] font-medium text-white hover:brightness-110">把区域批注发送给 Atlas</button></footer>
+        <header className="flex items-center gap-2 border-b border-line px-4 py-3"><Maximize2 size={15} className="text-brand"/><h2 id="table-dialog-title" className="m-0 flex-1 text-[14px] font-semibold text-heading">{t(`表格放大查看与区域批注`)}</h2><button type="button" aria-label={t("关闭表格")} onClick={() => setExpanded(false)} className="grid size-8 place-items-center rounded-md text-fg-3 hover:bg-hover"><X size={16}/></button></header>
+        <div className="min-h-0 flex-1 overflow-auto p-4"><p className="mt-0 text-[12px] text-fg-3">{t(`点击表格行选择要讨论的区域；可多选。选择行数：${selectedRows.length}`)}</p><div className="overflow-auto rounded-lg border border-line [&_table]:border-collapse [&_table]:text-[12px] [&_th]:sticky [&_th]:top-0 [&_th]:bg-sunken [&_th]:p-2 [&_td]:p-2 [&_td]:align-top [&_tr]:border-b [&_tr]:border-line">{table}</div>
+          <label className="mt-4 grid gap-1 text-[12px] text-fg-2">{t("区域批注")}<textarea value={comment} onChange={(event) => setComment(event.target.value)} rows={3} placeholder={t("例如：把这一行的状态更新为已完成，并说明依据。")} className="rounded-lg border border-line bg-surface p-2.5 text-[13px] text-fg" /></label>
+        </div><footer className="flex justify-end gap-2 border-t border-line px-4 py-3"><button type="button" onClick={() => setExpanded(false)} className="rounded-lg px-3 py-1.5 text-[12px] text-fg-2 hover:bg-hover">{t(`关闭`)}</button><button type="button" onClick={() => void sendComment()} className="rounded-lg bg-brand px-3 py-1.5 text-[12px] font-medium text-white hover:brightness-110">{t(`把区域批注发送给 Atlas`)}</button></footer>
       </section>
     </div>, document.body)}
   </div>;
@@ -199,7 +200,7 @@ export function CsvMarkdownTable({ children }: { children?: ReactNode }) {
 
 function DiffPreview({ source, wrap }: { source: string; wrap: boolean }) {
   return <pre className="m-0 overflow-x-auto rounded-none border-0 bg-transparent px-4 py-3 font-mono text-fg-2 shadow-none"
-    style={{ whiteSpace: wrap ? 'pre-wrap' : 'pre', overflowWrap: wrap ? 'anywhere' : 'normal' }} aria-label="差异源码">
+    style={{ whiteSpace: wrap ? 'pre-wrap' : 'pre', overflowWrap: wrap ? 'anywhere' : 'normal' }} aria-label={t("差异源码")}>
     {source.split(/(?<=\n)/).map((line, index) => {
       const prefix = line.startsWith('+') && !line.startsWith('+++')
         ? 'bg-ok-soft text-ok'
@@ -245,14 +246,14 @@ export default function CodeBlock({ source, language, children }: {
   };
   const contextActions: ContextAction[] = [
     ...(source ? [
-      { id: 'copy', label: '复制代码', onSelect: () => navigator.clipboard.writeText(source) },
-      ...(view !== 'source' ? [{ id: 'source', label: '查看源码', onSelect: () => setView('source') }] : []),
-      ...(markdown && view !== 'preview' ? [{ id: 'preview', label: '查看 Markdown 预览', onSelect: () => setView('preview') }] : []),
-      ...(svg && view !== 'preview' ? [{ id: 'preview', label: '查看 SVG 预览', onSelect: () => setView('preview') }] : []),
-      ...(diff && view !== 'diff' ? [{ id: 'diff', label: '查看 Diff', onSelect: () => setView('diff') }] : []),
-      ...((view === 'source' || view === 'diff') ? [{ id: 'wrap', label: wrap ? '关闭自动换行' : '自动换行', onSelect: () => setWrap((current) => !current) }] : []),
-      ...(fontScale > 0 ? [{ id: 'font-smaller', label: '缩小代码字体', onSelect: () => setFontScale((value) => Math.max(0, value - 1)) }] : []),
-      ...(fontScale < 4 ? [{ id: 'font-larger', label: '放大代码字体', onSelect: () => setFontScale((value) => Math.min(4, value + 1)) }] : []),
+      { id: 'copy', label: t("复制代码"), onSelect: () => navigator.clipboard.writeText(source) },
+      ...(view !== 'source' ? [{ id: 'source', label: t("查看源码"), onSelect: () => setView('source') }] : []),
+      ...(markdown && view !== 'preview' ? [{ id: 'preview', label: t("查看 Markdown 预览"), onSelect: () => setView('preview') }] : []),
+      ...(svg && view !== 'preview' ? [{ id: 'preview', label: t("查看 SVG 预览"), onSelect: () => setView('preview') }] : []),
+      ...(diff && view !== 'diff' ? [{ id: 'diff', label: t("查看 Diff"), onSelect: () => setView('diff') }] : []),
+      ...((view === 'source' || view === 'diff') ? [{ id: 'wrap', label: wrap ? t("关闭自动换行") : t("自动换行"), onSelect: () => setWrap((current) => !current) }] : []),
+      ...(fontScale > 0 ? [{ id: 'font-smaller', label: t("缩小代码字体"), onSelect: () => setFontScale((value) => Math.max(0, value - 1)) }] : []),
+      ...(fontScale < 4 ? [{ id: 'font-larger', label: t("放大代码字体"), onSelect: () => setFontScale((value) => Math.min(4, value + 1)) }] : []),
     ] : []),
   ];
   const closeContextMenu = useCallback(() => setContextMenu(null), []);
@@ -269,19 +270,19 @@ export default function CodeBlock({ source, language, children }: {
 
   return <div className="mb-4 overflow-hidden rounded-[10px] bg-[var(--code-bg)] shadow-[inset_0_0_0_1px_var(--line)]" onContextMenu={openContextMenu}>
     <div className="flex min-h-9 items-center justify-between gap-3 border-b border-line px-2.5 pl-4">
-      <span className="min-w-0 truncate font-sans text-[11px] text-fg-3">{language || '代码'}</span>
-      <div className="flex shrink-0 items-center gap-0.5" role="group" aria-label="代码块显示选项">
-        {(markdown || svg || diff) && <button type="button" onClick={() => setView('source')} aria-pressed={view === 'source'} title="显示源码"
-          className={`inline-flex h-7 items-center rounded-md px-2 text-[11.5px] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand ${view === 'source' ? 'bg-hover text-fg' : 'text-fg-3 hover:bg-hover hover:text-fg'}`}>源码</button>}
+      <span className="min-w-0 truncate font-sans text-[11px] text-fg-3">{language || t("代码")}</span>
+      <div className="flex shrink-0 items-center gap-0.5" role="group" aria-label={t("代码块显示选项")}>
+        {(markdown || svg || diff) && <button type="button" onClick={() => setView('source')} aria-pressed={view === 'source'} title={t("显示源码")}
+          className={`inline-flex h-7 items-center rounded-md px-2 text-[11.5px] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand ${view === 'source' ? 'bg-hover text-fg' : 'text-fg-3 hover:bg-hover hover:text-fg'}`}>{t("源码")}</button>}
         {(markdown || svg) && <button type="button" onClick={() => setView('preview')} aria-pressed={view === 'preview'} title={svg ? '渲染 SVG 预览' : '渲染 Markdown 预览'}
-          className={`inline-flex h-7 items-center rounded-md px-2 text-[11.5px] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand ${view === 'preview' ? 'bg-hover text-fg' : 'text-fg-3 hover:bg-hover hover:text-fg'}`}>预览</button>}
-        {diff && <button type="button" onClick={() => setView('diff')} aria-pressed={view === 'diff'} title="着色显示差异行"
+          className={`inline-flex h-7 items-center rounded-md px-2 text-[11.5px] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand ${view === 'preview' ? 'bg-hover text-fg' : 'text-fg-3 hover:bg-hover hover:text-fg'}`}>{t("预览")}</button>}
+        {diff && <button type="button" onClick={() => setView('diff')} aria-pressed={view === 'diff'} title={t("着色显示差异行")}
           className={`inline-flex h-7 items-center rounded-md px-2 text-[11.5px] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand ${view === 'diff' ? 'bg-hover text-fg' : 'text-fg-3 hover:bg-hover hover:text-fg'}`}>Diff</button>}
-        <ClipboardAction text={source} label="复制代码" />
-        {shell && source.trim() && <button type="button" onClick={sendToTerminal} aria-label="在终端运行" title="在当前终端运行"
-          className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11.5px] text-fg-3 hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand"><Terminal size={13} />运行</button>}
+        <ClipboardAction text={source} label={t("复制代码")} />
+        {shell && source.trim() && <button type="button" onClick={sendToTerminal} aria-label={t("在终端运行")} title={t("在当前终端运行")}
+          className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11.5px] text-fg-3 hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand"><Terminal size={13} />{t("运行")}</button>}
         {terminalStatus && <span role="status" className="text-[10.5px] text-fg-3">{terminalStatus}</span>}
-        {contextActions.length > 0 && <button ref={contextTriggerRef} type="button" aria-label="更多代码操作" title="更多代码操作"
+        {contextActions.length > 0 && <button ref={contextTriggerRef} type="button" aria-label={t("更多代码操作")} title={t("更多代码操作")}
           aria-haspopup="menu" aria-expanded={Boolean(contextMenu)} onClick={openContextMenuFromButton}
           className="grid size-7 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand">
           <MoreHorizontal size={14} />
@@ -290,7 +291,7 @@ export default function CodeBlock({ source, language, children }: {
     </div>
     {view === 'preview' && svg
       ? <div className="grid max-h-[28rem] min-h-40 place-items-center overflow-auto bg-white p-4">
-        <iframe title="SVG 源码预览" sandbox="" srcDoc={`<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'"><style>html,body{margin:0;min-width:100%;min-height:100%;display:grid;place-items:center}svg{max-width:100%;max-height:26rem}</style></head><body>${source}</body></html>`}
+        <iframe title={t("SVG 源码预览")} sandbox="" srcDoc={`<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'"><style>html,body{margin:0;min-width:100%;min-height:100%;display:grid;place-items:center}svg{max-width:100%;max-height:26rem}</style></head><body>${source}</body></html>`}
           className="h-[26rem] w-full border-0" />
       </div>
       : view === 'preview' && markdown
@@ -306,7 +307,7 @@ export default function CodeBlock({ source, language, children }: {
           style={{ whiteSpace: wrap ? 'pre-wrap' : 'pre', overflowWrap: wrap ? 'anywhere' : 'normal', fontSize: `${12 + fontScale}px` }}>
           {children}
         </pre>}
-    {contextMenu && <AccessibleContextMenu label="代码操作" items={contextActions} x={contextMenu.x} y={contextMenu.y}
+    {contextMenu && <AccessibleContextMenu label={t("代码操作")} items={contextActions} x={contextMenu.x} y={contextMenu.y}
       onClose={closeContextMenu} restoreFocus={() => contextTriggerRef.current?.focus()} />}
   </div>;
 }

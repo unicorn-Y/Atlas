@@ -24,6 +24,49 @@ export interface BackendLifecycleEvent {
 }
 export const BACKEND_LIFECYCLE_CHANNEL = 'backend:lifecycle';
 
+/**
+ * Cross-window CUA step overlay (Electron only).
+ *
+ * The renderer computes one display-ready step and sends it to the main process,
+ * which owns the single always-on-top window. Web builds have no desktop API and
+ * simply skip the call.
+ */
+export type CuaOverlayStatus = 'running' | 'waiting' | 'done' | 'error';
+export interface CuaOverlayContent {
+  title?: string;
+  detail?: string;
+  status?: CuaOverlayStatus;
+}
+export const CUA_OVERLAY_SHOW_CHANNEL = 'atlas:cua-overlay:show';
+export const CUA_OVERLAY_HIDE_CHANNEL = 'atlas:cua-overlay:hide';
+
+/** Open (or focus) the independent Resource Manager window. */
+export const RESOURCE_MANAGER_OPEN_CHANNEL = 'atlas:resource-manager:open';
+
+/**
+ * Electron-internal process metrics, projected from `app.getAppMetrics()`.
+ *
+ * The Resource Manager shows the backend's psutil process tree; Chromium's
+ * Browser/renderer/GPU/utility processes are not in that tree, so the renderer
+ * asks the main process for this small, read-only projection instead. The
+ * projection never carries command lines, executable paths or tokens.
+ */
+export const APP_METRICS_CHANNEL = 'app:get-metrics';
+export type ElectronAppMetricRole = 'electron' | 'renderer' | 'gpu' | 'utility' | 'other';
+export interface ElectronAppMetric {
+  pid: number;
+  /** Raw Electron type: `Browser`, `Tab`/`Renderer`, `GPU`, `Utility`, ... */
+  type: string;
+  /** Readable process name when Electron reports one, e.g. `Network Service`; otherwise ''. */
+  name: string;
+  /** CPU usage percent since the previous `getAppMetrics()` call, or null when unknown. */
+  cpu_percent: number | null;
+  /** Working set in bytes (Electron reports kilobytes and the main process converts). */
+  memory_rss: number | null;
+  /** Display bucket: main process, renderer, GPU or utility process. */
+  role: ElectronAppMetricRole;
+}
+
 /** Source-mode update state (Atlas running from a git checkout). */
 export interface SourceUpdateStatus {
   supported: boolean;
@@ -107,6 +150,101 @@ export interface PlatformSettingsState {
   globalShortcut: GlobalShortcutState;
   screenshotShortcut: GlobalShortcutState;
   voiceShortcut: GlobalShortcutState;
+}
+
+/**
+ * Main-process WebContentsView browser host (Electron only).
+ *
+ * The renderer keeps the tab strip/address bar/toolbar; the page itself is a child
+ * view owned by the main process. Tabs stay alive when the panel hides or switches,
+ * and WebContents are only destroyed on close or when the residency limit evicts
+ * the least recently used background tab.
+ */
+export const BROWSER_HOST_EVENT_CHANNEL = 'browser-host:event';
+/** Hard ceiling shared by the renderer tab strip and the main-process host. */
+export const BROWSER_HOST_MAX_TABS = 32;
+/** How many tabs may keep a live WebContents at once; older background tabs are recreated on activation. */
+export const BROWSER_HOST_RESIDENT_LIMIT = 8;
+
+export interface BrowserHostBounds { x: number; y: number; width: number; height: number }
+
+/** Renderer-visible tab state; `live` is true while a WebContentsView exists. */
+export interface BrowserHostTab {
+  id: string;
+  url: string;
+  title: string;
+  loading: boolean;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  live: boolean;
+  /** Chromium id of the hosted webContents, or 0 when the tab has no live view. */
+  webContentsId: number;
+}
+
+export interface BrowserHostState { tabs: BrowserHostTab[]; activeId: string | null }
+
+export type BrowserHostFailureCode =
+  | 'tab-limit' | 'invalid-url' | 'url-credentials' | 'unknown-tab' | 'not-resident'
+  | 'no-history' | 'invalid-request' | 'host-unavailable' | 'internal';
+
+export interface BrowserHostFailure { ok: false; code: BrowserHostFailureCode; message: string }
+export type BrowserHostStateResult = ({ ok: true } & BrowserHostState) | BrowserHostFailure;
+export type BrowserHostCreateResult = ({ ok: true; tab: BrowserHostTab; reused: boolean } & BrowserHostState) | BrowserHostFailure;
+export type BrowserHostOkResult = { ok: true } | BrowserHostFailure;
+export type BrowserHostExecutionResult = { ok: true; value: unknown } | BrowserHostFailure;
+export type BrowserHostCaptureResult = { ok: true; dataUrl: string } | BrowserHostFailure;
+export type BrowserHostFindResult = { ok: true; requestId: number } | BrowserHostFailure;
+
+export type BrowserHostSource = 'user' | 'agent';
+export interface BrowserHostCreateInput {
+  /** Renderer tab id, so a host round-trip preserves the panel's tab numbering. */
+  id?: string;
+  url?: string;
+  /** `agent` reuses an existing tab of the same origin; `user` always creates. */
+  source?: BrowserHostSource;
+  activate?: boolean;
+}
+export interface BrowserHostFindOptions { forward?: boolean; findNext?: boolean; matchCase?: boolean }
+export type BrowserHostFindStopAction = 'clearSelection' | 'keepSelection' | 'activateSelection';
+
+export type BrowserHostEventType =
+  | 'created' | 'activated' | 'closed' | 'navigated' | 'loading' | 'title'
+  | 'failed' | 'find' | 'blocked' | 'state';
+
+/** One host change with the complete post-change snapshot, so the panel never drifts. */
+export interface BrowserHostEvent {
+  type: BrowserHostEventType;
+  tabs: BrowserHostTab[];
+  activeId: string | null;
+  tabId?: string;
+  url?: string;
+  title?: string;
+  loading?: boolean;
+  error?: { code: number; description: string; url: string };
+  find?: { activeMatchOrdinal: number; matches: number };
+  blocked?: { url: string; reason: 'invalid-url' | 'url-credentials' };
+}
+
+export interface BrowserHostApi {
+  create(input: BrowserHostCreateInput): Promise<BrowserHostCreateResult>;
+  navigate(id: string, url: string): Promise<BrowserHostStateResult>;
+  back(id: string): Promise<BrowserHostStateResult>;
+  forward(id: string): Promise<BrowserHostStateResult>;
+  reload(id: string): Promise<BrowserHostStateResult>;
+  stop(id: string): Promise<BrowserHostStateResult>;
+  close(id: string): Promise<BrowserHostStateResult>;
+  activate(id: string): Promise<BrowserHostStateResult>;
+  /** Position the active child view inside the window content area; `visible=false` hides it. */
+  bounds(bounds: BrowserHostBounds, visible: boolean): Promise<BrowserHostOkResult>;
+  list(): Promise<BrowserHostStateResult>;
+  /** Trusted renderer-only page scripting for agent/user tab commands and design tooling. */
+  execute(id: string, code: string): Promise<BrowserHostExecutionResult>;
+  capture(id: string): Promise<BrowserHostCaptureResult>;
+  find(id: string, query: string, options?: BrowserHostFindOptions): Promise<BrowserHostFindResult>;
+  stopFind(id: string, action: BrowserHostFindStopAction): Promise<BrowserHostOkResult>;
+  openDevTools(id: string): Promise<BrowserHostOkResult>;
+  setZoom(id: string, factor: number): Promise<BrowserHostOkResult>;
+  onEvent(callback: (event: BrowserHostEvent) => void): () => void;
 }
 
 export interface AtlasDesktopApi {
@@ -201,6 +339,10 @@ export interface AtlasDesktopApi {
   openSystemPrivacySettings?(section?: 'screen' | 'accessibility'): Promise<void>;
   setKeepAwake?(enabled: boolean): Promise<void>;
   setRuntimeState?(state: 'running' | 'waiting' | 'idle'): void;
+  /** Show/update the cross-window CUA step overlay; never focuses the overlay. */
+  showCuaOverlay?(content: CuaOverlayContent): void;
+  /** Hide the CUA overlay (run end, cancel, foreground denied). */
+  hideCuaOverlay?(): void;
   toggleTaskHud?(): Promise<boolean>;
   updateTaskHud?(data: { state: 'running' | 'waiting' | 'idle'; summary: string; conversationId?: string }): void;
   setTaskHudClickThrough?(enabled: boolean): void;
@@ -224,6 +366,10 @@ export interface AtlasDesktopApi {
   showFloatingComposer?(context?: { selectedText?: string; conversationId?: string }): void;
   /** Open the selected conversation in a separate synchronized desktop window. */
   openConversationWindow?(conversationId: string): void;
+  /** Open (or focus) the standalone Resource Manager window showing the resources settings pane. */
+  openResourceManagerWindow?(): void;
+  /** Electron's own process metrics (Browser/renderer/GPU/utility); web builds omit it. */
+  getAppMetrics?(): Promise<ElectronAppMetric[]>;
   focusApp?(): void;
   openSideChatWindow?(conversationId: string, initialQuestion?: string): void;
   openNewWindow?(): void;
@@ -252,4 +398,6 @@ export interface AtlasDesktopApi {
   onBrowserZoom?(callback: (detail: { webContentsId: number; action: 'in' | 'out' | 'reset' | 'sync'; factor?: number }) => void): () => void;
   setBrowserAddressShortcutWebContents?(webContentsId: number | null): void;
   onBrowserAddressShortcut?(callback: () => void): () => void;
+  /** Main-window WebContentsView host; web builds omit it and other windows fall back after list() is rejected. */
+  browserHost?: BrowserHostApi;
 }

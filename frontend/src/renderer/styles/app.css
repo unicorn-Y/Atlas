@@ -3,7 +3,7 @@
 
 code, pre, kbd, samp { font-family: var(--atlas-mono-font, ui-monospace, SFMono-Regular, Consolas, monospace) !important; }
 
-@custom-variant dark (&:where([data-theme=dark], [data-theme=dark] *));
+@custom-variant dark (&:where([data-theme=dark], [data-theme=dark] *, [data-theme=zai], [data-theme=zai] *));
 
 /*
  * Atlas design tokens (2026-10 redesign).
@@ -186,6 +186,60 @@ code, pre, kbd, samp { font-family: var(--atlas-mono-font, ui-monospace, SFMono-
   color-scheme: dark;
 }
 
+/* Zai: Z.ai-style deep navy with an electric-blue accent. Dark semantics. */
+[data-theme=zai] {
+  --bg: #0A0E1A;
+  --desk: var(--bg);
+  --sheet-bg: transparent;
+  --sheet-solid: #111A2E;
+  --sheet-blur: none;
+  --shadow-sheet: none;
+  --rail-bg: transparent;
+  --panel-bg: rgba(15,23,42,.68);
+  --panel-blur: blur(26px) saturate(1.3);
+  --raised-bg: rgba(23,34,58,.92);
+  --shadow-raised: inset 0 1px 0 rgba(255,255,255,.06), 0 0 0 1px rgba(110,139,255,.18), 0 2px 8px rgba(0,0,0,.38);
+  --card-bg: rgba(18,26,46,.82);
+  --card-ring: 0 0 0 1px rgba(110,139,255,.14);
+  --overlay: #16203A;
+  --shadow-pop: 0 0 0 1px rgba(110,139,255,.22), 0 8px 24px rgba(0,0,0,.55), 0 2px 6px rgba(0,0,0,.32);
+  --sunken: rgba(110,139,255,.07);
+  --hover: rgba(110,139,255,.10);
+  --selected: rgba(110,139,255,.16);
+  --line: rgba(132,152,255,.15);
+  --line-strong: rgba(132,152,255,.30);
+  --fg: #E8ECF8;
+  --fg-2: #AEB9D6;
+  --fg-3: #7F8BB0;
+  --heading: #F5F7FF;
+  --brand: #6E8BFF;
+  --brand-soft: rgba(110,139,255,.16);
+  --info: #7FA7F0;
+  --info-soft: rgba(127,167,240,.14);
+  --primary-bg: #6E8BFF;
+  --on-primary: #08101F;
+  --ok: #5FC29A;
+  --ok-soft: rgba(95,194,154,.14);
+  --warn: #E1A04B;
+  --warn-soft: rgba(225,160,75,.14);
+  --danger: #E8806A;
+  --danger-soft: rgba(232,128,106,.14);
+  --code-bg: #0D1425;
+  --user-bubble: rgba(110,139,255,.13);
+  --user-bubble-fg: #E8ECF8;
+  --orb-opacity: .35;
+  --orb-filter: none;
+  --avatar-bg: linear-gradient(145deg, #8FA6FF, #3D5BD6); --avatar-fg: #07101F;
+  --mark-1: #AFC0FF; --mark-2: #6E8BFF; --mark-3: #3D5BD6; --core-1: #C9D4FF; --core-2: #3D5BD6;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --surface-edge: rgba(110,139,255,.16);
+  --shadow-composer: inset 0 1px 0 var(--surface-edge), 0 0 0 1px rgba(110,139,255,.18), 0 8px 24px -8px rgba(0,0,0,.58);
+  --shadow-composer-focus: inset 0 1px 0 var(--surface-edge), 0 0 0 1px rgba(110,139,255,.55), 0 10px 28px -8px rgba(0,0,0,.65);
+  color-scheme: dark;
+}
+
 @theme inline {
   --radius-xs: var(--atlas-radius-xs);
   --radius-sm: var(--atlas-radius-sm);
@@ -251,7 +305,7 @@ code, pre, kbd, samp { font-family: var(--atlas-mono-font, ui-monospace, SFMono-
   a { text-underline-offset: 3px; }
   /* Windows dark mode paints native <select> white without this. */
   select { background-color: var(--sunken); color: var(--fg); }
-  [data-theme=dark] select option { background-color: var(--overlay); color: var(--fg); }
+  [data-theme=dark] select option, [data-theme=zai] select option { background-color: var(--overlay); color: var(--fg); }
   :focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; border-radius: var(--atlas-radius-md); }
   button { cursor: pointer; }
   button:disabled { cursor: default; }
@@ -320,7 +374,8 @@ html[data-input-modality='pointer'] body :focus-visible:not(:read-write) {
   .atlas-sky[data-sky-theme=light][data-sky-domain=warm] .sky-warm { opacity: .45; }
   .atlas-sky[data-sky-theme=light] .sky-grain { opacity: .10; }
   /* 夜航: one deep indigo domain, whatever the view. */
-  .atlas-sky[data-sky-theme=dark] .sky-night { opacity: 1; }
+  .atlas-sky[data-sky-theme=dark] .sky-night,
+  .atlas-sky[data-sky-theme=zai] .sky-night { opacity: 1; }
   .atlas-sky[data-sky-theme=dark] .sky-grain { opacity: .08; }
 
   /* Floating shell panels: the one sanctioned translucent material (sidebar, Inspector). */
@@ -330,7 +385,8 @@ html[data-input-modality='pointer'] body :focus-visible:not(:read-write) {
     backdrop-filter: var(--panel-blur);
     box-shadow: inset 0 1px 0 var(--surface-edge), 0 0 0 1px var(--line), 0 20px 50px -26px rgba(24,34,62,.28), 0 2px 6px -2px rgba(24,34,62,.06);
   }
-  [data-theme=dark] .glass-panel {
+  [data-theme=dark] .glass-panel,
+  [data-theme=zai] .glass-panel {
     box-shadow: inset 0 1px 0 rgba(255,255,255,.07), 0 0 0 1px var(--line), 0 26px 60px -28px rgba(0,0,0,.62), 0 2px 8px -2px rgba(0,0,0,.45);
   }
 
@@ -372,6 +428,10 @@ html[data-input-modality='pointer'] body :focus-visible:not(:read-write) {
   .hljs-number, .hljs-literal { color: #b0612b; }
   .hljs-comment { color: var(--fg-3); font-style: italic; }
   .hljs-title, .hljs-function { color: #2f6aa8; }
+  [data-theme=zai] .hljs-keyword, [data-theme=zai] .hljs-built_in, [data-theme=zai] .hljs-selector-tag { color: #9bb0ff; }
+  [data-theme=zai] .hljs-string, [data-theme=zai] .hljs-attr { color: #8fd3b6; }
+  [data-theme=zai] .hljs-number, [data-theme=zai] .hljs-literal { color: #e8b27a; }
+  [data-theme=zai] .hljs-title, [data-theme=zai] .hljs-function { color: #8fb8e8; }
   [data-theme=dark] .hljs-keyword, [data-theme=dark] .hljs-built_in, [data-theme=dark] .hljs-selector-tag { color: #c49bea; }
   [data-theme=dark] .hljs-string, [data-theme=dark] .hljs-attr { color: #8fd3b6; }
   [data-theme=dark] .hljs-number, [data-theme=dark] .hljs-literal { color: #e8b27a; }
@@ -429,6 +489,7 @@ html[data-input-modality='pointer'] body :focus-visible:not(:read-write) {
   [data-theme=light] { --panel-bg: #FBFAF7; --panel-blur: none; --raised-bg: #FFFFFF; --card-bg: #FFFFFF; }
   [data-theme=aurora] { --sheet-bg: #FBFAFC; --sheet-blur: none; --panel-bg: #F7F8FB; --panel-blur: none; --raised-bg: #FFFFFF; --card-bg: #FFFFFF; }
   [data-theme=dark] { --panel-bg: #161D2F; --panel-blur: none; --raised-bg: #1D2539; --card-bg: #18202F; }
+  [data-theme=zai] { --panel-bg: #101A30; --panel-blur: none; --raised-bg: #17223A; --card-bg: #121A2E; }
   .glass-panel { -webkit-backdrop-filter: none; backdrop-filter: none; }
 }
 

@@ -1,3 +1,4 @@
+import { localizeTable, t } from '../../services/i18n';
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import {
   Activity, Brain, Check, ChevronRight, Code2, FileDiff, FileText, GitBranch,
@@ -12,28 +13,28 @@ import ImagePreview from '../message-actions/ImagePreview';
 import { duration, type Step, type ToolCategory } from '../timeline';
 import { useAtlasStore } from '../../store/useAtlasStore';
 
-export const CATEGORY: Record<ToolCategory, { label: string; icon: LucideIcon }> = {
-  'file-read': { label: '读取文件', icon: FileText },
-  'file-write': { label: '写入文件', icon: FileText },
-  'file-edit': { label: '编辑文件', icon: Pencil },
-  'file-patch': { label: '应用补丁', icon: FileDiff },
-  shell: { label: '终端命令', icon: Terminal },
-  exec: { label: '执行程序', icon: Code2 },
-  search: { label: '搜索', icon: Search },
-  todo: { label: '更新待办', icon: ListChecks },
-  plan: { label: '计划', icon: ListChecks },
-  question: { label: '向你提问', icon: MessageCircleQuestion },
+export const CATEGORY: Record<ToolCategory, { label: string; icon: LucideIcon }> = localizeTable({
+  'file-read': { label: t("读取文件"), icon: FileText },
+  'file-write': { label: t("写入文件"), icon: FileText },
+  'file-edit': { label: t("编辑文件"), icon: Pencil },
+  'file-patch': { label: t("应用补丁"), icon: FileDiff },
+  shell: { label: t("终端命令"), icon: Terminal },
+  exec: { label: t("执行程序"), icon: Code2 },
+  search: { label: t("搜索"), icon: Search },
+  todo: { label: t("更新待办"), icon: ListChecks },
+  plan: { label: t("计划"), icon: ListChecks },
+  question: { label: t("向你提问"), icon: MessageCircleQuestion },
   agent: { label: 'Agent / Task', icon: Users },
-  browser: { label: '浏览器', icon: Globe },
-  computer: { label: '桌面操作', icon: Monitor },
+  browser: { label: t("浏览器"), icon: Globe },
+  computer: { label: t("桌面操作"), icon: Monitor },
   git: { label: 'Git', icon: GitBranch },
-  process: { label: '后台进程', icon: Activity },
-  web: { label: '网页 / 网络', icon: Globe },
-  checks: { label: '运行检查', icon: Check },
-  image: { label: '图像', icon: Image },
-  memory: { label: '记忆', icon: Brain },
-  other: { label: '工具', icon: Wrench },
-};
+  process: { label: t("后台进程"), icon: Activity },
+  web: { label: t("网页 / 网络"), icon: Globe },
+  checks: { label: t("运行检查"), icon: Check },
+  image: { label: t("图像"), icon: Image },
+  memory: { label: t("记忆"), icon: Brain },
+  other: { label: t("工具"), icon: Wrench },
+});
 
 const compact = (value: string) => value.replace(/\s+/g, ' ').trim();
 function findProcessId(...values: Array<string | undefined>): string {
@@ -118,33 +119,33 @@ export default function ToolExecutionCard({ step, live, children }: {
         </span>
       </div>
       {step.summary && <p className="m-0 mt-1.5 pl-[23px] break-words leading-[1.55] text-fg-2">{compact(step.summary)}</p>}
-      {active && step.category === 'search' && <p className="m-0 mt-1.5 pl-[23px] text-[11.5px] text-fg-3">正在搜索：{step.target || '整理查询'}</p>}
-      {sources.length > 0 && <div className="mt-2 ml-[23px] grid gap-1" aria-label="搜索命中来源">{sources.map((source) => <a key={source} href={source} target="_blank" rel="noreferrer" className="truncate text-[11.5px] text-brand underline decoration-brand/30 underline-offset-2">{source}</a>)}</div>}
+      {active && step.category === 'search' && <p className="m-0 mt-1.5 pl-[23px] text-[11.5px] text-fg-3">{t(`正在搜索：${step.target || '整理查询'}`)}</p>}
+      {sources.length > 0 && <div className="mt-2 ml-[23px] grid gap-1" aria-label={t("搜索命中来源")}>{sources.map((source) => <a key={source} href={source} target="_blank" rel="noreferrer" className="truncate text-[11.5px] text-brand underline decoration-brand/30 underline-offset-2">{source}</a>)}</div>}
       {step.failureReason && <p role="alert" className="m-0 mt-2 flex items-start gap-2 rounded-lg bg-danger-soft px-2.5 py-2 pl-[23px] leading-[1.55] text-danger">
-        <span className="min-w-0 flex-1 break-words">失败原因：{step.failureReason}</span>
-        {step.state === 'failed' && hasCopyableFailureReason && <ClipboardAction text={step.failureReason} label="复制失败原因" />}
+        <span className="min-w-0 flex-1 break-words">{t(`失败原因：${step.failureReason}`)}</span>
+        {step.state === 'failed' && hasCopyableFailureReason && <ClipboardAction text={step.failureReason} label={t("复制失败原因")} />}
       </p>}
-      {processId && step.state === 'running' && <form onSubmit={submitStdin} className="mt-2 ml-[23px] flex gap-1.5" aria-label="向运行进程输入">
-        <input value={stdin} onChange={(event) => setStdin(event.target.value)} aria-label="终端输入" placeholder="输入内容并发送给运行中的进程…" className="h-8 min-w-0 flex-1 rounded-md bg-sunken px-2.5 text-[12px] text-fg outline-none shadow-[inset_0_0_0_1px_var(--line)] focus:shadow-[inset_0_0_0_1px_var(--brand)]" />
-        <button type="submit" disabled={!stdin.trim()} className="rounded-md bg-brand px-2.5 text-[11.5px] text-white disabled:opacity-40">发送</button>
+      {processId && step.state === 'running' && <form onSubmit={submitStdin} className="mt-2 ml-[23px] flex gap-1.5" aria-label={t("向运行进程输入")}>
+        <input value={stdin} onChange={(event) => setStdin(event.target.value)} aria-label={t("终端输入")} placeholder={t("输入内容并发送给运行中的进程…")} className="h-8 min-w-0 flex-1 rounded-md bg-sunken px-2.5 text-[12px] text-fg outline-none shadow-[inset_0_0_0_1px_var(--line)] focus:shadow-[inset_0_0_0_1px_var(--brand)]" />
+        <button type="submit" disabled={!stdin.trim()} className="rounded-md bg-brand px-2.5 text-[11.5px] text-white disabled:opacity-40">{t(`发送`)}</button>
         {stdinStatus && <span role="status" className="self-center text-[11px] text-fg-3">{stdinStatus}</span>}
       </form>}
       {step.imagePreview && <div className="mt-2 ml-[23px] max-w-48 [&_img]:!max-h-32 [&_img]:rounded-lg [&_img]:border [&_img]:border-line [&_img]:object-contain">
-        <ImagePreview src={step.imagePreview} alt={step.target || '工具读取的图片'} title="点击预览工具返回的图片" />
+        <ImagePreview src={step.imagePreview} alt={step.target || '工具读取的图片'} title={t("点击预览工具返回的图片")} />
       </div>}
       {step.subtaskId && children && <div className="mt-2 pl-[23px]">{children}</div>}
       {hasDetails && <button type="button" onClick={() => setOpen((value) => !value)} aria-expanded={open}
         className="mt-2 ml-[21px] inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] text-fg-3 hover:bg-hover hover:text-fg">
-        <ChevronRight size={12} className={cn('transition-transform', open && 'rotate-90')} />{open ? '收起原始详情' : step.output && step.output.length > 500 ? '展开长输出与参数' : '查看原始详情'}
+        <ChevronRight size={12} className={cn('transition-transform', open && 'rotate-90')} />{open ? t("收起原始详情") : step.output && step.output.length > 500 ? t("展开长输出与参数") : t("查看原始详情")}
       </button>}
       {open && hasDetails && <div className="anim-fade mt-2 ml-[23px] grid gap-2">
-        {step.input && <Detail label="输入参数" value={step.input} />}
+        {step.input && <Detail label={t("输入参数")} value={step.input} />}
         {step.result && <Detail label={String(step.outputContract?.presentation_meta?.label ?? '工具结果')}
           value={step.result} render={step.outputContract?.render}
           copyLabel={step.state === 'failed' ? '复制工具结果' : undefined} />}
-        {step.output && <Detail label="运行输出" value={step.output} copyLabel={step.state === 'failed' ? '复制运行输出' : undefined} />}
+        {step.output && <Detail label={t("运行输出")} value={step.output} copyLabel={step.state === 'failed' ? '复制运行输出' : undefined} />}
         {step.fullOutputPath && <p className="m-0 text-[11.5px] text-fg-3">
-          完整输出：{window.atlasDesktop?.openPath
+          {t("完整输出：")}{window.atlasDesktop?.openPath
             ? <button type="button" onClick={() => void window.atlasDesktop!.openPath(step.fullOutputPath!)} className="break-all font-mono text-fg-2 underline decoration-line-strong underline-offset-2 hover:text-fg">{step.fullOutputPath}</button>
             : <code className="break-all">{step.fullOutputPath}</code>}
         </p>}

@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { createCustomTheme, parseCustomTheme, parseThemeDirectoryFiles } from './themes';
+import { THEMES, createCustomTheme, isTheme, parseCustomTheme, parseThemeDirectoryFiles, themeInfo } from './themes';
+
+describe('built-in themes', () => {
+  it('ships the Zai dark-blue theme alongside the original three', () => {
+    expect(THEMES.map((theme) => theme.id)).toEqual(['light', 'aurora', 'dark', 'zai']);
+    expect(isTheme('zai')).toBe(true);
+    expect(themeInfo('zai').label).toBe('Zai');
+    expect(themeInfo('zai').windowColor).toBe('#0A0E1A');
+  });
+});
 
 describe('custom theme format', () => {
   it('migrates version 1 themes with defaults for session prompts', () => {

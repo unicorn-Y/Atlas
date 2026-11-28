@@ -6,6 +6,7 @@
  * never fetches, subscribes to runtime events, or pages history.
  */
 
+import { t } from '../../services/i18n';
 import { useEffect, useMemo, useState, type ReactElement } from 'react';
 import { Activity } from 'lucide-react';
 import type { StatsSnapshot } from './stats-contract';
@@ -118,13 +119,13 @@ export function StatsView(props: StatsViewProps): ReactElement {
 
   return (
     <div className={cn('flex h-full min-h-0 flex-col gap-2', className)} data-conversation-composer-overlay="">
-      <div className="min-h-0 flex-1 overflow-auto rounded-xl card-surface" role="region" aria-label="会话统计" tabIndex={0}>
+      <div className="min-h-0 flex-1 overflow-auto rounded-xl card-surface" role="region" aria-label={t("会话统计")} tabIndex={0}>
         {turns.length === 0 ? (
           <div className="grid place-items-center gap-2 px-6 py-14 text-center">
             <Activity size={22} className="text-fg-3" aria-hidden="true" />
-            <p className="m-0 text-[13px] font-medium text-fg-2">{emptyTitle ?? '还没有可统计的数据'}</p>
+            <p className="m-0 text-[13px] font-medium text-fg-2">{emptyTitle ?? t("还没有可统计的数据")}</p>
             <p className="m-0 max-w-sm text-[11.5px] leading-[1.6] text-fg-3">
-              {emptyBody ?? '发出一个任务后，每一轮的上下文、耗时和工具开销会出现在这里；没有记录的数值显示为 —。'}
+              {emptyBody ?? t("发出一个任务后，每一轮的上下文、耗时和工具开销会出现在这里；没有记录的数值显示为 —。")}
             </p>
           </div>
         ) : (
@@ -142,14 +143,14 @@ export function StatsView(props: StatsViewProps): ReactElement {
         )}
       </div>
       {modelUsage.length === 0 ? null : (
-        <section aria-label="按模型汇总" className="rounded-xl card-surface px-2.5 py-2">
-          <div className="mb-1 text-[10.5px] font-medium text-fg-3">按模型汇总</div>
+        <section aria-label={t("按模型汇总")} className="rounded-xl card-surface px-2.5 py-2">
+          <div className="mb-1 text-[10.5px] font-medium text-fg-3">{t(`按模型汇总`)}</div>
           <div className="flex flex-wrap gap-1.5">
             {modelUsage.map(item => (
               <span key={`${item.provider ?? ''}:${item.model}`} className="inline-flex flex-wrap items-center gap-1 rounded-md bg-sunken px-1.5 py-1 text-[10.5px] text-fg-2">
                 <b className="font-medium text-fg">{item.model}</b>
                 {item.provider === null ? null : <span className="text-fg-3">{item.provider}</span>}
-                <span>{`· ${item.steps} 次 · 输入 ${item.inputTokens === null ? DASH : formatTokens(item.inputTokens)} · 输出 ${item.outputTokens === null ? DASH : formatTokens(item.outputTokens)} · 缓存 ${item.cacheReadTokens === null ? DASH : formatTokens(item.cacheReadTokens)}`}</span>
+                <span>{t(`· ${item.steps} 次 · 输入 ${item.inputTokens === null ? DASH : formatTokens(item.inputTokens)} · 输出 ${item.outputTokens === null ? DASH : formatTokens(item.outputTokens)} · 缓存 ${item.cacheReadTokens === null ? DASH : formatTokens(item.cacheReadTokens)}`)}</span>
               </span>
             ))}
           </div>
@@ -157,15 +158,15 @@ export function StatsView(props: StatsViewProps): ReactElement {
       )}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-[10.5px] text-fg-3" aria-live="polite">
-          {`${turns.length} 轮 · ${snapshot.stepCount} 步${isNumber(totals?.wall) ? ` · 墙钟 ${Math.round((totals?.wall ?? 0) / 1000)} 秒` : ''}`}
+          {t(`${turns.length} 轮 · ${snapshot.stepCount} 步${isNumber(totals?.wall) ? ` · 墙钟 ${Math.round((totals?.wall ?? 0) / 1000)} 秒` : ''}`)}
         </span>
         <div className="flex flex-wrap items-center gap-0.5">
-          <Toggle label="合计" pressed={view.showTotals} onClick={() => { setView(previous => ({ ...previous, showTotals: !previous.showTotals })); }} title="在表格底部显示汇总行" />
-          <Toggle label="事件行" pressed={view.showEvents} onClick={() => { setView(previous => ({ ...previous, showEvents: !previous.showEvents })); }} title="显示压缩、请求头等非步骤事件" />
-          <Toggle label="上下文变化" pressed={view.showContextDelta} onClick={() => { setView(previous => ({ ...previous, showContextDelta: !previous.showContextDelta })); }} title="显示每一步相对上一步的上下文增减" />
+          <Toggle label={t("合计")} pressed={view.showTotals} onClick={() => { setView(previous => ({ ...previous, showTotals: !previous.showTotals })); }} title={t("在表格底部显示汇总行")} />
+          <Toggle label={t("事件行")} pressed={view.showEvents} onClick={() => { setView(previous => ({ ...previous, showEvents: !previous.showEvents })); }} title={t("显示压缩、请求头等非步骤事件")} />
+          <Toggle label={t("上下文变化")} pressed={view.showContextDelta} onClick={() => { setView(previous => ({ ...previous, showContextDelta: !previous.showContextDelta })); }} title={t("显示每一步相对上一步的上下文增减")} />
           <span className="mx-1 h-4 w-px bg-line" aria-hidden="true" />
-          <Toggle label="最新" pressed={view.contextMode === 'latest'} onClick={() => { setView(previous => ({ ...previous, contextMode: 'latest' })); }} title="上下文列显示本轮最后一次测得的提示词大小" />
-          <Toggle label="累计" pressed={view.contextMode === 'cumulative'} onClick={() => { setView(previous => ({ ...previous, contextMode: 'cumulative' })); }} title="上下文列显示本轮各步骤提示词大小之和" />
+          <Toggle label={t("最新")} pressed={view.contextMode === 'latest'} onClick={() => { setView(previous => ({ ...previous, contextMode: 'latest' })); }} title={t("上下文列显示本轮最后一次测得的提示词大小")} />
+          <Toggle label={t("累计")} pressed={view.contextMode === 'cumulative'} onClick={() => { setView(previous => ({ ...previous, contextMode: 'cumulative' })); }} title={t("上下文列显示本轮各步骤提示词大小之和")} />
           <span className="mx-1 h-4 w-px bg-line" aria-hidden="true" />
           <button
             type="button"
@@ -173,7 +174,7 @@ export function StatsView(props: StatsViewProps): ReactElement {
             onClick={toggleAllTurns}
             className="rounded-md px-2 py-1 text-[11px] text-fg-2 hover:bg-hover hover:text-fg disabled:opacity-40"
           >
-            {allOpen ? '全部收起' : '全部展开'}
+            {allOpen ? t("全部收起") : t("全部展开")}
           </button>
         </div>
       </div>

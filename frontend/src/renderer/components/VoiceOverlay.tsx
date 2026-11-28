@@ -1,3 +1,4 @@
+import { t } from '../services/i18n';
 import { ESCAPE_PRIORITY, registerEscapeHandler } from '../ui/escapeLayers';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Captions, MessageSquareText, MicOff, PhoneOff, Hand, RotateCcw } from 'lucide-react';
@@ -63,7 +64,7 @@ export default function VoiceOverlay({ apiBaseUrl, onClose, onSend, runId, reply
     if (recognitionRef.current && recognitionRef.current.socket.readyState <= WebSocket.OPEN) return;
     void (async () => {
       try {
-        setProblem('首次使用会自动下载本地语音模型，请保持 Atlas 在线。');
+        setProblem(t("首次使用会自动下载本地语音模型，请保持 Atlas 在线。"));
         let usedFallback = false;
         let stream: MediaStream;
         try {
@@ -85,9 +86,9 @@ export default function VoiceOverlay({ apiBaseUrl, onClose, onSend, runId, reply
         socket.onmessage = (event) => {
           try {
             const message = JSON.parse(String(event.data)) as { type?: string; text?: string; detail?: string; progress?: number };
-            if (message.type === 'preparing') setProblem(message.detail || '正在准备本地语音模型…');
-            if (message.type === 'progress') setProblem(`正在下载本地语音模型… ${Math.round((message.progress || 0) * 100)}%`);
-            if (message.type === 'ready') setProblem('本地语音模型已就绪，开始聆听。');
+            if (message.type === 'preparing') setProblem(message.detail || t("正在准备本地语音模型…"));
+            if (message.type === 'progress') setProblem(t(`正在下载本地语音模型… ${Math.round((message.progress || 0) * 100)}%`));
+            if (message.type === 'ready') setProblem(t("本地语音模型已就绪，开始聆听。"));
             if (message.type === 'partial') setHeard(message.text || '');
             if (message.type === 'final' && message.text?.trim() && !utteranceAcceptedRef.current && (phaseRef.current === 'listening' || phaseRef.current === 'speaking')) {
               utteranceAcceptedRef.current = true;
@@ -105,7 +106,7 @@ export default function VoiceOverlay({ apiBaseUrl, onClose, onSend, runId, reply
             }
           } catch { /* malformed local ASR response */ }
         };
-        socket.onerror = () => { const failure = classifyVoiceFailure('WebSocket 连接失败'); setProblem(`${failure.category}：${failure.detail}。${failure.next}`); };
+        socket.onerror = () => { const failure = classifyVoiceFailure(t("WebSocket 连接失败")); setProblem(`${failure.category}：${failure.detail}。${failure.next}`); };
         socket.onclose = (event) => {
           const isCurrent = recognitionRef.current?.socket === socket;
           if (isCurrent) {
@@ -118,10 +119,10 @@ export default function VoiceOverlay({ apiBaseUrl, onClose, onSend, runId, reply
             setPhase('thinking');
             window.setTimeout(() => { if (!mutedRef.current && !recognitionRef.current) listen(); }, 350 * failureRef.current);
           } else if (isCurrent && !mutedRef.current && event.code !== 1000) {
-            const failure = classifyVoiceFailure('WebSocket 语音连接中断'); setProblem(`${failure.category}：${failure.detail}。已重连 2 次仍未恢复。${failure.next}`); setPhase('unavailable');
+            const failure = classifyVoiceFailure(t("WebSocket 语音连接中断")); setProblem(t(`${failure.category}：${failure.detail}。已重连 2 次仍未恢复。${failure.next}`)); setPhase('unavailable');
           }
         };
-        await new Promise<void>((resolve, reject) => { socket.addEventListener('open', () => resolve(), { once: true }); socket.addEventListener('error', () => reject(new Error('本地语音识别连接失败')), { once: true }); });
+        await new Promise<void>((resolve, reject) => { socket.addEventListener('open', () => resolve(), { once: true }); socket.addEventListener('error', () => reject(new Error(t("本地语音识别连接失败"))), { once: true }); });
         const downsample = (samples: Float32Array, from: number) => {
           if (from <= 16000) return samples;
           const ratio = from / 16000; const output = new Float32Array(Math.floor(samples.length / ratio));
@@ -145,13 +146,13 @@ export default function VoiceOverlay({ apiBaseUrl, onClose, onSend, runId, reply
           socket.send(pcm.buffer);
         };
         source.connect(processor); processor.connect(silent); silent.connect(context.destination);
-        setProblem(usedFallback ? '所选麦克风已断开，已回落到系统默认输入设备。' : ''); setPhase('listening');
+        setProblem(usedFallback ? t("所选麦克风已断开，已回落到系统默认输入设备。") : ''); setPhase('listening');
       } catch (cause) {
         const session = recognitionRef.current; recognitionRef.current = null;
         session?.processor.disconnect(); session?.silent.disconnect(); session?.stream.getTracks().forEach((track) => track.stop()); void session?.context.close();
         const failure = classifyVoiceFailure(cause);
         if (/websocket|连接/i.test(failure.detail) && failureRef.current < 2 && !mutedRef.current) {
-          failureRef.current += 1; setProblem(`${failure.category}：${failure.detail}。正在尝试重连（${failureRef.current}/2）…`); setPhase('thinking');
+          failureRef.current += 1; setProblem(t(`${failure.category}：${failure.detail}。正在尝试重连（${failureRef.current}/2）…`)); setPhase('thinking');
           window.setTimeout(() => { if (!mutedRef.current && !recognitionRef.current) listen(); }, 350 * failureRef.current);
         } else { setProblem(`${failure.category}：${failure.detail}。${failure.next}`); setPhase('unavailable'); }
       }
@@ -257,8 +258,8 @@ export default function VoiceOverlay({ apiBaseUrl, onClose, onSend, runId, reply
   const state = phase === 'listening' ? '在听，你可以直接说' : phase === 'thinking' ? 'Atlas 正在想…' : phase === 'speaking' ? '正在播报，可随时插话' : phase === 'paused' ? '麦克风已静音' : '';
   const clock = `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
 
-  return <section className="voice" role="dialog" aria-modal="true" aria-label="语音通话">
-    <div className="vtop"><span className="live">正在和 Atlas 通话</span><b>{clock}</b><label>{modelName} · 本机语音<select aria-label="通话音色" value={speechVoice} onChange={(event) => onSpeechVoiceChange?.(event.target.value)}><option value="">系统默认</option>{speechVoices.filter((voice) => voice.lang.toLowerCase().startsWith('zh')).map((voice) => <option key={voice.name} value={voice.name}>{voice.name}</option>)}</select></label></div>
+  return <section className="voice" role="dialog" aria-modal="true" aria-label={t("语音通话")}>
+    <div className="vtop"><span className="live">{t(`正在和 Atlas 通话`)}</span><b>{clock}</b><label>{modelName} {t("· 本机语音")}<select aria-label={t("通话音色")} value={speechVoice} onChange={(event) => onSpeechVoiceChange?.(event.target.value)}><option value="">{t(`系统默认`)}</option>{speechVoices.filter((voice) => voice.lang.toLowerCase().startsWith('zh')).map((voice) => <option key={voice.name} value={voice.name}>{voice.name}</option>)}</select></label></div>
     <div className="orb" ref={orbRef}>
       <svg viewBox="0 0 400 400" aria-hidden="true">
         <defs>
@@ -277,14 +278,14 @@ export default function VoiceOverlay({ apiBaseUrl, onClose, onSend, runId, reply
       {captions && heard && <p className="you">“{heard}”</p>}
       {captions && said && phase !== 'listening' && <p className="atlas">{said}</p>}
       {state && <p className="state">{state}</p>}
-      {phase === 'unavailable' && <div role="alert" className="state"><b>{classifyVoiceFailure(problem).category}</b><p>{problem}</p><div className="flex justify-center gap-2"><button onClick={() => { failureRef.current = 0; setPhase('listening'); listen(); }}><RotateCcw size={13} className="mr-1 inline" />重试</button><button onClick={() => onClose(true)}><MessageSquareText size={13} className="mr-1 inline" />转为文字</button></div></div>}
+      {phase === 'unavailable' && <div role="alert" className="state"><b>{classifyVoiceFailure(problem).category}</b><p>{problem}</p><div className="flex justify-center gap-2"><button onClick={() => { failureRef.current = 0; setPhase('listening'); listen(); }}><RotateCcw size={13} className="mr-1 inline" />{t("重试")}</button><button onClick={() => onClose(true)}><MessageSquareText size={13} className="mr-1 inline" />{t("转为文字")}</button></div></div>}
     </div>
     <div className="vctl">
-      <div className="vlabel"><button aria-pressed={muted} aria-label="静音" onClick={toggleMute}><MicOff size={20} /></button>静音</div>
-      <div className="vlabel"><button aria-label="打断 Atlas" disabled={phase !== 'speaking'} onClick={interrupt}><Hand size={20} /></button>打断</div>
-      <div className="vlabel"><button className="end" aria-label="挂断" onClick={() => onClose(false)}><PhoneOff size={22} /></button>挂断</div>
-      <div className="vlabel"><button aria-pressed={captions} aria-label="显示字幕" onClick={() => setCaptions((value) => !value)}><Captions size={20} /></button>字幕</div>
-      <div className="vlabel"><button aria-label="转成文字对话" onClick={() => onClose(true)}><MessageSquareText size={20} /></button>转文字</div>
+      <div className="vlabel"><button aria-pressed={muted} aria-label={t("静音")} onClick={toggleMute}><MicOff size={20} /></button>{t("静音")}</div>
+      <div className="vlabel"><button aria-label={t("打断 Atlas")} disabled={phase !== 'speaking'} onClick={interrupt}><Hand size={20} /></button>{t("打断")}</div>
+      <div className="vlabel"><button className="end" aria-label={t("挂断")} onClick={() => onClose(false)}><PhoneOff size={22} /></button>{t("挂断")}</div>
+      <div className="vlabel"><button aria-pressed={captions} aria-label={t("显示字幕")} onClick={() => setCaptions((value) => !value)}><Captions size={20} /></button>{t("字幕")}</div>
+      <div className="vlabel"><button aria-label={t("转成文字对话")} onClick={() => onClose(true)}><MessageSquareText size={20} /></button>{t("转文字")}</div>
     </div>
   </section>;
 }

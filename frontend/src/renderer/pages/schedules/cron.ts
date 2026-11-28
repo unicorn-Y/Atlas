@@ -16,6 +16,7 @@
  * 语义。
  */
 
+import { localizeTable, t } from '../../services/i18n';
 import { isoWeekday, wallTimeToInstant, zoneWallTime } from './time-zone.ts';
 
 export interface CronField {
@@ -55,14 +56,14 @@ const WEEKDAY_NAMES: Readonly<Record<string, number>> = {
   sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6,
 };
 
-const MINUTE_SPEC: FieldSpec = { label: '分钟', min: 0, max: 59, distinct: 60 };
-const HOUR_SPEC: FieldSpec = { label: '小时', min: 0, max: 23, distinct: 24 };
-const DAY_SPEC: FieldSpec = { label: '日', min: 1, max: 31, distinct: 31 };
-const MONTH_SPEC: FieldSpec = { label: '月', min: 1, max: 12, distinct: 12, names: MONTH_NAMES };
-const WEEKDAY_SPEC: FieldSpec = {
+const MINUTE_SPEC: FieldSpec = localizeTable({ label: '分钟', min: 0, max: 59, distinct: 60 });
+const HOUR_SPEC: FieldSpec = localizeTable({ label: '小时', min: 0, max: 23, distinct: 24 });
+const DAY_SPEC: FieldSpec = localizeTable({ label: '日', min: 1, max: 31, distinct: 31 });
+const MONTH_SPEC: FieldSpec = localizeTable({ label: '月', min: 1, max: 12, distinct: 12, names: MONTH_NAMES });
+const WEEKDAY_SPEC: FieldSpec = localizeTable({
   label: '星期', min: 0, max: 7, distinct: 7, names: WEEKDAY_NAMES,
   fold: (value) => (value === 7 ? 0 : value),
-};
+});
 
 /** 最多向前搜索 8 年；2 月 30 日这类永不匹配的表达式会在这里停下。 */
 const MAX_SEARCH_DAYS = 366 * 8;
@@ -149,7 +150,7 @@ function twoDigits(value: number): string {
   return String(value).padStart(2, '0');
 }
 
-const WEEKDAY_LABELS: readonly string[] = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+const WEEKDAY_LABELS: readonly string[] = localizeTable(['周一', '周二', '周三', '周四', '周五', '周六', '周日']);
 
 function cronWeekdayText(values: readonly number[]): string {
   // cron 的 0=周日；换成 ISO 1..7 后连续区间才读得顺。
@@ -173,18 +174,18 @@ function cronDayText(parsed: ParsedCron): { everyDay: boolean; text: string } {
   const dayOfWeek = parsed.daysOfWeek;
   if (dayOfMonth.starred || dayOfWeek.starred) {
     if (dayOfMonth.full && dayOfWeek.full) {
-      return { everyDay: true, text: months === '' ? '每天' : `${months}的每天` };
+      return { everyDay: true, text: months === '' ? t("每天") : t(`${months}的每天`) };
     }
-    if (dayOfMonth.full) return { everyDay: false, text: `${monthPrefix}每${weekdays}` };
+    if (dayOfMonth.full) return { everyDay: false, text: t(`${monthPrefix}每${weekdays}`) };
     if (dayOfWeek.full) {
-      return { everyDay: false, text: months === '' ? `每月 ${days} 日` : `${months}的 ${days} 日` };
+      return { everyDay: false, text: months === '' ? t(`每月 ${days} 日`) : t(`${months}的 ${days} 日`) };
     }
-    return { everyDay: false, text: `${monthPrefix}${days} 日且每${weekdays}` };
+    return { everyDay: false, text: t(`${monthPrefix}${days} 日且每${weekdays}`) };
   }
   if (dayOfMonth.full || dayOfWeek.full) {
-    return { everyDay: true, text: months === '' ? '每天' : `${months}的每天` };
+    return { everyDay: true, text: months === '' ? t("每天") : t(`${months}的每天`) };
   }
-  return { everyDay: false, text: `${monthPrefix}${days} 日或每${weekdays}` };
+  return { everyDay: false, text: t(`${monthPrefix}${days} 日或每${weekdays}`) };
 }
 
 function cronHoursText(values: readonly number[]): string {
@@ -209,26 +210,26 @@ function cronTimeText(parsed: ParsedCron): { interval: boolean; text: string } {
     ? undefined
     : cronFullRangeStep(parsed.minutes.values, 0, 59);
   if (parsed.hours.unrestricted) {
-    if (parsed.minutes.unrestricted) return { interval: true, text: '每分钟' };
+    if (parsed.minutes.unrestricted) return { interval: true, text: t("每分钟") };
     if (minuteStep !== undefined && minuteStep >= 2) {
-      return { interval: true, text: `每 ${minuteStep} 分钟` };
+      return { interval: true, text: t(`每 ${minuteStep} 分钟`) };
     }
     if (parsed.minutes.values.length === 1 && parsed.minutes.values[0] === 0) {
-      return { interval: true, text: '每小时' };
+      return { interval: true, text: t("每小时") };
     }
-    return { interval: false, text: `每小时的第 ${parsed.minutes.values.join('、')} 分钟` };
+    return { interval: false, text: t(`每小时的第 ${parsed.minutes.values.join('、')} 分钟`) };
   }
   const hoursText = cronHoursText(parsed.hours.values);
   if (parsed.minutes.unrestricted) {
-    return { interval: false, text: `${hoursText}的每分钟` };
+    return { interval: false, text: t(`${hoursText}的每分钟`) };
   }
   if (minuteStep !== undefined && minuteStep >= 2) {
-    return { interval: false, text: `${hoursText}每 ${minuteStep} 分钟` };
+    return { interval: false, text: t(`${hoursText}每 ${minuteStep} 分钟`) };
   }
   const hourStep = cronFullRangeStep(parsed.hours.values, 0, 23);
   if (parsed.minutes.values.length === 1 && parsed.minutes.values[0] === 0
     && hourStep !== undefined && hourStep >= 2) {
-    return { interval: true, text: `每 ${hourStep} 小时` };
+    return { interval: true, text: t(`每 ${hourStep} 小时`) };
   }
   const hours = parsed.hours.values;
   const minutes = parsed.minutes.values;
@@ -236,15 +237,15 @@ function cronTimeText(parsed: ParsedCron): { interval: boolean; text: string } {
     const minute = twoDigits(minutes[0]);
     const contiguous = hours.length >= 2
       && hours[hours.length - 1] - hours[0] === hours.length - 1;
-    if (contiguous) return { interval: false, text: `${twoDigits(hours[0])}:${minute} 至 ${twoDigits(hours[hours.length - 1])}:${minute}` };
+    if (contiguous) return { interval: false, text: t(`${twoDigits(hours[0])}:${minute} 至 ${twoDigits(hours[hours.length - 1])}:${minute}`) };
     if (hours.length > 4) {
-      return { interval: false, text: `${hours.map(twoDigits).join('、')} 点的 ${minute} 分` };
+      return { interval: false, text: t(`${hours.map(twoDigits).join('、')} 点的 ${minute} 分`) };
     }
   }
   const times = hours.flatMap((hour) =>
     minutes.map((minute) => `${twoDigits(hour)}:${twoDigits(minute)}`));
   if (times.length <= 6) return { interval: false, text: times.join('、') };
-  return { interval: false, text: `${hoursText}的第 ${minutes.join('、')} 分钟` };
+  return { interval: false, text: t(`${hoursText}的第 ${minutes.join('、')} 分钟`) };
 }
 
 /**

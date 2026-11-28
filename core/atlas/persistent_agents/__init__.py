@@ -19,9 +19,12 @@ from atlas.persistent_agents.store import (
     HEARTBEAT_FIELDS,
     PERSISTENT_AGENT_FIELDS,
     PROFILE_FIELDS,
+    WORKSPACE_FIELDS,
     PersistentAgentStore,
     default_agent_table,
     default_heartbeat_table,
+    profile_workspace,
+    profile_workspace_fields,
     validate_heartbeat_table,
     validate_profile_record,
 )
@@ -34,10 +37,13 @@ __all__ = [
     "HEARTBEAT_FIELDS",
     "PERSISTENT_AGENT_FIELDS",
     "PROFILE_FIELDS",
+    "WORKSPACE_FIELDS",
     "PersistentAgentService",
     "PersistentAgentStore",
     "default_agent_table",
     "default_heartbeat_table",
+    "profile_workspace",
+    "profile_workspace_fields",
     "session_key",
     "validate_heartbeat_table",
     "validate_profile_record",
@@ -205,12 +211,15 @@ class PersistentAgentService:
     def add_channel(
         self, agent_id: str, channel: str, target: str, account: str = "",
         permission_mode: str | None = None, mention_names: list[str] | None = None,
+        workspace: str | None = None,
     ) -> list[dict[str, str]]:
         record = self._require_persistent(agent_id)
         bindings = [dict(row) for row in record["agent"]["channels"]]
         binding = {"channel": channel, "target": target, "account": account}
         if permission_mode is not None:
             binding["permission_mode"] = permission_mode
+        if isinstance(workspace, str) and workspace.strip():
+            binding["workspace"] = workspace.strip()
         names = list(dict.fromkeys(str(name).strip().lstrip("@") for name in (mention_names or []) if str(name).strip().lstrip("@")))
         if names:
             binding["mention_names"] = names
@@ -256,6 +265,9 @@ class PersistentAgentService:
             normalized.setdefault("agent", default_agent_table())
         else:
             normalized.pop("agent", None)
+        # Always re-derive on read so a profile written before these fields
+        # existed still answers with them; the agent table stays authoritative.
+        normalized.update(profile_workspace_fields(normalized))
         return normalized
 
     @staticmethod

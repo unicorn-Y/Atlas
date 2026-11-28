@@ -1,3 +1,4 @@
+import { t } from '../services/i18n';
 import DiagnosticsFloatingOverlay from '../components/DiagnosticsFloatingOverlay';
 import { declareSlot, registerSlot } from './SlotRegistry';
 
@@ -16,7 +17,7 @@ export function installBuiltinSlots(): void {
   declareSlot(BUILTIN_DIAGNOSTICS_SLOT, {
     kind: 'single',
     scope: 'root',
-    description: 'Atlas 实时调试浮层（Ctrl+Shift+D）',
+    description: t("Atlas 实时调试浮层（Ctrl+Shift+D）"),
   });
   registerSlot(BUILTIN_DIAGNOSTICS_SLOT, {
     id: BUILTIN_DIAGNOSTICS_ID,

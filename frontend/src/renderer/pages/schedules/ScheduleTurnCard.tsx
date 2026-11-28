@@ -1,3 +1,4 @@
+import { localizeTable, t } from '../../services/i18n';
 /** 计划任务的会话只读卡片。 */
 import type { ReactNode } from 'react';
 import { CalendarClock, MessageSquareText, Timer } from 'lucide-react';
@@ -6,11 +7,11 @@ import { projectScheduledTurn, scheduledTurnOutcome } from './schedule-turn.ts';
 import type { AtlasScheduleRecord, TaskStatus } from './task-record.ts';
 import { formatScheduleRelative, nextRunParts } from './schedule-format.ts';
 
-const STATUS_TEXT: Record<TaskStatus, string> = {
+const STATUS_TEXT: Record<TaskStatus, string> = localizeTable({
   active: '进行中',
   paused: '已暂停',
   disabled: '已禁用',
-};
+});
 
 const STATUS_TONE: Record<TaskStatus, string> = {
   active: 'bg-brand-soft text-fg',
@@ -43,7 +44,7 @@ export function ScheduleTurnCard({
   return (
     <article
       className={cn('grid gap-2.5 rounded-xl bg-sunken p-3.5 text-[12.5px] ring-1 ring-line', className)}
-      aria-label={`计划任务卡片：${projection.title}`}
+      aria-label={t(`计划任务卡片：${projection.title}`)}
     >
       <header className="flex items-center gap-2">
         <CalendarClock size={15} className="shrink-0 text-brand" />
@@ -60,24 +61,24 @@ export function ScheduleTurnCard({
       )}
       <dl className="m-0 grid gap-1 text-[11.5px] tabular-nums text-fg-3">
         <div className="flex flex-wrap items-baseline gap-x-2">
-          <dt className="shrink-0">频率</dt>
+          <dt className="shrink-0">{t(`频率`)}</dt>
           <dd className="m-0 min-w-0 text-fg-2">{projection.frequency}</dd>
         </div>
         <div className="flex flex-wrap items-baseline gap-x-2">
-          <dt className="shrink-0">下次运行</dt>
+          <dt className="shrink-0">{t(`下次运行`)}</dt>
           <dd className="m-0 min-w-0 text-fg-2">
             <time dateTime={projection.nextRunAt || undefined}>{nextRun.absolute}</time>
             {nextRun.relative !== '' && <span className="ml-1.5 text-fg-3">{nextRun.relative}</span>}
           </dd>
         </div>
         <div className="flex flex-wrap items-baseline gap-x-2">
-          <dt className="shrink-0">上次运行</dt>
+          <dt className="shrink-0">{t(`上次运行`)}</dt>
           <dd className="m-0 min-w-0 text-fg-2">{lastRun}</dd>
         </div>
       </dl>
       <footer className="flex flex-wrap items-center gap-1 text-[10.5px] text-fg-3">
         <Timer size={11} />
-        任务 <span className="font-mono">{projection.taskId}</span> · 只读投影
+        {t("任务")} <span className="font-mono">{projection.taskId}</span> {t("· 只读投影")}
       </footer>
     </article>
   );

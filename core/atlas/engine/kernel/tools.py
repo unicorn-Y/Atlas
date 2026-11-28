@@ -103,7 +103,7 @@ TOOL_TIMEOUT_FAMILIES: tuple[tuple[str, frozenset[str], float], ...] = (
     }), 600.0),
     ("search", frozenset({
         "web_search", "deep_research", "web_fetch", "search_files", "session_search",
-        "memory_search", "memory_supersede", "grep", "coding_ast_grep",
+        "memory_search", "memory_supersede", "memory_forget", "grep", "coding_ast_grep",
     }), 120.0),
     ("edit", frozenset({"apply_patch", "edit", "write", "write_file", "patch", "local_edit",
                         "local_edit_batch", "notebook_edit"}), 180.0),
@@ -342,6 +342,15 @@ def kernel_tool_schemas(*, include_workflow: bool) -> list[dict[str, Any]]:
             "why": {"type": "string", "description": "One short sentence of context when the quote alone is unclear."},
             "ref": {"type": "string", "description": "Optional session-id@message-id of the turn that said it."},
         }, ["old_id"]),
+        _function_schema("memory_forget", (
+            "Permanently forget one memory entry after the user explicitly asks to delete it. "
+            "Pass the exact id returned by memory_search. This removes the entry from the "
+            "memory pages, diary and supersede ledger; it cannot be undone. Never call it "
+            "without the user's request, and prefer memory_supersede for corrections."
+        ), {
+            "id": {"type": "string", "description": "Exact memory entry id from memory_search."},
+            "reason": {"type": "string", "description": "The user's own words that justify deleting it."},
+        }, ["id"]),
         _function_schema("clock.curr_time", "Return the current UTC time.", {}),
         _function_schema("clock.sleep", "Wait for a bounded number of seconds before continuing.", {
             "seconds": {"type": "number", "minimum": 0, "maximum": 300},
@@ -548,7 +557,7 @@ def kernel_tool_schemas(*, include_workflow: bool) -> list[dict[str, Any]]:
         ["operation"],
     ))
     if include_workflow:
-        from atlas.engine.kernel.workflow_tool import WORKFLOW_TOOL_SPEC
+        from atlas.engine.kernel.workflow_tool import WORKFLOW_TOOL_SPEC, workflow_alias_tool_schemas
 
         schemas.append({
             "type": "function",
@@ -558,6 +567,7 @@ def kernel_tool_schemas(*, include_workflow: bool) -> list[dict[str, Any]]:
                 "parameters": copy.deepcopy(WORKFLOW_TOOL_SPEC["parameters"]),
             },
         })
+        schemas.extend(workflow_alias_tool_schemas())
     schemas.append(_function_schema(
         "read_file",
         "Read a complete file or a line page from the active local workspace. Use tool_search if this schema is deferred.",
@@ -582,6 +592,11 @@ def kernel_tool_schemas(*, include_workflow: bool) -> list[dict[str, Any]]:
     from atlas.engine.kernel.w9_tools import w9_tool_schemas
 
     schemas.extend(w9_tool_schemas())
+    # Node REPL: one persistent JavaScript session per conversation. Registered
+    # after W9 so the pre-existing schema order does not move.
+    from atlas.engine.tools.node_repl_tool import node_repl_tool_schemas
+
+    schemas.extend(node_repl_tool_schemas())
     return schemas
 
 

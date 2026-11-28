@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import type { BackendHealth } from './health.js';
 
 export type WebConnectionPhase = 'stopped' | 'checking' | 'connected' | 'degraded' | 'offline';
@@ -70,7 +71,7 @@ export class WebConnectionSupervisor {
     this.running = false;
     this.generation += 1;
     this.clearTimers();
-    this.request?.abort(new Error('连接监控已停止。'));
+    this.request?.abort(new Error(t("连接监控已停止。")));
     this.publish({ ...this.state, phase: 'stopped', nextRetryAt: undefined });
   }
 
@@ -80,7 +81,7 @@ export class WebConnectionSupervisor {
     this.visible = visible;
     if (!visible) {
       this.clearTimers();
-      this.request?.abort(new Error('页面已隐藏。'));
+      this.request?.abort(new Error(t("页面已隐藏。")));
     } else if (this.running) {
       this.generation += 1;
       this.publish({ ...this.state, phase: 'checking', nextRetryAt: undefined });
@@ -107,7 +108,7 @@ export class WebConnectionSupervisor {
     }
     const controller = new AbortController();
     this.request = controller;
-    this.requestTimer = setTimeout(() => controller.abort(new Error('后端健康检查超时。')), this.requestTimeoutMs);
+    this.requestTimer = setTimeout(() => controller.abort(new Error(t("后端健康检查超时。"))), this.requestTimeoutMs);
     const operation = (async () => {
       try {
         const health = await this.probe(controller.signal);
@@ -122,7 +123,7 @@ export class WebConnectionSupervisor {
           const failed = this.state.consecutiveFailures + 1;
           const delay = this.backoff(failed);
           this.publish({ phase: 'degraded', consecutiveFailures: failed, lastCheckedAt: this.now(), nextRetryAt: this.now() + delay,
-            detail: '后端已响应，但部分组件尚未就绪。', components: health.components });
+            detail: t("后端已响应，但部分组件尚未就绪。"), components: health.components });
           this.schedule(generation, delay);
           return;
         }
@@ -134,7 +135,7 @@ export class WebConnectionSupervisor {
         const delay = this.backoff(failures);
         const detail = error instanceof Error ? error.message : String(error);
         this.publish({ phase: 'offline', consecutiveFailures: failures, lastCheckedAt: this.now(), nextRetryAt: this.now() + delay,
-          detail: detail || '无法连接到 Atlas 后端。', components: this.state.components });
+          detail: detail || t("无法连接到 Atlas 后端。"), components: this.state.components });
         this.schedule(generation, delay);
       } finally {
         if (this.requestTimer !== undefined) clearTimeout(this.requestTimer);

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   cacheHitRate, cacheReadTokens, cacheWriteTokens, clearUsageQueryCache, contextTokens,
-  getCachedUsage, isNumber, outputTokens,
+  getCachedUsage, isNumber, modelTokenSlices, outputTokens, usageRhythm,
 } from './stats-usage';
 
 describe('stats-usage', () => {
@@ -79,5 +79,37 @@ describe('stats-usage', () => {
     expect(cacheHitRate({ cacheReadTokens: 50, inputTokens: 0, cacheWriteTokens: 0 })).toBe(1);
     expect(cacheHitRate({ inputTokens: 100 })).toBeNull();
     expect(cacheHitRate({ inputTokens: 0, cacheReadTokens: 0 })).toBeNull();
+  });
+
+  it('builds model token slices with a bounded tail', () => {
+    const slices = modelTokenSlices([
+      { key: 'a', input_tokens: 10, output_tokens: 90 },
+      { key: 'b', input_tokens: 30, output_tokens: 20 },
+      { key: 'c', input_tokens: 15, output_tokens: 5 },
+      { key: 'd', input_tokens: 10, output_tokens: 0 },
+      { key: 'empty', input_tokens: 0, output_tokens: 0 },
+    ], 2);
+    expect(slices.map((slice) => slice.key)).toEqual(['a', 'b', '其他模型']);
+    expect(slices[0].tokens).toBe(100);
+    expect(slices[0].share).toBeCloseTo(100 / 180);
+    expect(slices[2].tokens).toBe(30);
+  });
+
+  it('returns no slices when no model reported tokens', () => {
+    expect(modelTokenSlices([{ key: 'a', input_tokens: 0, output_tokens: 0 }])).toEqual([]);
+  });
+
+  it('measures active days, the longest streak and the peak day', () => {
+    const rhythm = usageRhythm([
+      { key: '2026-11-01', input_tokens: 10, output_tokens: 5 },
+      { key: '2026-11-02', input_tokens: 20, output_tokens: 5 },
+      { key: '2026-11-03', input_tokens: 1, output_tokens: 1 },
+      { key: '2026-11-05', input_tokens: 100, output_tokens: 50 },
+      { key: '2026-11-06', input_tokens: 0, output_tokens: 0 },
+      { key: '2026-11-07', input_tokens: 7, output_tokens: 3 },
+    ]);
+    expect(rhythm.activeDays).toBe(5);
+    expect(rhythm.longestStreak).toBe(3);
+    expect(rhythm.peakDay).toEqual({ key: '2026-11-05', tokens: 150 });
   });
 });

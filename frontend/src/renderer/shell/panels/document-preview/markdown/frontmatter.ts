@@ -1,3 +1,4 @@
+import { t } from '../../../../services/i18n';
 /**
  * 前导 YAML frontmatter 的拆分与一个极小的 YAML 子集解析器。
  *
@@ -91,7 +92,7 @@ function readLines(source: string): SourceLine[] | string {
   for (let index = 0; index < rawLines.length; index += 1) {
     const text = rawLines[index] ?? '';
     const leading = /^[ \t]*/u.exec(text)?.[0] ?? '';
-    if (leading.includes('\t')) return `第 ${index + 1} 行：缩进里不允许制表符`;
+    if (leading.includes('\t')) return t(`第 ${index + 1} 行：缩进里不允许制表符`);
     const content = text.slice(leading.length);
     lines.push({
       number: index + 1,
@@ -133,19 +134,19 @@ function parseDoubleQuoted(value: string, line: number): Atomic {
     const char = value[index] as string;
     if (char === '\\') {
       const next = value[index + 1];
-      if (next === undefined) return failure(`第 ${line} 行：转义符后没有内容`);
+      if (next === undefined) return failure(t(`第 ${line} 行：转义符后没有内容`));
       result += escapes[next] ?? next;
       index += 2;
       continue;
     }
     if (char === '"') {
-      if (value.slice(index + 1).trim().length > 0) return failure(`第 ${line} 行：双引号后还有多余内容`);
+      if (value.slice(index + 1).trim().length > 0) return failure(t(`第 ${line} 行：双引号后还有多余内容`));
       return { ok: true, value: result };
     }
     result += char;
     index += 1;
   }
-  return failure(`第 ${line} 行：双引号没有闭合`);
+  return failure(t(`第 ${line} 行：双引号没有闭合`));
 }
 
 function parseSingleQuoted(value: string, line: number): Atomic {
@@ -155,13 +156,13 @@ function parseSingleQuoted(value: string, line: number): Atomic {
     const char = value[index] as string;
     if (char === "'") {
       if (value[index + 1] === "'") { result += "'"; index += 2; continue; }
-      if (value.slice(index + 1).trim().length > 0) return failure(`第 ${line} 行：单引号后还有多余内容`);
+      if (value.slice(index + 1).trim().length > 0) return failure(t(`第 ${line} 行：单引号后还有多余内容`));
       return { ok: true, value: result };
     }
     result += char;
     index += 1;
   }
-  return failure(`第 ${line} 行：单引号没有闭合`);
+  return failure(t(`第 ${line} 行：单引号没有闭合`));
 }
 
 /** 解析一个标量（不处理数组）。 */
@@ -175,7 +176,7 @@ function parseAtomic(raw: string, line: number): Atomic {
 
 /** 解析内联 `[a, b]`；引号里的逗号不切分。 */
 function parseInlineList(value: string, line: number): Scalar {
-  if (!value.endsWith(']')) return failure(`第 ${line} 行：内联数组没有闭合`);
+  if (!value.endsWith(']')) return failure(t(`第 ${line} 行：内联数组没有闭合`));
   const inner = value.slice(1, -1);
   if (inner.trim().length === 0) return { ok: true, value: '', items: [] };
   const rawItems: string[] = [];
@@ -199,11 +200,11 @@ function parseInlineList(value: string, line: number): Scalar {
     if (char === ',') { rawItems.push(current); current = ''; continue; }
     current += char;
   }
-  if (quote !== undefined) return failure(`第 ${line} 行：内联数组里有未闭合的引号`);
+  if (quote !== undefined) return failure(t(`第 ${line} 行：内联数组里有未闭合的引号`));
   rawItems.push(current);
   const items: string[] = [];
   for (const rawItem of rawItems) {
-    if (rawItem.trim().length === 0) return failure(`第 ${line} 行：内联数组里有空项`);
+    if (rawItem.trim().length === 0) return failure(t(`第 ${line} 行：内联数组里有空项`));
     const item = parseAtomic(rawItem, line);
     if (!item.ok) return item;
     items.push(item.value);
@@ -221,9 +222,9 @@ function parseScalar(raw: string, line: number): Scalar {
 /** 解析 `键: 值` 行；值缺失（含只有注释）时返回 undefined。 */
 function parseEntry(content: string, line: number): { readonly ok: true; readonly entry: Entry } | ParseFailure {
   const match = /^([^\s:#][^:]*?)\s*:(?:\s+(.*))?$/u.exec(content);
-  if (match === null) return failure(`第 ${line} 行：不是 "键: 值" 形式`);
+  if (match === null) return failure(t(`第 ${line} 行：不是 "键: 值" 形式`));
   const key = (match[1] ?? '').trim();
-  if (key.length === 0) return failure(`第 ${line} 行：键不能为空`);
+  if (key.length === 0) return failure(t(`第 ${line} 行：键不能为空`));
   const raw = match[2];
   const cleaned = raw === undefined ? '' : stripInlineComment(raw).trim();
   return { ok: true, entry: { key, value: cleaned.length === 0 ? undefined : raw } };
@@ -254,12 +255,12 @@ export function parseFrontmatter(source: string): FrontmatterParse {
     if (line === undefined) break;
     if (line.blank || line.comment) { cursor += 1; continue; }
     if (line.indent !== baseIndent) {
-      return failure(`第 ${line.number} 行：缩进不属于任何字段`);
+      return failure(t(`第 ${line.number} 行：缩进不属于任何字段`));
     }
     const parsedEntry = parseEntry(line.content, line.number);
     if (!parsedEntry.ok) return parsedEntry;
     const { entry } = parsedEntry;
-    if (keys.has(entry.key)) return failure(`第 ${line.number} 行：重复的键 "${entry.key}"`);
+    if (keys.has(entry.key)) return failure(t(`第 ${line.number} 行：重复的键 "${entry.key}"`));
     keys.add(entry.key);
 
     const next = skipTrivia(cursor + 1);
@@ -275,10 +276,10 @@ export function parseFrontmatter(source: string): FrontmatterParse {
           const itemLine = lines[index] as SourceLine;
           if (itemLine.blank) { index += 1; continue; }
           if (itemLine.indent < childIndent) break;
-          if (itemLine.indent > childIndent) return failure(`第 ${itemLine.number} 行：数组只支持一层`);
+          if (itemLine.indent > childIndent) return failure(t(`第 ${itemLine.number} 行：数组只支持一层`));
           if (itemLine.comment) { index += 1; continue; }
           const itemMatch = /^-(?:\s+(.*))?$/u.exec(itemLine.content);
-          if (itemMatch === null) return failure(`第 ${itemLine.number} 行：数组项格式无效`);
+          if (itemMatch === null) return failure(t(`第 ${itemLine.number} 行：数组项格式无效`));
           const item = parseScalar(itemMatch[1] ?? '', itemLine.number);
           if (!item.ok) return item;
           items.push(item.value);
@@ -291,7 +292,7 @@ export function parseFrontmatter(source: string): FrontmatterParse {
 
       // 一层嵌套映射
       const childEntry = parseEntry(child.content, child.number);
-      if (!childEntry.ok) return failure(`第 ${child.number} 行：不支持的嵌套结构`);
+      if (!childEntry.ok) return failure(t(`第 ${child.number} 行：不支持的嵌套结构`));
       const entries: FrontmatterEntry[] = [];
       const childKeys = new Set<string>();
       let index = next;
@@ -299,16 +300,16 @@ export function parseFrontmatter(source: string): FrontmatterParse {
         const childLine = lines[index] as SourceLine;
         if (childLine.blank) { index += 1; continue; }
         if (childLine.indent < childIndent) break;
-        if (childLine.indent > childIndent) return failure(`第 ${childLine.number} 行：只支持一层嵌套`);
+        if (childLine.indent > childIndent) return failure(t(`第 ${childLine.number} 行：只支持一层嵌套`));
         if (childLine.comment) { index += 1; continue; }
         const pair = parseEntry(childLine.content, childLine.number);
-        if (!pair.ok) return failure(`第 ${childLine.number} 行：嵌套映射里不是 "键: 值" 形式`);
-        if (childKeys.has(pair.entry.key)) return failure(`第 ${childLine.number} 行：重复的键 "${pair.entry.key}"`);
+        if (!pair.ok) return failure(t(`第 ${childLine.number} 行：嵌套映射里不是 "键: 值" 形式`));
+        if (childKeys.has(pair.entry.key)) return failure(t(`第 ${childLine.number} 行：重复的键 "${pair.entry.key}"`));
         childKeys.add(pair.entry.key);
         if (pair.entry.value === undefined) {
           const deeper = skipTrivia(index + 1);
           if (deeper < lines.length && (lines[deeper]?.indent ?? 0) > childIndent) {
-            return failure(`第 ${childLine.number} 行：只支持一层嵌套`);
+            return failure(t(`第 ${childLine.number} 行：只支持一层嵌套`));
           }
           entries.push({ key: pair.entry.key, value: '' });
         } else {

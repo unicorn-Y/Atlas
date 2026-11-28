@@ -1,3 +1,4 @@
+import { t } from '../../services/i18n';
 import { useMemo } from 'react';
 import { FileText, ListChecks, MessageSquareText, Search } from 'lucide-react';
 import type { Artifact } from '../../../types/artifact';
@@ -38,20 +39,20 @@ export default function TaskOverviewPanel({ events, artifacts, messages, onTab }
   }));
   return <div className="grid gap-4">
     <section className="rounded-xl bg-sunken p-3">
-      <div className="mb-2 flex items-center gap-2"><ListChecks size={14} className="text-brand" /><h3 className="m-0 flex-1 text-[12.5px] font-semibold text-fg-2">当前计划</h3><button onClick={() => onTab('activity')} className="text-[11.5px] text-brand">查看活动 →</button></div>
-      {plan.length ? <ol className="m-0 grid list-none gap-1.5 p-0">{plan.map((item) => <li key={item.id} className="flex gap-2 text-[12px] text-fg-2"><span className="text-brand">•</span><span className="min-w-0 flex-1">{item.title}</span><small className="text-fg-3">{item.state}</small></li>)}</ol> : <p className="m-0 text-[12px] text-fg-3">当前运行还没有发布计划或待办事件。</p>}
+      <div className="mb-2 flex items-center gap-2"><ListChecks size={14} className="text-brand" /><h3 className="m-0 flex-1 text-[12.5px] font-semibold text-fg-2">{t(`当前计划`)}</h3><button onClick={() => onTab('activity')} className="text-[11.5px] text-brand">{t(`查看活动 →`)}</button></div>
+      {plan.length ? <ol className="m-0 grid list-none gap-1.5 p-0">{plan.map((item) => <li key={item.id} className="flex gap-2 text-[12px] text-fg-2"><span className="text-brand">•</span><span className="min-w-0 flex-1">{item.title}</span><small className="text-fg-3">{item.state}</small></li>)}</ol> : <p className="m-0 text-[12px] text-fg-3">{t(`当前运行还没有发布计划或待办事件。`)}</p>}
     </section>
     <section className="rounded-xl bg-sunken p-3">
-      <div className="mb-2 flex items-center gap-2"><Search size={14} className="text-brand" /><h3 className="m-0 flex-1 text-[12.5px] font-semibold text-fg-2">来源与依据</h3><button onClick={() => onTab('activity')} className="text-[11.5px] text-brand">定位活动 →</button></div>
-      {sources.length ? <ul className="m-0 grid list-none gap-1 p-0">{sources.slice(-30).map((source) => <li key={source.id} className="min-w-0 text-[11.5px] text-fg-2"><b>{source.name}</b><span className="ml-1 break-all text-fg-3">{source.locator}</span></li>)}</ul> : <p className="m-0 text-[12px] text-fg-3">工具读取、搜索或浏览活动会记录为来源依据。</p>}
+      <div className="mb-2 flex items-center gap-2"><Search size={14} className="text-brand" /><h3 className="m-0 flex-1 text-[12.5px] font-semibold text-fg-2">{t(`来源与依据`)}</h3><button onClick={() => onTab('activity')} className="text-[11.5px] text-brand">{t(`定位活动 →`)}</button></div>
+      {sources.length ? <ul className="m-0 grid list-none gap-1 p-0">{sources.slice(-30).map((source) => <li key={source.id} className="min-w-0 text-[11.5px] text-fg-2"><b>{source.name}</b><span className="ml-1 break-all text-fg-3">{source.locator}</span></li>)}</ul> : <p className="m-0 text-[12px] text-fg-3">{t(`工具读取、搜索或浏览活动会记录为来源依据。`)}</p>}
     </section>
     <section className="rounded-xl bg-sunken p-3">
-      <div className="mb-2 flex items-center gap-2"><FileText size={14} className="text-brand" /><h3 className="m-0 flex-1 text-[12.5px] font-semibold text-fg-2">生成文件 · {generated.length}</h3><button onClick={() => onTab('artifacts')} className="text-[11.5px] text-brand">查看产物 →</button><button onClick={() => onTab('files')} className="text-[11.5px] text-brand">浏览文件 →</button></div>
-      {generated.length ? <ul className="m-0 grid list-none gap-1 p-0">{generated.map((artifact) => <li key={artifact.id} className="break-all text-[11.5px] text-fg-2">{artifact.name}{artifact.path && <span className="ml-1 text-fg-3">{artifact.path}</span>}{artifact.summary && <p className="m-0 text-fg-3">{artifact.summary}</p>}</li>)}</ul> : <p className="m-0 text-[12px] text-fg-3">本次运行还没有登记产物。</p>}
+      <div className="mb-2 flex items-center gap-2"><FileText size={14} className="text-brand" /><h3 className="m-0 flex-1 text-[12.5px] font-semibold text-fg-2">{t(`生成文件 · ${generated.length}`)}</h3><button onClick={() => onTab('artifacts')} className="text-[11.5px] text-brand">{t(`查看产物 →`)}</button><button onClick={() => onTab('files')} className="text-[11.5px] text-brand">{t(`浏览文件 →`)}</button></div>
+      {generated.length ? <ul className="m-0 grid list-none gap-1 p-0">{generated.map((artifact) => <li key={artifact.id} className="break-all text-[11.5px] text-fg-2">{artifact.name}{artifact.path && <span className="ml-1 text-fg-3">{artifact.path}</span>}{artifact.summary && <p className="m-0 text-fg-3">{artifact.summary}</p>}</li>)}</ul> : <p className="m-0 text-[12px] text-fg-3">{t(`本次运行还没有登记产物。`)}</p>}
     </section>
     <section className="rounded-xl bg-sunken p-3">
-      <div className="mb-2 flex items-center gap-2"><MessageSquareText size={14} className="text-brand" /><h3 className="m-0 flex-1 text-[12.5px] font-semibold text-fg-2">会话摘要</h3></div>
-      {summary ? <p className="m-0 whitespace-pre-wrap text-[12px] leading-[1.65] text-fg-2">{summary.slice(-1800)}</p> : <Empty title="还没有回复摘要" body="运行产出的最新回复会显示在这里。" />}
+      <div className="mb-2 flex items-center gap-2"><MessageSquareText size={14} className="text-brand" /><h3 className="m-0 flex-1 text-[12.5px] font-semibold text-fg-2">{t(`会话摘要`)}</h3></div>
+      {summary ? <p className="m-0 whitespace-pre-wrap text-[12px] leading-[1.65] text-fg-2">{summary.slice(-1800)}</p> : <Empty title={t("还没有回复摘要")} body={t("运行产出的最新回复会显示在这里。")} />}
     </section>
   </div>;
 }

@@ -1,3 +1,4 @@
+import { localizeTable } from '../services/i18n';
 import type { ReactNode } from 'react';
 import type { InspectorSlotId } from '../theme/tokens';
 
@@ -15,7 +16,7 @@ export interface InspectorTabSlot {
   description?: string;
 }
 
-const BUILTIN_TABS = new Set(['tabs', 'overview', 'artifacts', 'deliverables', 'activity', 'trajectory', 'goals', 'stats', 'approvals', 'changes', 'rollout', 'android', 'files', 'treemap', 'preview', 'canvas', 'specs', 'terminal', 'browser', 'context', 'history', 'processes', 'dashboard']);
+const BUILTIN_TABS = new Set(['tabs', 'overview', 'artifacts', 'deliverables', 'activity', 'trajectory', 'goals', 'stats', 'approvals', 'changes', 'rollout', 'android', 'files', 'treemap', 'preview', 'canvas', 'specs', 'terminal', 'browser', 'pluginui', 'context', 'history', 'processes', 'dashboard']);
 const extensionTabs = new Map<string, InspectorTabDefinition>();
 /** Owner of each registered tab id, so a second extension cannot silently shadow the first. */
 const extensionOwners = new Map<string, string>();
@@ -25,13 +26,13 @@ const extensionOwners = new Map<string, string>();
  * trajectory, plan/goal and file preview. This is metadata only — terminal
  * stays owned by W7-4 and is intentionally not registered here.
  */
-const TAB_SLOTS: readonly InspectorTabSlot[] = [
+const TAB_SLOTS: readonly InspectorTabSlot[] = localizeTable([
   { id: 'stats', label: '统计', wide: true, group: 'analysis', tokenSlot: 'stats', description: '本次运行的用量、时长与工具统计' },
   { id: 'approvals', label: '审批审计', wide: true, group: 'review', tokenSlot: 'approvals', description: '审批历史与常驻授权' },
   { id: 'trajectory', label: '轨迹', wide: true, group: 'execution', tokenSlot: 'trajectory', description: '按 Turn 展开的工具调用、耗时与错误' },
   { id: 'goals', label: '计划目标', wide: true, group: 'planning', tokenSlot: 'goals', description: 'Plan Mode 步骤、轮次预算与暂停/继续' },
   { id: 'preview', label: '预览', wide: true, group: 'preview', tokenSlot: 'preview', description: '工作区文件预览' },
-];
+]);
 
 export function registerInspectorTab(definition: InspectorTabDefinition): () => void {
   if (!definition.id.trim() || BUILTIN_TABS.has(definition.id)) throw new Error(`Inspector tab id is empty or reserved: ${definition.id}`);

@@ -1,3 +1,4 @@
+import { t } from '../../services/i18n';
 // Ported from zai-org/ZCode@aac4755666d09fdcd70272fcf063c077a639015f: packages/ui/src/components/ai-elements/reasoning.tsx (Apache-2.0)
 // (itself derived from vercel/ai-elements reasoning.tsx, Apache-2.0). Atlas changes: Chinese labels
 // inline instead of intl, Atlas theme tokens, a local controllable-state hook, Radix Collapsible direct.
@@ -165,9 +166,9 @@ function summaryMaskStyle(overflowing: boolean): CSSProperties | undefined {
 
 function finishedLabel(duration: number | undefined): ReactNode {
   return <span className="inline-flex items-center gap-2">
-    <span className="font-medium text-fg-3">思考</span>
+    <span className="font-medium text-fg-3">{t(`思考`)}</span>
     <span className="font-normal text-fg-3">·</span>
-    <span className="font-normal text-fg-3">{duration === undefined ? '持续了几秒' : `持续了 ${duration} 秒`}</span>
+    <span className="font-normal text-fg-3">{duration === undefined ? t("持续了几秒") : t(`持续了 ${duration} 秒`)}</span>
   </span>;
 }
 
@@ -204,7 +205,7 @@ export const ReasoningTrigger = memo(({ className, children, getThinkingMessage,
   }, [summary?.text]);
 
   const label = getThinkingMessage?.(isStreaming, duration)
-    ?? (isStreaming && !isOpen ? <span className="text-shimmer font-medium">正在思考</span> : finishedLabel(duration));
+    ?? (isStreaming && !isOpen ? <span className="text-shimmer font-medium">{t(`正在思考`)}</span> : finishedLabel(duration));
 
   return <CollapsiblePrimitive.Trigger
     className={cn('group/reasoning inline-flex max-w-full min-w-0 items-center gap-2 self-start text-[13px] transition-colors', className)}

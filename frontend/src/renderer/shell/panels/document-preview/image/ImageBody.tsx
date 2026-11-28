@@ -5,6 +5,7 @@
  * SVG 也走 `<img>` 的 Blob URL：浏览器在图片模式下不执行 SVG 里的脚本，
  * 不会得到与页面同源的 DOM 访问。
  */
+import { t } from '../../../../services/i18n';
 import { Image as ImageIcon, Maximize2, RotateCw, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { DocumentBodyProps } from '../document/contract';
@@ -121,10 +122,10 @@ export function ImageBody({ path, content, onClose }: DocumentBodyProps): ReactN
   }, [bounds, intrinsic, rotation, scale, settled.x, settled.y, shown, viewport]);
 
   if (mediaType === undefined) {
-    return <UnviewableBody path={path} reason="这个图片后缀还没有注册预览实现。" onClose={onClose} />;
+    return <UnviewableBody path={path} reason={t("这个图片后缀还没有注册预览实现。")} onClose={onClose} />;
   }
   if (bytes === undefined) {
-    return <UnviewableBody path={path} reason="图片预览需要原始字节；当前只拿到了文本内容。" onClose={onClose} />;
+    return <UnviewableBody path={path} reason={t("图片预览需要原始字节；当前只拿到了文本内容。")} onClose={onClose} />;
   }
 
   const resetOffset = (): void => setOffset({ x: 0, y: 0 });
@@ -143,18 +144,18 @@ export function ImageBody({ path, content, onClose }: DocumentBodyProps): ReactN
       <ImageIcon size={12} className="shrink-0" aria-hidden />
       <span className="min-w-0 flex-1 truncate font-mono">{path}</span>
       {shown !== undefined && <span className="shrink-0 tabular-nums">{Math.round(shown.width)} × {Math.round(shown.height)}</span>}
-      <span className="shrink-0 tabular-nums" title="当前缩放">{Math.round(scale * 100)}%</span>
-      <button type="button" aria-pressed={mode === 'fit'} title="适应窗口" onClick={() => { setMode('fit'); resetOffset(); }}
+      <span className="shrink-0 tabular-nums" title={t("当前缩放")}>{Math.round(scale * 100)}%</span>
+      <button type="button" aria-pressed={mode === 'fit'} title={t("适应窗口")} onClick={() => { setMode('fit'); resetOffset(); }}
         className={cn('grid size-6 place-items-center rounded hover:bg-hover', mode === 'fit' ? 'bg-selected text-fg' : 'text-fg-3 hover:text-fg')}><Maximize2 size={12} /></button>
-      <button type="button" aria-pressed={mode === 'actual'} title="实际大小" onClick={() => { setMode('actual'); setManualScale(1); resetOffset(); }}
+      <button type="button" aria-pressed={mode === 'actual'} title={t("实际大小")} onClick={() => { setMode('actual'); setManualScale(1); resetOffset(); }}
         className={cn('rounded px-1.5 py-0.5 font-mono text-[10.5px] hover:bg-hover', mode === 'actual' ? 'bg-selected text-fg' : 'text-fg-3 hover:text-fg')}>1:1</button>
-      <button type="button" aria-label="缩小图片" title="缩小" onClick={() => zoomBy('out')}
+      <button type="button" aria-label={t("缩小图片")} title={t("缩小")} onClick={() => zoomBy('out')}
         className="grid size-6 place-items-center rounded text-fg-3 hover:bg-hover hover:text-fg"><ZoomOut size={12} /></button>
-      <button type="button" aria-label="放大图片" title="放大" onClick={() => zoomBy('in')}
+      <button type="button" aria-label={t("放大图片")} title={t("放大")} onClick={() => zoomBy('in')}
         className="grid size-6 place-items-center rounded text-fg-3 hover:bg-hover hover:text-fg"><ZoomIn size={12} /></button>
-      <button type="button" aria-label="顺时针旋转 90 度" title="顺时针旋转 90 度" onClick={rotate}
+      <button type="button" aria-label={t("顺时针旋转 90 度")} title={t("顺时针旋转 90 度")} onClick={rotate}
         className="grid size-6 place-items-center rounded text-fg-3 hover:bg-hover hover:text-fg"><RotateCw size={12} /></button>
-      {onClose !== undefined && <button type="button" aria-label="关闭预览" title="关闭预览" onClick={onClose}
+      {onClose !== undefined && <button type="button" aria-label={t("关闭预览")} title={t("关闭预览")} onClick={onClose}
         className="grid size-6 place-items-center rounded text-fg-3 hover:bg-hover hover:text-fg"><X size={12} /></button>}
     </div>
     <div ref={viewportRef} data-image-scrollport
@@ -175,9 +176,9 @@ export function ImageBody({ path, content, onClose }: DocumentBodyProps): ReactN
       }}
       onPointerCancel={() => { dragRef.current = undefined; }}>
       {failed
-        ? <p role="alert" className="m-0 p-4 text-[12.5px] text-danger">图片解码失败。</p>
+        ? <p role="alert" className="m-0 p-4 text-[12.5px] text-danger">{t(`图片解码失败。`)}</p>
         : url === undefined
-          ? <p role="status" className="m-0 p-4 text-[12.5px] text-fg-3">正在解码图片…</p>
+          ? <p role="status" className="m-0 p-4 text-[12.5px] text-fg-3">{t(`正在解码图片…`)}</p>
           : <div className="absolute left-1/2 top-1/2 select-none"
             style={{ transform: `translate(calc(-50% + ${settled.x}px), calc(-50% + ${settled.y}px))` }}>
             <img src={url} alt={path} draggable={false}

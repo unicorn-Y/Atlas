@@ -33,7 +33,9 @@ from pydantic import BaseModel
 
 from atlas.config import DATA_ROOT, get_config
 from atlas.office import MAX_PREVIEW_BYTES, render_isolated_preview
-from atlas.ssh import ssh_workspaces
+from atlas import ssh_git
+from atlas.ssh import RemoteWorkspaceFileError, ssh_workspaces
+from atlas.ssh_git import partition_git_status
 
 from atlas.api.app_services import AppServices
 from atlas.api.dependencies import get_app_services
@@ -643,7 +645,24 @@ async def save_workspace_file(
 ) -> dict[str, Any]:
     """Save a text file only when its bytes still match the version the editor loaded."""
     if root.startswith("ssh://"):
-        raise HTTPException(status_code=501, detail="Saving SSH workspace files is not supported")
+        relative = Path(path)
+        if relative.is_absolute() or ".." in relative.parts:
+            raise HTTPException(status_code=400, detail="path escapes workspace root")
+        encoded = payload.content.encode("utf-8")
+        if len(encoded) > 512 * 1024:
+            raise HTTPException(status_code=413, detail="Edited files are limited to 512 KiB")
+        if b"\x00" in encoded:
+            raise HTTPException(status_code=415, detail="Binary files cannot be edited here")
+        try:
+            return await ssh_workspaces.write_workspace_file(
+                root, path, encoded, expected_sha256=payload.expected_sha256,
+            )
+        except RemoteWorkspaceFileError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        except (ValueError, PermissionError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"SSH 文件写入失败：{exc}") from exc
     if len(payload.content.encode("utf-8")) > 512 * 1024:
         raise HTTPException(status_code=413, detail="Edited files are limited to 512 KiB")
     base, target, _size = await asyncio.to_thread(_local_workspace_file_target, root, path)
@@ -738,13 +757,42 @@ _OFFICE_SANDBOX_HEADERS = {
 }
 
 
+_LEGACY_OFFICE_SUFFIXES = {".doc": "docx", ".ppt": "pptx"}
+
+
+def _convert_legacy_office_preview(raw: bytes, suffix: str) -> tuple[bytes, str]:
+    """Convert a legacy ``.doc``/``.ppt`` to OOXML for the isolated previewer.
+
+    Atlas' Office kit already owns LibreOffice conversion. Keeping the
+    conversion here means the preview route accepts the formats the UI
+    advertises, and an absent soffice produces one honest message instead of
+    an empty iframe.
+    """
+    target = _LEGACY_OFFICE_SUFFIXES[suffix]
+    import tempfile
+
+    from atlas.office import convert
+
+    with tempfile.TemporaryDirectory(prefix="atlas-preview-convert-") as temporary:
+        source = Path(temporary) / f"input{suffix}"
+        source.write_bytes(raw)
+        result = convert(source, target=target, out_dir=temporary)
+        if not isinstance(result, dict) or result.get("status") != "ok":
+            message = result.get("error") if isinstance(result, dict) else ""
+            raise ValueError(str(message or "旧版 Office 文件需要 LibreOffice 才能预览。"))
+        output = Path(str(result.get("output_path") or ""))
+        if not output.is_file():
+            raise ValueError("转换后的预览文件不存在。")
+        return output.read_bytes(), f".{target}"
+
+
 @router.get("/api/workspace/preview")
 async def workspace_preview(
     services: Annotated[AppServices, Depends(get_app_services)],
     root: str, path: str,
 ) -> Response:
     suffix = Path(path).suffix.casefold()
-    if suffix not in {".docx", ".xlsx", ".xls", ".pptx", ".pdf"}:
+    if suffix not in {".docx", ".xlsx", ".xls", ".pptx", ".pdf", ".doc", ".ppt"}:
         raise HTTPException(status_code=415, detail="Only Office documents and PDF files can use this preview")
     try:
         if root.startswith("ssh://"):
@@ -761,6 +809,8 @@ async def workspace_preview(
                 max_detail="Document preview is limited to 10 MB",
             )
             raw = await asyncio.to_thread(target.read_bytes)
+        if suffix in _LEGACY_OFFICE_SUFFIXES:
+            raw, suffix = await asyncio.to_thread(_convert_legacy_office_preview, raw, suffix)
         rendered, render_mode = await asyncio.to_thread(render_isolated_preview, raw, suffix)
     except HTTPException:
         raise
@@ -1274,6 +1324,8 @@ async def git_branches(
     services: Annotated[AppServices, Depends(get_app_services)],
     root: str,
 ) -> dict[str, Any]:
+    if root.startswith("ssh://"):
+        return await _remote_git_branches(root)
     base = await asyncio.to_thread(_local_git_branch_root, root)
 
     def _branches() -> tuple[str, list[str]]:
@@ -1597,6 +1649,9 @@ def _git_status(base: Path) -> list[dict[str, str]]:
 
 @router.get("/api/git/workspace")
 async def get_git_workspace(services: Annotated[AppServices, Depends(get_app_services)], root: str) -> dict[str, Any]:
+    if root.startswith("ssh://"):
+        return await _remote_git_workspace_snapshot(root)
+
     def _snapshot() -> dict[str, Any]:
         base = _git_workspace(root)
         return {"current": _git_run(base, "branch", "--show-current"),
@@ -1646,6 +1701,7 @@ async def update_git_branch(services: Annotated[AppServices, Depends(get_app_ser
 
 @router.post("/api/git/commit")
 async def commit_git_changes(services: Annotated[AppServices, Depends(get_app_services)], req: dict[str, Any]) -> dict[str, Any]:
+    root = str(req.get("root", ""))
     message = req.get("message")
     paths = req.get("paths")
     if not isinstance(message, str) or not message.strip():
@@ -1653,9 +1709,11 @@ async def commit_git_changes(services: Annotated[AppServices, Depends(get_app_se
     if not isinstance(paths, list) or not paths or any(not isinstance(path, str) for path in paths):
         raise HTTPException(status_code=422, detail="select at least one changed file")
     selected = list(dict.fromkeys(paths))
+    if root.startswith("ssh://"):
+        return await _remote_git_commit(root, message.strip(), selected)
 
     def _commit() -> dict[str, Any]:
-        base = _git_workspace(str(req.get("root", "")))
+        base = _git_workspace(root)
         available = {item["path"] for item in _git_status(base)}
         if not set(selected).issubset(available):
             raise HTTPException(status_code=409, detail="selected files changed; refresh Git status and try again")
@@ -2477,7 +2535,9 @@ def _resolve_local_directory(workspace: str, detail: str) -> Path:
 
 @router.get("/api/workspace/git-diff")
 async def get_workspace_git_diff(workspace: str = Query(..., min_length=1)) -> dict[str, Any]:
-    """Read the current local git worktree diff, including untracked text files."""
+    """Read the current git worktree diff, including untracked text files."""
+    if workspace.startswith("ssh://"):
+        return await _remote_git_worktree_diff(workspace)
     root = await asyncio.to_thread(_resolve_local_directory, workspace, "工作区目录不存在")
 
     def _read_diff() -> dict[str, Any]:
@@ -2737,3 +2797,866 @@ async def lsp_workspace_diagnostics(workspace: str = Query(..., min_length=1)) -
     available, files = await asyncio.to_thread(_collect_lsp_diagnostics, root)
     return {"workspace": str(root), "available": available,
             "count": sum(item["count"] for item in files) if available else 0, "files": files}
+
+
+# -- Workspace file watch (SSE) ---------------------------------------------
+#
+# The UI needs create/modify/delete/rename notifications without polling the
+# tree itself.  A per-workspace poller scans a bounded snapshot of the tree and
+# broadcasts debounced batches to every connected SSE client.  Scanning runs on
+# a worker thread (``_scan_watch_tree``); the route only awaits and forwards.
+# SSH workspaces use the same event/debounce machinery with a bounded SFTP
+# snapshot instead of a local walk; the minimum interval is 2 s and every
+# poll opens and releases its own SFTP session, so a stream never holds a
+# pooled connection between ticks.
+
+_WATCH_DEFAULT_IGNORES = frozenset({".git", "node_modules", ".venv", "__pycache__", ".atlas-checkpoints"})
+_WATCH_MAX_FILES = 20_000
+_WATCH_MAX_DIRS = 4_000
+_WATCH_MAX_DEPTH = 16
+_WATCH_MAX_EVENTS_PER_BATCH = 200
+_WATCH_QUEUE_MAX = 16
+_WATCH_HEARTBEAT_S = 15.0
+_WATCH_EVENT_TYPES = ("create", "modify", "delete", "rename")
+
+_REMOTE_WATCH_MIN_INTERVAL_S = 2.0
+_REMOTE_WATCH_MAX_FILES = 2_000
+_REMOTE_WATCH_MAX_DIRS = 400
+_REMOTE_WATCH_MAX_DEPTH = 12
+_REMOTE_WATCH_SCAN_TIMEOUT_S = 20.0
+_REMOTE_WATCH_FAILURE_REPORT_AFTER = 3
+
+
+def _watch_ignores() -> set[str]:
+    server = _server()
+    names = set(getattr(server, "_WORKSPACE_IGNORES", ()) or _WATCH_DEFAULT_IGNORES)
+    return names | set(_WATCH_DEFAULT_IGNORES)
+
+
+def _watch_base(root: str) -> Path:
+    """Resolve a local workspace directory for a watch stream."""
+    if not isinstance(root, str) or not root.strip():
+        raise HTTPException(status_code=422, detail="root is required")
+    base, _ = _server()._workspace_path(root, "")
+    if not base.is_dir():
+        raise HTTPException(status_code=404, detail="Workspace directory not found")
+    return base
+
+
+def _scan_watch_tree(
+    base: Path, ignores: set[str],
+    *, max_files: int = _WATCH_MAX_FILES, max_dirs: int = _WATCH_MAX_DIRS,
+    max_depth: int = _WATCH_MAX_DEPTH,
+) -> tuple[dict[str, tuple[int, int, int]], bool]:
+    """Snapshot ``relative path -> (mtime_ns, size, inode)`` without following symlinks.
+
+    The walk is capped by file/dir/depth limits so a huge tree cannot stall the
+    watcher forever; the boolean return says whether the cap was hit.
+    """
+    snapshot: dict[str, tuple[int, int, int]] = {}
+    stack: list[tuple[Path, int]] = [(base, 0)]
+    directories = 0
+    truncated = False
+    while stack:
+        directory, depth = stack.pop()
+        directories += 1
+        if directories > max_dirs:
+            truncated = True
+            break
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    if entry.name in ignores:
+                        continue
+                    try:
+                        if entry.is_symlink():
+                            continue
+                        if entry.is_dir(follow_symlinks=False):
+                            if depth + 1 < max_depth:
+                                stack.append((Path(entry.path), depth + 1))
+                            else:
+                                truncated = True
+                            continue
+                        if not entry.is_file(follow_symlinks=False):
+                            continue
+                        stat = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if len(snapshot) >= max_files:
+                        truncated = True
+                        stack.clear()
+                        break
+                    relative = Path(entry.path).relative_to(base).as_posix()
+                    snapshot[relative] = (
+                        int(stat.st_mtime_ns), int(stat.st_size), int(getattr(stat, "st_ino", 0) or 0),
+                    )
+        except OSError:
+            continue
+    return snapshot, truncated
+
+
+def _diff_watch_snapshots(
+    before: dict[str, tuple[int, int, int]],
+    after: dict[str, tuple[int, int, int]],
+    *, max_events: int = _WATCH_MAX_EVENTS_PER_BATCH,
+) -> tuple[list[dict[str, Any]], bool]:
+    """Turn two snapshots into debounce-ready events, pairing renames by inode.
+
+    A poll only sees end states, so a rename looks like one delete plus one
+    create.  Filesystems that expose an inode let us pair them honestly; when
+    no inode is available the same ``(size, mtime)`` with a unique match is
+    used as a conservative fallback.
+    """
+    deleted = [path for path in before if path not in after]
+    created = [path for path in after if path not in before]
+    modified = sorted(
+        path for path in before.keys() & after.keys()
+        if before[path][:2] != after[path][:2]
+    )
+
+    created_by_identity: dict[tuple[int, int, int], list[str]] = {}
+    for path in created:
+        mtime_ns, size, inode = after[path]
+        if inode:
+            created_by_identity.setdefault((inode, size, 0), []).append(path)
+    fallback: dict[tuple[int, int], list[str]] = {}
+    for path in created:
+        mtime_ns, size, _inode = after[path]
+        fallback.setdefault((mtime_ns, size), []).append(path)
+
+    renames: list[tuple[str, str]] = []
+    remaining_deleted: list[str] = []
+    used_created: set[str] = set()
+    for old_path in sorted(deleted):
+        mtime_ns, size, inode = before[old_path]
+        match: str | None = None
+        if inode:
+            candidates = [item for item in created_by_identity.get((inode, size, 0), [])
+                          if item not in used_created]
+            match = candidates[0] if len(candidates) == 1 else None
+        if match is None:
+            candidates = [item for item in fallback.get((mtime_ns, size), []) if item not in used_created]
+            match = candidates[0] if len(candidates) == 1 else None
+        if match is None:
+            remaining_deleted.append(old_path)
+            continue
+        used_created.add(match)
+        renames.append((old_path, match))
+
+    events: list[dict[str, Any]] = [
+        {"type": "rename", "path": new_path, "old_path": old_path}
+        for old_path, new_path in renames
+    ]
+    events.extend({"type": "create", "path": path} for path in created if path not in used_created)
+    events.extend({"type": "modify", "path": path} for path in modified)
+    events.extend({"type": "delete", "path": path} for path in remaining_deleted)
+    events.sort(key=lambda item: (item["path"], item["type"]))
+    truncated = len(events) > max_events
+    return events[:max_events], truncated
+
+
+class _WatchBatchBuffer:
+    """Coalesce poll results until the debounce window goes quiet.
+
+    Repeated changes to one path keep the most meaningful event (a create
+    followed by writes stays a single create), so a save-heavy editor burst
+    becomes one batch instead of dozens.
+    """
+
+    def __init__(self, *, debounce_s: float, max_events: int = _WATCH_MAX_EVENTS_PER_BATCH) -> None:
+        self.debounce_s = max(0.0, float(debounce_s))
+        self.max_events = max(1, int(max_events))
+        self._pending: dict[str, dict[str, Any]] = {}
+        self._last_change = 0.0
+
+    @property
+    def pending(self) -> int:
+        return len(self._pending)
+
+    def add(self, events: list[dict[str, Any]], now: float) -> None:
+        changed = False
+        for event in events:
+            kind = event.get("type")
+            if kind not in _WATCH_EVENT_TYPES:
+                continue
+            path = str(event.get("path") or "")
+            if not path:
+                continue
+            key = path
+            previous = self._pending.get(key)
+            if kind == "rename":
+                old_path = str(event.get("old_path") or "")
+                if old_path:
+                    self._pending.pop(old_path, None)
+                merged = {"type": "rename", "path": path, "old_path": old_path}
+            elif kind == "delete":
+                merged = {"type": "delete", "path": path}
+            elif previous is not None and previous.get("type") == "rename":
+                merged = previous
+            elif previous is not None and previous.get("type") == "create":
+                # Create then write, or create then delete, stay one event.
+                merged = previous
+            elif previous is not None and previous.get("type") == "delete":
+                merged = {"type": "modify", "path": path}
+            else:
+                merged = {"type": kind, "path": path}
+            if kind != "rename" and previous is not None and previous.get("type") == "delete" and kind == "delete":
+                continue
+            self._pending[key] = merged
+            changed = True
+        if changed:
+            self._last_change = float(now)
+
+    def due(self, now: float) -> bool:
+        return bool(self._pending) and (float(now) - self._last_change) >= self.debounce_s
+
+    def flush(self) -> list[dict[str, Any]]:
+        events = list(self._pending.values())[: self.max_events]
+        self._pending.clear()
+        self._last_change = 0.0
+        return events
+
+
+class _WorkspaceWatchSession:
+    """One poller plus its SSE subscriber queues for a single workspace."""
+
+    def __init__(
+        self, base: Path, *, interval_s: float, debounce_s: float, ignores: set[str],
+    ) -> None:
+        self.base = base
+        self.interval_s = max(0.05, float(interval_s))
+        self.debounce_s = max(0.0, float(debounce_s))
+        self.ignores = ignores
+        self.loop = asyncio.get_running_loop()
+        self.subscribers: set[asyncio.Queue[list[dict[str, Any]]]] = set()
+        self.task: asyncio.Task[None] | None = None
+        self._buffer = _WatchBatchBuffer(debounce_s=self.debounce_s)
+        self._truncated_reported = False
+
+    def subscribe(self) -> asyncio.Queue[list[dict[str, Any]]]:
+        queue: asyncio.Queue[list[dict[str, Any]]] = asyncio.Queue(maxsize=_WATCH_QUEUE_MAX)
+        self.subscribers.add(queue)
+        return queue
+
+    def unsubscribe(self, queue: asyncio.Queue[list[dict[str, Any]]]) -> bool:
+        self.subscribers.discard(queue)
+        return not self.subscribers
+
+    async def start(self) -> None:
+        snapshot, truncated = await asyncio.to_thread(_scan_watch_tree, self.base, self.ignores)
+        self._truncated_reported = truncated
+        self.task = self.loop.create_task(self._run(snapshot))
+
+    async def stop(self) -> None:
+        task = self.task
+        self.task = None
+        if task is not None and not task.done():
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+        self.subscribers.clear()
+
+    def _publish(self, events: list[dict[str, Any]]) -> None:
+        if not events:
+            return
+        for queue in list(self.subscribers):
+            if queue.full():
+                # A slow SSE client loses the oldest batch, never the poller.
+                with suppress(asyncio.QueueEmpty):
+                    queue.get_nowait()
+            with suppress(asyncio.QueueFull):
+                queue.put_nowait(events)
+
+    async def _run(self, snapshot: dict[str, tuple[int, int, int]]) -> None:
+        try:
+            while True:
+                await asyncio.sleep(self.interval_s)
+                next_snapshot, truncated = await asyncio.to_thread(
+                    _scan_watch_tree, self.base, self.ignores,
+                )
+                events, dropped = _diff_watch_snapshots(snapshot, next_snapshot)
+                snapshot = next_snapshot
+                now = self.loop.time()
+                if events:
+                    self._buffer.add(events, now)
+                if truncated and not self._truncated_reported:
+                    self._truncated_reported = True
+                    self._publish([{"type": "overflow", "path": "", "reason": "tree-too-large"}])
+                if dropped:
+                    self._publish([{"type": "overflow", "path": "", "reason": "too-many-events"}])
+                if self._buffer.due(now):
+                    self._publish(self._buffer.flush())
+        except asyncio.CancelledError:
+            raise
+
+
+class _RemoteWorkspaceWatchSession:
+    """One bounded SFTP poller for an ``ssh://`` workspace.
+
+    Every tick takes a fresh snapshot through :meth:`SSHWorkspaceManager.snapshot_tree`,
+    which opens an SFTP session and releases its connection lease before
+    returning.  No pooled connection is held between polls, and a failed tick
+    keeps the previous snapshot so the stream can recover.
+    """
+
+    def __init__(
+        self, workspace: str, *, interval_s: float, debounce_s: float, ignores: set[str],
+    ) -> None:
+        self.workspace = workspace
+        self.key = workspace
+        self.interval_s = max(_REMOTE_WATCH_MIN_INTERVAL_S, float(interval_s))
+        self.debounce_s = max(0.0, float(debounce_s))
+        self.ignores = ignores
+        self.loop = asyncio.get_running_loop()
+        self.subscribers: set[asyncio.Queue[list[dict[str, Any]]]] = set()
+        self.task: asyncio.Task[None] | None = None
+        self._buffer = _WatchBatchBuffer(debounce_s=self.debounce_s)
+        self._truncated_reported = False
+        self._failures = 0
+
+    def subscribe(self) -> asyncio.Queue[list[dict[str, Any]]]:
+        queue: asyncio.Queue[list[dict[str, Any]]] = asyncio.Queue(maxsize=_WATCH_QUEUE_MAX)
+        self.subscribers.add(queue)
+        return queue
+
+    def unsubscribe(self, queue: asyncio.Queue[list[dict[str, Any]]]) -> bool:
+        self.subscribers.discard(queue)
+        return not self.subscribers
+
+    async def _snapshot(self) -> tuple[dict[str, tuple[int, int, int]], bool]:
+        return await ssh_workspaces.snapshot_tree(
+            self.workspace,
+            ignores=self.ignores,
+            max_files=_REMOTE_WATCH_MAX_FILES,
+            max_dirs=_REMOTE_WATCH_MAX_DIRS,
+            max_depth=_REMOTE_WATCH_MAX_DEPTH,
+            timeout=_REMOTE_WATCH_SCAN_TIMEOUT_S,
+        )
+
+    async def start(self) -> None:
+        snapshot, truncated = await self._snapshot()
+        self._truncated_reported = truncated
+        self.task = self.loop.create_task(self._run(snapshot))
+
+    async def stop(self) -> None:
+        task = self.task
+        self.task = None
+        if task is not None and not task.done():
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+        self.subscribers.clear()
+
+    def _publish(self, events: list[dict[str, Any]]) -> None:
+        if not events:
+            return
+        for queue in list(self.subscribers):
+            if queue.full():
+                with suppress(asyncio.QueueEmpty):
+                    queue.get_nowait()
+            with suppress(asyncio.QueueFull):
+                queue.put_nowait(events)
+
+    async def _run(self, snapshot: dict[str, tuple[int, int, int]]) -> None:
+        try:
+            while True:
+                await asyncio.sleep(self.interval_s)
+                try:
+                    next_snapshot, truncated = await self._snapshot()
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    self._failures += 1
+                    log.warning(
+                        "workspace_watch.remote_snapshot_failed",
+                        workspace=self.workspace, error=str(exc),
+                    )
+                    if self._failures == _REMOTE_WATCH_FAILURE_REPORT_AFTER:
+                        self._publish([{
+                            "type": "overflow", "path": "", "reason": "remote-unavailable",
+                        }])
+                    continue
+                self._failures = 0
+                events, dropped = _diff_watch_snapshots(snapshot, next_snapshot)
+                snapshot = next_snapshot
+                now = self.loop.time()
+                if events:
+                    self._buffer.add(events, now)
+                if truncated and not self._truncated_reported:
+                    self._truncated_reported = True
+                    self._publish([{"type": "overflow", "path": "", "reason": "tree-too-large"}])
+                if dropped:
+                    self._publish([{"type": "overflow", "path": "", "reason": "too-many-events"}])
+                if self._buffer.due(now):
+                    self._publish(self._buffer.flush())
+        except asyncio.CancelledError:
+            raise
+
+
+_watch_sessions: dict[str, _WorkspaceWatchSession] = {}
+_remote_watch_sessions: dict[str, _RemoteWorkspaceWatchSession] = {}
+
+
+async def _acquire_watch_session(
+    base: Path, *, interval_s: float, debounce_s: float,
+) -> tuple[_WorkspaceWatchSession, asyncio.Queue[list[dict[str, Any]]]]:
+    key = os.path.normcase(str(base))
+    loop = asyncio.get_running_loop()
+    session = _watch_sessions.get(key)
+    if session is not None and session.loop is not loop:
+        # A previous test/app owned the poller on another loop; replace it.
+        _watch_sessions.pop(key, None)
+        session = None
+    if session is None:
+        session = _WorkspaceWatchSession(
+            base, interval_s=interval_s, debounce_s=debounce_s, ignores=_watch_ignores(),
+        )
+        await session.start()
+        _watch_sessions[key] = session
+    queue = session.subscribe()
+    return session, queue
+
+
+async def _release_watch_session(
+    session: _WorkspaceWatchSession, queue: asyncio.Queue[list[dict[str, Any]]],
+) -> None:
+    key = os.path.normcase(str(session.base))
+    if _watch_sessions.get(key) is session and session.unsubscribe(queue):
+        _watch_sessions.pop(key, None)
+        await session.stop()
+
+
+async def _acquire_remote_watch_session(
+    workspace: str, *, interval_s: float, debounce_s: float,
+) -> tuple[_RemoteWorkspaceWatchSession, asyncio.Queue[list[dict[str, Any]]]]:
+    host, root = ssh_workspaces.parse_workspace(workspace)
+    key = f"ssh://{host}{root}"
+    loop = asyncio.get_running_loop()
+    session = _remote_watch_sessions.get(key)
+    if session is not None and session.loop is not loop:
+        _remote_watch_sessions.pop(key, None)
+        session = None
+    if session is None:
+        session = _RemoteWorkspaceWatchSession(
+            workspace, interval_s=interval_s, debounce_s=debounce_s, ignores=_watch_ignores(),
+        )
+        session.key = key
+        await session.start()
+        _remote_watch_sessions[key] = session
+    queue = session.subscribe()
+    return session, queue
+
+
+async def _release_remote_watch_session(
+    session: _RemoteWorkspaceWatchSession, queue: asyncio.Queue[list[dict[str, Any]]],
+) -> None:
+    if _remote_watch_sessions.get(session.key) is session and session.unsubscribe(queue):
+        _remote_watch_sessions.pop(session.key, None)
+        await session.stop()
+
+
+async def _close_all_remote_watch_sessions() -> None:
+    """Test/lifespan helper: stop every remote poller owned by this process."""
+    sessions = list(_remote_watch_sessions.values())
+    _remote_watch_sessions.clear()
+    for session in sessions:
+        await session.stop()
+
+
+async def _close_all_watch_sessions() -> None:
+    """Test/lifespan helper: stop every poller owned by this process."""
+    sessions = list(_watch_sessions.values())
+    _watch_sessions.clear()
+    for session in sessions:
+        await session.stop()
+    await _close_all_remote_watch_sessions()
+
+
+async def _watch_event_stream(
+    request: Request, session: Any, queue: asyncio.Queue[list[dict[str, Any]]],
+    ready: dict[str, Any], release: Any,
+) -> Any:
+    """Shared SSE body: ready event, heartbeats, and guaranteed cleanup."""
+    try:
+        yield "event: ready\ndata: " + json.dumps(ready, ensure_ascii=False) + "\n\n"
+        while True:
+            if await request.is_disconnected():
+                break
+            try:
+                batch = await asyncio.wait_for(queue.get(), timeout=_WATCH_HEARTBEAT_S)
+            except TimeoutError:
+                yield ": ping\n\n"
+                continue
+            for event in batch:
+                payload = json.dumps(event, ensure_ascii=False, separators=(",", ":"))
+                yield f"event: {event['type']}\ndata: {payload}\n\n"
+    finally:
+        await release(session, queue)
+
+
+@router.get("/api/workspace/watch")
+async def workspace_watch(
+    request: Request,
+    root: str,
+    interval_ms: int = Query(default=1_000, ge=100, le=30_000),
+    debounce_ms: int = Query(default=300, ge=0, le=5_000),
+) -> StreamingResponse:
+    """SSE stream of workspace changes (create/modify/delete/rename).
+
+    Local workspaces use a thread-based bounded scan.  ``ssh://`` workspaces
+    use a bounded SFTP snapshot poll (at least 2 s apart) with the same event,
+    debounce and overflow contract.  The poller is cancelled when its last
+    subscriber disconnects.
+    """
+    headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "Connection": "keep-alive"}
+    if root.startswith("ssh://"):
+        try:
+            host, remote_root = ssh_workspaces.parse_workspace(root)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        try:
+            session, queue = await _acquire_remote_watch_session(
+                root, interval_s=interval_ms / 1000.0, debounce_s=debounce_ms / 1000.0,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except PermissionError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            if (isinstance(exc, FileNotFoundError)
+                    or exc.__class__.__name__ in {"SFTPNoSuchFile", "SFTPNoSuchPath"}):
+                raise HTTPException(
+                    status_code=404, detail="Workspace directory not found",
+                ) from exc
+            raise HTTPException(
+                status_code=502, detail=f"SSH 文件监控失败：{exc}",
+            ) from exc
+        ready = {
+            "root": f"ssh://{host}{remote_root}",
+            "interval_ms": int(round(session.interval_s * 1000)),
+            "debounce_ms": debounce_ms,
+            "transport": "ssh",
+        }
+        return StreamingResponse(
+            _watch_event_stream(
+                request, session, queue, ready, _release_remote_watch_session,
+            ),
+            media_type="text/event-stream", headers=headers,
+        )
+
+    base = await asyncio.to_thread(_watch_base, root)
+    session, queue = await _acquire_watch_session(
+        base, interval_s=interval_ms / 1000.0, debounce_s=debounce_ms / 1000.0,
+    )
+    ready = {
+        "root": str(base), "interval_ms": interval_ms, "debounce_ms": debounce_ms,
+    }
+    return StreamingResponse(
+        _watch_event_stream(request, session, queue, ready, _release_watch_session),
+        media_type="text/event-stream", headers=headers,
+    )
+
+
+# -- Git stage / unstage ----------------------------------------------------
+
+
+class GitPathsRequest(BaseModel):
+    root: str
+    paths: list[str]
+
+
+def _git_status_records_blocking(base: Path) -> list[dict[str, Any]]:
+    """Read porcelain ``-z`` status into index/worktree-aware records."""
+    try:
+        result = subprocess.run(
+            ["git", "-c", "core.quotepath=off", "-C", str(base), "status",
+             "--porcelain=v1", "-z", "--untracked-files=all"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise HTTPException(status_code=503, detail=f"Unable to run git: {exc}") from exc
+    if result.returncode:
+        raise HTTPException(
+            status_code=409,
+            detail=result.stderr.strip() or result.stdout.strip() or "git status failed",
+        )
+    fields = result.stdout.split("\0")
+    records: list[dict[str, Any]] = []
+    index = 0
+    while index < len(fields):
+        record = fields[index]
+        index += 1
+        if len(record) < 4:
+            continue
+        code, path = record[:2], record[3:]
+        orig_path = ""
+        if "R" in code or "C" in code:
+            if index < len(fields) and fields[index]:
+                orig_path = fields[index]
+            index += 1
+        records.append({"path": path, "orig_path": orig_path, "code": code})
+    return records
+
+
+def _git_status_partitions(records: list[dict[str, Any]]) -> dict[str, Any]:
+    """Split status records into staged / unstaged (including untracked) rows."""
+    return partition_git_status(records)
+
+
+# -- Remote Git over SSH ----------------------------------------------------
+#
+# ``ssh://`` roots run the same ``/api/git/*`` contract through
+# :mod:`atlas.ssh_git`, which builds a fixed ``git -C <root> ...`` argv and
+# quotes every value for the remote shell.  Failures are mapped to the same
+# HTTP statuses the local routes use.
+
+_REMOTE_GIT_HTTP_STATUS = {
+    "not-a-repository": 400,
+    "diff-failed": 400,
+    "invalid-workspace": 400,
+    "path-escape": 400,
+    "invalid-path": 422,
+    "too-many-paths": 413,
+    "output-too-large": 413,
+    "message-too-large": 413,
+    "selection-mismatch": 409,
+    "stale-selection": 409,
+    "commit-failed": 409,
+    "git-unavailable": 503,
+    "transport": 502,
+    "git-error": 409,
+}
+
+
+def _remote_git_http_exception(exc: ssh_git.RemoteGitError) -> HTTPException:
+    status = _REMOTE_GIT_HTTP_STATUS.get(exc.code, 409)
+    detail = str(exc)
+    if status == 400 and exc.code == "not-a-repository":
+        detail = "workspace is not a git repository"
+    if status == 503:
+        detail = f"Unable to run git on the remote host: {detail}"
+    return HTTPException(status_code=status, detail=detail)
+
+
+async def _await_remote_git(operation: Any) -> Any:
+    """Run one remote git coroutine and translate its failures for FastAPI."""
+    try:
+        return await operation
+    except HTTPException:
+        raise
+    except ssh_git.RemoteGitError as exc:
+        raise _remote_git_http_exception(exc) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"SSH Git 操作失败：{exc}") from exc
+
+
+def _remote_workspace_uri(root: str) -> str:
+    host, path = ssh_workspaces.parse_workspace(root)
+    return f"ssh://{host}{path}"
+
+
+async def _remote_git_status(root: str) -> dict[str, Any]:
+    async def _snapshot() -> dict[str, Any]:
+        target = await ssh_git.resolve_target(ssh_workspaces, root)
+        await ssh_git.ensure_repository(ssh_workspaces, target)
+        current, records = await ssh_git.status_snapshot(ssh_workspaces, target)
+        return {
+            "root": target.uri,
+            "current": current,
+            **_git_status_partitions(records),
+        }
+
+    return await _await_remote_git(_snapshot())
+
+
+async def _remote_git_workspace_snapshot(root: str) -> dict[str, Any]:
+    async def _snapshot() -> dict[str, Any]:
+        target = await ssh_git.resolve_target(ssh_workspaces, root)
+        return await ssh_git.workspace_snapshot(ssh_workspaces, target)
+
+    return await _await_remote_git(_snapshot())
+
+
+async def _remote_git_branches(workspace_uri: str) -> dict[str, Any]:
+    async def _snapshot() -> dict[str, Any]:
+        target = await ssh_git.resolve_target(ssh_workspaces, workspace_uri)
+        current, branches = await ssh_git.branch_snapshot(ssh_workspaces, target)
+        return {"current": current, "branches": branches}
+
+    return await _await_remote_git(_snapshot())
+
+
+async def _remote_git_stage(
+    root: str, paths: list[str], action: str,
+) -> dict[str, Any]:
+    async def _apply() -> dict[str, Any]:
+        current, records, selected = await ssh_git.stage_action(
+            ssh_workspaces, root, paths, action,
+        )
+        return {
+            "root": _remote_workspace_uri(root),
+            "action": action,
+            "paths": selected,
+            "current": current,
+            **_git_status_partitions(records),
+        }
+
+    return await _await_remote_git(_apply())
+
+
+async def _remote_git_commit(
+    root: str, message: str, paths: list[str],
+) -> dict[str, Any]:
+    return await _await_remote_git(
+        ssh_git.commit_paths(ssh_workspaces, root, message, paths)
+    )
+
+
+async def _remote_git_worktree_diff(workspace: str) -> dict[str, Any]:
+    return await _await_remote_git(
+        ssh_git.worktree_diff(ssh_workspaces, workspace)
+    )
+
+
+@router.get("/api/git/status")
+async def get_git_status(
+    services: Annotated[AppServices, Depends(get_app_services)], root: str,
+) -> dict[str, Any]:
+    """Current branch plus staged/unstaged partitions for the staged-file view."""
+    if root.startswith("ssh://"):
+        return await _remote_git_status(root)
+
+    def _snapshot() -> dict[str, Any]:
+        base = _git_workspace(root)
+        records = _git_status_records_blocking(base)
+        return {
+            "root": str(base),
+            "current": _git_run(base, "branch", "--show-current"),
+            **_git_status_partitions(records),
+        }
+
+    return await asyncio.to_thread(_snapshot)
+
+
+def _git_selection(
+    base: Path, paths: list[str], available: dict[str, str], action: str,
+) -> list[str]:
+    """Validate requested paths against the repository's status whitelist.
+
+    Every path is lexical- and resolve-checked against the workspace root, then
+    must currently be in the state the action applies to.  The whole batch is
+    rejected before git runs, so a partial action cannot hide a bad path.
+    """
+    if len(paths) > 500:
+        raise HTTPException(status_code=413, detail="一次最多选择 500 个文件")
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for value in paths:
+        if not isinstance(value, str):
+            raise HTTPException(status_code=422, detail="paths must be strings")
+        text = value.strip().replace("\\", "/")
+        if not text or text == ".":
+            raise HTTPException(status_code=422, detail="path is required")
+        if "\x00" in text or "\r" in text or "\n" in text:
+            raise HTTPException(status_code=422, detail="path contains invalid characters")
+        relative = PurePosixPath(text)
+        if relative.is_absolute() or re.match(r"^[A-Za-z]:/", text) or text.startswith("-") or text.startswith("~"):
+            raise HTTPException(status_code=422, detail=f"path must be relative: {value}")
+        if ".." in relative.parts:
+            raise HTTPException(status_code=400, detail="path escapes workspace root")
+        target = (base / Path(*relative.parts)).resolve()
+        if target != base and base not in target.parents:
+            raise HTTPException(status_code=400, detail="path escapes workspace root")
+        normalized = relative.as_posix()
+        if normalized in seen:
+            continue
+        seen.add(normalized)
+        cleaned.append(normalized)
+    if not cleaned:
+        raise HTTPException(status_code=422, detail="select at least one file")
+    lookup = {key.casefold(): key for key in available} if os.name == "nt" else {key: key for key in available}
+    missing = [path for path in cleaned
+               if lookup.get(path.casefold() if os.name == "nt" else path) is None]
+    if missing:
+        state = "已暂存" if action == "unstage" else "可暂存"
+        raise HTTPException(
+            status_code=409,
+            detail=f"这些文件当前不在{state}状态：{', '.join(missing[:10])}",
+        )
+    return cleaned
+
+
+def _run_git_selection(base: Path, action: str, paths: list[str]) -> dict[str, Any]:
+    """Stage or unstage one validated batch; returns the fresh status."""
+    if action == "stage":
+        _git_run(base, "add", "-A", "--", *paths, timeout=60)
+    else:
+        has_head = False
+        try:
+            probe = subprocess.run(
+                ["git", "-C", str(base), "rev-parse", "--verify", "HEAD"],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15,
+            )
+            has_head = probe.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            has_head = False
+        if has_head:
+            _git_run(base, "restore", "--staged", "--", *paths, timeout=60)
+        else:
+            # No first commit yet: restoring from HEAD is impossible, so the
+            # only unstage is dropping the entry from the index.
+            _git_run(base, "rm", "--cached", "--quiet", "-r", "--", *paths, timeout=60)
+    records = _git_status_records_blocking(base)
+    return {
+        "root": str(base),
+        "action": action,
+        "paths": list(paths),
+        "current": _git_run(base, "branch", "--show-current"),
+        **_git_status_partitions(records),
+    }
+
+
+def _git_stage_operation(root: str, paths: list[str], action: str) -> dict[str, Any]:
+    base = _git_workspace(root)
+
+    def _apply() -> dict[str, Any]:
+        records = _git_status_records_blocking(base)
+        partitions = _git_status_partitions(records)
+        availability: dict[str, str] = {}
+        for row in (partitions["staged"] if action == "unstage" else partitions["unstaged"]):
+            availability[str(row["path"])] = str(row["status"])
+        selected = _git_selection(base, paths, availability, action)
+        return _run_git_selection(base, action, selected)
+
+    return _apply()
+
+
+def _stage_request_paths(payload: GitPathsRequest) -> tuple[str, list[str]]:
+    root = (payload.root or "").strip()
+    if not root:
+        raise HTTPException(status_code=422, detail="root is required")
+    return root, list(payload.paths)
+
+
+@router.post("/api/git/stage")
+async def stage_git_paths(
+    services: Annotated[AppServices, Depends(get_app_services)], payload: GitPathsRequest,
+) -> dict[str, Any]:
+    """Stage one or many changed paths, restricted to the workspace's own git status."""
+    root, paths = _stage_request_paths(payload)
+    if root.startswith("ssh://"):
+        return await _remote_git_stage(root, paths, "stage")
+    return await asyncio.to_thread(_git_stage_operation, root, paths, "stage")
+
+
+@router.post("/api/git/unstage")
+async def unstage_git_paths(
+    services: Annotated[AppServices, Depends(get_app_services)], payload: GitPathsRequest,
+) -> dict[str, Any]:
+    """Unstage one or many paths; only paths currently in the index are accepted."""
+    root, paths = _stage_request_paths(payload)
+    if root.startswith("ssh://"):
+        return await _remote_git_stage(root, paths, "unstage")
+    return await asyncio.to_thread(_git_stage_operation, root, paths, "unstage")

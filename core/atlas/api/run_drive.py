@@ -1391,6 +1391,134 @@ async def _run_inbox(run: RunState) -> Any:
     return run.inbox
 
 
+async def _persist_deferred_goal_answer(run: RunState, answer: str) -> None:
+    """Persist the answer a goal turn produced before its continuation yields.
+
+    The Atlas kernel writes its own final assistant row; every other executor
+    path may not. Read the canonical tail first so a deferral never creates a
+    second visible copy of the same answer.
+    """
+    if not answer.strip() or run.ephemeral or not run.conversation_id:
+        return
+    try:
+        from atlas.config import DATA_ROOT
+        from atlas.engine.session_sync import (
+            append_session_message,
+            read_session_model_messages,
+        )
+
+        rows = await asyncio.to_thread(
+            read_session_model_messages, DATA_ROOT / "engine", run.conversation_id,
+        )
+        for row in reversed(rows):
+            if row.get("role") == "assistant":
+                if str(row.get("content") or "") == answer:
+                    return
+                break
+        await asyncio.to_thread(
+            append_session_message, DATA_ROOT / "engine", run.conversation_id,
+            "assistant", answer,
+            {"run_id": run.run_id, "finish_reason": "target_continuation_deferred"},
+        )
+    except (sqlite3.Error, OSError, RuntimeError, ValueError, TypeError,
+            KeyError, AttributeError):
+        log.warning("goal.continuation_answer_not_persisted", run_id=run.run_id)
+
+
+async def _maybe_run_goal_continuation(
+    *,
+    conn_id: str,
+    run: RunState,
+    full_response: str,
+    goal_decision: dict[str, Any],
+    continuation_gate: Any,
+    model_id: str | None,
+    image_attachments: list[str] | None,
+    active_skill_instructions: list[dict[str, str]] | None,
+    workspace: str | None,
+    workspace_rules: list[dict[str, Any]] | None,
+    manager: RuntimeManager,
+    emit: Any,
+    inbox: Any = None,
+) -> bool:
+    """Continue an active goal unless pending user input owns the next turn.
+
+    ZCode's active-target driver checks ``runtimeCommandQueue.hasPending()``
+    before every automatic continuation. Atlas' equivalents are the run's
+    steer queue and the durable inbox lanes. When either is pending, the
+    current answer is persisted and a ``run.recovery.notice`` with
+    ``reason=pending_input`` is emitted; one drain turn then consumes the
+    queued input. The same gate reports ``resumed`` once nothing is pending,
+    and only then does the synthesized goal continuation run.
+    """
+    if not (goal_decision.get("should_continue")
+            and goal_decision.get("continuation_prompt")):
+        return False
+    from atlas.engine.kernel.loop import (
+        TargetContinuationGate,
+        pending_continuation_inputs,
+    )
+
+    gate = continuation_gate if continuation_gate is not None else TargetContinuationGate()
+    active_inbox = inbox if inbox is not None else await _run_inbox(run)
+    pending = await pending_continuation_inputs(run, active_inbox)
+    decision = gate.evaluate(pending, reason="goal_continuation")
+    if decision == "deferred":
+        run.status = "running"
+        await _persist_deferred_goal_answer(run, full_response)
+        await manager.persist_run(run)
+        log.info(
+            "goal.continuation_deferred", run_id=run.run_id,
+            conversation_id=run.conversation_id, pending=pending,
+            deferrals=gate.deferrals,
+        )
+        await emit("run.recovery.notice", {
+            "message": "检测到待处理的用户输入，自动续跑已让位。",
+            "reason": "pending_input",
+            "target_continuation": "deferred",
+            "deferrals": gate.deferrals,
+            "pending_inputs": pending,
+        })
+        # A further turn in the same run lets the kernel's own turn boundary
+        # drain the steer queue and durable inbox. The goal judge re-evaluates
+        # after that turn; if nothing new arrived the gate now reports
+        # ``resumed`` and the continuation proceeds.
+        await _execute_run(
+            conn_id, run, str(getattr(run, "user_input", "") or ""), model_id,
+            image_attachments=image_attachments,
+            active_skill_instructions=active_skill_instructions,
+            workspace=workspace, workspace_rules=workspace_rules,
+            mode="act", continuation=True, manager=manager,
+            continuation_gate=gate,
+        )
+        return True
+    if decision == "resumed":
+        log.info(
+            "goal.continuation_resumed", run_id=run.run_id,
+            conversation_id=run.conversation_id, resumes=gate.resumes,
+        )
+        await emit("run.recovery.notice", {
+            "message": "待处理的用户输入已清空，自动续跑恢复。",
+            "reason": "pending_input",
+            "target_continuation": "resumed",
+            "resumes": gate.resumes,
+        })
+    run.status = "running"
+    await emit("goal.continuation", {
+        "status": goal_decision.get("status"),
+        "reason": goal_decision.get("reason"),
+    })
+    await _execute_run(
+        conn_id, run, str(goal_decision.get("continuation_prompt")), model_id,
+        image_attachments=image_attachments,
+        active_skill_instructions=active_skill_instructions,
+        workspace=workspace, workspace_rules=workspace_rules,
+        mode="act", continuation=True, manager=manager,
+        continuation_gate=gate,
+    )
+    return True
+
+
 async def _inject_run_message(run: RunState, data: Any) -> tuple[str | None, str | None]:
     """Durably inject into an ordered lane without waking the active run."""
     if run.status in {"completed", "failed", "cancelled"}:
@@ -1736,6 +1864,17 @@ async def _handle_run_start_inner(
     request_received_at = time.perf_counter()
     manager = manager or _server().runtime_mgr
     services = manager.services
+    from atlas.engine.kernel import estop
+
+    if estop.is_engaged():
+        stopped = RunState(str(data.get("run_id") or uuid.uuid4()),
+                           str(data.get("conversation_id") or ""), "")
+        stopped.status = "failed"
+        await manager.send(conn_id, stopped.next_envelope("run.failed", {
+            "category": "estop",
+            "detail": "Emergency stop is engaged; release it before starting a run.",
+        }))
+        return
     model_mgr = getattr(services, "model_mgr", None) or getattr(_server(), "model_mgr", None)
     memory = getattr(services, "memory", None) or getattr(_server(), "memory", None)
     orchestrator = getattr(services, "orchestrator", None) or getattr(_server(), "orchestrator", None)
@@ -1958,7 +2097,10 @@ async def _handle_run_start_inner(
         }))
         return
     try:
-        image_attachments = _server()._validated_image_attachments(data.get("attachments"))
+        media_attachments = _validated_media_attachments(data.get("attachments"))
+        image_attachments = media_attachments["image_attachments"]
+        video_attachments = media_attachments["video_attachments"]
+        file_attachments = media_attachments["file_attachments"]
     except ValueError as exc:
         invalid_run = RunState(
             run_id,
@@ -2722,6 +2864,8 @@ async def _handle_run_start_inner(
             *[{"kind": "user_attachment", "path": str(item.get("name") or "attachment"), "loaded": True}
               for item in data.get("attachments", []) if isinstance(item, dict)],
             *([{"kind": "image_attachment", "path": f"{len(image_attachments)} image attachment(s)", "loaded": True}] if image_attachments else []),
+            *([{"kind": "video_attachment", "path": f"{len(video_attachments)} video attachment(s)", "loaded": True}] if video_attachments else []),
+            *([{"kind": "file_attachment", "path": f"{len(file_attachments)} file attachment(s)", "loaded": True}] if file_attachments else []),
             *media_sources,
             *[{"kind": "workspace_rule", "path": str(item.get("path") or ""), "bytes": item.get("bytes"), "loaded": True}
               for item in run.workspace_rules],
@@ -2778,6 +2922,8 @@ async def _handle_run_start_inner(
                 conn_id, run, content, model_id,
                 plan_state=recovered_plan,
                 image_attachments=image_attachments,
+                video_attachments=video_attachments,
+                file_attachments=file_attachments,
                 active_skill_instructions=active_skill_instructions,
                 workspace=run.workspace,
                 workspace_rules=run.workspace_rules,
@@ -3318,30 +3464,115 @@ def _map_tool_runtime_event(
     return None
 
 
-def _validated_image_attachments(value: Any) -> list[str]:
-    """Accept a small set of inline raster images for a single model run."""
+_ATTACHMENT_DATA_URL = re.compile(
+    r"data:(?P<mime>[a-z0-9][a-z0-9.+-]*/[a-z0-9][a-z0-9.+-]*);base64,"
+    r"(?P<data>[A-Za-z0-9+/]+={0,2})\Z",
+    re.IGNORECASE,
+)
+_IMAGE_ATTACHMENT_MEDIA_TYPES = frozenset({"image/png", "image/jpeg", "image/webp"})
+_VIDEO_ATTACHMENT_MEDIA_TYPES = frozenset({"video/mp4", "video/webm", "video/quicktime"})
+_FILE_ATTACHMENT_MEDIA_TYPES = frozenset({"application/pdf", "application/octet-stream"})
+_IMAGE_ATTACHMENT_BYTES = 4 * 1024 * 1024
+_IMAGE_ATTACHMENT_TOTAL_BYTES = 8 * 1024 * 1024
+_VIDEO_ATTACHMENT_BYTES = 32 * 1024 * 1024
+_FILE_ATTACHMENT_BYTES = 32 * 1024 * 1024
+_MAX_RUN_ATTACHMENTS = 8
+
+
+def _attachment_data_url(value: Any) -> str:
+    """Accept a bare data URL or a small provider-shaped attachment record."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        for key in ("url", "data_url", "dataUrl", "data"):
+            candidate = value.get(key)
+            if isinstance(candidate, str):
+                return candidate
+    raise ValueError("attachments must be data URLs")
+
+
+def _validated_media_attachments(value: Any) -> dict[str, list[str]]:
+    """Validate inline image/video/document data URLs for a single model run.
+
+    The returned mapping keeps the historical ``image_attachments`` list intact
+    for the vision path and adds typed fields for the formats the durable
+    attachment store can now persist. ``media_attachments`` is the unified
+    video+document view for callers that only need "non-image media".
+    """
+    empty = {
+        "image_attachments": [], "video_attachments": [],
+        "file_attachments": [], "media_attachments": [],
+    }
     if value is None:
-        return []
-    if not isinstance(value, list) or len(value) > 4:
-        raise ValueError("attachments must contain at most four images")
-    result: list[str] = []
-    total_bytes = 0
-    pattern = re.compile(r"data:(image/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})\Z")
+        return empty
+    if not isinstance(value, list):
+        raise ValueError("attachments must be an array")
+    if len(value) > _MAX_RUN_ATTACHMENTS:
+        raise ValueError(
+            f"attachments must contain at most {_MAX_RUN_ATTACHMENTS} entries"
+        )
+    images: list[str] = []
+    videos: list[str] = []
+    documents: list[str] = []
+    image_total = 0
     for item in value:
-        if not isinstance(item, str):
-            raise ValueError("image attachments must be data URLs")
-        match = pattern.fullmatch(item)
-        if not match:
-            raise ValueError("only PNG, JPEG, and WebP data URLs are accepted")
+        url = _attachment_data_url(item)
+        match = _ATTACHMENT_DATA_URL.fullmatch(url)
+        if match is None:
+            raise ValueError("attachments must be base64 data URLs")
+        media_type = match.group("mime").lower()
+        encoded = match.group("data")
+        if media_type in _IMAGE_ATTACHMENT_MEDIA_TYPES:
+            limit, total_limit = _IMAGE_ATTACHMENT_BYTES, _IMAGE_ATTACHMENT_TOTAL_BYTES
+        elif media_type in _VIDEO_ATTACHMENT_MEDIA_TYPES:
+            limit, total_limit = _VIDEO_ATTACHMENT_BYTES, None
+        elif media_type in _FILE_ATTACHMENT_MEDIA_TYPES:
+            limit, total_limit = _FILE_ATTACHMENT_BYTES, None
+        else:
+            raise ValueError(
+                f"unsupported attachment mime type: {media_type} "
+                "(allowed: PNG/JPEG/WebP images, MP4/WebM/MOV videos, PDF files)"
+            )
+        if len(encoded) > (limit * 4 // 3) + 8:
+            raise ValueError(_attachment_limit_message(media_type, limit))
         try:
-            decoded = base64.b64decode(match.group(2), validate=True)
-        except ValueError as exc:
-            raise ValueError("image attachment has invalid base64 data") from exc
-        total_bytes += len(decoded)
-        if len(decoded) > 4 * 1024 * 1024 or total_bytes > 8 * 1024 * 1024:
-            raise ValueError("image attachments exceed the 8 MiB run limit")
-        result.append(item)
-    return result
+            decoded = base64.b64decode(encoded, validate=True)
+        except (ValueError, TypeError) as exc:
+            raise ValueError("attachment has invalid base64 data") from exc
+        if len(decoded) > limit:
+            raise ValueError(_attachment_limit_message(media_type, limit))
+        if media_type in _IMAGE_ATTACHMENT_MEDIA_TYPES:
+            if len(images) >= 4:
+                raise ValueError("attachments must contain at most four images")
+            image_total += len(decoded)
+            if image_total > total_limit:
+                raise ValueError("image attachments exceed the 8 MiB run limit")
+            images.append(url)
+        elif media_type in _VIDEO_ATTACHMENT_MEDIA_TYPES:
+            videos.append(url)
+        else:
+            documents.append(url)
+    return {
+        "image_attachments": images, "video_attachments": videos,
+        "file_attachments": documents, "media_attachments": [*videos, *documents],
+    }
+
+
+def _attachment_limit_message(media_type: str, limit: int) -> str:
+    mib = limit // (1024 * 1024)
+    if media_type.startswith("image/"):
+        return f"image attachment exceeds the {mib} MiB run limit"
+    if media_type.startswith("video/"):
+        return f"video attachment exceeds the {mib} MiB run limit"
+    return f"file attachment exceeds the {mib} MiB run limit"
+
+
+def _validated_image_attachments(value: Any) -> list[str]:
+    """Backward-compatible image-only validation used by existing callers."""
+    media = _validated_media_attachments(value)
+    if media["video_attachments"] or media["file_attachments"]:
+        raise ValueError("only PNG, JPEG, and WebP data URLs are accepted")
+    return media["image_attachments"]
 
 
 async def _execute_run(
@@ -3351,6 +3582,8 @@ async def _execute_run(
     model_id: str | None,
     plan_state: dict[str, Any] | None = None,
     image_attachments: list[str] | None = None,
+    video_attachments: list[str] | None = None,
+    file_attachments: list[str] | None = None,
     active_skill_instructions: list[dict[str, str]] | None = None,
     workspace: str | None = None,
     workspace_rules: list[dict[str, Any]] | None = None,
@@ -3358,8 +3591,13 @@ async def _execute_run(
     continuation: bool = False,
     manager: RuntimeManager | None = None,
     resume_from: str | None = None,
+    continuation_gate: Any = None,
 ) -> None:
     """Execute agent run, emitting Runtime Event envelopes."""
+    if continuation_gate is None:
+        from atlas.engine.kernel.loop import TargetContinuationGate
+
+        continuation_gate = TargetContinuationGate()
     sandbox_type = run.sandbox.get("type") if isinstance(run.sandbox, dict) else None
     execution_started_at = time.perf_counter()
     timing_tool_starts: dict[str, float] = {}
@@ -4454,6 +4692,8 @@ async def _execute_run(
             plan_update_callback=persist_plan,
             source_run_id=str(resume_from or run.run_id),
             image_attachments=image_attachments,
+            video_attachments=video_attachments,
+            file_attachments=file_attachments,
             active_skill_instructions=active_skill_instructions,
             inbox=await _run_inbox(run),
             run_id=run.run_id,
@@ -4747,6 +4987,7 @@ async def _execute_run(
                         active_skill_instructions=active_skill_instructions,
                         workspace=workspace, workspace_rules=workspace_rules,
                         mode="act", continuation=True, manager=manager,
+                        continuation_gate=continuation_gate,
                     )
                     return
                 if full_response:
@@ -4815,19 +5056,17 @@ async def _execute_run(
                                     conversation_id=run.conversation_id)
                 continuation_prompt = goal_decision.get("continuation_prompt")
                 if goal_decision.get("should_continue") and continuation_prompt:
-                    run.status = "running"
-                    await emit("goal.continuation", {
-                        "status": goal_decision.get("status"),
-                        "reason": goal_decision.get("reason"),
-                    })
-                    await _execute_run(
-                        conn_id, run, str(continuation_prompt), model_id,
+                    if await _maybe_run_goal_continuation(
+                        conn_id=conn_id, run=run, full_response=full_response,
+                        goal_decision=goal_decision,
+                        continuation_gate=continuation_gate,
+                        model_id=model_id,
                         image_attachments=image_attachments,
                         active_skill_instructions=active_skill_instructions,
                         workspace=workspace, workspace_rules=workspace_rules,
-                        mode="act", continuation=True, manager=manager,
-                    )
-                    return
+                        manager=manager, emit=emit,
+                    ):
+                        return
         await emit("run.completed", {
             "result": "completed",
             "model": run.model,

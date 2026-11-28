@@ -1,3 +1,4 @@
+import { t } from '../../services/i18n';
 import { useState, type FormEvent } from 'react';
 import type { CustomModelRequest, CustomModelUpdateRequest, ModelCapabilities, ModelInfo, ProviderState } from '@atlas/backend-adapter';
 import { Button } from '../../ui/Button';
@@ -147,22 +148,22 @@ export default function ModelForm({ provider, model, busy, disabled, submitLabel
     setSubmitting(true);
     try {
       if (await onSubmit(values)) setSaved(true);
-      else setError('保存失败。检查接口地址和模型标识后重试，已填写的内容仍在这里。');
+      else setError(t("保存失败。检查接口地址和模型标识后重试，已填写的内容仍在这里。"));
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setSubmitting(false); }
   };
 
   return <form className="grid gap-4 text-[13px] text-fg-2" onSubmit={(event) => void submit(event)}>
     <fieldset className="grid min-w-0 gap-2">
-      <legend className="text-[12px] font-medium text-fg-3">连接与标识</legend>
+      <legend className="text-[12px] font-medium text-fg-3">{t(`连接与标识`)}</legend>
       <div className="set-list">
         {provider && <div className="set-row settings-adaptive-row">
-          <div className="min-w-0"><label htmlFor="model-provider-base" className="text-fg">API 地址</label><small>默认 {provider.default_base_url}；改回默认再保存即可去掉覆盖。</small></div>
+          <div className="min-w-0"><label htmlFor="model-provider-base" className="text-fg">{t(`API 地址`)}</label><small>{t(`默认 ${provider.default_base_url}；改回默认再保存即可去掉覆盖。`)}</small></div>
           <span className="w-[240px] min-w-0"><input id="model-provider-base" type="url" value={values.providerBaseUrl} disabled={disabled || pending} className={field}
             onChange={(event) => patch({ providerBaseUrl: event.target.value })} placeholder={provider.default_base_url} /></span>
         </div>}
         <div className="set-row settings-adaptive-row">
-          <div className="min-w-0"><label htmlFor="model-native-id" className="text-fg">模型 ID</label><small>{provider ? '服务商原生模型名' : '原生模型名，可不填'}</small></div>
+          <div className="min-w-0"><label htmlFor="model-native-id" className="text-fg">{t(`模型 ID`)}</label><small>{provider ? t("服务商原生模型名") : t("原生模型名，可不填")}</small></div>
           <span className="w-[240px] min-w-0"><input id="model-native-id" required={!model} value={values.modelId} disabled={disabled || pending} className={field}
             onChange={(event) => {
               const id = event.target.value;
@@ -171,23 +172,23 @@ export default function ModelForm({ provider, model, busy, disabled, submitLabel
             placeholder="deepseek-v4.1-flash" /></span>
         </div>
         <div className="set-row settings-adaptive-row">
-          <div className="min-w-0"><label htmlFor="model-litellm-id" className="text-fg">LiteLLM 模型名</label><small>Atlas 路由里使用的完整模型标识</small></div>
+          <div className="min-w-0"><label htmlFor="model-litellm-id" className="text-fg">{t(`LiteLLM 模型名`)}</label><small>{t(`Atlas 路由里使用的完整模型标识`)}</small></div>
           <span className="w-[240px] min-w-0"><input id="model-litellm-id" required value={values.litellmModel} disabled={disabled || pending} className={field}
             onChange={(event) => { setLitellmTouched(true); patch({ litellmModel: event.target.value }); }}
             placeholder={provider ? `${provider.id}/模型ID` : 'provider/model'} /></span>
         </div>
         <div className="set-row settings-adaptive-row">
-          <div className="min-w-0"><label htmlFor="model-display-name" className="text-fg">显示名称</label><small>界面里显示的名字；留空用模型 ID</small></div>
+          <div className="min-w-0"><label htmlFor="model-display-name" className="text-fg">{t(`显示名称`)}</label><small>{t(`界面里显示的名字；留空用模型 ID`)}</small></div>
           <span className="w-[200px] min-w-0"><input id="model-display-name" value={values.displayName} disabled={disabled || pending} className={field}
-            onChange={(event) => patch({ displayName: event.target.value })} placeholder="可不填" /></span>
+            onChange={(event) => patch({ displayName: event.target.value })} placeholder={t("可不填")} /></span>
         </div>
         {!provider && <div className="set-row settings-adaptive-row">
-          <div className="min-w-0"><label htmlFor="model-base-url" className="text-fg">接口地址</label><small>每模型覆盖，留空则跟随服务商设置</small></div>
+          <div className="min-w-0"><label htmlFor="model-base-url" className="text-fg">{t(`接口地址`)}</label><small>{t(`每模型覆盖，留空则跟随服务商设置`)}</small></div>
           <span className="w-[240px] min-w-0"><input id="model-base-url" type="url" value={values.baseUrl} disabled={disabled || pending} className={field}
-            onChange={(event) => patch({ baseUrl: event.target.value })} placeholder="留空则跟随服务商设置" /></span>
+            onChange={(event) => patch({ baseUrl: event.target.value })} placeholder={t("留空则跟随服务商设置")} /></span>
         </div>}
         <div className="set-row settings-adaptive-row">
-          <div className="min-w-0"><label htmlFor="model-max-output" className="text-fg">最长输出</label><small>token，可不填，默认 16384</small></div>
+          <div className="min-w-0"><label htmlFor="model-max-output" className="text-fg">{t(`最长输出`)}</label><small>{t(`token，可不填，默认 16384`)}</small></div>
           <span className="w-[120px] min-w-0"><input id="model-max-output" inputMode="numeric" value={values.maxOutput} disabled={disabled || pending} className={field}
             onChange={(event) => patch({ maxOutput: event.target.value })} placeholder="16384" /></span>
         </div>
@@ -195,52 +196,52 @@ export default function ModelForm({ provider, model, busy, disabled, submitLabel
     </fieldset>
 
     <fieldset className="grid min-w-0 gap-2">
-      <legend className="text-[12px] font-medium text-fg-3">价格（每百万 token）</legend>
+      <legend className="text-[12px] font-medium text-fg-3">{t(`价格（每百万 token）`)}</legend>
       <div className="set-list">
         <div className="set-row settings-adaptive-row">
-          <div className="min-w-0"><label htmlFor="model-price-input" className="text-fg">输入价格</label><small>可不填；缺价格时费用显示为未知</small></div>
+          <div className="min-w-0"><label htmlFor="model-price-input" className="text-fg">{t(`输入价格`)}</label><small>{t(`可不填；缺价格时费用显示为未知`)}</small></div>
           <span className="w-[120px] min-w-0"><input id="model-price-input" inputMode="decimal" value={values.price.input} disabled={disabled || pending} className={field}
-            onChange={(event) => patch({ price: { ...values.price, input: event.target.value } })} placeholder="可不填" /></span>
+            onChange={(event) => patch({ price: { ...values.price, input: event.target.value } })} placeholder={t("可不填")} /></span>
         </div>
         <div className="set-row settings-adaptive-row">
-          <div className="min-w-0"><label htmlFor="model-price-output" className="text-fg">输出价格</label><small>可不填</small></div>
+          <div className="min-w-0"><label htmlFor="model-price-output" className="text-fg">{t(`输出价格`)}</label><small>{t(`可不填`)}</small></div>
           <span className="w-[120px] min-w-0"><input id="model-price-output" inputMode="decimal" value={values.price.output} disabled={disabled || pending} className={field}
-            onChange={(event) => patch({ price: { ...values.price, output: event.target.value } })} placeholder="可不填" /></span>
+            onChange={(event) => patch({ price: { ...values.price, output: event.target.value } })} placeholder={t("可不填")} /></span>
         </div>
         <div className="set-row settings-adaptive-row">
-          <div className="min-w-0"><label htmlFor="model-price-cached" className="text-fg">缓存命中价格</label><small>可不填；命中缓存的输入按这个价格估算</small></div>
+          <div className="min-w-0"><label htmlFor="model-price-cached" className="text-fg">{t(`缓存命中价格`)}</label><small>{t(`可不填；命中缓存的输入按这个价格估算`)}</small></div>
           <span className="w-[120px] min-w-0"><input id="model-price-cached" inputMode="decimal" value={values.price.cached_input} disabled={disabled || pending} className={field}
-            onChange={(event) => patch({ price: { ...values.price, cached_input: event.target.value } })} placeholder="可不填" /></span>
+            onChange={(event) => patch({ price: { ...values.price, cached_input: event.target.value } })} placeholder={t("可不填")} /></span>
         </div>
       </div>
     </fieldset>
 
     <fieldset className="grid min-w-0 gap-2">
-      <legend className="text-[12px] font-medium text-fg-3">能力</legend>
+      <legend className="text-[12px] font-medium text-fg-3">{t(`能力`)}</legend>
       <div className="set-list">
         <div className="set-row settings-adaptive-row">
-          <div className="min-w-0"><div className="text-fg">视觉（能看图）</div><small>能读取对话里的图片</small></div>
-          <CapabilitySwitch label="视觉（能看图）" checked={values.capabilities.supports_vision} disabled={disabled || pending} onChange={(checked) => patchCaps({ supports_vision: checked })} />
+          <div className="min-w-0"><div className="text-fg">{t(`视觉（能看图）`)}</div><small>{t(`能读取对话里的图片`)}</small></div>
+          <CapabilitySwitch label={t("视觉（能看图）")} checked={values.capabilities.supports_vision} disabled={disabled || pending} onChange={(checked) => patchCaps({ supports_vision: checked })} />
         </div>
         <div className="set-row settings-adaptive-row">
-          <div className="min-w-0"><div className="text-fg">工具调用</div><small>允许 Atlas 让它调用工具</small></div>
-          <CapabilitySwitch label="工具调用" checked={values.capabilities.supports_tools} disabled={disabled || pending} onChange={(checked) => patchCaps({ supports_tools: checked })} />
+          <div className="min-w-0"><div className="text-fg">{t(`工具调用`)}</div><small>{t(`允许 Atlas 让它调用工具`)}</small></div>
+          <CapabilitySwitch label={t("工具调用")} checked={values.capabilities.supports_tools} disabled={disabled || pending} onChange={(checked) => patchCaps({ supports_tools: checked })} />
         </div>
         <div className="set-row settings-adaptive-row">
-          <div className="min-w-0"><div className="text-fg">推理（思考档位）</div><small>支持按档位分配思考量</small></div>
-          <CapabilitySwitch label="推理（思考档位）" checked={values.capabilities.supports_reasoning} disabled={disabled || pending} onChange={(checked) => patchCaps({ supports_reasoning: checked })} />
+          <div className="min-w-0"><div className="text-fg">{t(`推理（思考档位）`)}</div><small>{t(`支持按档位分配思考量`)}</small></div>
+          <CapabilitySwitch label={t("推理（思考档位）")} checked={values.capabilities.supports_reasoning} disabled={disabled || pending} onChange={(checked) => patchCaps({ supports_reasoning: checked })} />
         </div>
         <div className="set-row settings-adaptive-row">
-          <div className="min-w-0"><div className="text-fg">priority 快速服务档</div><small>服务商确认支持时再打开</small></div>
-          <CapabilitySwitch label="priority 快速服务档" checked={values.capabilities.supports_priority_tier} disabled={disabled || pending} onChange={(checked) => patchCaps({ supports_priority_tier: checked })} />
+          <div className="min-w-0"><div className="text-fg">{t(`priority 快速服务档`)}</div><small>{t(`服务商确认支持时再打开`)}</small></div>
+          <CapabilitySwitch label={t("priority 快速服务档")} checked={values.capabilities.supports_priority_tier} disabled={disabled || pending} onChange={(checked) => patchCaps({ supports_priority_tier: checked })} />
         </div>
         <div className="set-row settings-adaptive-row">
-          <div className="min-w-0"><label htmlFor="model-context-window" className="text-fg">上下文窗口</label><small>token，可不填</small></div>
+          <div className="min-w-0"><label htmlFor="model-context-window" className="text-fg">{t(`上下文窗口`)}</label><small>{t(`token，可不填`)}</small></div>
           <span className="w-[140px] min-w-0"><input id="model-context-window" inputMode="numeric" value={values.capabilities.context_window} disabled={disabled || pending} className={field}
             onChange={(event) => patchCaps({ context_window: event.target.value })} placeholder="128000" /></span>
         </div>
         <div className="set-row settings-adaptive-row">
-          <div className="min-w-0"><label htmlFor="model-cap-max-output" className="text-fg">最大输出</label><small>token，可不填</small></div>
+          <div className="min-w-0"><label htmlFor="model-cap-max-output" className="text-fg">{t(`最大输出`)}</label><small>{t(`token，可不填`)}</small></div>
           <span className="w-[140px] min-w-0"><input id="model-cap-max-output" inputMode="numeric" value={values.capabilities.max_output_tokens} disabled={disabled || pending} className={field}
             onChange={(event) => patchCaps({ max_output_tokens: event.target.value })} placeholder="8192" /></span>
         </div>
@@ -249,8 +250,8 @@ export default function ModelForm({ provider, model, busy, disabled, submitLabel
 
     {error && <p role="alert" className="mt-0 rounded-lg bg-danger-soft px-3 py-2 text-[12.5px] text-danger [overflow-wrap:anywhere]">{error}</p>}
     <div className="flex flex-wrap items-center gap-3">
-      <Button type="submit" variant="primary" size="md" disabled={disabled || pending}>{pending ? '正在保存…' : submitLabel}</Button>
-      {saved && <span role="status" className="text-[12.5px] text-ok">已保存</span>}
+      <Button type="submit" variant="primary" size="md" disabled={disabled || pending}>{pending ? t("正在保存…") : submitLabel}</Button>
+      {saved && <span role="status" className="text-[12.5px] text-ok">{t(`已保存`)}</span>}
     </div>
   </form>;
 }

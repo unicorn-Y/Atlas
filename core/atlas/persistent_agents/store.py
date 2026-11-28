@@ -15,12 +15,16 @@ from pathlib import Path
 from typing import Any
 
 from atlas.task_artifacts import TomlRecordStore, seed_profiles
+from atlas.workspace_identity import workspace_fields
 
 # Top-level profile fields kept from the existing server whitelist.
 PROFILE_FIELDS: frozenset[str] = frozenset({
     "id", "name", "description", "model", "reasoning_effort", "instructions",
     "active_skills", "tools", "mode", "created_at", "updated_at",
 })
+
+# Derived workspace scope fields (top-level, never a second source of truth).
+WORKSPACE_FIELDS: frozenset[str] = frozenset({"workspace_key", "workspace_identity"})
 
 # Fields of the agent sub-table (persistent runtime configuration + projections).
 AGENT_FIELDS: frozenset[str] = frozenset({
@@ -34,7 +38,9 @@ HEARTBEAT_FIELDS: frozenset[str] = frozenset({
 })
 
 # Full whitelist for profile records: legacy fields + persistent-agent extension.
-PERSISTENT_AGENT_FIELDS: frozenset[str] = PROFILE_FIELDS | {"kind", "agent"}
+PERSISTENT_AGENT_FIELDS: frozenset[str] = (
+    PROFILE_FIELDS | {"kind", "agent"} | WORKSPACE_FIELDS
+)
 
 AGENT_KINDS: frozenset[str] = frozenset({"role", "persistent"})
 AGENT_STATUSES: frozenset[str] = frozenset({"idle", "working", "waiting_user", "offline"})
@@ -42,7 +48,7 @@ AGENT_STATUSES: frozenset[str] = frozenset({"idle", "working", "waiting_user", "
 BUILTIN_ROLE_IDS: frozenset[str] = frozenset({"default", "architect", "reviewer"})
 
 _CHANNEL_BINDING_KEYS: frozenset[str] = frozenset({
-    "channel", "target", "account", "permission_mode",
+    "channel", "target", "account", "permission_mode", "workspace",
 })
 
 _ACTIVE_HOURS_RE = re.compile(r"^(\d{2}):(\d{2})-(\d{2}):(\d{2})$")
@@ -86,6 +92,31 @@ def default_heartbeat_table() -> dict[str, Any]:
         "delivery": "owner",
         "isolated_session": True,
     }
+
+
+def profile_workspace(record: dict[str, Any]) -> str:
+    """The workspace a persistent agent runs in.
+
+    ``agent.workspace`` wins; when it is empty the first channel binding that
+    carries a ``workspace`` is the fallback. Both are optional: a profile with
+    neither stays scope-less.
+    """
+    agent = record.get("agent") if isinstance(record.get("agent"), dict) else {}
+    workspace = agent.get("workspace")
+    if isinstance(workspace, str) and workspace.strip():
+        return workspace.strip()
+    for binding in agent.get("channels") or []:
+        if not isinstance(binding, dict):
+            continue
+        value = binding.get("workspace")
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def profile_workspace_fields(record: dict[str, Any]) -> dict[str, str]:
+    """Derived top-level ``workspace_key`` / ``workspace_identity`` for a profile."""
+    return workspace_fields(profile_workspace(record))
 
 
 def validate_profile_record(value: dict[str, Any]) -> dict[str, Any]:
@@ -149,6 +180,7 @@ def validate_profile_record(value: dict[str, Any]) -> dict[str, Any]:
         record["agent"] = agent
     else:
         record.pop("agent", None)
+    record.update(profile_workspace_fields(record))
     return record
 
 
@@ -258,6 +290,8 @@ def _validate_channels(value: Any) -> list[dict[str, str]]:
             raise ValueError("channel binding requires a target")
         if not isinstance(account, str):
             raise ValueError("channel binding account must be a string")
+        if "workspace" in row and not isinstance(row["workspace"], str):
+            raise ValueError("channel binding workspace must be a string")
         key = (channel, target, account)
         if key in seen:
             continue
@@ -267,5 +301,7 @@ def _validate_channels(value: Any) -> list[dict[str, str]]:
             from atlas.channels.routing import validate_permission_mode
 
             binding["permission_mode"] = validate_permission_mode(row["permission_mode"])
+        if isinstance(row.get("workspace"), str) and row["workspace"].strip():
+            binding["workspace"] = row["workspace"].strip()
         bindings.append(binding)
     return bindings

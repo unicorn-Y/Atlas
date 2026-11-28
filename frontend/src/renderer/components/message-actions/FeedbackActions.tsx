@@ -5,6 +5,7 @@ import { useAtlasStore } from '../../store/useAtlasStore';
 import { feedbackState, useFeedbackItem, useFeedbackPending, useFeedbackRuntime } from './feedbackState';
 import { feedbackDialog } from './feedbackDialogStore';
 import type { FeedbackRating } from './feedbackClient';
+import { t } from '../../services/i18n';
 
 /**
  * Like/dislike pair in an assistant message's action row.
@@ -51,7 +52,7 @@ export function FeedbackActions({ messageId, conversationId }: {
       const current = feedbackState.item(conversation, messageId);
       if (current?.rating === rating) {
         void feedbackState.retract(apiBaseUrl, conversation, messageId).then((result) => {
-          if (!result.ok) setFailure(result.message ?? '撤销反馈失败');
+          if (!result.ok) setFailure(result.message ?? t('撤销反馈失败'));
         });
         return;
       }

@@ -67,6 +67,12 @@ _PIPE_LIMITATION = (
     "behave as they do in a real terminal; process-tree cleanup is unaffected."
 )
 
+_SSH_LIMITATION = (
+    "SSH terminal: the local OpenSSH client is attached to the remote workspace "
+    "and changes directory there before starting a POSIX login shell. Remote "
+    "Windows hosts and non-POSIX login shells are not supported by this transport."
+)
+
 
 class TerminalPtyError(RuntimeError):
     """Base error for the terminal bridge."""
@@ -144,6 +150,60 @@ def _valid_cwd(cwd: str) -> Path:
     if not path.is_dir():
         raise TerminalPtyError(f"cwd is not an existing directory: {path}")
     return path
+
+
+def resolve_ssh_target(workspace: str) -> dict[str, Any]:
+    """Resolve an ``ssh://`` workspace into a remote terminal target.
+
+    Only lexical validation happens here; no SSH connection is opened.  The
+    helper lives on the shared SSH manager so the path rules stay in one place.
+    """
+    if not isinstance(workspace, str) or not workspace.strip().startswith("ssh://"):
+        raise TerminalPtyError("SSH workspace URI is required")
+    try:
+        from atlas.ssh import ssh_workspaces
+
+        target = ssh_workspaces.terminal_cwd(workspace.strip())
+    except (ValueError, TypeError, KeyError, RuntimeError, OSError, ImportError) as exc:
+        raise TerminalPtyError(f"Invalid SSH workspace: {exc}") from exc
+    host = str(target.get("host") or "")
+    remote_cwd = str(target.get("cwd") or "")
+    command = str(target.get("command") or "")
+    if not host or not command or not remote_cwd.startswith("/"):
+        raise TerminalPtyError("SSH workspace did not resolve to a remote directory")
+    return {
+        "host": host,
+        "cwd": remote_cwd,
+        "workspace": str(target.get("workspace") or f"ssh://{host}{remote_cwd}"),
+        "command": command,
+        "shell": str(target.get("shell") or "posix"),
+        "limitation": _SSH_LIMITATION,
+    }
+
+
+def ssh_terminal_argv(target: dict[str, Any], *, ssh_executable: str | None = None) -> list[str]:
+    """Build the local OpenSSH invocation that starts the remote login shell.
+
+    ``-tt`` forces remote PTY allocation even when our own stdin is a pipe.
+    The host alias is validated by :meth:`SSHWorkspaceManager.terminal_cwd`;
+    the command is passed as one argv element so the local shell never parses it.
+    """
+    executable = ssh_executable or shutil.which("ssh") or shutil.which("ssh.exe")
+    if not executable:
+        raise TerminalPtyError(
+            "OpenSSH client (ssh) was not found; install OpenSSH to use a remote workspace terminal."
+        )
+    host = str(target.get("host") or "")
+    command = str(target.get("command") or "")
+    if not host or not command:
+        raise TerminalPtyError("SSH terminal target is missing its host or remote command")
+    return [executable, "-tt", host, command]
+
+
+def _local_spawn_cwd() -> Path:
+    """Local directory the SSH client itself starts in (never the remote path)."""
+    home = Path(os.path.expanduser("~")).resolve()
+    return home if home.is_dir() else Path.cwd()
 
 
 def _snapshot_tree(pid: int | None) -> list[int]:
@@ -261,10 +321,13 @@ class TerminalPtySession:
         cols: int,
         rows: int,
         output_limit: int,
+        remote: dict[str, Any] | None = None,
     ) -> None:
         self.session_id = session_id
         self._manager = manager
-        self.cwd = str(cwd)
+        self.local_cwd = str(cwd)
+        self.remote = dict(remote) if remote else None
+        self.cwd = str(remote.get("workspace")) if remote else str(cwd)
         self.shell = shell
         self.argv = list(argv)
         self.mode = mode
@@ -313,7 +376,7 @@ class TerminalPtySession:
             creationflags = int(getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
         self._proc = subprocess.Popen(
             self.argv,
-            cwd=self.cwd,
+            cwd=self.local_cwd,
             env=_child_env(),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -330,7 +393,7 @@ class TerminalPtySession:
             from winpty import PtyProcess
 
             self._pty = PtyProcess.spawn(
-                self.argv, cwd=self.cwd, env=_child_env(),
+                self.argv, cwd=self.local_cwd, env=_child_env(),
                 dimensions=(self.rows, self.cols),
             )
             self.pid = int(self._pty.pid)
@@ -349,7 +412,7 @@ class TerminalPtySession:
             )
             self._proc = subprocess.Popen(
                 self.argv,
-                cwd=self.cwd,
+                cwd=self.local_cwd,
                 env=_child_env(),
                 stdin=slave_fd,
                 stdout=slave_fd,
@@ -444,7 +507,12 @@ class TerminalPtySession:
         with self._lock:
             total = self._ring.total
             dropped = self._ring.dropped
-        return {
+        limitations = []
+        if self.remote is not None:
+            limitations.append(str(self.remote.get("limitation") or _SSH_LIMITATION))
+        if self.mode != "pty":
+            limitations.append(_PIPE_LIMITATION)
+        payload = {
             "id": self.session_id,
             "cwd": self.cwd,
             "shell": self.shell,
@@ -455,7 +523,7 @@ class TerminalPtySession:
             "mode": self.mode,
             "pty_backend": self.pty_backend,
             "is_pty": self.mode == "pty",
-            "limitation": None if self.mode == "pty" else _PIPE_LIMITATION,
+            "limitation": " ".join(limitations) if limitations else None,
             "cols": self.cols,
             "rows": self.rows,
             "started_at": self.started_at,
@@ -464,7 +532,15 @@ class TerminalPtySession:
             "earliest_offset": self._ring.earliest,
             "dropped_chars": dropped,
             "job_attached": self._job is not None,
+            "remote": self.remote is not None,
         }
+        if self.remote is not None:
+            payload.update({
+                "host": str(self.remote.get("host") or ""),
+                "remote_cwd": str(self.remote.get("cwd") or ""),
+                "local_cwd": self.local_cwd,
+            })
+        return payload
 
     async def write(self, data: Any) -> dict[str, Any]:
         if not isinstance(data, str):
@@ -665,7 +741,9 @@ class TerminalPtyManager:
             raise TerminalPtyLimitError(
                 f"terminal session limit reached ({self.max_sessions})"
             )
-        directory = _valid_cwd(cwd)
+        raw_cwd = cwd if isinstance(cwd, str) else ""
+        remote = resolve_ssh_target(raw_cwd) if raw_cwd.strip().startswith("ssh://") else None
+        directory = _local_spawn_cwd() if remote else _valid_cwd(cwd)
         capability = self._capability
         mode = capability["mode"]
         backend = capability["backend"]
@@ -674,8 +752,11 @@ class TerminalPtyManager:
         if argv is not None:
             if not argv or not all(isinstance(item, str) and item for item in argv):
                 raise TerminalPtyError("argv must be a non-empty list of strings")
-            shell_name = "custom"
+            shell_name = "ssh" if remote else "custom"
             command = list(argv)
+        elif remote is not None:
+            shell_name = "ssh"
+            command = ssh_terminal_argv(remote)
         else:
             shell_name, command = resolve_shell(shell)
         session = TerminalPtySession(
@@ -689,13 +770,15 @@ class TerminalPtyManager:
             cols=max(1, min(int(cols), 1000)),
             rows=max(1, min(int(rows), 500)),
             output_limit=self.output_limit,
+            remote=remote,
         )
         await asyncio.to_thread(session.start)
         with self._lock:
             self._sessions[session.session_id] = session
         log.info(
             "terminal_pty.started", session=session.session_id, pid=session.pid,
-            mode=mode, backend=backend, cwd=str(directory),
+            mode=mode, backend=backend, cwd=session.cwd,
+            remote=remote is not None,
         )
         return session.summary()
 

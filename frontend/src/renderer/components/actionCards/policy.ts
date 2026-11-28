@@ -1,3 +1,4 @@
+import { t } from '../../services/i18n';
 /**
  * Host-owned whitelist for action card execution.
  *
@@ -98,18 +99,18 @@ export function actionNeedsConfirmation(policy: ActionCardPolicy | undefined, ca
 
 function validateValue(rule: ActionCardFieldRule, value: unknown): string | undefined {
   if (rule.type === 'string') {
-    if (typeof value !== 'string') return '必须是字符串。';
-    if (rule.required && value.trim() === '') return '不能为空。';
-    if (rule.maxLength !== undefined && value.length > rule.maxLength) return `超过 ${rule.maxLength} 字符上限。`;
+    if (typeof value !== 'string') return t("必须是字符串。");
+    if (rule.required && value.trim() === '') return t("不能为空。");
+    if (rule.maxLength !== undefined && value.length > rule.maxLength) return t(`超过 ${rule.maxLength} 字符上限。`);
   } else if (rule.type === 'number') {
-    if (typeof value !== 'number' || !Number.isFinite(value)) return '必须是有限数字。';
-    if (rule.minimum !== undefined && value < rule.minimum) return `不得小于 ${rule.minimum}。`;
-    if (rule.maximum !== undefined && value > rule.maximum) return `不得大于 ${rule.maximum}。`;
+    if (typeof value !== 'number' || !Number.isFinite(value)) return t("必须是有限数字。");
+    if (rule.minimum !== undefined && value < rule.minimum) return t(`不得小于 ${rule.minimum}。`);
+    if (rule.maximum !== undefined && value > rule.maximum) return t(`不得大于 ${rule.maximum}。`);
   } else if (typeof value !== 'boolean') {
-    return '必须是布尔值。';
+    return t("必须是布尔值。");
   }
   if (rule.allowedValues !== undefined && !rule.allowedValues.includes(value as string | number | boolean)) {
-    return '不在允许的取值范围内。';
+    return t("不在允许的取值范围内。");
   }
   return undefined;
 }

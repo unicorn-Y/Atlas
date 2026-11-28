@@ -1,3 +1,4 @@
+import { localizeTable, t } from '../services/i18n';
 import { useEffect, useState } from 'react';
 import { ChevronDown, SlidersHorizontal } from 'lucide-react';
 import type { ReactNode } from 'react';
@@ -17,16 +18,16 @@ export interface ThreadPresentationSettings {
   announceCompletedReplies: boolean;
 }
 
-export const THREAD_CLASSES: Array<{ id: ThreadClassId; label: string }> = [
-  { id: 'messages', label: '用户与回复' },
-  { id: 'model', label: '模型推理与调用' },
-  { id: 'tools', label: '工具与子任务' },
-  { id: 'approvals', label: '问题与权限' },
-  { id: 'plans', label: '计划' },
-  { id: 'checks', label: '检查与审查' },
-  { id: 'files', label: '产物与完成状态' },
-  { id: 'status', label: '状态提示' },
-];
+export const THREAD_CLASSES: Array<{ id: ThreadClassId; label: string }> = localizeTable([
+  { id: 'messages', label: t("用户与回复") },
+  { id: 'model', label: t("模型推理与调用") },
+  { id: 'tools', label: t("工具与子任务") },
+  { id: 'approvals', label: t("问题与权限") },
+  { id: 'plans', label: t("计划") },
+  { id: 'checks', label: t("检查与审查") },
+  { id: 'files', label: t("产物与完成状态") },
+  { id: 'status', label: t("状态提示") },
+]);
 
 const STORAGE_KEY = 'atlas.thread-presentation.v1';
 const ALL_VISIBLE: Record<ThreadClassId, boolean> = {
@@ -123,31 +124,31 @@ export function ThreadPresentationControls({ settings, onChange }: {
 
   return <Popover open={open} onOpenChange={setOpen}>
     <PopoverTrigger asChild>
-      <Button size="sm" variant="ghost" aria-label="时间线显示设置">
-        <SlidersHorizontal aria-hidden="true" /><span>显示<span className="hidden @min-[460px]:inline"> · {MODE_LABELS[settings.mode]}</span></span><ChevronDown aria-hidden="true" />
+      <Button size="sm" variant="ghost" aria-label={t("时间线显示设置")}>
+        <SlidersHorizontal aria-hidden="true" /><span>{t("显示")}<span className="hidden @min-[460px]:inline"> · {MODE_LABELS[settings.mode]}</span></span><ChevronDown aria-hidden="true" />
       </Button>
     </PopoverTrigger>
-    <PopoverContent label="时间线显示选项" align="end" className="w-[min(350px,calc(100vw-24px))] overscroll-contain p-3">
+    <PopoverContent label={t("时间线显示选项")} align="end" className="w-[min(350px,calc(100vw-24px))] overscroll-contain p-3">
         <fieldset className="m-0 border-0 p-0">
-          <legend className="mb-2 text-[12px] font-semibold text-heading">预设</legend>
+          <legend className="mb-2 text-[12px] font-semibold text-heading">{t(`预设`)}</legend>
           <div className="grid grid-cols-2 gap-1.5">
             {MODES.map(({ id, label }) => <button key={id} type="button" aria-pressed={settings.mode === id} onClick={() => chooseMode(id)}
               className={cn('rounded-lg border px-2 py-1.5 text-left text-[12px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand', settings.mode === id ? 'border-brand bg-brand-soft text-heading' : 'border-line text-fg-2 hover:bg-hover')}>
               <span className="block">{label}</span>
-              {id === 'normal' && <span className="mt-0.5 block text-[10.5px] font-normal text-fg-3">文本完整显示，活动摘要收起</span>}
-              {id === 'thinking' && <span className="mt-0.5 block text-[10.5px] font-normal text-fg-3">显示思考，活动摘要收起</span>}
-              {id === 'verbose' && <span className="mt-0.5 block text-[10.5px] font-normal text-fg-3">展开 Atlas 已记录的全部活动</span>}
+              {id === 'normal' && <span className="mt-0.5 block text-[10.5px] font-normal text-fg-3">{t(`文本完整显示，活动摘要收起`)}</span>}
+              {id === 'thinking' && <span className="mt-0.5 block text-[10.5px] font-normal text-fg-3">{t(`显示思考，活动摘要收起`)}</span>}
+              {id === 'verbose' && <span className="mt-0.5 block text-[10.5px] font-normal text-fg-3">{t(`展开 Atlas 已记录的全部活动`)}</span>}
             </button>)}
           </div>
         </fieldset>
         <div className="my-3 border-t border-line" />
         <label className="flex items-center gap-2 text-[12px] text-fg-2">
           <input type="checkbox" checked={settings.groupByClass} onChange={(event) => onChange({ ...settings, mode: 'custom', groupByClass: event.target.checked })} />
-          按类别分组连续活动
+          {t("按类别分组连续活动")}
         </label>
         <label className="mt-2 flex items-center gap-2 text-[12px] text-fg-2">
           <input type="checkbox" checked={settings.announceCompletedReplies} onChange={(event) => onChange({ ...settings, mode: 'custom', announceCompletedReplies: event.target.checked })} />
-          屏幕阅读器朗读完成的回复
+          {t("屏幕阅读器朗读完成的回复")}
         </label>
         <div className="mt-2.5 grid gap-2">
           {THREAD_CLASSES.map(({ id, label }) => <div key={id} className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px]">
@@ -155,29 +156,29 @@ export function ThreadPresentationControls({ settings, onChange }: {
               <input type="checkbox" checked={settings.show[id]} onChange={(event) => changeClass(id, 'show', event.target.checked)} />{label}
             </label>
             <label className="flex items-center gap-1.5 text-fg-3">
-              <input type="checkbox" checked={settings.collapsed[id]} onChange={(event) => changeClass(id, 'collapsed', event.target.checked)} />默认收起
+              <input type="checkbox" checked={settings.collapsed[id]} onChange={(event) => changeClass(id, 'collapsed', event.target.checked)} />{t("默认收起")}
             </label>
           </div>)}
         </div>
         <div className="mt-3 flex flex-wrap items-center justify-between gap-1">
-          <button type="button" onClick={() => onChange(settingsForMode('everything'))} className="rounded-md px-2 py-1 text-[11.5px] text-fg-2 hover:bg-hover">重置为全部显示</button>
-          <PopoverPrimitive.Close asChild><Button size="sm" variant="ghost">完成</Button></PopoverPrimitive.Close>
+          <button type="button" onClick={() => onChange(settingsForMode('everything'))} className="rounded-md px-2 py-1 text-[11.5px] text-fg-2 hover:bg-hover">{t(`重置为全部显示`)}</button>
+          <PopoverPrimitive.Close asChild><Button size="sm" variant="ghost">{t(`完成`)}</Button></PopoverPrimitive.Close>
         </div>
     </PopoverContent>
   </Popover>;
 }
 
-const MODES: Array<{ id: ThreadPresentationMode; label: string }> = [
-  { id: 'normal', label: 'Normal · 常规' },
-  { id: 'thinking', label: 'Thinking · 思考' },
-  { id: 'verbose', label: 'Verbose · 详细' },
-  { id: 'everything', label: 'Everything · 全部' },
-  { id: 'detailed', label: 'Detailed · 详细分组' },
-  { id: 'compact', label: 'Compact · 紧凑' },
-  { id: 'quiet', label: 'Quiet · 安静' },
-  { id: 'messages', label: 'Messages only · 仅消息' },
-  { id: 'custom', label: 'Custom · 自定义' },
-];
+const MODES: Array<{ id: ThreadPresentationMode; label: string }> = localizeTable([
+  { id: 'normal', label: t("Normal · 常规") },
+  { id: 'thinking', label: t("Thinking · 思考") },
+  { id: 'verbose', label: t("Verbose · 详细") },
+  { id: 'everything', label: t("Everything · 全部") },
+  { id: 'detailed', label: t("Detailed · 详细分组") },
+  { id: 'compact', label: t("Compact · 紧凑") },
+  { id: 'quiet', label: t("Quiet · 安静") },
+  { id: 'messages', label: t("Messages only · 仅消息") },
+  { id: 'custom', label: t("Custom · 自定义") },
+]);
 const MODE_LABELS = Object.fromEntries(MODES.map(({ id, label }) => [id, label.split(' · ')[1]])) as Record<ThreadPresentationMode, string>;
 
 export function ThreadClassGroup({ classId, label, count, collapsed, children }: {
@@ -190,7 +191,7 @@ export function ThreadClassGroup({ classId, label, count, collapsed, children }:
   return <details open={!collapsed} className="my-2 rounded-xl border border-line/70 bg-surface/30" data-timeline-class={classId}>
     <summary className="flex cursor-pointer list-none items-center gap-2 rounded-xl px-3 py-2 text-[12px] text-fg-2 hover:bg-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand">
       <ChevronDown size={13} aria-hidden="true" className="shrink-0 transition-transform [details:not([open])_&]:-rotate-90" />
-      <span>{label}</span><span className="ml-auto tabular-nums text-fg-3">{count} 项</span>
+      <span>{label}</span><span className="ml-auto tabular-nums text-fg-3">{t(`${count} 项`)}</span>
     </summary>
     <div className="border-t border-line/70 px-2 py-1.5">{children}</div>
   </details>;

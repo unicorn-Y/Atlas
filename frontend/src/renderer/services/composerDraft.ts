@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import type { MentionItem } from '../components/Composer';
 
 export interface ComposerDraft {
@@ -60,7 +61,7 @@ export function serializeMentionContext(text: string, mentions: MentionItem[]): 
     resource: (item) => `- MCP 资源 ${item.label}（${item.id}）`,
     element: (item) => `- 请根据 PPT 元素引用进行精确修改：${item.label}（文件/定位：${item.id}）`,
   };
-  return `${text}\n\n引用上下文：\n${context.map((item) => instruction[item.kind as Exclude<MentionItem['kind'], 'quote'>](item)).join('\n')}`;
+  return t(`${text}\n\n引用上下文：\n${context.map((item) => instruction[item.kind as Exclude<MentionItem['kind'], 'quote'>](item)).join('\n')}`);
 }
 
 /** 消息引用芯片 → run.start 的 quoted_message_ids（去重、保持出现顺序）。 */

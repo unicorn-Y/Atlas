@@ -1,3 +1,4 @@
+import { t } from '../../services/i18n';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Boxes, RefreshCw, Search, Terminal } from 'lucide-react';
 import { Button } from '../../ui/Button';
@@ -67,8 +68,8 @@ function formatDuration(ms: number | undefined): string {
 
 /** One line describing what the answer is, so the JSON is not the only signal. */
 function summarize(answer: unknown): string {
-  if (answer === null || answer === undefined) return '（空）';
-  if (Array.isArray(answer)) return `数组，${answer.length} 项`;
+  if (answer === null || answer === undefined) return t("（空）");
+  if (Array.isArray(answer)) return t(`数组，${answer.length} 项`);
   if (typeof answer !== 'object') return String(answer);
   const record = answer as Record<string, unknown>;
   const parts: string[] = [];
@@ -182,36 +183,36 @@ export default function IntrospectionPanel({ apiBaseUrl }: { apiBaseUrl: string 
     }
   };
 
-  return <section className={styles.settingsCard} aria-label="运行时自省">
+  return <section className={styles.settingsCard} aria-label={t("运行时自省")}>
     <div className={styles.settingsCardHeading}>
       <div>
-        <h2>运行时自省</h2>
-        <p>直接问正在运行的 Atlas：接线了哪些服务、哪些接口被遮挡、工具和事件是什么样、上下文还剩多少。</p>
+        <h2>{t(`运行时自省`)}</h2>
+        <p>{t(`直接问正在运行的 Atlas：接线了哪些服务、哪些接口被遮挡、工具和事件是什么样、上下文还剩多少。`)}</p>
       </div>
       <Terminal size={18} className="text-fg-3" />
     </div>
 
-    {manifestError && <p className={styles.settingsError} role="alert">读取自省清单失败：{manifestError}</p>}
-    {loading && !manifest && <p className="m-0 text-[12.5px] text-fg-3">正在读取自省清单…</p>}
+    {manifestError && <p className={styles.settingsError} role="alert">{t(`读取自省清单失败：${manifestError}`)}</p>}
+    {loading && !manifest && <p className="m-0 text-[12.5px] text-fg-3">{t(`正在读取自省清单…`)}</p>}
 
     {manifest && <>
-      <p className="m-0 mb-2.5 text-[12px] text-fg-3">
-        {manifest.count} 个提供方、{manifest.method_count} 个只读方法。清单本身来自后端，界面不维护第二份。
-      </p>
+      <p className="m-0 mb-2.5 text-[12px] text-fg-3">{t(`
+ ${manifest.count} 个提供方、${manifest.method_count} 个只读方法。清单本身来自后端，界面不维护第二份。
+ `)}</p>
 
       <div className="mb-2.5 flex items-center gap-2 rounded-lg bg-sunken px-2.5 py-1.5 shadow-[inset_0_0_0_1px_var(--line)]">
         <Search size={14} className="shrink-0 text-fg-3" />
         <input value={filter} onChange={(event) => setFilter(event.target.value)}
-          placeholder="筛选提供方或方法…" aria-label="筛选自省提供方"
+          placeholder={t("筛选提供方或方法…")} aria-label={t("筛选自省提供方")}
           className="min-w-0 flex-1 border-0 bg-transparent text-[12.5px] text-fg outline-none" />
         <Button type="button" variant="ghost" size="icon-sm" disabled={loading}
-          aria-label="重新读取清单" title="重新读取清单" onClick={() => void loadManifest()}>
+          aria-label={t("重新读取清单")} title={t("重新读取清单")} onClick={() => void loadManifest()}>
           <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
         </Button>
       </div>
 
       <div className="grid gap-2.5 md:grid-cols-[minmax(0,220px)_minmax(0,1fr)]">
-        <div className="grid content-start gap-1" role="tablist" aria-label="自省提供方">
+        <div className="grid content-start gap-1" role="tablist" aria-label={t("自省提供方")}>
           {visibleProviders.map((item) => {
             const Icon = iconFor(item.id);
             const active = item.id === provider?.id;
@@ -223,11 +224,11 @@ export default function IntrospectionPanel({ apiBaseUrl }: { apiBaseUrl: string 
               <Icon size={14} className="mt-0.5 shrink-0" />
               <span className="grid min-w-0 gap-0.5">
                 <span className="truncate font-medium">{item.title}</span>
-                <span className="truncate text-[11px] text-fg-3">{item.id} · {item.methods.length} 个方法</span>
+                <span className="truncate text-[11px] text-fg-3">{t(`${item.id} · ${item.methods.length} 个方法`)}</span>
               </span>
             </button>;
           })}
-          {!visibleProviders.length && <p className="m-0 px-2 text-[12px] text-fg-3">没有匹配的提供方。</p>}
+          {!visibleProviders.length && <p className="m-0 px-2 text-[12px] text-fg-3">{t(`没有匹配的提供方。`)}</p>}
         </div>
 
         {provider && <div className="grid min-w-0 content-start gap-2.5">
@@ -245,26 +246,26 @@ export default function IntrospectionPanel({ apiBaseUrl }: { apiBaseUrl: string 
           {method && <>
             <p className="m-0 text-[12px] leading-[1.6] text-fg-3">{method.summary}</p>
             <label className="grid gap-1 text-[12px] text-fg-3">
-              参数（JSON 对象）
+              {t("参数（JSON 对象）")}
               <textarea value={argsText} onChange={(event) => setArgsText(event.target.value)}
                 rows={4} spellCheck={false}
                 className={`${styles.settingsCard} !p-2 font-mono text-[12px]`}
-                aria-label="自省查询参数" />
+                aria-label={t("自省查询参数")} />
             </label>
             {method.input?.properties && Object.keys(method.input.properties).length > 0
               ? <div className="grid gap-1 rounded-lg bg-sunken p-2.5 text-[11.5px] text-fg-3">
                 {Object.entries(method.input.properties).map(([name, schema]) => <div key={name} className="flex flex-wrap gap-x-1.5">
                   <code className="text-fg">{name}</code>
                   <span>{schema.type || 'any'}</span>
-                  {method.input?.required?.includes(name) && <span className="text-warn">必填</span>}
+                  {method.input?.required?.includes(name) && <span className="text-warn">{t(`必填`)}</span>}
                   {schema.description && <span className="text-fg-3">— {schema.description}</span>}
                 </div>)}
               </div>
-              : <p className="m-0 text-[11.5px] text-fg-3">这个方法不需要参数，传 {'{}'} 即可。</p>}
+              : <p className="m-0 text-[11.5px] text-fg-3">{t(`这个方法不需要参数，传 ${'{}'} 即可。`)}</p>}
             {argsError && <p className={styles.settingsError} role="alert">{argsError}</p>}
             <div className="flex items-center gap-2">
               <Button type="button" variant="primary" size="sm" disabled={busy} onClick={() => void runQuery()}>
-                {busy ? '查询中…' : '运行查询'}
+                {busy ? t("查询中…") : t("运行查询")}
               </Button>
               {envelope && <span className="text-[11.5px] text-fg-3">
                 {envelope.provider}.{envelope.method} · {formatDuration(envelope.duration_ms)}
@@ -278,7 +279,7 @@ export default function IntrospectionPanel({ apiBaseUrl }: { apiBaseUrl: string 
             <p className="m-0 text-[12px] text-fg-2">{summarize(envelope.result)}</p>
             <pre className="m-0 max-h-[420px] overflow-auto rounded-lg bg-sunken p-3 font-mono text-[11.5px] leading-[1.5] text-fg-2">{JSON.stringify(envelope.result, null, 2)}</pre>
             <p className="m-0 text-[11px] text-fg-3">
-              只读查询：自省不会写入任何状态，配置里的密钥值在离开进程前已被遮盖。
+              {t("只读查询：自省不会写入任何状态，配置里的密钥值在离开进程前已被遮盖。")}
             </p>
           </div>}
         </div>}

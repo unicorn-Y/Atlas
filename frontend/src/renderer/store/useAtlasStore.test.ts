@@ -66,7 +66,10 @@ describe('conversation creation', () => {
       .mockResolvedValueOnce({ ok: true, json: async () => ({ profiles: [] }) } as Response)
       .mockResolvedValueOnce({ ok: true, json: async () => ({ recipes: [] }) } as Response)
       .mockResolvedValueOnce({ ok: true, json: async () => REASONING_STAGES } as Response)
-      .mockResolvedValueOnce({ ok: true, json: async () => created } as Response);
+      // Blank drafts allocate a stable draft workspace before creating the row.
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ workspace_path: '/tmp/atlas-draft' }) } as Response)
+      .mockResolvedValueOnce({ ok: true, json: async () => created } as Response)
+      .mockResolvedValueOnce({ ok: true, json: async () => ({}) } as Response);
     vi.stubGlobal('fetch', fetchMock);
 
     await useAtlasStore.getState().initialize();
@@ -75,7 +78,7 @@ describe('conversation creation', () => {
     const state = useAtlasStore.getState();
     expect(state.activeConversationId).toBe(created.id);
     expect(state.conversations[0]).toMatchObject({ id: created.id, title: created.title });
-    expect(fetchMock.mock.calls[9][1]).toMatchObject({ method: 'POST' });
+    expect(fetchMock.mock.calls[10][1]).toMatchObject({ method: 'POST' });
   });
 
   it('loads history and selects each opened conversation', async () => {

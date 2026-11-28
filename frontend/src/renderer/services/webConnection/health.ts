@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 export interface BackendHealth {
   readonly healthy: boolean;
   readonly components: readonly { name: string; status: string }[];
@@ -14,14 +15,14 @@ export async function probeBackendHealth(
   fetcher: typeof fetch = fetch,
 ): Promise<BackendHealth> {
   let base: URL;
-  try { base = new URL(apiBaseUrl); } catch { throw new Error('后端地址无效。'); }
-  if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password) throw new Error('后端地址不受支持。');
+  try { base = new URL(apiBaseUrl); } catch { throw new Error(t("后端地址无效。")); }
+  if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password) throw new Error(t("后端地址不受支持。"));
   const prefix = base.pathname.replace(/\/$/, '');
   const url = new URL(`${prefix}/api/health`, base.origin);
   const response = await fetcher(url, { signal, redirect: 'error', headers: { Accept: 'application/json' } });
-  if (!response.ok) throw new Error(`后端健康检查返回 HTTP ${response.status}`);
+  if (!response.ok) throw new Error(t(`后端健康检查返回 HTTP ${response.status}`));
   const body: unknown = await response.json();
-  if (!isRecord(body)) throw new Error('后端健康检查响应格式无效。');
+  if (!isRecord(body)) throw new Error(t("后端健康检查响应格式无效。"));
   const components: Array<{ name: string; status: string }> = [];
   const values = isRecord(body.components) ? Object.entries(body.components) : [];
   for (const [name, value] of values) {

@@ -1,3 +1,4 @@
+import { localizeTable, t } from '../../services/i18n';
 /**
  * HTTP client for `/api/feedback` (see `core/atlas/api/feedback_router.py`).
  *
@@ -8,7 +9,7 @@
 
 export type FeedbackRating = 'positive' | 'negative';
 
-export const FEEDBACK_REASONS = [
+export const FEEDBACK_REASONS = localizeTable([
   { id: 'task-result', label: '答非所问' },
   { id: 'instruction-following', label: '没按指示' },
   { id: 'product-interaction', label: '交互难用' },
@@ -16,7 +17,7 @@ export const FEEDBACK_REASONS = [
   { id: 'resource-cost', label: '太慢或太费' },
   { id: 'security-privacy-permission', label: '安全与隐私' },
   { id: 'other', label: '其他' },
-] as const;
+] as const);
 
 export type FeedbackReason = typeof FEEDBACK_REASONS[number]['id'];
 
@@ -79,8 +80,8 @@ function detailMessage(body: unknown, fallback: string): string {
   if (typeof detail === 'string') return detail;
   if (typeof detail === 'object' && detail !== null) {
     const code = (detail as { code?: unknown }).code;
-    if (code === 'version-conflict') return '反馈已在另一个窗口更新，已同步为最新状态。';
-    if (code === 'target-not-found') return '这条反馈已经不在了，状态已同步。';
+    if (code === 'version-conflict') return t("反馈已在另一个窗口更新，已同步为最新状态。");
+    if (code === 'target-not-found') return t("这条反馈已经不在了，状态已同步。");
   }
   return fallback;
 }
@@ -95,11 +96,11 @@ function isItem(value: unknown): value is FeedbackItem {
 export async function listFeedback(apiBaseUrl: string, conversationId: string): Promise<FeedbackListResult> {
   try {
     const { status, body } = await request(apiBaseUrl, `/api/feedback?conversation_id=${encodeURIComponent(conversationId)}&limit=1000`);
-    if (status !== 200) return { ok: false, message: detailMessage(body, `读取反馈失败（HTTP ${status}）`) };
+    if (status !== 200) return { ok: false, message: detailMessage(body, t(`读取反馈失败（HTTP ${status}）`)) };
     const items = (body as { items?: unknown }).items;
     return { ok: true, items: Array.isArray(items) ? items.filter(isItem) : [] };
   } catch (error) {
-    return { ok: false, message: error instanceof Error ? error.message : '读取反馈失败' };
+    return { ok: false, message: error instanceof Error ? error.message : t("读取反馈失败") };
   }
 }
 
@@ -114,14 +115,14 @@ export async function putFeedback(apiBaseUrl: string, payload: FeedbackPutBody):
         ok: false,
         code: 'version-conflict',
         current: isItem(current) ? current : null,
-        message: '反馈已在另一个窗口更新，已同步为最新状态。',
+        message: t("反馈已在另一个窗口更新，已同步为最新状态。"),
       };
     }
-    if (status === 404) return { ok: false, code: 'target-not-found', message: '这条消息不是可反馈的持久化消息。' };
-    if (status === 422) return { ok: false, code: 'invalid', message: detailMessage(body, '反馈内容不合法') };
-    return { ok: false, code: status >= 500 ? 'server' : 'invalid', message: detailMessage(body, `提交反馈失败（HTTP ${status}）`) };
+    if (status === 404) return { ok: false, code: 'target-not-found', message: t("这条消息不是可反馈的持久化消息。") };
+    if (status === 422) return { ok: false, code: 'invalid', message: detailMessage(body, t("反馈内容不合法")) };
+    return { ok: false, code: status >= 500 ? 'server' : 'invalid', message: detailMessage(body, t(`提交反馈失败（HTTP ${status}）`)) };
   } catch (error) {
-    return { ok: false, code: 'network', message: error instanceof Error ? error.message : '提交反馈失败' };
+    return { ok: false, code: 'network', message: error instanceof Error ? error.message : t("提交反馈失败") };
   }
 }
 
@@ -146,13 +147,13 @@ export async function deleteFeedback(
       return {
         ok: false, code: 'version-conflict',
         current: isItem(detail?.current) ? detail.current : null,
-        message: '反馈已在另一个窗口更新，已同步为最新状态。',
+        message: t("反馈已在另一个窗口更新，已同步为最新状态。"),
       };
     }
-    if (status === 404) return { ok: false, code: 'missing', message: '这条反馈已经不在了。' };
-    return { ok: false, code: status >= 500 ? 'server' : 'missing', message: detailMessage(body, `撤销反馈失败（HTTP ${status}）`) };
+    if (status === 404) return { ok: false, code: 'missing', message: t("这条反馈已经不在了。") };
+    return { ok: false, code: status >= 500 ? 'server' : 'missing', message: detailMessage(body, t(`撤销反馈失败（HTTP ${status}）`)) };
   } catch (error) {
-    return { ok: false, code: 'network', message: error instanceof Error ? error.message : '撤销反馈失败' };
+    return { ok: false, code: 'network', message: error instanceof Error ? error.message : t("撤销反馈失败") };
   }
 }
 
@@ -189,7 +190,7 @@ export type FeedbackAuditResult =
 export async function fetchFeedbackAudit(apiBaseUrl: string, limit = 20): Promise<FeedbackAuditResult> {
   try {
     const { status, body } = await request(apiBaseUrl, `/api/feedback/audit?limit=${limit}`);
-    if (status !== 200) return { ok: false, message: detailMessage(body, `读取反馈审计失败（HTTP ${status}）`) };
+    if (status !== 200) return { ok: false, message: detailMessage(body, t(`读取反馈审计失败（HTTP ${status}）`)) };
     const value = body as Partial<FeedbackAuditSummary>;
     return {
       ok: true,
@@ -204,7 +205,7 @@ export async function fetchFeedbackAudit(apiBaseUrl: string, limit = 20): Promis
       },
     };
   } catch (error) {
-    return { ok: false, message: error instanceof Error ? error.message : '读取反馈审计失败' };
+    return { ok: false, message: error instanceof Error ? error.message : t("读取反馈审计失败") };
   }
 }
 

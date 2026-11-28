@@ -1,3 +1,4 @@
+import { t } from '../../services/i18n';
 import type { ConversationMessage } from '@atlas/backend-adapter';
 import type { AgentEvent } from '../../../types/runtime';
 
@@ -23,18 +24,18 @@ export function describeTrajectoryEvent(event: Record<string, unknown>): Traject
   const tool = typeof data.name === 'string' ? data.name : typeof data.tool_name === 'string' ? data.tool_name : '工具';
   const content = typeof data.content === 'string' ? data.content : undefined;
   switch (type) {
-    case 'tool.started': return { label: `开始工具 · ${tool}`, detail: text(data.arguments) };
-    case 'tool.completed': return { label: data.is_error === true || data.status === 'failed' ? `工具失败 · ${tool}` : `完成工具 · ${tool}`,
+    case 'tool.started': return { label: t(`开始工具 · ${tool}`), detail: text(data.arguments) };
+    case 'tool.completed': return { label: data.is_error === true || data.status === 'failed' ? t(`工具失败 · ${tool}`) : t(`完成工具 · ${tool}`),
       detail: typeof data.content === 'string' ? data.content : text(data.result) };
-    case 'tool.output': return { label: `工具输出 · ${tool}`, detail: content };
-    case 'message.delta': return { label: '生成回复', detail: content };
-    case 'message.completed': return { label: data.role === 'user' ? '用户消息' : '助手回复', detail: content };
-    case 'approval.required': return { label: `等待审批 · ${typeof data.tool_name === 'string' ? data.tool_name : '请求'}` };
-    case 'approval.responded': return { label: '审批已处理', detail: typeof data.outcome === 'string' ? data.outcome : undefined };
-    case 'goal.updated': return { label: '目标更新', detail: typeof data.message === 'string' ? data.message : undefined };
-    case 'run.completed': return { label: '运行完成' };
-    case 'run.failed': return { label: '运行失败', detail: typeof data.error === 'string' ? data.error : undefined };
-    case 'run.cancelled': return { label: '运行已取消' };
+    case 'tool.output': return { label: t(`工具输出 · ${tool}`), detail: content };
+    case 'message.delta': return { label: t("生成回复"), detail: content };
+    case 'message.completed': return { label: data.role === 'user' ? t("用户消息") : t("助手回复"), detail: content };
+    case 'approval.required': return { label: t(`等待审批 · ${typeof data.tool_name === 'string' ? data.tool_name : t("请求")}`) };
+    case 'approval.responded': return { label: t("审批已处理"), detail: typeof data.outcome === 'string' ? data.outcome : undefined };
+    case 'goal.updated': return { label: t("目标更新"), detail: typeof data.message === 'string' ? data.message : undefined };
+    case 'run.completed': return { label: t("运行完成") };
+    case 'run.failed': return { label: t("运行失败"), detail: typeof data.error === 'string' ? data.error : undefined };
+    case 'run.cancelled': return { label: t("运行已取消") };
     default: return { label: type };
   }
 }
@@ -187,7 +188,7 @@ function contentText(value: unknown): string {
       const record = asRecord(item);
       if (!record) return previewValue(item, 300);
       if (typeof record.text === 'string') return record.text;
-      if (record.type === 'image') return '[图片]';
+      if (record.type === 'image') return t("[图片]");
       return previewValue(record, 300);
     }).join('\n');
   }
@@ -229,7 +230,7 @@ function todoSummary(value: Record<string, unknown>): string | undefined {
   const todos = Array.isArray(value.todos) ? value.todos : undefined;
   if (!todos?.length) return undefined;
   const done = todos.filter((item) => asRecord(item)?.status === 'completed').length;
-  return `${todos.length} 项待办，${done} 项完成`;
+  return t(`${todos.length} 项待办，${done} 项完成`);
 }
 
 interface TurnSeed { time: number; prompt: string; turnNumber: number }
@@ -289,9 +290,9 @@ function toolFailed(data: Record<string, unknown>): boolean {
 /** Human-readable elapsed time for a tool call or turn. */
 export function formatDurationMs(ms?: number): string {
   if (ms === undefined || !Number.isFinite(ms) || ms < 0) return '';
-  if (ms < 1000) return '不到 1 秒';
+  if (ms < 1000) return t("不到 1 秒");
   const seconds = Math.round(ms / 1000);
-  if (seconds < 60) return `${seconds} 秒`;
+  if (seconds < 60) return t(`${seconds} 秒`);
   const minutes = Math.floor(seconds / 60);
   const rest = seconds % 60;
   return rest ? `${minutes} 分 ${rest} 秒` : `${minutes} 分`;
@@ -347,7 +348,7 @@ export function buildTrajectoryTurns({ events, messages = [], runStatus }: Traje
     switch (event.type) {
       case 'tool.started': {
         const entry = push({
-          id: event.id, type: event.type, label: `开始工具 · ${toolName}`, timestamp: event.timestamp,
+          id: event.id, type: event.type, label: t(`开始工具 · ${toolName}`), timestamp: event.timestamp,
           state: 'running', tool: { name: toolName, callId, inputPreview: args === undefined ? undefined : previewValue(args, 500) },
           file: navigationTargetFromArguments(args),
         });
@@ -370,7 +371,7 @@ export function buildTrajectoryTurns({ events, messages = [], runStatus }: Traje
           }
         } else {
           push({
-            id: event.id, type: event.type, label: failed ? `工具失败 · ${toolName}` : `完成工具 · ${toolName}`,
+            id: event.id, type: event.type, label: failed ? t(`工具失败 · ${toolName}`) : t(`完成工具 · ${toolName}`),
             timestamp: event.timestamp, state: failed ? 'failed' : 'ok',
             tool: { name: toolName, callId, inputPreview: args === undefined ? undefined : previewValue(args, 500), outputPreview },
             file: navigationTargetFromArguments(args),
@@ -385,7 +386,7 @@ export function buildTrajectoryTurns({ events, messages = [], runStatus }: Traje
           if (chunk) existing.tool = { ...existing.tool, name: toolName, outputPreview: previewValue(`${existing.tool?.outputPreview ?? ''}${existing.tool?.outputPreview ? '\n' : ''}${chunk}`, 1200) };
         } else if (chunk) {
           push({
-            id: event.id, type: event.type, label: `工具输出 · ${toolName}`, timestamp: event.timestamp,
+            id: event.id, type: event.type, label: t(`工具输出 · ${toolName}`), timestamp: event.timestamp,
             state: 'info', tool: { name: toolName, callId, outputPreview: previewValue(chunk, 1200) },
           });
         }
@@ -394,7 +395,7 @@ export function buildTrajectoryTurns({ events, messages = [], runStatus }: Traje
       case 'approval.required': {
         const approvalId = nonEmptyString(data.approval_id) ?? nonEmptyString(data.event_id);
         const entry = push({
-          id: event.id, type: event.type, label: `等待审批 · ${toolName}`, timestamp: event.timestamp,
+          id: event.id, type: event.type, label: t(`等待审批 · ${toolName}`), timestamp: event.timestamp,
           state: 'running', detail: nonEmptyString(data.reason) ?? nonEmptyString(data._approval_reason),
           tool: { name: toolName, callId, inputPreview: args === undefined ? undefined : previewValue(args, 500) },
           file: navigationTargetFromArguments(args),
@@ -411,7 +412,7 @@ export function buildTrajectoryTurns({ events, messages = [], runStatus }: Traje
           existing.label = `审批已处理 · ${existing.tool?.name ?? toolName}`;
           existing.detail = outcome;
         } else {
-          push({ id: event.id, type: event.type, label: `审批已处理 · ${toolName}`, timestamp: event.timestamp, state: 'info', detail: outcome });
+          push({ id: event.id, type: event.type, label: t(`审批已处理 · ${toolName}`), timestamp: event.timestamp, state: 'info', detail: outcome });
         }
         break;
       }
@@ -419,35 +420,35 @@ export function buildTrajectoryTurns({ events, messages = [], runStatus }: Traje
         if (data.role === 'user') break;
         const content = nonEmptyString(data.content);
         if (!content) break;
-        push({ id: event.id, type: event.type, label: '助手回复', timestamp: event.timestamp, state: 'info', detail: previewValue(content, 800) });
+        push({ id: event.id, type: event.type, label: t("助手回复"), timestamp: event.timestamp, state: 'info', detail: previewValue(content, 800) });
         break;
       }
       case 'run.plan.updated':
       case 'run.plan.proposed': {
         push({
           id: event.id, type: event.type, timestamp: event.timestamp, state: 'info',
-          label: event.type === 'run.plan.proposed' ? '计划待批准' : '计划已更新',
+          label: event.type === 'run.plan.proposed' ? t("计划待批准") : t("计划已更新"),
           detail: planSummary(data),
         });
         break;
       }
       case 'run.todos': {
-        push({ id: event.id, type: event.type, label: '待办更新', timestamp: event.timestamp, state: 'info', detail: todoSummary(data) });
+        push({ id: event.id, type: event.type, label: t("待办更新"), timestamp: event.timestamp, state: 'info', detail: todoSummary(data) });
         break;
       }
       case 'subtask.started': {
         const title = nonEmptyString(data.title) ?? nonEmptyString(data.description) ?? nonEmptyString(data.subtask_id) ?? '子任务';
-        push({ id: event.id, type: event.type, label: `子任务开始 · ${title}`, timestamp: event.timestamp, state: 'running' });
+        push({ id: event.id, type: event.type, label: t(`子任务开始 · ${title}`), timestamp: event.timestamp, state: 'running' });
         break;
       }
       case 'subtask.completed': {
         const title = nonEmptyString(data.title) ?? nonEmptyString(data.subtask_id) ?? '子任务';
         const failed = data.status === 'failed' || data.is_error === true;
-        push({ id: event.id, type: event.type, label: `${failed ? '子任务失败' : '子任务完成'} · ${title}`, timestamp: event.timestamp, state: failed ? 'failed' : 'ok' });
+        push({ id: event.id, type: event.type, label: `${failed ? t("子任务失败") : t("子任务完成")} · ${title}`, timestamp: event.timestamp, state: failed ? 'failed' : 'ok' });
         break;
       }
       case 'check.results': {
-        push({ id: event.id, type: event.type, label: '检查结果', timestamp: event.timestamp, state: 'info', detail: previewValue(data, 600) });
+        push({ id: event.id, type: event.type, label: t("检查结果"), timestamp: event.timestamp, state: 'info', detail: previewValue(data, 600) });
         break;
       }
       case 'review.findings': {
@@ -456,7 +457,7 @@ export function buildTrajectoryTurns({ events, messages = [], runStatus }: Traje
         const findingPath = first ? nonEmptyString(first.file) : undefined;
         const findingLine = first && typeof first.line === 'number' && first.line > 0 ? first.line : undefined;
         push({
-          id: event.id, type: event.type, label: `代码评审 · ${findings.length} 条发现`, timestamp: event.timestamp, state: 'info',
+          id: event.id, type: event.type, label: t(`代码评审 · ${findings.length} 条发现`), timestamp: event.timestamp, state: 'info',
           detail: previewValue(findings.slice(0, 3), 600),
           file: findingPath ? { path: findingPath, line: findingLine } : undefined,
         });
@@ -466,7 +467,7 @@ export function buildTrajectoryTurns({ events, messages = [], runStatus }: Traje
         const diagnostics = Array.isArray(data.diagnostics) ? data.diagnostics : [];
         const diagnosticPath = nonEmptyString(data.path);
         push({
-          id: event.id, type: event.type, label: `LSP 诊断 · ${diagnostics.length} 条`, timestamp: event.timestamp, state: 'info',
+          id: event.id, type: event.type, label: t(`LSP 诊断 · ${diagnostics.length} 条`), timestamp: event.timestamp, state: 'info',
           detail: previewValue(diagnostics.slice(0, 3), 500),
           file: diagnosticPath ? { path: diagnosticPath } : undefined,
         });
@@ -475,28 +476,28 @@ export function buildTrajectoryTurns({ events, messages = [], runStatus }: Traje
       case 'artifact.updated': {
         const path = nonEmptyString(data.path);
         push({
-          id: event.id, type: event.type, label: `产物更新 · ${nonEmptyString(data.name) ?? path ?? '文件'}`,
+          id: event.id, type: event.type, label: t(`产物更新 · ${nonEmptyString(data.name) ?? path ?? t("文件")}`),
           timestamp: event.timestamp, state: 'info', detail: nonEmptyString(data.summary), file: path ? { path } : undefined,
         });
         break;
       }
       case 'run.failed': {
         push({
-          id: event.id, type: event.type, label: '运行失败', timestamp: event.timestamp, state: 'failed',
+          id: event.id, type: event.type, label: t("运行失败"), timestamp: event.timestamp, state: 'failed',
           detail: nonEmptyString(data.error) ?? nonEmptyString(data.detail) ?? nonEmptyString(data.reason),
         });
         break;
       }
       case 'run.completed': {
-        push({ id: event.id, type: event.type, label: '运行完成', timestamp: event.timestamp, state: 'ok' });
+        push({ id: event.id, type: event.type, label: t("运行完成"), timestamp: event.timestamp, state: 'ok' });
         break;
       }
       case 'run.cancelled': {
-        push({ id: event.id, type: event.type, label: '运行已取消', timestamp: event.timestamp, state: 'cancelled', detail: nonEmptyString(data.reason) });
+        push({ id: event.id, type: event.type, label: t("运行已取消"), timestamp: event.timestamp, state: 'cancelled', detail: nonEmptyString(data.reason) });
         break;
       }
       case 'goal.updated': {
-        push({ id: event.id, type: event.type, label: '目标更新', timestamp: event.timestamp, state: 'info', detail: nonEmptyString(data.message) ?? nonEmptyString(data.reason) });
+        push({ id: event.id, type: event.type, label: t("目标更新"), timestamp: event.timestamp, state: 'info', detail: nonEmptyString(data.message) ?? nonEmptyString(data.reason) });
         break;
       }
       default:

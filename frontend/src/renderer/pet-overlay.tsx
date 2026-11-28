@@ -1,3 +1,4 @@
+import { localizeTable, t } from './services/i18n';
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { X } from 'lucide-react';
@@ -9,7 +10,7 @@ import './pet-overlay.css';
 
 type Pet = PetAppearance & { id: string };
 type Catalog = { pets: Pet[]; active_id: string };
-const labels = { idle: '陪伴中', running: '正在帮忙', waiting: '等你处理' } as const;
+const labels = localizeTable({ idle: '陪伴中', running: '正在帮忙', waiting: '等你处理' } as const);
 
 function PetOverlay() {
   const [pet, setPet] = useState<Pet>();
@@ -34,8 +35,8 @@ function PetOverlay() {
   }, [apiBaseUrl, desktop]);
   const name = pet?.name || 'Atlas 小伙伴';
   const hide = () => desktop?.hidePetOverlay?.();
-  return <main className="pet" data-status={state} aria-label="Atlas 桌宠" onKeyDown={(event) => { if (event.key === 'Escape') hide(); }}>
-    <Button size="icon-sm" variant="ghost" className="pet-close desktop-float" aria-label="隐藏桌宠" title="隐藏桌宠（Esc）" onClick={hide}><X aria-hidden="true" /></Button>
+  return <main className="pet" data-status={state} aria-label={t("Atlas 桌宠")} onKeyDown={(event) => { if (event.key === 'Escape') hide(); }}>
+    <Button size="icon-sm" variant="ghost" className="pet-close desktop-float" aria-label={t("隐藏桌宠")} title={t("隐藏桌宠（Esc）")} onClick={hide}><X aria-hidden="true" /></Button>
     <PetAvatar pet={pet} apiBaseUrl={apiBaseUrl} />
     <div className="pet-caption desktop-float">
       <span className="pet-name" title={name}>{name}</span>

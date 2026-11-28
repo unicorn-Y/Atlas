@@ -1,3 +1,4 @@
+import { localizeTable, t } from '../../services/i18n';
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../../services/api';
 import { usePanelAlive } from './panelLifecycle';
@@ -41,7 +42,7 @@ const TONE: Record<string, string> = {
   unavailable: 'bg-[var(--danger-soft)] text-[var(--danger)]',
 };
 
-const LABEL: Record<string, string> = { ok: '正常', degraded: '降级', unavailable: '不可用' };
+const LABEL: Record<string, string> = localizeTable({ ok: '正常', degraded: '降级', unavailable: '不可用' });
 
 export default function CapabilityPanel({ apiBaseUrl }: { apiBaseUrl: string }) {
   const alive = usePanelAlive();
@@ -69,38 +70,38 @@ export default function CapabilityPanel({ apiBaseUrl }: { apiBaseUrl: string }) 
   return (
     <div className="grid gap-2">
       <div className="flex flex-wrap items-center gap-2">
-        <strong className="text-[12px]">能力体检</strong>
+        <strong className="text-[12px]">{t(`能力体检`)}</strong>
         {report ? (
           <span className={`rounded-full px-2 py-0.5 text-[11px] ${TONE[report.status] ?? 'bg-sunken text-fg-3'}`}>
             {LABEL[report.status] ?? report.status} · {report.summary.ok}/{report.summary.total}
           </span>
         ) : null}
-        {report ? <span className="text-[10.5px] text-fg-3">耗时 {report.duration_ms} ms{report.cached ? ' · 来自缓存' : ''}</span> : null}
+        {report ? <span className="text-[10.5px] text-fg-3">{t(`耗时 ${report.duration_ms} ms${report.cached ? ' · 来自缓存' : ''}`)}</span> : null}
         <div className="ml-auto flex gap-2">
           <button
             type="button"
             onClick={() => void load()}
             disabled={busy}
             className="rounded border border-line px-2.5 py-1 text-[11px] disabled:opacity-50"
-            title="重新检查本机各项能力（不花模型额度）"
+            title={t("重新检查本机各项能力（不花模型额度）")}
           >
-            {busy ? '检查中…' : '重新检查'}
+            {busy ? t("检查中…") : t("重新检查")}
           </button>
           <button
             type="button"
             onClick={() => void load({ recheckModel: true })}
             disabled={busy}
             className="rounded border border-line px-2.5 py-1 text-[11px] text-fg-2 disabled:opacity-50"
-            title="顺便重新向模型问一句 OK，会消耗一次极小的真实请求"
+            title={t("顺便重新向模型问一句 OK，会消耗一次极小的真实请求")}
           >
-            重新测一次模型
+            {t("重新测一次模型")}
           </button>
         </div>
       </div>
       <p className="m-0 text-[11px] text-fg-3">
-        每项都是真跑一次，不是看启动状态。模型那项十分钟内复用上次结论，所以点「重新检查」不会花钱。
+        {t("每项都是真跑一次，不是看启动状态。模型那项十分钟内复用上次结论，所以点「重新检查」不会花钱。")}
       </p>
-      {error ? <p role="alert" className="m-0 text-[11.5px] text-danger">读取能力状态失败：{error}</p> : null}
+      {error ? <p role="alert" className="m-0 text-[11.5px] text-danger">{t(`读取能力状态失败：${error}`)}</p> : null}
       {report?.failing.length ? (
         <ul className="grid gap-1.5">
           {report.failing.map((probe) => (
@@ -111,16 +112,16 @@ export default function CapabilityPanel({ apiBaseUrl }: { apiBaseUrl: string }) 
                 <span className="ml-auto text-[10px] text-fg-3">{probe.latency_ms} ms</span>
               </div>
               <p className="my-1 break-words text-fg-2">{probe.detail}</p>
-              {probe.remediation ? <p className="m-0 text-[11px] text-fg-3">怎么修：{probe.remediation}</p> : null}
+              {probe.remediation ? <p className="m-0 text-[11px] text-fg-3">{t(`怎么修：${probe.remediation}`)}</p> : null}
             </li>
           ))}
         </ul>
       ) : report ? (
-        <p className="m-0 text-[11.5px] text-[var(--ok)]">全部能力都正常，没有需要处理的问题。</p>
+        <p className="m-0 text-[11.5px] text-[var(--ok)]">{t(`全部能力都正常，没有需要处理的问题。`)}</p>
       ) : null}
       {report && !report.failing.length ? (
         <details className="rounded-lg bg-sunken p-2 text-[11px]">
-          <summary className="cursor-pointer text-fg-2">展开看每项耗时（{report.probes.length} 项）</summary>
+          <summary className="cursor-pointer text-fg-2">{t(`展开看每项耗时（${report.probes.length} 项）`)}</summary>
           <ul className="mt-1 grid gap-0.5">
             {report.probes.map((probe) => (
               <li key={probe.id} className="flex gap-2">

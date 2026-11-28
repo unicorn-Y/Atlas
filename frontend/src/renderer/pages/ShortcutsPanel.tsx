@@ -1,3 +1,4 @@
+import { t } from '../services/i18n';
 import { useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { Plus, RotateCcw, X } from 'lucide-react';
 import {
@@ -139,18 +140,18 @@ export default function ShortcutsPanel({ models = [], apiBaseUrl }: { models?: M
     <div className="mb-3 grid gap-3 rounded-xl bg-sunken p-3">
       <div className="flex flex-wrap items-center gap-2">
         <div className="min-w-[180px] flex-1">
-          <div className="text-[12.5px] font-medium text-fg-2">快捷键参考</div>
-          <p className="m-0 text-[11.5px] text-fg-3">在一个列表里搜索、查看并直接录入；点按键开始录制。</p>
+          <div className="text-[12.5px] font-medium text-fg-2">{t(`快捷键参考`)}</div>
+          <p className="m-0 text-[11.5px] text-fg-3">{t(`在一个列表里搜索、查看并直接录入；点按键开始录制。`)}</p>
         </div>
         <button
           type="button"
           data-open-shortcut-reference
           onClick={() => window.dispatchEvent(new Event('atlas:open-shortcut-reference'))}
           className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-surface px-3 text-[12px] text-fg hover:bg-hover"
-        >打开参考 <Kbd>{referenceShortcutLabel()}</Kbd></button>
+        >{t("打开参考")} <Kbd>{referenceShortcutLabel()}</Kbd></button>
       </div>
-      <label className="flex items-center gap-2 text-[12.5px] text-fg-2"><input type="checkbox" checked={showHints} onChange={(event) => { const enabled = event.target.checked; setShowHints(enabled); try { localStorage.setItem('atlas.shortcut-hints', String(enabled)); } catch { /* storage unavailable */ } window.dispatchEvent(new Event('atlas:shortcut-hints')); }} />在输入框下方显示按键提示</label>
-      <div className="grid gap-1.5"><span className="text-[12.5px] font-medium text-fg-2">Ctrl+P 模型循环</span><p className="m-0 text-[11.5px] text-fg-3">勾选常用模型；未选时会循环所有已配置模型。</p>{models.map((model) => <label key={model.id} className="flex items-center gap-2 text-[12px] text-fg-2"><input type="checkbox" checked={cycleModels.includes(model.id)} onChange={(event) => { const next = event.target.checked ? [...cycleModels, model.id] : cycleModels.filter((id) => id !== model.id); setCycleModels(next); try { localStorage.setItem('atlas.model-cycle', JSON.stringify(next)); } catch { /* storage unavailable */ } }} />{model.name ?? model.id}</label>)}</div>
+      <label className="flex items-center gap-2 text-[12.5px] text-fg-2"><input type="checkbox" checked={showHints} onChange={(event) => { const enabled = event.target.checked; setShowHints(enabled); try { localStorage.setItem('atlas.shortcut-hints', String(enabled)); } catch { /* storage unavailable */ } window.dispatchEvent(new Event('atlas:shortcut-hints')); }} />{t("在输入框下方显示按键提示")}</label>
+      <div className="grid gap-1.5"><span className="text-[12.5px] font-medium text-fg-2">{t(`Ctrl+P 模型循环`)}</span><p className="m-0 text-[11.5px] text-fg-3">{t(`勾选常用模型；未选时会循环所有已配置模型。`)}</p>{models.map((model) => <label key={model.id} className="flex items-center gap-2 text-[12px] text-fg-2"><input type="checkbox" checked={cycleModels.includes(model.id)} onChange={(event) => { const next = event.target.checked ? [...cycleModels, model.id] : cycleModels.filter((id) => id !== model.id); setCycleModels(next); try { localStorage.setItem('atlas.model-cycle', JSON.stringify(next)); } catch { /* storage unavailable */ } }} />{model.name ?? model.id}</label>)}</div>
     </div>
     <KeybindingsConflictNotice
       conflict={conflict}
@@ -166,8 +167,8 @@ export default function ShortcutsPanel({ models = [], apiBaseUrl }: { models?: M
         type="search"
         value={query}
         onChange={(event) => setQuery(event.target.value)}
-        placeholder="搜索操作或快捷键"
-        aria-label="搜索操作或快捷键"
+        placeholder={t("搜索操作或快捷键")}
+        aria-label={t("搜索操作或快捷键")}
         className="h-9 rounded-lg border border-line bg-sheet px-3 text-[13px] text-fg outline-none placeholder:text-fg-3 focus:border-brand"
       />
       <div className="flex items-center gap-2">
@@ -176,13 +177,13 @@ export default function ShortcutsPanel({ models = [], apiBaseUrl }: { models?: M
           onClick={() => { setSearchRecording((active) => !active); setRecording(null); setNote(''); }}
           onKeyDown={recordSearchKey}
           onBlur={() => { if (searchRecording) setSearchRecording(false); }}
-          aria-label="按快捷键搜索"
+          aria-label={t("按快捷键搜索")}
           className={cn('h-7 rounded-md px-2 text-[12px]', searchRecording ? 'bg-brand-soft text-fg' : 'text-fg-3 hover:bg-hover hover:text-fg')}
-        >{searchRecording ? '按下要搜索的组合键…' : '按键搜索'}</button>
+        >{searchRecording ? t("按下要搜索的组合键…") : t("按键搜索")}</button>
         {keyFilter && <button type="button" onClick={() => { setKeyFilter(''); setNote(''); }} className="text-[12px] text-fg-3 hover:text-fg">
-          清除 {keyFilter} <X size={12} className="inline" />
+          {t("清除")} {keyFilter} <X size={12} className="inline" />
         </button>}
-        <span className="flex-1 text-right text-[12px] text-fg-3">可按操作名称或组合键过滤</span>
+        <span className="flex-1 text-right text-[12px] text-fg-3">{t(`可按操作名称或组合键过滤`)}</span>
       </div>
     </div>
 
@@ -194,7 +195,7 @@ export default function ShortcutsPanel({ models = [], apiBaseUrl }: { models?: M
           {item.label}{item.hint && <small className="ml-2 text-[12px] text-fg-3">{item.hint}</small>}
         </div>
         <div className="flex min-w-[160px] flex-wrap items-center justify-end gap-1">
-          {combos.length === 0 && <span className="px-2 text-[12px] text-fg-3">未设置</span>}
+          {combos.length === 0 && <span className="px-2 text-[12px] text-fg-3">{t(`未设置`)}</span>}
           {combos.map((combo, index) => {
             const target = { action: item.action, bindingIndex: index };
             const active = recording?.action === item.action && recording.bindingIndex === index;
@@ -204,15 +205,15 @@ export default function ShortcutsPanel({ models = [], apiBaseUrl }: { models?: M
                 onClick={() => { setRecording(active ? null : target); setSearchRecording(false); setNote(''); }}
                 onKeyDown={(event) => { if (active) record(target, event); }}
                 onBlur={() => { if (active) setRecording(null); }}
-                aria-label={`修改「${item.label}」的第 ${index + 1} 组快捷键`}
+                aria-label={t(`修改「${item.label}」的第 ${index + 1} 组快捷键`)}
                 className={cn('flex h-7 items-center gap-1 rounded px-1.5 text-[12px]', active ? 'bg-brand-soft text-fg shadow-[inset_0_0_0_1px_var(--brand)]' : 'text-fg-3 hover:text-fg')}
               >
-                {active ? '按下新组合键…' : combo.split('+').map((key, keyIndex) => <Kbd key={`${key}-${keyIndex}`}>{key}</Kbd>)}
+                {active ? t("按下新组合键…") : combo.split('+').map((key, keyIndex) => <Kbd key={`${key}-${keyIndex}`}>{key}</Kbd>)}
               </button>
               <button
                 type="button"
-                title="清除这组快捷键"
-                aria-label={`清除「${item.label}」的第 ${index + 1} 组快捷键`}
+                title={t("清除这组快捷键")}
+                aria-label={t(`清除「${item.label}」的第 ${index + 1} 组快捷键`)}
                 onClick={() => {
                   const next = combos.filter((_, currentIndex) => currentIndex !== index);
                   update(
@@ -232,15 +233,15 @@ export default function ShortcutsPanel({ models = [], apiBaseUrl }: { models?: M
             onClick={() => { setRecording(recording?.action === item.action && recording.bindingIndex === null ? null : { action: item.action, bindingIndex: null }); setSearchRecording(false); setNote(''); }}
             onKeyDown={(event) => { if (recording?.action === item.action && recording.bindingIndex === null) record({ action: item.action, bindingIndex: null }, event); }}
             onBlur={() => { if (recording?.action === item.action && recording.bindingIndex === null) setRecording(null); }}
-            aria-label={`为「${item.label}」添加快捷键`}
-            title="添加另一组快捷键"
+            aria-label={t(`为「${item.label}」添加快捷键`)}
+            title={t("添加另一组快捷键")}
             className={cn('grid h-7 min-w-7 place-items-center rounded-md px-1 text-fg-3 hover:bg-hover hover:text-fg', recording?.action === item.action && recording.bindingIndex === null && 'bg-brand-soft text-fg')}
-          >{recording?.action === item.action && recording.bindingIndex === null ? '按键…' : <Plus size={14} />}</button>
+          >{recording?.action === item.action && recording.bindingIndex === null ? t("按键…") : <Plus size={14} />}</button>
         </div>
         <button
           type="button"
-          title="恢复默认"
-          aria-label={`恢复「${item.label}」的默认快捷键`}
+          title={t("恢复默认")}
+          aria-label={t(`恢复「${item.label}」的默认快捷键`)}
           disabled={isDefault}
           onClick={() => restoreAction(item.action)}
           className="grid size-7 place-items-center rounded-md text-fg-3 hover:bg-hover hover:text-fg disabled:invisible"
@@ -248,10 +249,10 @@ export default function ShortcutsPanel({ models = [], apiBaseUrl }: { models?: M
       </div>;
     })}
 
-    {visibleShortcuts.length === 0 && <div className="px-2 py-4 text-center text-[12.5px] text-fg-3">没有匹配的快捷键</div>}
+    {visibleShortcuts.length === 0 && <div className="px-2 py-4 text-center text-[12.5px] text-fg-3">{t(`没有匹配的快捷键`)}</div>}
     <div className="mt-2 flex items-center gap-3 text-[12.5px] text-fg-3">
-      <span className="flex-1" role="status">{note || '点按键开始录入。Esc 取消，Backspace 或 Delete 清除当前绑定。'}</span>
-      {changed && <button type="button" onClick={() => { update(defaults, { kind: 'reset-all', defaults }); setRecording(null); setSearchRecording(false); setNote('已全部恢复默认'); }} className="text-fg-2 hover:text-fg">全部恢复默认</button>}
+      <span className="flex-1" role="status">{note || t("点按键开始录入。Esc 取消，Backspace 或 Delete 清除当前绑定。")}</span>
+      {changed && <button type="button" onClick={() => { update(defaults, { kind: 'reset-all', defaults }); setRecording(null); setSearchRecording(false); setNote('已全部恢复默认'); }} className="text-fg-2 hover:text-fg">{t(`全部恢复默认`)}</button>}
     </div>
   </div>;
 }

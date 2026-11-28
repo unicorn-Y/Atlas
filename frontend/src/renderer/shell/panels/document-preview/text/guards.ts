@@ -4,6 +4,7 @@
  * 全部是纯函数（除 TextDecoder 外无环境依赖），方便测试；界面层只负责把
  * 结论翻译成提示文案。
  */
+import { t } from '../../../../services/i18n';
 import type { DocumentContent } from '../document/contract';
 
 /** 单次文本预览最多展示的字节数（与后端 512 KB 的截断保持一致）。 */
@@ -110,10 +111,10 @@ export function truncationNotice(truncated: boolean): string | undefined {
 /** 大文件提示；未超过 {@link LARGE_FILE_BYTES} 时为 undefined。 */
 export function largeFileNotice(bytes: number): string | undefined {
   if (!Number.isFinite(bytes) || bytes <= LARGE_FILE_BYTES) return undefined;
-  return `文件共 ${(bytes / (1024 * 1024)).toFixed(1)} MB，预览可能较慢。`;
+  return t(`文件共 ${(bytes / (1024 * 1024)).toFixed(1)} MB，预览可能较慢。`);
 }
 
 /** 二进制内容的提示。 */
 export function binaryNotice(): string {
-  return '这是二进制文件，不能按文本预览。';
+  return t("这是二进制文件，不能按文本预览。");
 }

@@ -1,3 +1,4 @@
+import { t } from '../../services/i18n';
 import { useEffect, useState } from 'react';
 import { useAtlasStore } from '../../store/useAtlasStore';
 import { Button } from '../../ui/Button';
@@ -52,53 +53,53 @@ export default function AgentIdentityTab({ agent }: { agent: PersistentAgentReco
   };
 
   return <div className="grid max-w-[640px] gap-5">
-    <section className="grid gap-3" aria-label="身份与模型">
-      <SectionTitle hint="名字不改，其他随时可改">身份与模型</SectionTitle>
-      <label className="grid gap-1 text-[12.5px] text-fg-2">一句话职责
+    <section className="grid gap-3" aria-label={t("身份与模型")}>
+      <SectionTitle hint={t("名字不改，其他随时可改")}>{t(`身份与模型`)}</SectionTitle>
+      <label className="grid gap-1 text-[12.5px] text-fg-2">{t("一句话职责")}
         <input value={form.description} onChange={(event) => patch({ description: event.target.value })} className={field} />
       </label>
       <div className="grid gap-3 sm:grid-cols-2">
-        <label className="grid gap-1 text-[12.5px] text-fg-2">模型
+        <label className="grid gap-1 text-[12.5px] text-fg-2">{t("模型")}
           <select value={form.model} onChange={(event) => patch({ model: event.target.value })} className={field}>
-            <option value="">跟随全局模型</option>
+            <option value="">{t(`跟随全局模型`)}</option>
             {models.map((model) => <option key={model.id} value={model.id}>{model.name || model.id}</option>)}
           </select>
         </label>
-        <label className="grid gap-1 text-[12.5px] text-fg-2">推理档位
+        <label className="grid gap-1 text-[12.5px] text-fg-2">{t("推理档位")}
           <select value={form.reasoning} onChange={(event) => patch({ reasoning: event.target.value })} className={field}>
-            <option value="">默认</option>
+            <option value="">{t(`默认`)}</option>
             {(['minimal', 'low', 'medium', 'high'] as const).map((effort) => <option key={effort} value={effort}>{effort}</option>)}
           </select>
         </label>
       </div>
     </section>
 
-    <section className="grid gap-3" aria-label="常驻指令">
-      <SectionTitle hint="这段文字会跟着它的每一次运行">常驻指令</SectionTitle>
-      <label className="grid gap-1 text-[12.5px] text-fg-2">它的长期记忆和做事方式
+    <section className="grid gap-3" aria-label={t("常驻指令")}>
+      <SectionTitle hint={t("这段文字会跟着它的每一次运行")}>{t(`常驻指令`)}</SectionTitle>
+      <label className="grid gap-1 text-[12.5px] text-fg-2">{t("它的长期记忆和做事方式")}
         <textarea rows={7} value={form.instructions} onChange={(event) => patch({ instructions: event.target.value })}
           className={cn(fieldArea, 'resize-y')} />
       </label>
     </section>
 
-    <section className="grid gap-3" aria-label="工具与工作目录">
-      <SectionTitle hint="留空即不限制">工具与工作目录</SectionTitle>
+    <section className="grid gap-3" aria-label={t("工具与工作目录")}>
+      <SectionTitle hint={t("留空即不限制")}>{t(`工具与工作目录`)}</SectionTitle>
       <div className="grid gap-3 sm:grid-cols-2">
-        <label className="grid gap-1 text-[12.5px] text-fg-2">只许用的工具（逗号分隔，留空不限制）
+        <label className="grid gap-1 text-[12.5px] text-fg-2">{t("只许用的工具（逗号分隔，留空不限制）")}
           <input value={form.allow} onChange={(event) => patch({ allow: event.target.value })} placeholder="read, write, browser" className={cn(field, 'font-mono text-[12px]')} />
         </label>
-        <label className="grid gap-1 text-[12.5px] text-fg-2">禁用的工具
+        <label className="grid gap-1 text-[12.5px] text-fg-2">{t("禁用的工具")}
           <input value={form.deny} onChange={(event) => patch({ deny: event.target.value })} placeholder="terminal" className={cn(field, 'font-mono text-[12px]')} />
         </label>
       </div>
-      <label className="grid gap-1 text-[12.5px] text-fg-2">工作目录（留空跟随主工作区）
+      <label className="grid gap-1 text-[12.5px] text-fg-2">{t("工作目录（留空跟随主工作区）")}
         <input value={form.workspace} onChange={(event) => patch({ workspace: event.target.value })} className={cn(field, 'font-mono text-[12px]')} />
       </label>
     </section>
 
     <div className="flex items-center gap-3 border-t border-line pt-4">
-      <Button variant="secondary" disabled={!dirty || busy} onClick={() => void save()}>{busy ? '保存中…' : '保存'}</Button>
-      <span role="status" className="min-w-0 text-[12.5px] text-fg-3">{note || (dirty ? '有未保存的改动' : '没有改动')}</span>
+      <Button variant="secondary" disabled={!dirty || busy} onClick={() => void save()}>{busy ? t("保存中…") : t("保存")}</Button>
+      <span role="status" className="min-w-0 text-[12.5px] text-fg-3">{note || (dirty ? t("有未保存的改动") : t("没有改动"))}</span>
     </div>
   </div>;
 }

@@ -1,3 +1,4 @@
+import { t } from '../services/i18n';
 /**
  * App shell: resizable/collapsible left and right rails, persisted widths,
  * layout shortcuts and hash deep links.
@@ -271,14 +272,14 @@ export default function Layout({
     <style>{RIGHT_FILL_CSS}</style>
     {leftCollapsed
       ? leftAvailable
-        ? <button type="button" aria-label="展开左侧栏" title="展开左侧栏 (Ctrl+B)" onClick={() => onLeftCollapsedChange(false)}
+        ? <button type="button" aria-label={t("展开左侧栏")} title={t("展开左侧栏 (Ctrl+B)")} onClick={() => onLeftCollapsedChange(false)}
             className="my-auto grid h-16 w-5 shrink-0 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg"><PanelLeft size={13} /></button>
         : null
       : <div className="relative flex min-h-0 shrink-0">
           {left}
           {/* The 8px gap is the hit area; a 1px line only appears on hover or while dragging. */}
-          <div role="separator" aria-orientation="vertical" aria-label="拖动调整左侧栏宽度" tabIndex={0}
-            title="拖动调整宽度，双击恢复默认"
+          <div role="separator" aria-orientation="vertical" aria-label={t("拖动调整左侧栏宽度")} tabIndex={0}
+            title={t("拖动调整宽度，双击恢复默认")}
             onPointerDown={startResize('left')} onKeyDown={(event) => resizeByKeyboard('left', event)} onDoubleClick={() => resetWidth('left')}
             className={cn('absolute inset-y-0 -right-2 z-20 w-2 cursor-col-resize touch-none after:absolute after:inset-y-1.5 after:left-1/2 after:w-px after:-translate-x-1/2 after:rounded-full after:bg-brand/0 after:transition-colors after:duration-150 after:ease-[var(--ease-out)] hover:after:bg-brand/40 focus-visible:after:bg-brand', resizing === 'left' && 'after:bg-brand')} />
         </div>}
@@ -286,15 +287,15 @@ export default function Layout({
     {!rightCollapsed && right
       ? <div ref={rightPanelRef} data-atlas-right-panel="" data-atlas-right-sized={rightWidth > 0 ? '' : undefined}
           className="relative flex min-h-0 min-w-0 shrink" style={rightWidth > 0 ? { width: rightWidth } : undefined}>
-          <div role="separator" aria-orientation="vertical" aria-label="拖动调整右侧栏宽度" tabIndex={0}
-            title="拖动调整宽度，双击恢复默认"
+          <div role="separator" aria-orientation="vertical" aria-label={t("拖动调整右侧栏宽度")} tabIndex={0}
+            title={t("拖动调整宽度，双击恢复默认")}
             onPointerDown={startResize('right')} onKeyDown={(event) => resizeByKeyboard('right', event)} onDoubleClick={() => resetWidth('right')}
             className={cn('absolute inset-y-0 -left-2 z-20 w-2 cursor-col-resize touch-none after:absolute after:inset-y-1.5 after:left-1/2 after:w-px after:-translate-x-1/2 after:rounded-full after:bg-brand/0 after:transition-colors after:duration-150 after:ease-[var(--ease-out)] hover:after:bg-brand/40 focus-visible:after:bg-brand', resizing === 'right' && 'after:bg-brand')} />
           {right}
         </div>
       : null}
     {rightCollapsed && rightAvailable
-      ? <button type="button" aria-label="展开右侧栏" title="展开右侧栏 (Ctrl/Cmd+Shift+B)" onClick={() => onRightCollapsedChange(false)}
+      ? <button type="button" aria-label={t("展开右侧栏")} title={t("展开右侧栏 (Ctrl/Cmd+Shift+B)")} onClick={() => onRightCollapsedChange(false)}
           className="my-auto grid h-16 w-5 shrink-0 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg"><PanelRight size={13} /></button>
       : null}
   </div>;

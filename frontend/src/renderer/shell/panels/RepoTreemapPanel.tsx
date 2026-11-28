@@ -1,3 +1,4 @@
+import { t } from '../../services/i18n';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { backend } from '../../store/useAtlasStore';
@@ -135,38 +136,38 @@ export default function RepoTreemapPanel({ workspace, onChooseWorkspace, onOpenF
   const tiles = useMemo(() => squarify(current?.children ?? [], { x: 0, y: 0, width: 1000, height: 560 }, mode), [current, mode]);
   const crumbs = zoomPath ? zoomPath.split('/') : [];
 
-  return <section className="grid gap-3" aria-label="仓库文件树图" data-repo-treemap="true">
+  return <section className="grid gap-3" aria-label={t("仓库文件树图")} data-repo-treemap="true">
     <header className="flex flex-wrap items-center gap-2">
-      <div className="min-w-0 flex-1"><h2 className="m-0 truncate text-[13px] font-semibold text-fg">仓库文件树图</h2><p className="m-0 mt-0.5 truncate text-[10.5px] text-fg-3" title={workspace ?? undefined}>{workspace || '请选择本地工作区'}</p></div>
-      <button type="button" aria-label={mode === 'size' ? '面积按文件数量排列' : '面积按文件大小排列'} onClick={() => setMode((currentMode) => currentMode === 'size' ? 'count' : 'size')} className="rounded-lg border border-line px-2 py-1 text-[11px] text-fg-2 hover:bg-hover">面积按{mode === 'size' ? '大小' : '数量'}</button>
-      <button type="button" aria-label="刷新文件树图" disabled={!workspace || loading} onClick={() => setRefresh((value) => value + 1)} className="grid size-7 place-items-center rounded-lg text-fg-3 hover:bg-hover disabled:opacity-50"><RefreshCw size={14} className={loading ? 'animate-spin' : ''} /></button>
+      <div className="min-w-0 flex-1"><h2 className="m-0 truncate text-[13px] font-semibold text-fg">{t(`仓库文件树图`)}</h2><p className="m-0 mt-0.5 truncate text-[10.5px] text-fg-3" title={workspace ?? undefined}>{workspace || t("请选择本地工作区")}</p></div>
+      <button type="button" aria-label={mode === 'size' ? '面积按文件数量排列' : '面积按文件大小排列'} onClick={() => setMode((currentMode) => currentMode === 'size' ? 'count' : 'size')} className="rounded-lg border border-line px-2 py-1 text-[11px] text-fg-2 hover:bg-hover">{t(`面积按${mode === 'size' ? '大小' : '数量'}`)}</button>
+      <button type="button" aria-label={t("刷新文件树图")} disabled={!workspace || loading} onClick={() => setRefresh((value) => value + 1)} className="grid size-7 place-items-center rounded-lg text-fg-3 hover:bg-hover disabled:opacity-50"><RefreshCw size={14} className={loading ? 'animate-spin' : ''} /></button>
     </header>
-    {workspace && !workspace.startsWith('ssh://') && <nav className="flex min-w-0 items-center gap-1 overflow-x-auto text-[10.5px] text-fg-3" aria-label="树图缩放层级">
-      <button type="button" onClick={() => setZoomPath('')} className="shrink-0 hover:text-fg">仓库</button>
+    {workspace && !workspace.startsWith('ssh://') && <nav className="flex min-w-0 items-center gap-1 overflow-x-auto text-[10.5px] text-fg-3" aria-label={t("树图缩放层级")}>
+      <button type="button" onClick={() => setZoomPath('')} className="shrink-0 hover:text-fg">{t(`仓库`)}</button>
       {crumbs.map((part, index) => <span key={`${index}-${part}`} className="flex shrink-0 items-center gap-1"><span aria-hidden="true">/</span><button type="button" onClick={() => setZoomPath(crumbs.slice(0, index + 1).join('/'))} className="max-w-36 truncate hover:text-fg">{part}</button></span>)}
     </nav>}
-    {!workspace && <div className="rounded-xl border border-dashed border-line p-5 text-center"><p className="m-0 mb-2 text-[12px] text-fg-3">选择工作区后可按文件大小查看仓库结构。</p><button type="button" onClick={onChooseWorkspace} className="rounded-lg bg-brand px-3 py-1.5 text-[12px] text-white">选择工作区</button></div>}
-    {workspace?.startsWith('ssh://') && <p role="status" className="m-0 rounded-lg bg-sunken p-3 text-[12px] text-fg-3">当前 SSH 文件列表未提供可靠的文件字节数，树图只适用于本地工作区。</p>}
+    {!workspace && <div className="rounded-xl border border-dashed border-line p-5 text-center"><p className="m-0 mb-2 text-[12px] text-fg-3">{t(`选择工作区后可按文件大小查看仓库结构。`)}</p><button type="button" onClick={onChooseWorkspace} className="rounded-lg bg-brand px-3 py-1.5 text-[12px] text-white">{t(`选择工作区`)}</button></div>}
+    {workspace?.startsWith('ssh://') && <p role="status" className="m-0 rounded-lg bg-sunken p-3 text-[12px] text-fg-3">{t(`当前 SSH 文件列表未提供可靠的文件字节数，树图只适用于本地工作区。`)}</p>}
     {workspace && !workspace.startsWith('ssh://') && <>
-      {loading && <p role="status" className="m-0 text-[11px] text-fg-3">正在统计文件大小…</p>}
-      {error && <p role="alert" className="m-0 rounded-lg bg-danger-soft p-2.5 text-[11.5px] text-danger">读取仓库树图失败：{error}</p>}
+      {loading && <p role="status" className="m-0 text-[11px] text-fg-3">{t(`正在统计文件大小…`)}</p>}
+      {error && <p role="alert" className="m-0 rounded-lg bg-danger-soft p-2.5 text-[11.5px] text-danger">{t(`读取仓库树图失败：${error}`)}</p>}
       {!loading && !error && <>
-        <p className="m-0 text-[10.5px] text-fg-3">{current?.files ?? 0} 个文件 · {formatBytes(current?.bytes ?? 0)}{mode === 'size' ? ' · 面积按文件大小' : ' · 面积按文件数量'}{truncated ? ' · 仓库较大，当前显示前 12,000 个文件' : ''}</p>
-        <div className="relative h-[min(62vh,560px)] min-h-64 overflow-hidden rounded-xl border border-line bg-sunken" role="group" aria-label="文件矩形树图">
+        <p className="m-0 text-[10.5px] text-fg-3">{t(`${current?.files ?? 0} 个文件 · ${formatBytes(current?.bytes ?? 0)}${mode === 'size' ? ' · 面积按文件大小' : ' · 面积按文件数量'}${truncated ? ' · 仓库较大，当前显示前 12,000 个文件' : ''}`)}</p>
+        <div className="relative h-[min(62vh,560px)] min-h-64 overflow-hidden rounded-xl border border-line bg-sunken" role="group" aria-label={t("文件矩形树图")}>
           {tiles.map(({ node, rect }) => {
             const directory = node.kind === 'directory';
             const canLabel = rect.width >= 64 && rect.height >= 28;
-            const area = mode === 'size' ? formatBytes(node.bytes) : `${node.files} 个文件`;
-            return <button key={node.path || node.name} type="button" title={`${node.kind === 'directory' ? '目录' : '文件'}：${node.path || '仓库根目录'} · ${formatBytes(node.bytes)} · ${node.files} 个文件`} aria-label={`${node.kind === 'directory' ? '打开目录' : '打开文件'} ${node.path || node.name}，${area}`}
+            const area = mode === 'size' ? formatBytes(node.bytes) : t(`${node.files} 个文件`);
+            return <button key={node.path || node.name} type="button" title={t(`${node.kind === 'directory' ? '目录' : '文件'}：${node.path || '仓库根目录'} · ${formatBytes(node.bytes)} · ${node.files} 个文件`)} aria-label={`${node.kind === 'directory' ? '打开目录' : '打开文件'} ${node.path || node.name}，${area}`}
               onClick={() => directory ? setZoomPath(node.path) : onOpenFile(node.path)}
               style={{ left: `${rect.x / 10}%`, top: `${rect.y / 5.6}%`, width: `${rect.width / 10}%`, height: `${rect.height / 5.6}%`, backgroundColor: tileColor(node) }}
               className="absolute overflow-hidden border border-white/50 p-1.5 text-left text-white transition-[filter] hover:z-10 hover:brightness-125 focus-visible:z-10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-white">
               {canLabel && <span className="flex h-full flex-col overflow-hidden"><span className="truncate text-[10px] font-semibold leading-tight">{node.name}{directory ? ' /' : ''}</span><span className="mt-0.5 truncate text-[9px] text-white/75">{area}</span></span>}
             </button>;
           })}
-          {!tiles.length && <p role="status" className="absolute inset-0 m-0 grid place-items-center text-[12px] text-fg-3">此目录没有可显示的文件。</p>}
+          {!tiles.length && <p role="status" className="absolute inset-0 m-0 grid place-items-center text-[12px] text-fg-3">{t(`此目录没有可显示的文件。`)}</p>}
         </div>
-        {truncated && <p role="note" className="m-0 text-[10.5px] text-fg-3">性能保护：最多统计 12,000 个文件；`.git`、`node_modules`、`.venv`、`__pycache__` 和 `.atlas-checkpoints` 已跳过。</p>}
+        {truncated && <p role="note" className="m-0 text-[10.5px] text-fg-3">{t(`性能保护：最多统计 12,000 个文件；\`.git\`、\`node_modules\`、\`.venv\`、\`__pycache__\` 和 \`.atlas-checkpoints\` 已跳过。`)}</p>}
       </>}
     </>}
   </section>;

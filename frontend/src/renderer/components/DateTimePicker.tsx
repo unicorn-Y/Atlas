@@ -1,3 +1,4 @@
+import { localizeTable, t } from '../services/i18n';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
@@ -17,7 +18,7 @@ type ViewportLike = { width: number; height: number };
 type PositionOptions = { side: 'top' | 'bottom'; align: 'start' | 'end'; gap: number; margin: number };
 type ContainsTarget = { contains: (target: any) => boolean };
 
-const WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日'];
+const WEEKDAYS = localizeTable(['一', '二', '三', '四', '五', '六', '日']);
 const DATE_TIME = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/;
 
 export function computeAnchoredPosition(anchor: RectLike, panel: SizeLike, viewport: ViewportLike, options: PositionOptions): { left: number; top: number } {
@@ -208,9 +209,9 @@ export default function DateTimePicker({ label, value, onChange, required = fals
     className="w-[19rem] rounded-xl border border-line bg-panel p-3 shadow-xl"
   >
       <div className="mb-2 flex items-center justify-between gap-2">
-        <button type="button" aria-label="上个月" onClick={() => shiftMonth(-1)} className="grid size-8 place-items-center rounded-md hover:bg-sunken"><ChevronLeft size={16} /></button>
+        <button type="button" aria-label={t("上个月")} onClick={() => shiftMonth(-1)} className="grid size-8 place-items-center rounded-md hover:bg-sunken"><ChevronLeft size={16} /></button>
         <span aria-live="polite" data-calendar-month={`${month.year}-${pad(month.month + 1)}`} className="text-[12px] font-medium text-heading">{monthTitle}</span>
-        <button type="button" aria-label="下个月" onClick={() => shiftMonth(1)} className="grid size-8 place-items-center rounded-md hover:bg-sunken"><ChevronRight size={16} /></button>
+        <button type="button" aria-label={t("下个月")} onClick={() => shiftMonth(1)} className="grid size-8 place-items-center rounded-md hover:bg-sunken"><ChevronRight size={16} /></button>
       </div>
       <div role="grid" aria-label={monthTitle} className="grid gap-1">
         <div role="row" className="grid grid-cols-7 gap-1">
@@ -226,7 +227,7 @@ export default function DateTimePicker({ label, value, onChange, required = fals
               ref={(node) => { if (node) dayRefs.current.set(day, node); else dayRefs.current.delete(day); }}
               type="button"
               role="gridcell"
-              aria-label={`选择日期 ${date}`}
+              aria-label={t(`选择日期 ${date}`)}
               aria-selected={parsed?.date === date}
               aria-current={today === date ? 'date' : undefined}
               tabIndex={day === month.focusDay ? 0 : -1}
@@ -238,8 +239,8 @@ export default function DateTimePicker({ label, value, onChange, required = fals
         </div>)}
       </div>
       <div className="mt-3 grid grid-cols-2 gap-2 border-t border-line pt-3">
-        <TimeColumn label="小时" value={clock.slice(0, 2)} options={Array.from({ length: 24 }, (_, hour) => pad(hour))} unit="点" onSelect={(next) => chooseClockPart(0, next)} />
-        <TimeColumn label="分钟" value={clock.slice(3, 5)} options={Array.from({ length: 60 }, (_, minute) => pad(minute))} unit="分" onSelect={(next) => chooseClockPart(1, next)} />
+        <TimeColumn label={t("小时")} value={clock.slice(0, 2)} options={Array.from({ length: 24 }, (_, hour) => pad(hour))} unit="点" onSelect={(next) => chooseClockPart(0, next)} />
+        <TimeColumn label={t("分钟")} value={clock.slice(3, 5)} options={Array.from({ length: 60 }, (_, minute) => pad(minute))} unit="分" onSelect={(next) => chooseClockPart(1, next)} />
       </div>
     </div>;
 
@@ -248,7 +249,7 @@ export default function DateTimePicker({ label, value, onChange, required = fals
     <button
       ref={triggerRef}
       type="button"
-      aria-label={`选择${label}`}
+      aria-label={t(`选择${label}`)}
       aria-haspopup="dialog"
       aria-expanded={open}
       onClick={() => {

@@ -1,3 +1,4 @@
+import { localizeTable, t } from '../../services/i18n';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight, ChevronRight, CircleAlert, CircleCheck, ExternalLink, LoaderCircle, Lock, LockOpen,
@@ -17,30 +18,30 @@ const errorText = (cause: unknown, fallback: string) => {
   return /failed to fetch/i.test(text) ? '后端暂时没有回应，确认 Atlas 后端已启动后再试一次。' : text;
 };
 
-const STATUS: Record<string, { label: string; tone: string }> = {
-  latest: { label: '最新', tone: 'text-fg-3' },
-  outdated: { label: '有新版', tone: 'text-brand' },
-  held: { label: '已锁定', tone: 'text-fg-3' },
-  unknown: { label: '查不到', tone: 'text-fg-3' },
-  error: { label: '出错', tone: 'text-danger' },
-};
+const STATUS: Record<string, { label: string; tone: string }> = localizeTable({
+  latest: { label: t("最新"), tone: 'text-fg-3' },
+  outdated: { label: t("有新版"), tone: 'text-brand' },
+  held: { label: t("已锁定"), tone: 'text-fg-3' },
+  unknown: { label: t("查不到"), tone: 'text-fg-3' },
+  error: { label: t("出错"), tone: 'text-danger' },
+});
 
-const MODES: { value: UpstreamMode; label: string; hint: string }[] = [
-  { value: 'auto', label: '自动追新', hint: '定时检查，有新版本就在预演副本里更新并验证，通过后提示重启' },
-  { value: 'check', label: '只检查', hint: '定时检查并提示，更新要你点' },
-  { value: 'off', label: '关闭', hint: '不自动做任何事' },
-];
+const MODES: { value: UpstreamMode; label: string; hint: string }[] = localizeTable([
+  { value: 'auto', label: t("自动追新"), hint: t("定时检查，有新版本就在预演副本里更新并验证，通过后提示重启") },
+  { value: 'check', label: t("只检查"), hint: t("定时检查并提示，更新要你点") },
+  { value: 'off', label: t("关闭"), hint: t("不自动做任何事") },
+]);
 
-const RUN_STATE: Record<string, string> = {
+const RUN_STATE: Record<string, string> = localizeTable({
   running: '正在追新', succeeded: '追新完成', partial: '部分完成', failed: '追新失败',
   nothing: '没有需要更新的', skipped: '已跳过', cancelled: '已取消', interrupted: '任务中断',
-};
+});
 
 function ago(iso: string | null | undefined): string {
-  if (!iso) return '从未';
+  if (!iso) return t("从未");
   const minutes = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
-  if (minutes < 1) return '刚刚';
-  if (minutes < 60) return `${minutes} 分钟前`;
+  if (minutes < 1) return t("刚刚");
+  if (minutes < 60) return t(`${minutes} 分钟前`);
   const hours = Math.round(minutes / 60);
   return hours < 48 ? `${hours} 小时前` : `${Math.round(hours / 24)} 天前`;
 }
@@ -59,7 +60,7 @@ export default function UpstreamPanel({ apiBaseUrl, onToast }: { apiBaseUrl: str
       setView(await getUpstream(apiBaseUrl));
       setError('');
     } catch (cause) {
-      setError(errorText(cause, '追新清单暂时读不到。'));
+      setError(errorText(cause, t("追新清单暂时读不到。")));
     }
   }, [apiBaseUrl]);
 
@@ -106,10 +107,10 @@ export default function UpstreamPanel({ apiBaseUrl, onToast }: { apiBaseUrl: str
   }, [view]);
 
   if (!view) {
-    return <section className="rounded-2xl bg-card p-4 ring-1 ring-line shadow-[inset_0_1px_0_var(--surface-edge)]" aria-label="组件追新">
+    return <section className="rounded-2xl bg-card p-4 ring-1 ring-line shadow-[inset_0_1px_0_var(--surface-edge)]" aria-label={t("组件追新")}>
       {error ? <div role="alert" className="error-note"><span className="min-w-0 flex-1">{error}</span>
-        <Button variant="ghost" size="sm" onClick={() => void load()}>重试</Button></div>
-        : <span className="flex items-center gap-2 text-[13px] text-fg-3"><LoaderCircle size={14} className="animate-spin" />正在读取组件清单…</span>}
+        <Button variant="ghost" size="sm" onClick={() => void load()}>{t(`重试`)}</Button></div>
+        : <span className="flex items-center gap-2 text-[13px] text-fg-3"><LoaderCircle size={14} className="animate-spin" />{t("正在读取组件清单…")}</span>}
     </section>;
   }
 
@@ -118,20 +119,20 @@ export default function UpstreamPanel({ apiBaseUrl, onToast }: { apiBaseUrl: str
   const lastSteps = (run?.steps ?? []).slice(-1)[0];
   const pendingRestart = Boolean(view.pending) || Boolean(run?.restart_required && run.state !== 'running');
 
-  return <section className="min-w-0 rounded-2xl bg-card ring-1 ring-line shadow-[inset_0_1px_0_var(--surface-edge)]" aria-label="组件追新">
+  return <section className="min-w-0 rounded-2xl bg-card ring-1 ring-line shadow-[inset_0_1px_0_var(--surface-edge)]" aria-label={t("组件追新")}>
     <div className="flex flex-wrap items-start gap-3 px-4 pb-3 pt-4">
       <PackageCheck size={18} className="mt-0.5 shrink-0 text-brand" />
       <div className="min-w-0 flex-1">
-        <div className="text-[14px] font-medium text-fg">组件追新</div>
+        <div className="text-[14px] font-medium text-fg">{t(`组件追新`)}</div>
         <div className="mt-0.5 text-[12.5px] leading-relaxed tabular-nums text-fg-3">
-          Atlas 里共 {summary.total} 项别人的东西（内核、记忆、依赖包、MCP、借鉴代码…），
-          <span className={summary.outdated ? 'text-brand' : ''}>{summary.outdated} 项有新版本</span>
-          {summary.errors ? `，${summary.errors} 项查询出错` : ''}。上次检查 {ago(view.checked_at)}
-          {view.checking && '（正在检查…）'}
+          {t("Atlas 里共")} {summary.total} {t("项别人的东西（内核、记忆、依赖包、MCP、借鉴代码…），")}
+          <span className={summary.outdated ? 'text-brand' : ''}>{t(`${summary.outdated} 项有新版本`)}</span>
+          {summary.errors ? t(`，${summary.errors} 项查询出错`) : ''}{t("。上次检查")} {ago(view.checked_at)}
+          {view.checking && t("（正在检查…）")}
         </div>
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <div role="radiogroup" aria-label="追新方式" className="flex rounded-lg bg-sunken p-0.5 ring-1 ring-line">
+        <div role="radiogroup" aria-label={t("追新方式")} className="flex rounded-lg bg-sunken p-0.5 ring-1 ring-line">
           {MODES.map((mode) => <button key={mode.value} role="radio" aria-checked={settings.mode === mode.value}
             title={mode.hint} disabled={Boolean(busy)}
             onClick={() => void act('mode', () => saveUpstreamSettings(apiBaseUrl, { mode: mode.value }), `已切换为「${mode.label}」`)}
@@ -140,18 +141,18 @@ export default function UpstreamPanel({ apiBaseUrl, onToast }: { apiBaseUrl: str
         </div>
         <Button variant="ghost" disabled={active || Boolean(busy)}
           onClick={() => void act('check', () => startUpstreamCheck(apiBaseUrl), '开始检查，可能要一两分钟')}>
-          {view.checking ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}立即检查
+          {view.checking ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}{t("立即检查")}
         </Button>
         <Button variant={pendingRestart ? 'secondary' : 'primary'} disabled={!view.supported || active || Boolean(busy) || !summary.actionable}
           title={view.supported ? '' : '安装包版本只能检查，从源码运行才能追新'}
           onClick={() => void apply({}, '把全部组件追到最新')}>
           {busy.startsWith('apply') ? <LoaderCircle className="animate-spin" /> : <Zap />}
-          一键追新{summary.actionable ? `（${summary.actionable}）` : ''}
+          {t("一键追新")}{summary.actionable ? `（${summary.actionable}）` : ''}
         </Button>
       </div>
     </div>
 
-    {error && <div role="alert" className="error-note mx-4 mb-3"><CircleAlert size={16} className="shrink-0" /><span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{error}</span><Button variant="ghost" size="sm" onClick={() => void load()}>重试</Button></div>}
+    {error && <div role="alert" className="error-note mx-4 mb-3"><CircleAlert size={16} className="shrink-0" /><span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{error}</span><Button variant="ghost" size="sm" onClick={() => void load()}>{t(`重试`)}</Button></div>}
 
     {run?.state && <div className="mx-4 mb-3 rounded-xl bg-sunken px-3 py-2.5 text-[12.5px]">
       <div className="flex flex-wrap items-center gap-2">
@@ -161,34 +162,34 @@ export default function UpstreamPanel({ apiBaseUrl, onToast }: { apiBaseUrl: str
         {running && run.phase && <span className="text-fg-3">· {run.phase}</span>}
         <span className="min-w-0 flex-1 truncate text-fg-3" title={lastSteps?.text}>{lastSteps?.text}</span>
         <Button variant="ghost" size="sm" className="px-2" onClick={() => setShowSteps((value) => !value)}>
-          {showSteps ? '收起' : '过程'}</Button>
+          {showSteps ? t("收起") : t("过程")}</Button>
         {running && <Button variant="ghost" size="sm" className="px-2" disabled={Boolean(busy)}
           onClick={() => void act('cancel', () => cancelUpstreamRun(apiBaseUrl), '已取消追新任务')}>
-          <Square size={13} />取消</Button>}
+          <Square size={13} />{t("取消")}</Button>}
       </div>
       {showSteps && <ol className="m-0 mt-2 max-h-56 list-none space-y-0.5 overflow-auto scroll-contain p-0 font-mono text-[11.5px] text-fg-2">
         {(run.steps ?? []).map((step, index) => <li key={index}>
           <span className="tabular-nums text-fg-3">{step.at.slice(11, 19)}</span> {step.text}</li>)}
         {run.error && <li className="whitespace-pre-wrap text-fg-3">{run.error}</li>}
       </ol>}
-      {(run.warnings ?? []).map((warning) => <div key={warning} className="mt-1 text-fg-3">注意：{warning}</div>)}
+      {(run.warnings ?? []).map((warning) => <div key={warning} className="mt-1 text-fg-3">{t(`注意：${warning}`)}</div>)}
     </div>}
 
     {pendingRestart && <div className="mx-4 mb-3 flex flex-wrap items-center gap-3 rounded-xl bg-brand-soft px-3 py-2.5 text-[12.5px]">
       <CircleCheck size={15} className="shrink-0 text-brand" />
-      <span className="min-w-0 flex-1 leading-relaxed text-fg-2">
-        新版本已在预演副本里验证通过（{(view.pending?.summary ?? run?.commits?.map((c) => c.group) ?? []).join('、')}）
-        {view.pending?.pushed || run?.pushed ? '，并已推送到远端，另一台电脑点「更新」也能拿到' : ''}。重启 Atlas 后生效。
-      </span>
-      <Button variant="primary" onClick={() => void restart()}>立即重启更新</Button>
+      <span className="min-w-0 flex-1 leading-relaxed text-fg-2">{t(`
+ 新版本已在预演副本里验证通过（${(view.pending?.summary ?? run?.commits?.map((c) => c.group) ?? []).join('、')}）
+ ${view.pending?.pushed || run?.pushed ? t("，并已推送到远端，另一台电脑点「更新」也能拿到") : ''}。重启 Atlas 后生效。
+ `)}</span>
+      <Button variant="primary" onClick={() => void restart()}>{t(`立即重启更新`)}</Button>
     </div>}
 
     <div className="flex flex-wrap items-center gap-2 border-t border-line px-4 py-2 text-[12px] text-fg-3">
       <label className="flex items-center gap-1.5">
         <input type="checkbox" checked={onlyOutdated} onChange={(event) => setOnlyOutdated(event.target.checked)} />
-        只看有新版本 / 出问题的
+        {t("只看有新版本 / 出问题的")}
       </label>
-      <span className="ml-auto tabular-nums">每 {settings.interval_hours} 小时检查一次{settings.push ? ' · 验证后推送到远端' : ''}</span>
+      <span className="ml-auto tabular-nums">{t(`每 ${settings.interval_hours} 小时检查一次${settings.push ? ' · 验证后推送到远端' : ''}`)}</span>
     </div>
 
     <div className="border-t border-line">
@@ -233,15 +234,15 @@ function CategoryRow({ category, items, open, onToggle, onlyOutdated, results, b
         <ChevronRight size={14} className={cn('shrink-0 transition-transform duration-150 ease-[var(--ease-out)]', open && 'rotate-90')} />
         <span className="font-medium text-fg">{category.label}</span>
         <span className="rounded-md bg-sunken px-1.5 py-0.5 text-[11.5px] tabular-nums text-fg-2">{category.total}</span>
-        {category.outdated > 0 && <span className="rounded-md bg-brand-soft px-1.5 py-0.5 text-[11.5px] tabular-nums text-brand">
-          {category.outdated} 项有新版</span>}
+        {category.outdated > 0 && <span className="rounded-md bg-brand-soft px-1.5 py-0.5 text-[11.5px] tabular-nums text-brand">{t(`
+ ${category.outdated} 项有新版`)}</span>}
         <span className="ml-2 hidden truncate text-[11.5px] text-fg-3 sm:inline" title={category.hint}>{category.hint}</span>
       </button>
       {category.actionable > 0 && <Button variant="ghost" size="sm" disabled={disabled || Boolean(busy)} onClick={onUpdateCategory}>
-        更新本类（<span className="tabular-nums">{category.actionable}</span>）</Button>}
+        {t("更新本类（")}<span className="tabular-nums">{category.actionable}</span>）</Button>}
     </div>
     {open && <ul className="m-0 list-none pb-2">
-      {shown.length === 0 && <li className="px-10 py-1.5 text-[12.5px] text-fg-3">这一类都是最新的。</li>}
+      {shown.length === 0 && <li className="px-10 py-1.5 text-[12.5px] text-fg-3">{t(`这一类都是最新的。`)}</li>}
       {shown.map((item) => <ComponentRow key={item.id} item={item} result={results[item.id]} busy={busy} disabled={disabled}
         onUpdate={onUpdate} onHold={onHold} onRelease={onRelease} onRetry={onRetry} />)}
     </ul>}
@@ -275,32 +276,32 @@ function ComponentRow({ item, result, busy, disabled, onUpdate, onHold, onReleas
       </>}
       <span className={`text-[11.5px] ${status.tone}`}>{status.label}</span>
       <span className="text-[11.5px] text-fg-3">· {item.strategy_label}</span>
-      {result?.status === 'applied' && <span className="text-[11.5px] text-brand">· 已更新，待重启</span>}
-      {failure && <span className="text-[11.5px] text-danger">· 上次没通过验证</span>}
+      {result?.status === 'applied' && <span className="text-[11.5px] text-brand">{t(`· 已更新，待重启`)}</span>}
+      {failure && <span className="text-[11.5px] text-danger">{t(`· 上次没通过验证`)}</span>}
       {item.note && <span className="min-w-0 truncate text-[11.5px] text-fg-3" title={item.note}>· {item.note}</span>}
       <span className="ml-auto flex items-center gap-1">
-        {item.url && <a href={item.url} target="_blank" rel="noreferrer" title="打开来源" aria-label="打开来源"
+        {item.url && <a href={item.url} target="_blank" rel="noreferrer" title={t("打开来源")} aria-label={t("打开来源")}
           className="grid size-6 place-items-center rounded-md text-fg-3 transition-[background-color,color] duration-150 ease-[var(--ease-out)] hover:bg-hover hover:text-fg"><ExternalLink size={13} /></a>}
-        {failure && <button className="grid size-6 place-items-center rounded-md text-fg-3 transition-[background-color,color] duration-150 ease-[var(--ease-out)] hover:bg-hover hover:text-fg" aria-label="清除失败记录"
-          title="忘掉失败记录，让自动追新重新尝试" disabled={Boolean(busy)} onClick={() => onRetry(item)}><RotateCcw size={13} /></button>}
+        {failure && <button className="grid size-6 place-items-center rounded-md text-fg-3 transition-[background-color,color] duration-150 ease-[var(--ease-out)] hover:bg-hover hover:text-fg" aria-label={t("清除失败记录")}
+          title={t("忘掉失败记录，让自动追新重新尝试")} disabled={Boolean(busy)} onClick={() => onRetry(item)}><RotateCcw size={13} /></button>}
         {item.held
-          ? <button className="grid size-6 place-items-center rounded-md text-fg-3 transition-[background-color,color] duration-150 ease-[var(--ease-out)] hover:bg-hover hover:text-fg" aria-label="解锁组件" title={`已锁定：${item.hold_reason ?? ''}，点击解锁`}
+          ? <button className="grid size-6 place-items-center rounded-md text-fg-3 transition-[background-color,color] duration-150 ease-[var(--ease-out)] hover:bg-hover hover:text-fg" aria-label={t("解锁组件")} title={t(`已锁定：${item.hold_reason ?? ''}，点击解锁`)}
             disabled={Boolean(busy)} onClick={() => onRelease(item)}><Lock size={13} /></button>
-          : item.status !== 'latest' && <button className="grid size-6 place-items-center rounded-md text-fg-3 transition-[background-color,color] duration-150 ease-[var(--ease-out)] hover:bg-hover hover:text-fg" aria-label="锁定组件"
-            title="锁定当前版本（一键追新跳过它）" disabled={Boolean(busy)} onClick={() => onHold(item)}><LockOpen size={13} /></button>}
+          : item.status !== 'latest' && <button className="grid size-6 place-items-center rounded-md text-fg-3 transition-[background-color,color] duration-150 ease-[var(--ease-out)] hover:bg-hover hover:text-fg" aria-label={t("锁定组件")}
+            title={t("锁定当前版本（一键追新跳过它）")} disabled={Boolean(busy)} onClick={() => onHold(item)}><LockOpen size={13} /></button>}
         {item.actionable && <Button variant="ghost" size="sm" className="px-2" disabled={disabled || Boolean(busy)}
-          onClick={() => onUpdate(item)}>更新</Button>}
+          onClick={() => onUpdate(item)}>{t("更新")}</Button>}
       </span>
     </div>
     {expanded && <div className="mt-1.5 space-y-1.5 rounded-lg bg-sunken px-3 py-2 text-[12px] text-fg-2">
-      {failure && <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]"><span className="text-fg-3">没通过的原因：</span>{failure}</div>}
-      {commits.length > 0 && <div><div className="text-fg-3">上游最近的改动：</div>
+      {failure && <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]"><span className="text-fg-3">{t(`没通过的原因：`)}</span>{failure}</div>}
+      {commits.length > 0 && <div><div className="text-fg-3">{t(`上游最近的改动：`)}</div>
         <ul className="m-0 mt-0.5 max-h-40 list-none overflow-auto scroll-contain p-0">{commits.map((commit) => <li key={commit.hash} className="truncate" title={commit.subject}>
           <span className="font-mono text-fg-3">{commit.hash}</span> {commit.subject}</li>)}</ul></div>}
-      {packages.length > 0 && <div><div className="text-fg-3">包括：</div>
+      {packages.length > 0 && <div><div className="text-fg-3">{t(`包括：`)}</div>
         <div className="mt-0.5 max-h-40 overflow-auto scroll-contain font-mono text-[11.5px]">{packages.map((row) => <div key={row.name} className="tabular-nums">
           {row.name} {row.current} → {row.latest}</div>)}</div></div>}
-      {item.locations.length > 0 && <div className="text-fg-3 [overflow-wrap:anywhere]">位置：{item.locations.join('、')}</div>}
+      {item.locations.length > 0 && <div className="text-fg-3 [overflow-wrap:anywhere]">{t(`位置：${item.locations.join('、')}`)}</div>}
     </div>}
   </li>;
 }

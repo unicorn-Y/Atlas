@@ -1,3 +1,4 @@
+import { t } from '../services/i18n';
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import type { ConversationMessage } from '@atlas/backend-adapter';
 import type { AgentEvent } from '../../types/runtime';
@@ -54,8 +55,8 @@ export default function ChaptersNav({ conversationId, threadRef, history, events
     }
   }, [events]);
   if (!resolved.length) return null;
-  return <nav aria-label="对话章节目录" className="absolute right-1 top-1/2 z-10 flex max-h-[60%] -translate-y-1/2 flex-col gap-1 overflow-y-auto rounded-lg border border-line bg-panel/95 p-2 shadow-lg">
-    <span className="px-1 text-[10px] font-semibold text-fg-3">目录</span>{resolved.map((chapter) => <button key={chapter.id} title={`${chapter.automatic ? '自动目录' : '手动章节'}：${chapter.title}`} onClick={() => {
+  return <nav aria-label={t("对话章节目录")} className="absolute right-1 top-1/2 z-10 flex max-h-[60%] -translate-y-1/2 flex-col gap-1 overflow-y-auto rounded-lg border border-line bg-panel/95 p-2 shadow-lg">
+    <span className="px-1 text-[10px] font-semibold text-fg-3">{t(`目录`)}</span>{resolved.map((chapter) => <button key={chapter.id} title={`${chapter.automatic ? '自动目录' : '手动章节'}：${chapter.title}`} onClick={() => {
     const thread = threadRef.current;
     const row = [...(thread?.querySelectorAll<HTMLElement>('[data-conversation-search-row]') ?? [])]
       .find((element) => element.dataset.conversationSearchRow === chapter.rowId);

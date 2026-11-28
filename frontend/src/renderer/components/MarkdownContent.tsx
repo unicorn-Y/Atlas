@@ -1,3 +1,4 @@
+import { t } from '../services/i18n';
 import { useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { ExternalLink, Maximize2, X } from 'lucide-react';
@@ -23,8 +24,8 @@ function MarkdownTable({ rows }: { rows: string[][] }) {
         `| ${rows[0].map(() => '---').join(' | ')} |`,
         ...rows.slice(1).map((row) => `| ${row.join(' | ')} |`),
       ].join('\n');
-    try { await navigator.clipboard.writeText(text); setStatus(format === 'tsv' ? '已复制 TSV' : '已复制 Markdown'); }
-    catch { setStatus('复制失败，请检查剪贴板权限'); }
+    try { await navigator.clipboard.writeText(text); setStatus(format === 'tsv' ? t("已复制 TSV") : t("已复制 Markdown")); }
+    catch { setStatus(t("复制失败，请检查剪贴板权限")); }
   };
   const exportCsv = () => {
     const csv = `\uFEFF${rows.map((row) => row.map((cell) => `"${cell.replace(/"/g, '""')}"`).join(',')).join('\r\n')}`;
@@ -37,16 +38,16 @@ function MarkdownTable({ rows }: { rows: string[][] }) {
     <tbody>{rows.slice(1).map((row, rowIndex) => <tr key={rowIndex} className="border-b border-line last:border-0">{rows[0].map((_, colIndex) => <td key={colIndex} className="px-3 py-2 align-top text-fg-2">{inline(row[colIndex] ?? '')}</td>)}</tr>)}</tbody></table>;
   return <div className="my-3 min-w-0">
     <div className="mb-1 flex flex-wrap items-center justify-end gap-1">
-      <button type="button" onClick={() => void copy('markdown')} className="rounded-md px-2 py-1 text-[11.5px] text-fg-3 hover:bg-hover hover:text-fg">复制 Markdown</button>
-      <button type="button" onClick={() => void copy('tsv')} className="rounded-md px-2 py-1 text-[11.5px] text-fg-3 hover:bg-hover hover:text-fg">复制 TSV</button>
-      <button type="button" onClick={exportCsv} className="rounded-md px-2 py-1 text-[11.5px] text-fg-3 hover:bg-hover hover:text-fg">导出 CSV</button>
-      <button type="button" onClick={() => setOpen(true)} aria-label="全屏预览表格" className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11.5px] text-fg-3 hover:bg-hover hover:text-fg"><Maximize2 size={12} />全屏预览</button>
+      <button type="button" onClick={() => void copy('markdown')} className="rounded-md px-2 py-1 text-[11.5px] text-fg-3 hover:bg-hover hover:text-fg">{t(`复制 Markdown`)}</button>
+      <button type="button" onClick={() => void copy('tsv')} className="rounded-md px-2 py-1 text-[11.5px] text-fg-3 hover:bg-hover hover:text-fg">{t(`复制 TSV`)}</button>
+      <button type="button" onClick={exportCsv} className="rounded-md px-2 py-1 text-[11.5px] text-fg-3 hover:bg-hover hover:text-fg">{t(`导出 CSV`)}</button>
+      <button type="button" onClick={() => setOpen(true)} aria-label={t("全屏预览表格")} className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11.5px] text-fg-3 hover:bg-hover hover:text-fg"><Maximize2 size={12} />{t("全屏预览")}</button>
       {status && <span role="status" className="px-1 text-[11px] text-fg-3">{status}</span>}
     </div>
     <div className="scroll-contain max-w-full overflow-x-auto rounded-lg border border-line">{table}</div>
     {open && createPortal(<div className="fixed inset-0 z-[120] grid place-items-center bg-black/60 p-3" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setOpen(false); }}>
-      <section role="dialog" aria-modal="true" aria-label="全屏表格预览" className="flex h-[min(94vh,100%)] w-full flex-col overflow-hidden rounded-xl border border-line bg-panel shadow-2xl">
-        <header className="flex items-center border-b border-line px-4 py-2"><strong className="flex-1 text-sm text-heading">表格预览</strong><button type="button" aria-label="关闭表格预览" onClick={() => setOpen(false)} className="grid size-8 place-items-center rounded-md text-fg-3 hover:bg-hover"><X size={16} /></button></header>
+      <section role="dialog" aria-modal="true" aria-label={t("全屏表格预览")} className="flex h-[min(94vh,100%)] w-full flex-col overflow-hidden rounded-xl border border-line bg-panel shadow-2xl">
+        <header className="flex items-center border-b border-line px-4 py-2"><strong className="flex-1 text-sm text-heading">{t(`表格预览`)}</strong><button type="button" aria-label={t("关闭表格预览")} onClick={() => setOpen(false)} className="grid size-8 place-items-center rounded-md text-fg-3 hover:bg-hover"><X size={16} /></button></header>
         <div className="scroll-contain min-h-0 flex-1 overflow-auto p-3">{table}</div>
       </section>
     </div>, document.body)}

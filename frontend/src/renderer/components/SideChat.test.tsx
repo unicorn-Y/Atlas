@@ -17,7 +17,7 @@ vi.mock('./ConversationMessage', () => ({
     createElement('span', { 'data-message-role': role }, content),
 }));
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('SideChat attempt rollback', () => {
   it('removes failed streamed text from the mounted component before rendering the successful attempt', async () => {
@@ -34,6 +34,7 @@ describe('SideChat attempt rollback', () => {
         conversationId="sidechat-attempt-test"
         model="fixture-model"
         initialQuestion="summarize the failure"
+        sourceContext="snapshot used by the streaming path"
       />);
       await Promise.resolve();
     });
@@ -54,6 +55,36 @@ describe('SideChat attempt rollback', () => {
     await act(async () => { send('message.delta', 3, { content: 'NEW answer', attempt_id: 'new' }); });
     expect(assistantText()).toContain('NEW answer');
     expect(assistantText()).not.toContain('OLD answer');
+    act(() => view.unmount());
+  });
+
+  it('uses the detached side-question endpoint for the first question', async () => {
+    vi.spyOn(backend, 'startRun');
+    const fetchMock = vi.fn(async () => new Response(
+      JSON.stringify({ answer: 'detached answer', model: 'fixture-model', snapshot_messages: 3 }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    ));
+    vi.stubGlobal('fetch', fetchMock);
+
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<SideChat
+        open
+        onClose={() => undefined}
+        conversationId="sidechat-detached-test"
+        model="fixture-model"
+        initialQuestion="what changed?"
+      />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => { await Promise.resolve(); });
+
+    expect(fetchMock).toHaveBeenCalled();
+    const assistantText = view.root.findAllByProps({ 'data-message-role': 'assistant' })
+      .map((node) => node.children.join('')).join('\n');
+    expect(assistantText).toContain('detached answer');
+    expect(backend.startRun).not.toHaveBeenCalled();
     act(() => view.unmount());
   });
 });

@@ -1,12 +1,13 @@
+import { localizeTable, t } from '../services/i18n';
 import { BookOpen, Code2, FolderGit2, Sparkles, Terminal } from 'lucide-react';
 
-export const PROJECT_ICON_OPTIONS = [
-  { value: 'folder', label: '文件夹' },
-  { value: 'code', label: '代码' },
-  { value: 'terminal', label: '终端' },
-  { value: 'book', label: '文档' },
-  { value: 'sparkles', label: '灵感' },
-] as const;
+export const PROJECT_ICON_OPTIONS = localizeTable([
+  { value: 'folder', label: t("文件夹") },
+  { value: 'code', label: t("代码") },
+  { value: 'terminal', label: t("终端") },
+  { value: 'book', label: t("文档") },
+  { value: 'sparkles', label: t("灵感") },
+] as const);
 
 export function ProjectIcon({ icon, color, size = 17 }: { icon?: string; color?: string; size?: number }) {
   const Icon = icon === 'code' ? Code2

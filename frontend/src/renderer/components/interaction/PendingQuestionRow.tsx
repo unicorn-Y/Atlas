@@ -1,3 +1,4 @@
+import { t } from '../../services/i18n';
 import { useMemo } from 'react';
 import { useAtlasStore } from '../../store/useAtlasStore';
 import { PendingQuestionCard } from './PendingQuestionCard';
@@ -40,7 +41,7 @@ export function PendingQuestionRow({ event, onStopRun }: {
 
   if (answer !== undefined) {
     return <PendingQuestionCard
-      title="Atlas 的问题已回答"
+      title={t("Atlas 的问题已回答")}
       state={submittedState(questions, answer)}
       dispatch={NOOP_DISPATCH}
     />;
@@ -77,9 +78,9 @@ function submittedState(questions: readonly PendingQuestion[], answer: string): 
 function FinishedQuestionNote({ questions }: { questions: readonly PendingQuestion[] }) {
   return <div className="my-4 rounded-xl card-surface px-4 py-3 text-[13px]">
     <p className="m-0 text-[13.5px] font-medium text-fg-2">
-      {questions.length ? questions.map((question) => question.header || question.question).join(' / ') : 'Atlas 的提问'}
+      {questions.length ? questions.map((question) => question.header || question.question).join(' / ') : t("Atlas 的提问")}
     </p>
-    <p className="m-0 mt-1 text-[12.5px] text-fg-3">任务已经结束，这个问题不再需要回答。</p>
+    <p className="m-0 mt-1 text-[12.5px] text-fg-3">{t(`任务已经结束，这个问题不再需要回答。`)}</p>
   </div>;
 }
 

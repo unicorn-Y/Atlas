@@ -1,3 +1,4 @@
+import { localizeTable, t } from '../services/i18n';
 import { isImeComposing, isSubmitEnter } from '../ui/inputModality';
 // Ported from zai-org/ZCode@aac4755666d09fdcd70272fcf063c077a639015c: packages/ui/src/TaskListItemContextMenu.tsx, packages/ui/src/TaskActionMenuContent.tsx, packages/ui/src/workspace-grouped-tasks/task-context-menu-content.tsx, packages/ui/src/workspace-grouped-tasks/WorkspaceGroupedTasksSection.tsx (Apache-2.0)
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
@@ -34,34 +35,34 @@ export type View = 'home' | 'chat' | 'groups' | 'agents' | 'board' | 'code' | 'c
 export type SidebarZoom = 'compact' | 'default' | 'wide';
 
 /** Primary navigation: five views that each get their own cell in the 2-column grid. */
-export const NAV: Array<{ view: View; label: string; icon: LucideIcon }> = [
-  { view: 'chat', label: '对话', icon: MessageSquare },
+export const NAV: Array<{ view: View; label: string; icon: LucideIcon }> = localizeTable([
+  { view: 'chat', label: t("对话"), icon: MessageSquare },
   { view: 'agents', label: 'Agents', icon: Bot },
-  { view: 'auto', label: '自动化', icon: Repeat },
-  { view: 'memory', label: '记忆', icon: BookOpen },
-  { view: 'skills', label: '技能与工具', icon: Library },
-];
+  { view: 'auto', label: t("自动化"), icon: Repeat },
+  { view: 'memory', label: t("记忆"), icon: BookOpen },
+  { view: 'skills', label: t("技能与工具"), icon: Library },
+]);
 
 /** Secondary views that fold into the "更多空间" menu instead of taking a grid cell. */
-export const MORE_NAV: Array<{ view: View; label: string; icon: LucideIcon }> = [
-  { view: 'workbench', label: '工作台', icon: Blocks },
-  { view: 'devices', label: '设备', icon: MonitorSmartphone },
-  { view: 'evolution', label: '自动追新', icon: Sparkles },
-  { view: 'groups', label: '群聊', icon: Users },
-  { view: 'board', label: '看板', icon: KanbanSquare },
-  { view: 'code', label: '项目', icon: Code2 },
-  { view: 'create', label: '创作', icon: Wand2 },
-  { view: 'annual-review', label: '年度回顾', icon: CalendarDays },
-  { view: 'home', label: '首页', icon: Home },
-];
+export const MORE_NAV: Array<{ view: View; label: string; icon: LucideIcon }> = localizeTable([
+  { view: 'workbench', label: t("工作台"), icon: Blocks },
+  { view: 'devices', label: t("设备"), icon: MonitorSmartphone },
+  { view: 'evolution', label: t("自动追新"), icon: Sparkles },
+  { view: 'groups', label: t("群聊"), icon: Users },
+  { view: 'board', label: t("看板"), icon: KanbanSquare },
+  { view: 'code', label: t("项目"), icon: Code2 },
+  { view: 'create', label: t("创作"), icon: Wand2 },
+  { view: 'annual-review', label: t("年度回顾"), icon: CalendarDays },
+  { view: 'home', label: t("首页"), icon: Home },
+]);
 
 /** Untitled conversations show in Chinese whatever the backend default was. */
 const displayTitle = (title?: string) => !title || title === 'New conversation' ? '新对话' : title;
 
-const LABELS = [
+const LABELS = localizeTable([
   { id: 'red', name: '红', color: '#e5484d' }, { id: 'orange', name: '橙', color: '#f76b15' }, { id: 'yellow', name: '黄', color: '#e2a336' },
   { id: 'green', name: '绿', color: '#30a46c' }, { id: 'blue', name: '蓝', color: '#3e63dd' }, { id: 'purple', name: '紫', color: '#8e4ec6' },
-] as const;
+] as const);
 type LabelDefinition = { id: string; name: string; color: string };
 const normalizeLabels = (value: unknown): Record<string, string[]> => Object.fromEntries(Object.entries((value && typeof value === 'object' ? value : {}) as Record<string, unknown>).map(([id, raw]) => [id, Array.isArray(raw) ? raw.filter((item): item is string => typeof item === 'string') : typeof raw === 'string' && raw ? [raw] : []]));
 const normalizeDefinitions = (value: unknown): LabelDefinition[] => {
@@ -78,10 +79,10 @@ type ConversationActivity = { conversation_id: string; status: string; updated_a
 type ConversationActivityEvent = { event_id: string; run_id: string; conversation_id: string; timestamp: string; event: string; status: string; waiting_for?: string; detail?: unknown };
 type SidebarShortcut = 'sidebar.search' | 'sidebar.project-picker' | 'sidebar.next-group' | 'sidebar.previous-group';
 
-const ARRANGE: Record<Arrange, string> = {
+const ARRANGE: Record<Arrange, string> = localizeTable({
   time: '按时间分组', project: '按项目分组', workspace: '按工作区分组',
-  custom: '按自定义分组', label: '按颜色分组', name: '按名称排序',
-};
+  custom: '按自定义分组', label: t("按颜色分组"), name: '按名称排序',
+});
 const STATUS_FILTERS: Record<StatusFilter, string> = SESSION_STATUS_LABELS;
 const STORE_KEYS = {
   labels: 'atlas.sidebar.labels', labelDefs: 'atlas.sidebar.label-definitions', arrange: 'atlas.sidebar.arrange', manualOrder: 'atlas.sidebar.order',
@@ -120,8 +121,8 @@ function groupByDay(conversations: ConversationSummary[]): Section[] {
   startOfToday.setHours(0, 0, 0, 0);
   const day = 86400000;
   const groups: Section[] = [
-    { id: 'time:today', label: '今天', items: [] }, { id: 'time:yesterday', label: '昨天', items: [] },
-    { id: 'time:week', label: '最近 7 天', items: [] }, { id: 'time:earlier', label: '更早', items: [] },
+    { id: 'time:today', label: t("今天"), items: [] }, { id: 'time:yesterday', label: t("昨天"), items: [] },
+    { id: 'time:week', label: t("最近 7 天"), items: [] }, { id: 'time:earlier', label: t("更早"), items: [] },
   ];
   for (const conversation of conversations) {
     const raw = conversation.updated_at ?? stringValue(recordOf(conversation).created_at);
@@ -443,18 +444,18 @@ export default function Sidebar(props: SidebarProps) {
   const projectIds = new Set(activeProjects.flatMap((project) => project.conversation_ids ?? []));
   let groups: Section[] = [];
   if (mode === 'time') groups = groupByDay(activeItems);
-  else if (mode === 'name') groups = activeItems.length ? [{ id: 'name:all', label: '全部', items: [...activeItems].sort((a, b) => (a.title || '').localeCompare(b.title || '', 'zh-CN')) }] : [];
+  else if (mode === 'name') groups = activeItems.length ? [{ id: 'name:all', label: t("全部"), items: [...activeItems].sort((a, b) => (a.title || '').localeCompare(b.title || '', 'zh-CN')) }] : [];
   else if (mode === 'label') {
     groups = labelDefs.map((label) => ({ id: 'label:' + label.id, label: label.name, items: activeItems.filter((item) => labels[item.id]?.includes(label.id)) }))
-      .concat([{ id: 'label:none', label: '未标记', items: activeItems.filter((item) => !labels[item.id]?.length) }]);
+      .concat([{ id: 'label:none', label: t("未标记"), items: activeItems.filter((item) => !labels[item.id]?.length) }]);
   } else if (mode === 'project') {
     groups = activeProjects.map((project) => ({
-      id: 'project:' + project.project_id, label: project.name || '未命名项目',
+      id: 'project:' + project.project_id, label: project.name || t("未命名项目"),
       items: activeItems.filter((item) => (project.conversation_ids ?? []).includes(item.id)),
     }));
     const unassigned = activeItems.filter((item) => !projectIds.has(item.id));
-    groups.push({ id: 'project:unassigned', label: '未关联项目', items: unassigned });
-    if (!groups.length && activeItems.length) groups = [{ id: 'project:unassigned', label: activeProjects.length ? '未关联项目' : '项目尚未加载', items: activeItems }];
+    groups.push({ id: 'project:unassigned', label: t("未关联项目"), items: unassigned });
+    if (!groups.length && activeItems.length) groups = [{ id: 'project:unassigned', label: activeProjects.length ? t("未关联项目") : t("项目尚未加载"), items: activeItems }];
   } else if (mode === 'workspace') {
     const byWorkspace = new Map<string, ConversationSummary[]>();
     for (const item of activeItems) {
@@ -470,7 +471,7 @@ export default function Sidebar(props: SidebarProps) {
       items: activeItems.filter((item) => customMembers[item.id] === group.id),
     }));
     const unassigned = activeItems.filter((item) => !customMembers[item.id] || !customGroups.some((group) => group.id === customMembers[item.id]));
-    groups.push({ id: 'custom:unassigned', label: '未分组', custom: true, items: unassigned });
+    groups.push({ id: 'custom:unassigned', label: t("未分组"), custom: true, items: unassigned });
   }
   const sectionRanks = new Map(sectionOrder.map((id, index) => [id, index]));
   groups = [...groups].sort((a, b) => (sectionRanks.get(a.id) ?? sectionOrder.length) - (sectionRanks.get(b.id) ?? sectionOrder.length));
@@ -533,17 +534,17 @@ export default function Sidebar(props: SidebarProps) {
         input.select();
         const copied = document.execCommand('copy');
         input.remove();
-        if (!copied) throw new Error('复制失败');
+        if (!copied) throw new Error(t("复制失败"));
       }
-      setFeedback(label + '已复制');
-    } catch { setFeedback('复制失败，请检查剪贴板权限'); }
+      setFeedback(label + t("已复制"));
+    } catch { setFeedback(t("复制失败，请检查剪贴板权限")); }
   };
   const copyConversationDeepLink = (conversationId: string) => {
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(conversationId)) {
-      setFeedback('此会话 ID 不符合 Atlas 深层链接格式');
+      setFeedback(t("此会话 ID 不符合 Atlas 深层链接格式"));
       return;
     }
-    void copyText(`atlas://conversation/${encodeURIComponent(conversationId)}`, 'Atlas 深层链接');
+    void copyText(`atlas://conversation/${encodeURIComponent(conversationId)}`, t("Atlas 深层链接"));
   };
   const detachFromProject = async (projectId: string, conversationId: string) => {
     try {
@@ -551,8 +552,8 @@ export default function Sidebar(props: SidebarProps) {
       setProjects((current) => current.map((project) => project.project_id === projectId
         ? { ...project, conversation_ids: (project.conversation_ids ?? []).filter((id) => id !== conversationId) }
         : project));
-      setFeedback('已从项目移除');
-    } catch (error) { setFeedback('移出项目失败：' + (error instanceof Error ? error.message : String(error))); }
+      setFeedback(t("已从项目移除"));
+    } catch (error) { setFeedback(t("移出项目失败：") + (error instanceof Error ? error.message : String(error))); }
   };
   const moveToProject = async (projectId: string, conversationId: string) => {
     const attached = projects.filter((project) => (project.conversation_ids ?? []).includes(conversationId));
@@ -569,12 +570,12 @@ export default function Sidebar(props: SidebarProps) {
       setProjects((current) => current.map((project) => project.project_id === projectId
         ? { ...project, conversation_ids: [...new Set([...(project.conversation_ids ?? []), conversationId])] }
         : { ...project, conversation_ids: (project.conversation_ids ?? []).filter((id) => id !== conversationId) }));
-      setFeedback('已移动到项目');
+      setFeedback(t("已移动到项目"));
     } catch (error) {
       void api<{ projects: Project[] }>(backend.apiBaseUrl, '/api/projects?include_conversations=true')
         .then((result) => setProjects(Array.isArray(result.projects) ? result.projects : []))
         .catch(() => undefined);
-      setFeedback('移动项目失败：' + (error instanceof Error ? error.message : String(error)));
+      setFeedback(t("移动项目失败：") + (error instanceof Error ? error.message : String(error)));
     }
   };
   const openWorkspace = async (conversation: ConversationSummary) => {
@@ -582,8 +583,8 @@ export default function Sidebar(props: SidebarProps) {
     if (!path || path.startsWith('ssh://') || !window.atlasDesktop?.openPath) return;
     try {
       const result = await window.atlasDesktop.openPath(path);
-      setFeedback(result === 'opened' || result === 'revealed' ? '已打开工作区目录' : '打开目录失败：' + result);
-    } catch (error) { setFeedback('打开目录失败：' + (error instanceof Error ? error.message : String(error))); }
+      setFeedback(result === 'opened' || result === 'revealed' ? t("已打开工作区目录") : t("打开目录失败：") + result);
+    } catch (error) { setFeedback(t("打开目录失败：") + (error instanceof Error ? error.message : String(error))); }
   };
   const chooseConversationWorkspace = async (conversation: ConversationSummary) => {
     if (!props.onSetWorkspace || !window.atlasDesktop?.selectDirectory) return;
@@ -591,14 +592,14 @@ export default function Sidebar(props: SidebarProps) {
       const selected = await window.atlasDesktop.selectDirectory(pathOf(conversation) || undefined);
       if (!selected) return;
       props.onSetWorkspace(conversation.id, selected);
-      setFeedback('已更改后续工作目录');
-    } catch (error) { setFeedback('更改工作目录失败：' + (error instanceof Error ? error.message : String(error))); }
+      setFeedback(t("已更改后续工作目录"));
+    } catch (error) { setFeedback(t("更改工作目录失败：") + (error instanceof Error ? error.message : String(error))); }
   };
   const copyLogLocation = async (conversationId: string) => {
     try {
       const result = await api<{ path: string }>(backend.apiBaseUrl, `/api/conversations/${encodeURIComponent(conversationId)}/log-location`);
-      await copyText(result.path, '会话日志数据库路径');
-    } catch (error) { setFeedback('读取会话日志路径失败：' + (error instanceof Error ? error.message : String(error))); }
+      await copyText(result.path, t("会话日志数据库路径"));
+    } catch (error) { setFeedback(t("读取会话日志路径失败：") + (error instanceof Error ? error.message : String(error))); }
   };
   const commitRename = () => {
     if (editing && editing.title.trim() && editing.title.trim() !== props.conversations.find((item) => item.id === editing.id)?.title) props.onRename(editing.id, editing.title.trim());
@@ -720,9 +721,9 @@ export default function Sidebar(props: SidebarProps) {
       const deleted = results.filter((item) => item.status === 'deleted').map((item) => item.conversation_id);
       props.onDeletedMany(deleted);
       const failed = results.filter((item) => item.status === 'failed');
-      setFeedback(failed.length ? `已删除 ${deleted.length} 项；${failed.length} 项失败：${failed.map((item) => `${item.conversation_id}：${item.reason}`).join('；')}` : `已删除全部 ${deleted.length} 个归档会话。`);
+      setFeedback(failed.length ? t(`已删除 ${deleted.length} 项；${failed.length} 项失败：${failed.map((item) => `${item.conversation_id}：${item.reason}`).join('；')}`) : t(`已删除全部 ${deleted.length} 个归档会话。`));
     } catch (error) {
-      setFeedback(`清理归档失败：${error instanceof Error ? error.message : String(error)}`);
+      setFeedback(t(`清理归档失败：${error instanceof Error ? error.message : String(error)}`));
     } finally {
       setClearingArchived(false); setConfirmClearArchived(false);
     }
@@ -766,7 +767,7 @@ export default function Sidebar(props: SidebarProps) {
     const updatedLabel = relativeSessionTime(updatedAt);
     const badge = primarySessionBadge({ waiting, running, unread, completed, failed });
     if (editing?.id === conversation.id) {
-      return <input key={key} autoFocus aria-label="会话名称" value={editing.title}
+      return <input key={key} autoFocus aria-label={t("会话名称")} value={editing.title}
         onChange={(event) => setEditing({ id: conversation.id, title: event.target.value })}
         onBlur={commitRename}
         onKeyDown={(event) => { if (event.defaultPrevented || isImeComposing(event)) return; if (isSubmitEnter(event)) { event.preventDefault(); commitRename(); } else if (event.key === 'Escape') { event.preventDefault(); setEditing(null); } }}
@@ -795,25 +796,25 @@ export default function Sidebar(props: SidebarProps) {
         {waiting
           ? <i className="size-2 shrink-0 rounded-full bg-brand" aria-label={waitingLabel} title={waitingLabel} />
           : running
-            ? <i className="size-2 shrink-0 rounded-full bg-brand motion-safe:animate-pulse" aria-label="正在运行" title="正在运行" />
+            ? <i className="size-2 shrink-0 rounded-full bg-brand motion-safe:animate-pulse" aria-label={t("正在运行")} title={t("正在运行")} />
             : failed
-              ? <i className="size-2 shrink-0 rounded-full bg-danger" aria-label="运行失败" title="运行失败" />
+              ? <i className="size-2 shrink-0 rounded-full bg-danger" aria-label={t("运行失败")} title={t("运行失败")} />
               : completed
-                ? <Check size={12} className="shrink-0 text-ok" aria-label="已完成" />
+                ? <Check size={12} className="shrink-0 text-ok" aria-label={t("已完成")} />
                 : unread
-              ? <i className="size-2 shrink-0 rounded-full bg-ok" aria-label="有新结果" title="有新结果" />
+              ? <i className="size-2 shrink-0 rounded-full bg-ok" aria-label={t("有新结果")} title={t("有新结果")} />
               : labels[conversation.id]?.length ? <span className="flex shrink-0 gap-0.5" aria-label={labels[conversation.id].map((id) => labelDefs.find((label) => label.id === id)?.name ?? id).join('、')}>{labels[conversation.id].slice(0, 3).map((id) => <i key={id} className="size-2 rounded-[3px]" style={{ background: labelDefs.find((label) => label.id === id)?.color }} />)}</span>
                 : null}
         <span className="min-w-0 flex-1 truncate text-[13px]" title={displayTitle(conversation.title)}>{displayTitle(conversation.title)}</span>
         {updatedLabel && <time className="sr-only shrink-0 tabular-nums text-[11px] text-fg-2 @min-[230px]:not-sr-only" dateTime={updatedAt || undefined}>{updatedLabel}</time>}
-        {background && run && !mini && <span className="shrink-0 whitespace-nowrap rounded bg-brand/10 px-1.5 py-0.5 text-[10px] text-brand">后台 · {run.status === 'waiting' ? '等待你' : run.status === 'paused' ? '已暂停' : run.phase === 'verification' ? '验证' : run.phase === 'execution' ? '执行' : '规划'}</span>}
+        {background && run && !mini && <span className="shrink-0 whitespace-nowrap rounded bg-brand/10 px-1.5 py-0.5 text-[10px] text-brand">{t(`后台 · ${run.status === 'waiting' ? '等待你' : run.status === 'paused' ? '已暂停' : run.phase === 'verification' ? '验证' : run.phase === 'execution' ? '执行' : '规划'}`)}</span>}
         {(conversation.worktree_path || conversation.worktree_branch) && <GitBranch size={12} className="shrink-0 text-fg-3" aria-label={'工作树' + (conversation.worktree_branch ? '：' + conversation.worktree_branch : '')} />}
         {!mini && badge && (badge.kind === 'waiting' || badge.kind === 'running' || badge.kind === 'unread') && <span data-session-badge={badge.kind}
           aria-label={badge.label} title={badge.label}
           className={cn('sr-only shrink-0 whitespace-nowrap rounded px-1 text-[10px] font-medium tabular-nums @min-[245px]:not-sr-only', badge.kind === 'unread' ? 'bg-ok-soft text-ok' : 'bg-brand-soft text-brand')}>{badge.short}</span>}
-        {unread && (waiting || running || completed || failed) && <i className="size-2 shrink-0 rounded-full bg-ok" aria-label="有新结果" />}
-        {subtaskUnreadCount > 0 && <span className="shrink-0 whitespace-nowrap rounded bg-brand/15 px-1.5 text-[10px] font-medium tabular-nums text-brand" aria-label={`${subtaskUnreadCount} 条子任务未读更新`}>{subtaskUnreadCount} 条更新</span>}
-        {queued > 0 && <span className="shrink-0 whitespace-nowrap rounded bg-brand/15 px-1 text-[10px] tabular-nums text-brand" title={`${queued} 条消息待发送`}>{queued}</span>}
+        {unread && (waiting || running || completed || failed) && <i className="size-2 shrink-0 rounded-full bg-ok" aria-label={t("有新结果")} />}
+        {subtaskUnreadCount > 0 && <span className="shrink-0 whitespace-nowrap rounded bg-brand/15 px-1.5 text-[10px] font-medium tabular-nums text-brand" aria-label={t(`${subtaskUnreadCount} 条子任务未读更新`)}>{t(`${subtaskUnreadCount} 条更新`)}</span>}
+        {queued > 0 && <span className="shrink-0 whitespace-nowrap rounded bg-brand/15 px-1 text-[10px] tabular-nums text-brand" title={t(`${queued} 条消息待发送`)}>{queued}</span>}
       </button>
       <Menu open={menuOpenKey === key} onOpenChange={(open) => {
         setMenuOpenKey(open ? key : '');
@@ -828,73 +829,73 @@ export default function Sidebar(props: SidebarProps) {
           </button>
         </MenuTrigger>
         <MenuContent align="start" className="min-w-[205px]">
-          <MenuLabel>{conversation.title || '会话操作'}</MenuLabel>
-          <MenuItem onSelect={() => setDetails(conversation)}><Info />会话信息</MenuItem>
-          <MenuItem onSelect={() => setActivityConversation(conversation)}><Repeat />运行动态</MenuItem>
+          <MenuLabel>{conversation.title || t("会话操作")}</MenuLabel>
+          <MenuItem onSelect={() => setDetails(conversation)}><Info />{t("会话信息")}</MenuItem>
+          <MenuItem onSelect={() => setActivityConversation(conversation)}><Repeat />{t("运行动态")}</MenuItem>
           {run && <>
-            <MenuItem disabled={!props.onPauseRun} onSelect={() => props.onPauseRun?.(run.id)}>{run.status === 'paused' ? <Play /> : <Pause />}{run.status === 'paused' ? '继续后台任务' : '暂停后台任务'}</MenuItem>
-            <MenuItem disabled={!props.onStopRun} onSelect={() => props.onStopRun?.(run.id)}><Square />终止任务</MenuItem>
+            <MenuItem disabled={!props.onPauseRun} onSelect={() => props.onPauseRun?.(run.id)}>{run.status === 'paused' ? <Play /> : <Pause />}{run.status === 'paused' ? t("继续后台任务") : t("暂停后台任务")}</MenuItem>
+            <MenuItem disabled={!props.onStopRun} onSelect={() => props.onStopRun?.(run.id)}><Square />{t("终止任务")}</MenuItem>
           </>}
-          <MenuItem disabled={!previousConversation} onSelect={() => { if (previousConversation) props.onOpenConversation(previousConversation); }}><ChevronLeft />上一个会话（更早）</MenuItem>
-          <MenuItem disabled={!nextConversation} onSelect={() => { if (nextConversation) props.onOpenConversation(nextConversation); }}><ChevronRight />下一个会话（更新）</MenuItem>
-          <MenuItem onSelect={() => setEditing({ id: conversation.id, title: conversation.title })}><Pencil />重命名</MenuItem>
-          <MenuItem onSelect={() => setManualOrder((current) => [conversation.id, ...current.filter((id) => id !== conversation.id)])}><ArrowUpDown />移到顶部</MenuItem>
-          <div className="flex items-center gap-1.5 px-2.5 py-1.5" role="group" aria-label="颜色标签">
+          <MenuItem disabled={!previousConversation} onSelect={() => { if (previousConversation) props.onOpenConversation(previousConversation); }}><ChevronLeft />{t("上一个会话（更早）")}</MenuItem>
+          <MenuItem disabled={!nextConversation} onSelect={() => { if (nextConversation) props.onOpenConversation(nextConversation); }}><ChevronRight />{t("下一个会话（更新）")}</MenuItem>
+          <MenuItem onSelect={() => setEditing({ id: conversation.id, title: conversation.title })}><Pencil />{t("重命名")}</MenuItem>
+          <MenuItem onSelect={() => setManualOrder((current) => [conversation.id, ...current.filter((id) => id !== conversation.id)])}><ArrowUpDown />{t("移到顶部")}</MenuItem>
+          <div className="flex items-center gap-1.5 px-2.5 py-1.5" role="group" aria-label={t("颜色标签")}>
             {labelDefs.map((label) => <button key={label.id} type="button" aria-label={label.name + '标签'} aria-pressed={labels[conversation.id]?.includes(label.id) ?? false}
               onClick={() => setLabel(conversation.id, label.id)}
               className="grid size-5 place-items-center rounded-full outline-none ring-offset-1 ring-offset-[var(--overlay)] hover:ring-2 hover:ring-line-strong focus-visible:ring-2 focus-visible:ring-brand"
               style={{ background: label.color }}>{labels[conversation.id]?.includes(label.id) && <Check size={11} className="text-white" strokeWidth={3} />}</button>)}
-            <button type="button" aria-label="创建自定义标签" title="创建标签（名称和颜色）" className="grid size-5 place-items-center rounded-full border border-line text-fg-2 hover:bg-hover" onClick={() => {
+            <button type="button" aria-label={t("创建自定义标签")} title={t("创建标签（名称和颜色）")} className="grid size-5 place-items-center rounded-full border border-line text-fg-2 hover:bg-hover" onClick={() => {
               const name = window.prompt('新标签名称'); if (!name?.trim()) return;
               const color = window.prompt('标签颜色（十六进制，例如 #3e63dd）', '#3e63dd')?.trim() ?? '';
-              if (!/^#[0-9a-f]{6}$/i.test(color)) { setFeedback('标签颜色需要是 #RRGGBB 格式'); return; }
+              if (!/^#[0-9a-f]{6}$/i.test(color)) { setFeedback(t("标签颜色需要是 #RRGGBB 格式")); return; }
               const definition = { id: `custom-${crypto.randomUUID()}`, name: name.trim().slice(0, 32), color };
               setLabelDefs((current) => [...current, definition]); setLabels((current) => ({ ...current, [conversation.id]: [...(current[conversation.id] ?? []), definition.id] }));
             }}>+</button>
           </div>
-          <MenuItem onSelect={() => void copyText(conversation.id, '会话 ID')}><Copy />复制会话 ID</MenuItem>
-          <MenuItem onSelect={() => copyConversationDeepLink(conversation.id)}><Copy />复制 Atlas 深层链接</MenuItem>
-          <MenuItem onSelect={() => void copyLogLocation(conversation.id)}><Copy />复制会话日志数据库路径</MenuItem>
-          <MenuItem disabled={!workspace} onSelect={() => void copyText(workspace, '工作区路径')}><Copy />复制工作区路径</MenuItem>
-          <MenuItem disabled={!window.atlasDesktop?.openPath || !workspace || workspace.startsWith('ssh://')} onSelect={() => void openWorkspace(conversation)}><Folder />在资源管理器打开工作区</MenuItem>
-          <MenuItem disabled={!window.atlasDesktop?.selectDirectory || !props.onSetWorkspace} onSelect={() => void chooseConversationWorkspace(conversation)}><FolderOpen />更改后续工作目录</MenuItem>
-          <MenuItem disabled={!props.onSetUnread} onSelect={() => setUnread(conversation.id, !unread)}><Check />{unread ? '标记已读' : '标记未读'}</MenuItem>
-          {!isArchived && <MenuItem onSelect={() => props.onTogglePinned(conversation.id)}>{isPinned ? <><PinOff />取消置顶</> : <><Pin />置顶</>}</MenuItem>}
+          <MenuItem onSelect={() => void copyText(conversation.id, t("会话 ID"))}><Copy />{t("复制会话 ID")}</MenuItem>
+          <MenuItem onSelect={() => copyConversationDeepLink(conversation.id)}><Copy />{t("复制 Atlas 深层链接")}</MenuItem>
+          <MenuItem onSelect={() => void copyLogLocation(conversation.id)}><Copy />{t("复制会话日志数据库路径")}</MenuItem>
+          <MenuItem disabled={!workspace} onSelect={() => void copyText(workspace, t("工作区路径"))}><Copy />{t("复制工作区路径")}</MenuItem>
+          <MenuItem disabled={!window.atlasDesktop?.openPath || !workspace || workspace.startsWith('ssh://')} onSelect={() => void openWorkspace(conversation)}><Folder />{t("在资源管理器打开工作区")}</MenuItem>
+          <MenuItem disabled={!window.atlasDesktop?.selectDirectory || !props.onSetWorkspace} onSelect={() => void chooseConversationWorkspace(conversation)}><FolderOpen />{t("更改后续工作目录")}</MenuItem>
+          <MenuItem disabled={!props.onSetUnread} onSelect={() => setUnread(conversation.id, !unread)}><Check />{unread ? t("标记已读") : t("标记未读")}</MenuItem>
+          {!isArchived && <MenuItem onSelect={() => props.onTogglePinned(conversation.id)}>{isPinned ? <><PinOff />{t("取消置顶")}</> : <><Pin />{t("置顶")}</>}</MenuItem>}
           <MenuItem onSelect={(event) => {
             if (isArchived) { props.onToggleArchived(conversation.id); return; }
             if (confirmArchive === key) { props.onToggleArchived(conversation.id); setConfirmArchive(''); return; }
             event.preventDefault(); setConfirmArchive(key);
-          }}>{isArchived ? <><ArchiveRestore />移出归档</> : <><Archive />{confirmArchive === key ? '确认归档' : '归档'}</>}</MenuItem>
+          }}>{isArchived ? <><ArchiveRestore />{t("移出归档")}</> : <><Archive />{confirmArchive === key ? t("确认归档") : t("归档")}</>}</MenuItem>
           {projects.length > 0 && <>
-            <MenuSeparator /><MenuLabel>项目关联</MenuLabel>
+            <MenuSeparator /><MenuLabel>{t(`项目关联`)}</MenuLabel>
             {projects.map((project) => {
               const attached = (project.conversation_ids ?? []).includes(conversation.id);
               return <MenuItem key={project.project_id} checked={attached} onSelect={() => void moveToProject(project.project_id, conversation.id)}>
-                <Folder />{attached ? '当前项目：' + project.name : '移动到 ' + project.name}
+                <Folder />{attached ? t("当前项目：") + project.name : t("移动到 ") + project.name}
               </MenuItem>;
             })}
           </>}
           {customGroups.length > 0 && <>
-            <MenuSeparator /><MenuLabel>移动到自定义分组</MenuLabel>
+            <MenuSeparator /><MenuLabel>{t(`移动到自定义分组`)}</MenuLabel>
             <MenuItem checked={!customMembers[conversation.id]} onSelect={() => setCustomMembers((current) => {
               const next = { ...current }; delete next[conversation.id]; return next;
-            })}>未分组</MenuItem>
+            })}>{t("未分组")}</MenuItem>
             {customGroups.map((group) => <MenuItem key={group.id} checked={customMembers[conversation.id] === group.id}
               onSelect={() => setCustomMembers((current) => ({ ...current, [conversation.id]: group.id }))}><Users />{group.name}</MenuItem>)}
           </>}
-          {props.onOpenBeside && !current && props.view === 'chat' && <MenuItem onSelect={() => props.onOpenBeside?.(conversation.id)}><Columns2 />在旁边打开</MenuItem>}
-          {props.onOpenInWindow && <MenuItem onSelect={() => props.onOpenInWindow?.(conversation.id)}><AppWindow />在新窗口打开</MenuItem>}
-          <MenuItem onSelect={() => props.onDuplicate(conversation.id)}><CopyPlus />复制一份</MenuItem>
-          <MenuItem onSelect={() => props.onExport(conversation.id, 'md')}><Download />导出为 Markdown</MenuItem>
-          <MenuItem onSelect={() => props.onExport(conversation.id, 'json')}><Download />导出为 JSON</MenuItem>
-          <MenuItem onSelect={() => props.onExport(conversation.id, 'jsonl')}><Download />导出为 JSONL</MenuItem>
-          <MenuItem onSelect={() => props.onExport(conversation.id, 'html')}><Download />导出为 HTML</MenuItem>
-          <MenuItem onSelect={() => props.onExport(conversation.id, 'jsonl', true)}><Download />导出并用编辑器打开（JSONL）</MenuItem>
+          {props.onOpenBeside && !current && props.view === 'chat' && <MenuItem onSelect={() => props.onOpenBeside?.(conversation.id)}><Columns2 />{t("在旁边打开")}</MenuItem>}
+          {props.onOpenInWindow && <MenuItem onSelect={() => props.onOpenInWindow?.(conversation.id)}><AppWindow />{t("在新窗口打开")}</MenuItem>}
+          <MenuItem onSelect={() => props.onDuplicate(conversation.id)}><CopyPlus />{t("复制一份")}</MenuItem>
+          <MenuItem onSelect={() => props.onExport(conversation.id, 'md')}><Download />{t("导出为 Markdown")}</MenuItem>
+          <MenuItem onSelect={() => props.onExport(conversation.id, 'json')}><Download />{t("导出为 JSON")}</MenuItem>
+          <MenuItem onSelect={() => props.onExport(conversation.id, 'jsonl')}><Download />{t("导出为 JSONL")}</MenuItem>
+          <MenuItem onSelect={() => props.onExport(conversation.id, 'html')}><Download />{t("导出为 HTML")}</MenuItem>
+          <MenuItem onSelect={() => props.onExport(conversation.id, 'jsonl', true)}><Download />{t("导出并用编辑器打开（JSONL）")}</MenuItem>
           <MenuSeparator />
           <MenuItem onSelect={(event) => {
             if (confirmDelete === key) { props.onDelete(conversation.id); setConfirmDelete(''); return; }
             event.preventDefault(); setConfirmDelete(key);
-          }}><span className="flex items-center gap-2.5 text-danger [&_svg]:!text-danger"><Trash2 />{confirmDelete === key ? '再点一次确认删除' : '删除'}</span></MenuItem>
+          }}><span className="flex items-center gap-2.5 text-danger [&_svg]:!text-danger"><Trash2 />{confirmDelete === key ? t("再点一次确认删除") : t("删除")}</span></MenuItem>
         </MenuContent>
       </Menu>
     </div>;
@@ -924,53 +925,53 @@ export default function Sidebar(props: SidebarProps) {
       {section.custom && section.id !== 'custom:unassigned' && <Menu>
         <MenuTrigger asChild><button aria-label={section.label + ' 分组操作'} className="grid size-6 place-items-center rounded text-fg-3 hover:bg-hover hover:text-fg"><MoreHorizontal size={14} /></button></MenuTrigger>
         <MenuContent align="end">
-          <MenuItem onSelect={() => setGroupEditor({ id: section.id.slice('custom:'.length), name: section.label })}><Pencil />重命名分组</MenuItem>
-          <MenuItem onSelect={() => removeCustomGroup(section.id.slice('custom:'.length))}><Trash2 />删除分组</MenuItem>
+          <MenuItem onSelect={() => setGroupEditor({ id: section.id.slice('custom:'.length), name: section.label })}><Pencil />{t("重命名分组")}</MenuItem>
+          <MenuItem onSelect={() => removeCustomGroup(section.id.slice('custom:'.length))}><Trash2 />{t("删除分组")}</MenuItem>
         </MenuContent>
       </Menu>}
       {project && <Menu>
         <MenuTrigger asChild><button aria-label={project.name + ' 项目操作'} className="grid size-6 place-items-center rounded text-fg-3 hover:bg-hover hover:text-fg"><MoreHorizontal size={14} /></button></MenuTrigger>
         <MenuContent align="end">
-          <MenuItem onSelect={() => window.dispatchEvent(new CustomEvent('atlas:new-project-conversation', { detail: { project } }))}><Plus />在此项目中新建会话</MenuItem>
+          <MenuItem onSelect={() => window.dispatchEvent(new CustomEvent('atlas:new-project-conversation', { detail: { project } }))}><Plus />{t("在此项目中新建会话")}</MenuItem>
           <MenuItem onSelect={() => void api(backend.apiBaseUrl, `/api/projects/${encodeURIComponent(project.project_id)}`, { method: 'PUT', json: { pinned: !project.pinned } }).then(() => {
             setProjects((items) => items.map((item) => item.project_id === project.project_id ? { ...item, pinned: !project.pinned } : item));
-          }).catch((error) => setFeedback('项目置顶设置失败：' + String(error)))}><Pin />{project.pinned ? '取消置顶' : '置顶项目'}</MenuItem>
+          }).catch((error) => setFeedback(t("项目置顶设置失败：") + String(error)))}><Pin />{project.pinned ? t("取消置顶") : t("置顶项目")}</MenuItem>
           <MenuItem onSelect={() => {
             const name = window.prompt('项目名称', project.name); if (!name?.trim()) return;
             const color = window.prompt('项目颜色（十六进制，例如 #5274d9）', project.color || '#5274d9');
             if (color === null) return;
             void api(backend.apiBaseUrl, `/api/projects/${encodeURIComponent(project.project_id)}`, { method: 'PUT', json: { name: name.trim(), color } }).then(() => {
               setProjects((items) => items.map((item) => item.project_id === project.project_id ? { ...item, name: name.trim(), color } : item));
-            }).catch((error) => setFeedback('项目设置保存失败：' + String(error)));
-          }}><Pencil />改名或改色</MenuItem>
+            }).catch((error) => setFeedback(t("项目设置保存失败：") + String(error)));
+          }}><Pencil />{t("改名或改色")}</MenuItem>
           <MenuItem onSelect={() => {
             const workspace_path = window.prompt('新会话默认工作目录', project.workspace_path || ''); if (workspace_path === null) return;
             const default_model = window.prompt('默认模型 ID（留空使用全局模型）', project.default_model || ''); if (default_model === null) return;
             void api(backend.apiBaseUrl, `/api/projects/${encodeURIComponent(project.project_id)}`, { method: 'PUT', json: { workspace_path, default_model } }).then(() => {
               setProjects((items) => items.map((item) => item.project_id === project.project_id ? { ...item, workspace_path, default_model } : item));
-            }).catch((error) => setFeedback('项目默认值保存失败：' + String(error)));
-          }}><Folder />设置新会话默认值</MenuItem>
+            }).catch((error) => setFeedback(t("项目默认值保存失败：") + String(error)));
+          }}><Folder />{t("设置新会话默认值")}</MenuItem>
           <MenuItem onSelect={() => {
-            if (!window.confirm(`删除项目“${project.name}”？项目记忆将先按你的选择处理。`)) return;
+            if (!window.confirm(t(`删除项目“${project.name}”？项目记忆将先按你的选择处理。`))) return;
             const memoryAction=window.prompt('项目记忆如何处理？输入 delete 删除、global 并入全局、archive 保留归档。', 'archive');
             if(memoryAction!=='delete'&&memoryAction!=='global'&&memoryAction!=='archive')return;
             void api(backend.apiBaseUrl, `/api/projects/${encodeURIComponent(project.project_id)}?memory_action=${memoryAction}`, { method: 'DELETE' }).then(() => setProjects((items) => items.filter((item) => item.project_id !== project.project_id)))
-              .catch((error) => setFeedback('项目删除失败：' + String(error)));
-          }}><Trash2 />删除项目</MenuItem>
+              .catch((error) => setFeedback(t("项目删除失败：") + String(error)));
+          }}><Trash2 />{t("删除项目")}</MenuItem>
           <MenuSeparator />
           <MenuItem disabled={!archiveableProjectConversations.length} onSelect={(event) => {
             if (confirmProjectArchive !== section.id) { event.preventDefault(); setConfirmProjectArchive(section.id); return; }
             archiveableProjectConversations.forEach((item) => props.onToggleArchived(item.id));
             setConfirmProjectArchive('');
           }}><Archive />{confirmProjectArchive === section.id
-            ? `确认归档 ${archiveableProjectConversations.length} 个会话`
-            : `归档项目会话 (${archiveableProjectConversations.length})`}</MenuItem>
+            ? t(`确认归档 ${archiveableProjectConversations.length} 个会话`)
+            : t(`归档项目会话 (${archiveableProjectConversations.length})`)}</MenuItem>
         </MenuContent>
       </Menu>}
     </div>
     {!collapsed[section.id] && <div onDragOver={(event) => { if (canDropOn(section.id)) event.preventDefault(); }} onDrop={(event) => { event.preventDefault(); dropConversation(section.id); }}>
       {section.items.map((item) => row(item, section.id))}
-      {!section.items.length && <div className="rounded-lg px-3 py-2 text-[11px] text-fg-3">将会话拖到这里</div>}
+      {!section.items.length && <div className="rounded-lg px-3 py-2 text-[11px] text-fg-3">{t(`将会话拖到这里`)}</div>}
     </div>}
   </section>;
   };
@@ -1005,10 +1006,10 @@ export default function Sidebar(props: SidebarProps) {
   const runningNow = runningIds.length > 0 || props.running.length > 0;
   const moreActive = MORE_NAV.some(({ view }) => view !== 'home' && view === props.view);
   const workspaceMenuContent = <MenuContent align="end" className="min-w-[240px]">
-    <MenuLabel>当前工作目录</MenuLabel>
-    {props.workspacePath ? <MenuItem onSelect={() => void navigator.clipboard?.writeText?.(props.workspacePath!).catch(() => undefined)}><Copy />复制路径</MenuItem> : <MenuItem disabled><FolderOpen />尚未选择工作目录</MenuItem>}
-    <MenuItem onSelect={props.onChooseWorkspace}><FolderOpen />选择文件夹…</MenuItem>
-    {recentWorkspaces.length > 0 && <><MenuSeparator /><MenuLabel>最近使用</MenuLabel>
+    <MenuLabel>{t(`当前工作目录`)}</MenuLabel>
+    {props.workspacePath ? <MenuItem onSelect={() => void navigator.clipboard?.writeText?.(props.workspacePath!).catch(() => undefined)}><Copy />{t("复制路径")}</MenuItem> : <MenuItem disabled><FolderOpen />{t("尚未选择工作目录")}</MenuItem>}
+    <MenuItem onSelect={props.onChooseWorkspace}><FolderOpen />{t("选择文件夹…")}</MenuItem>
+    {recentWorkspaces.length > 0 && <><MenuSeparator /><MenuLabel>{t(`最近使用`)}</MenuLabel>
       {recentWorkspaces.slice(0, 8).map((workspace) => <MenuItem key={workspace.path} checked={workspace.path === props.workspacePath} disabled={workspace.path === props.workspacePath && props.activeConversationId !== ''}
         onSelect={() => {
           if (props.activeConversationId) props.onSetWorkspace?.(props.activeConversationId, workspace.path);
@@ -1017,41 +1018,41 @@ export default function Sidebar(props: SidebarProps) {
         <Folder size={14} /><span className="min-w-0 truncate" title={workspace.path}>{workspace.path}</span><small className="ml-auto shrink-0 text-[10px] tabular-nums text-fg-3">{workspace.count}</small>
       </MenuItem>)}
     </>}
-    {!props.activeConversationId && <p className="m-0 px-2.5 py-1 text-[10.5px] leading-relaxed text-fg-3">没有打开会话时，切换会作为下一个会话的默认工作目录。</p>}
+    {!props.activeConversationId && <p className="m-0 px-2.5 py-1 text-[10.5px] leading-relaxed text-fg-3">{t(`没有打开会话时，切换会作为下一个会话的默认工作目录。`)}</p>}
   </MenuContent>;
   const workspaceBadges = <>
-    {props.workspacePath && <span className="flex min-w-0 flex-1 items-center gap-1.5" aria-label={`当前工作目录：${props.workspacePath}`} title={props.workspacePath}>
+    {props.workspacePath && <span className="flex min-w-0 flex-1 items-center gap-1.5" aria-label={t(`当前工作目录：${props.workspacePath}`)} title={props.workspacePath}>
       <Folder size={12} className="shrink-0 text-fg-3" aria-hidden="true" />
       <span className="truncate text-fg-2">{workspaceName || props.workspacePath}</span>
     </span>}
-    {props.permissionLabel && <span aria-label={`权限模式：${props.permissionLabel}`} className="shrink-0 whitespace-nowrap text-fg-2" title="当前会话的权限模式">{props.permissionLabel}</span>}
-    {props.sandboxLabel && <span aria-label={`沙箱：${props.sandboxLabel}`} className="shrink-0 whitespace-nowrap text-fg-3" title="当前会话的沙箱类型">{props.sandboxLabel}</span>}
+    {props.permissionLabel && <span aria-label={t(`权限模式：${props.permissionLabel}`)} className="shrink-0 whitespace-nowrap text-fg-2" title={t("当前会话的权限模式")}>{props.permissionLabel}</span>}
+    {props.sandboxLabel && <span aria-label={t(`沙箱：${props.sandboxLabel}`)} className="shrink-0 whitespace-nowrap text-fg-3" title={t("当前会话的沙箱类型")}>{props.sandboxLabel}</span>}
   </>;
 
-  return <aside aria-label="侧边栏" style={mini ? undefined : panelStyle}
+  return <aside aria-label={t("侧边栏")} style={mini ? undefined : panelStyle}
     className={cn('@container glass-panel flex h-full min-h-0 shrink-0 flex-col overflow-hidden rounded-2xl', mini && 'drag w-[54px] items-center gap-1 py-2')}>
     {mini && <>
-      <Tip label="Atlas 首页" side="right"><button type="button" aria-label="首页" aria-current={props.view === 'home' ? 'page' : undefined} onClick={() => props.onGo('home')} className={cn('no-drag shrink-0', iconButton(false))}><Mark className="size-6" working={runningNow} /></button></Tip>
-      <Tip label="新任务 · Ctrl+N" side="right"><button type="button" aria-label="新建对话" disabled={props.creating} onClick={props.onNewTask} className={cn('no-drag shrink-0 bg-raised text-brand ring-1 ring-line disabled:opacity-60', iconButton(false))}><SquarePen size={17} strokeWidth={1.75} aria-hidden="true" /></button></Tip>
-      <nav aria-label="主导航" className="mt-1 flex flex-col items-center gap-0.5">
+      <Tip label={t("Atlas 首页")} side="right"><button type="button" aria-label={t("首页")} aria-current={props.view === 'home' ? 'page' : undefined} onClick={() => props.onGo('home')} className={cn('no-drag shrink-0', iconButton(false))}><Mark className="size-6" working={runningNow} /></button></Tip>
+      <Tip label={t("新任务 · Ctrl+N")} side="right"><button type="button" aria-label={t("新建对话")} disabled={props.creating} onClick={props.onNewTask} className={cn('no-drag shrink-0 bg-raised text-brand ring-1 ring-line disabled:opacity-60', iconButton(false))}><SquarePen size={17} strokeWidth={1.75} aria-hidden="true" /></button></Tip>
+      <nav aria-label={t("主导航")} className="mt-1 flex flex-col items-center gap-0.5">
         {NAV.map(({ view, label, icon: Icon }) => {
           const current = props.view === view;
           return <Tip key={view} label={label} side="right">
             <button type="button" onClick={() => props.onGo(view)} aria-current={current ? 'page' : undefined} aria-label={label} title={label} className={cn('no-drag relative', iconButton(current))}>
               <Icon size={17} strokeWidth={1.75} className={current ? 'text-brand' : undefined} aria-hidden="true" />
-              {view === 'auto' && Boolean(props.automationInboxUnread) && <span aria-label={`${props.automationInboxUnread} 条自动化未读结果`} className="absolute -right-0.5 -top-0.5 grid min-h-4 min-w-4 place-items-center rounded-full bg-danger px-1 text-[9px] font-semibold tabular-nums leading-none text-white">{props.automationInboxUnread! > 99 ? '99+' : props.automationInboxUnread}</span>}
+              {view === 'auto' && Boolean(props.automationInboxUnread) && <span aria-label={t(`${props.automationInboxUnread} 条自动化未读结果`)} className="absolute -right-0.5 -top-0.5 grid min-h-4 min-w-4 place-items-center rounded-full bg-danger px-1 text-[9px] font-semibold tabular-nums leading-none text-white">{props.automationInboxUnread! > 99 ? '99+' : props.automationInboxUnread}</span>}
             </button>
           </Tip>;
         })}
         <Menu>
-          <Tip label="更多页面" side="right"><MenuTrigger asChild><button aria-label="更多页面" className={cn('no-drag', iconButton(moreActive))}>
+          <Tip label={t("更多页面")} side="right"><MenuTrigger asChild><button aria-label={t("更多页面")} className={cn('no-drag', iconButton(moreActive))}>
             <MoreHorizontal size={17} strokeWidth={1.75} aria-hidden="true" />
           </button></MenuTrigger></Tip>
           <MenuContent align="start" side="right" className="min-w-[150px]">
-            <MenuLabel>所有页面</MenuLabel>
+            <MenuLabel>{t(`所有页面`)}</MenuLabel>
             {MORE_NAV.map(({ view, label, icon: Icon }) => <MenuItem key={view} checked={props.view === view} onSelect={() => props.onGo(view)}><Icon size={15} />{label}</MenuItem>)}
             <MenuSeparator />
-            <MenuItem onSelect={() => setTriageOpen(true)}><ListTodo size={15} />分诊与工作板</MenuItem>
+            <MenuItem onSelect={() => setTriageOpen(true)}><ListTodo size={15} />{t("分诊与工作板")}</MenuItem>
           </MenuContent>
         </Menu>
       </nav>
@@ -1061,111 +1062,111 @@ export default function Sidebar(props: SidebarProps) {
           {props.theme === 'dark' ? <Moon size={17} strokeWidth={1.75} aria-hidden="true" /> : props.theme === 'aurora' ? <Sparkles size={17} strokeWidth={1.75} aria-hidden="true" /> : <Sun size={17} strokeWidth={1.75} aria-hidden="true" />}
         </button>
       </Tip>
-      <Tip label="设置 Ctrl ," side="right"><button aria-label="设置" onClick={props.onSettings} className={cn('no-drag', iconButton(false))}><Settings size={17} strokeWidth={1.75} aria-hidden="true" /></button></Tip>
+      <Tip label={t("设置 Ctrl ,")} side="right"><button aria-label={t("设置")} onClick={props.onSettings} className={cn('no-drag', iconButton(false))}><Settings size={17} strokeWidth={1.75} aria-hidden="true" /></button></Tip>
       <Tip label={props.username + ' · ' + props.subtitle} side="right">
         <span className="no-drag grid size-9 shrink-0 place-items-center" aria-label={props.username + '，' + props.subtitle}>
           <span className="grid size-7 place-items-center rounded-full bg-[image:var(--avatar-bg)] text-[11.5px] font-semibold text-[var(--avatar-fg)]">{props.username.slice(0, 1).toUpperCase()}</span>
         </span>
       </Tip>
-      <Tip label="展开任务栏" side="right">
-        <button type="button" aria-label="展开侧边栏" onClick={props.onToggleMini} className={cn('no-drag', iconButton(false))}><PanelLeft size={17} strokeWidth={1.75} aria-hidden="true" /></button>
+      <Tip label={t("展开任务栏")} side="right">
+        <button type="button" aria-label={t("展开侧边栏")} onClick={props.onToggleMini} className={cn('no-drag', iconButton(false))}><PanelLeft size={17} strokeWidth={1.75} aria-hidden="true" /></button>
       </Tip>
     </>}
 
     {!mini && <div className="flex min-h-0 flex-1 flex-col">
     {/* 1. Brand row: mark, wordmark, compact tools. */}
     <div className="drag flex h-11 shrink-0 items-center gap-1 px-2.5">
-      <button type="button" aria-label="首页" aria-current={props.view === 'home' ? 'page' : undefined} onClick={() => props.onGo('home')} className="no-drag pressable flex shrink-0 items-center gap-1.5 rounded-md py-1 pr-1.5 hover:bg-hover">
+      <button type="button" aria-label={t("首页")} aria-current={props.view === 'home' ? 'page' : undefined} onClick={() => props.onGo('home')} className="no-drag pressable flex shrink-0 items-center gap-1.5 rounded-md py-1 pr-1.5 hover:bg-hover">
         <Mark className="size-6" working={runningNow} />
         <b translate="no" className="font-[family-name:var(--font-serif)] text-[17px] font-semibold tracking-[.03em] text-heading">Atlas</b>
       </button>
       <span className="flex-1" />
       {props.onChooseWorkspace && !hasWorkspaceSummary && <Menu>
-        <MenuTrigger asChild><button type="button" aria-label="切换工作区" title="切换工作区" className={toolButton}><FolderOpen size={15} strokeWidth={1.75} aria-hidden="true" /></button></MenuTrigger>
+        <MenuTrigger asChild><button type="button" aria-label={t("切换工作区")} title={t("切换工作区")} className={toolButton}><FolderOpen size={15} strokeWidth={1.75} aria-hidden="true" /></button></MenuTrigger>
         {workspaceMenuContent}
       </Menu>}
-      <Tip label="搜索和命令 Ctrl K"><button type="button" onClick={props.onSearch} aria-label="搜索和命令" className={toolButton}><Search size={15} strokeWidth={1.75} aria-hidden="true" /></button></Tip>
-      <Tip label="收起任务栏"><button type="button" aria-label="收起侧边栏" onClick={props.onToggleMini} className={toolButton}><PanelLeft size={15} strokeWidth={1.75} aria-hidden="true" /></button></Tip>
+      <Tip label={t("搜索和命令 Ctrl K")}><button type="button" onClick={props.onSearch} aria-label={t("搜索和命令")} className={toolButton}><Search size={15} strokeWidth={1.75} aria-hidden="true" /></button></Tip>
+      <Tip label={t("收起任务栏")}><button type="button" aria-label={t("收起侧边栏")} onClick={props.onToggleMini} className={toolButton}><PanelLeft size={15} strokeWidth={1.75} aria-hidden="true" /></button></Tip>
     </div>
 
     {/* 2. Primary action + compact workspace badges. */}
     <div className="mt-1 flex shrink-0 items-center gap-1 px-2.5">
-      <button type="button" onClick={props.onNewTask} disabled={props.creating} aria-label="新建对话"
+      <button type="button" onClick={props.onNewTask} disabled={props.creating} aria-label={t("新建对话")}
         className="pressable flex h-9 min-w-0 flex-1 items-center gap-2 rounded-lg bg-raised px-2.5 text-[13px] font-semibold text-heading ring-1 ring-line-strong hover:bg-hover disabled:opacity-60">
-        <SquarePen size={15} strokeWidth={1.75} className="shrink-0 text-brand" aria-hidden="true" /><span className="truncate">新任务</span><Kbd className="ml-auto shrink-0">Ctrl N</Kbd>
+        <SquarePen size={15} strokeWidth={1.75} className="shrink-0 text-brand" aria-hidden="true" /><span className="truncate">{t(`新任务`)}</span><Kbd className="ml-auto shrink-0">Ctrl N</Kbd>
       </button>
       <Menu>
-        <MenuTrigger asChild><button type="button" aria-label="新窗口和新会话选项" title="新窗口和新会话选项" className="pressable grid size-8 shrink-0 place-items-center rounded-lg text-fg-2 hover:bg-hover hover:text-fg"><MoreHorizontal size={15} strokeWidth={1.75} aria-hidden="true" /></button></MenuTrigger>
+        <MenuTrigger asChild><button type="button" aria-label={t("新窗口和新会话选项")} title={t("新窗口和新会话选项")} className="pressable grid size-8 shrink-0 place-items-center rounded-lg text-fg-2 hover:bg-hover hover:text-fg"><MoreHorizontal size={15} strokeWidth={1.75} aria-hidden="true" /></button></MenuTrigger>
         <MenuContent align="end" className="min-w-[225px]">
-          <MenuLabel>新建</MenuLabel>
-          <MenuItem onSelect={() => window.atlasDesktop?.openNewWindow?.()}><AppWindow />新建窗口</MenuItem>
-          <MenuItem onSelect={() => window.atlasDesktop?.openNewSessionWindow?.()}><SquarePen />新会话并在新窗口打开</MenuItem>
+          <MenuLabel>{t(`新建`)}</MenuLabel>
+          <MenuItem onSelect={() => window.atlasDesktop?.openNewWindow?.()}><AppWindow />{t("新建窗口")}</MenuItem>
+          <MenuItem onSelect={() => window.atlasDesktop?.openNewSessionWindow?.()}><SquarePen />{t("新会话并在新窗口打开")}</MenuItem>
           <MenuSeparator />
-          <p className="m-0 max-w-[250px] px-2.5 py-1.5 text-[10.5px] leading-relaxed text-fg-3">关闭独立窗口只关闭该窗口；关闭主窗口会收起到系统托盘。会话仍保存在历史记录中。</p>
+          <p className="m-0 max-w-[250px] px-2.5 py-1.5 text-[10.5px] leading-relaxed text-fg-3">{t(`关闭独立窗口只关闭该窗口；关闭主窗口会收起到系统托盘。会话仍保存在历史记录中。`)}</p>
         </MenuContent>
       </Menu>
     </div>
-    {hasWorkspaceSummary && <section aria-label="当前工作区与权限" className="mt-1.5 shrink-0 px-2.5">
+    {hasWorkspaceSummary && <section aria-label={t("当前工作区与权限")} className="mt-1.5 shrink-0 px-2.5">
       {props.onChooseWorkspace
         ? <Menu>
-          <MenuTrigger asChild><button type="button" aria-label="切换工作区" title="切换工作区" className="no-drag flex h-7 w-full min-w-0 items-center gap-1.5 rounded-lg bg-sunken/60 px-2 text-[11.5px] hover:bg-hover">{workspaceBadges}</button></MenuTrigger>
+          <MenuTrigger asChild><button type="button" aria-label={t("切换工作区")} title={t("切换工作区")} className="no-drag flex h-7 w-full min-w-0 items-center gap-1.5 rounded-lg bg-sunken/60 px-2 text-[11.5px] hover:bg-hover">{workspaceBadges}</button></MenuTrigger>
           {workspaceMenuContent}
         </Menu>
         : <div className="flex h-7 min-w-0 items-center gap-1.5 rounded-lg bg-sunken/60 px-2 text-[11.5px]">
           {workspaceBadges}
-          <span className="ml-auto shrink-0 whitespace-nowrap text-fg-3" title="工作区切换不可用，只读展示">只读</span>
+          <span className="ml-auto shrink-0 whitespace-nowrap text-fg-3" title={t("工作区切换不可用，只读展示")}>{t(`只读`)}</span>
         </div>}
     </section>}
 
-    <nav aria-label="主导航" className="mx-2.5 mt-2 grid shrink-0 grid-cols-1 gap-0.5 border-b border-line pb-2 @min-[226px]:grid-cols-2">
+    <nav aria-label={t("主导航")} className="mx-2.5 mt-2 grid shrink-0 grid-cols-1 gap-0.5 border-b border-line pb-2 @min-[226px]:grid-cols-2">
       {NAV.map(({ view, label, icon: Icon }) => {
         const current = props.view === view;
         return <button key={view} type="button" onClick={() => props.onGo(view)} aria-current={current ? 'page' : undefined} aria-label={label} title={label}
           className={cn('no-drag relative', navCell(current))}>
           <Icon size={15} strokeWidth={1.75} className={navIcon(current)} aria-hidden="true" />
           <span className="min-w-0 truncate">{label}</span>
-          {view === 'auto' && Boolean(props.automationInboxUnread) && <span aria-label={`${props.automationInboxUnread} 条自动化未读结果`} className="ml-auto grid min-h-4 min-w-4 shrink-0 place-items-center rounded-full bg-danger px-1 text-[9px] font-semibold tabular-nums leading-none text-white">{props.automationInboxUnread! > 99 ? '99+' : props.automationInboxUnread}</span>}
+          {view === 'auto' && Boolean(props.automationInboxUnread) && <span aria-label={t(`${props.automationInboxUnread} 条自动化未读结果`)} className="ml-auto grid min-h-4 min-w-4 shrink-0 place-items-center rounded-full bg-danger px-1 text-[9px] font-semibold tabular-nums leading-none text-white">{props.automationInboxUnread! > 99 ? '99+' : props.automationInboxUnread}</span>}
         </button>;
       })}
       <Menu>
-        <MenuTrigger asChild><button type="button" aria-label="更多空间" title="更多空间" aria-haspopup="menu"
+        <MenuTrigger asChild><button type="button" aria-label={t("更多空间")} title={t("更多空间")} aria-haspopup="menu"
           className={cn('no-drag', navCell(moreActive))}>
           <MoreHorizontal size={15} strokeWidth={1.75} className={navIcon(moreActive)} aria-hidden="true" />
-          <span className="min-w-0 truncate">更多空间</span>
+          <span className="min-w-0 truncate">{t(`更多空间`)}</span>
           <ChevronDown size={12} className="ml-auto shrink-0 text-fg-3" aria-hidden="true" />
         </button></MenuTrigger>
         <MenuContent align="start" className="min-w-[170px]">
-          <MenuLabel>更多空间</MenuLabel>
+          <MenuLabel>{t(`更多空间`)}</MenuLabel>
           {MORE_NAV.map(({ view, label, icon: Icon }) => <MenuItem key={view} checked={props.view === view} onSelect={() => props.onGo(view)}><Icon size={15} />{label}</MenuItem>)}
           <MenuSeparator />
-          <MenuItem onSelect={() => setTriageOpen(true)}><ListTodo size={15} />分诊与工作板</MenuItem>
+          <MenuItem onSelect={() => setTriageOpen(true)}><ListTodo size={15} />{t("分诊与工作板")}</MenuItem>
         </MenuContent>
       </Menu>
     </nav>
     {/* 4. Task workspace: active runs, one filter row, pages, grouped history. */}
-    <section aria-label="核心任务" className="mt-2 flex min-h-0 flex-1 flex-col px-1.5">
+    <section aria-label={t("核心任务")} className="mt-2 flex min-h-0 flex-1 flex-col px-1.5">
     <ActiveTasksBar apiBaseUrl={backend.apiBaseUrl} connected={props.connected ?? true} onNavigate={props.onOpenActiveTasks} />
     <div className="flex h-8 shrink-0 items-center gap-1 px-1">
       <label className="relative min-w-0 flex-1">
         <Search size={13} className="pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-fg-3" aria-hidden="true" />
-        <input ref={searchInputRef} type="search" aria-label="搜索会话" value={filterText} onChange={(event) => setFilterText(event.target.value)} placeholder="搜索任务"
+        <input ref={searchInputRef} type="search" aria-label={t("搜索会话")} value={filterText} onChange={(event) => setFilterText(event.target.value)} placeholder={t("搜索任务")}
           className="h-8 w-full rounded-md bg-sunken/60 py-1 pr-2 pl-7 text-[12.5px] text-fg outline-none placeholder:text-fg-2 hover:bg-hover focus-visible:bg-sunken focus-visible:ring-1 focus-visible:ring-brand" />
       </label>
       {/* Filter, grouping, bulk select and custom groups share one menu so the list keeps its room. */}
       <Menu>
         <MenuTrigger asChild><button aria-label={'筛选和分组：' + STATUS_FILTERS[statusFilter] + '，' + ARRANGE[mode] + (workspaceFilter ? `，工作区 ${workspaceFilter}` : '')}
           className={cn('grid size-8 shrink-0 place-items-center rounded-lg hover:bg-hover hover:text-fg', statusFilter !== 'all' || workspaceFilter || selectionMode ? 'text-brand' : 'text-fg-3')}><ArrowUpDown size={13} /></button></MenuTrigger>
-        <MenuContent align="end"><MenuLabel>显示</MenuLabel>
+        <MenuContent align="end"><MenuLabel>{t(`显示`)}</MenuLabel>
           {(Object.keys(STATUS_FILTERS) as StatusFilter[]).map((filter) => <MenuItem key={filter} checked={statusFilter === filter} onSelect={() => setStatusFilter(filter)}>{STATUS_FILTERS[filter]}</MenuItem>)}
-          <MenuSeparator /><MenuLabel>按工作区过滤</MenuLabel>
-          <MenuItem checked={!workspaceFilter} onSelect={() => setWorkspaceFilter('')}>全部工作区</MenuItem>
+          <MenuSeparator /><MenuLabel>{t(`按工作区过滤`)}</MenuLabel>
+          <MenuItem checked={!workspaceFilter} onSelect={() => setWorkspaceFilter('')}>{t(`全部工作区`)}</MenuItem>
           {workspaceFilterOptions(props.conversations).slice(0, 12).map((workspace) => <MenuItem key={workspace.path} checked={workspaceFilter === workspace.path} onSelect={() => setWorkspaceFilter(workspace.path)}>
             <Folder size={14} /><span className="min-w-0 max-w-[180px] truncate" title={workspace.path}>{workspace.path}</span><small className="ml-auto shrink-0 text-[10px] text-fg-3">{workspace.count}</small>
           </MenuItem>)}
-          <MenuSeparator /><MenuLabel>按标签过滤</MenuLabel>
-          <MenuItem checked={!labelFilter} onSelect={() => setLabelFilter('')}>全部标签</MenuItem>
+          <MenuSeparator /><MenuLabel>{t(`按标签过滤`)}</MenuLabel>
+          <MenuItem checked={!labelFilter} onSelect={() => setLabelFilter('')}>{t(`全部标签`)}</MenuItem>
           {labelDefs.map((label) => <MenuItem key={label.id} checked={labelFilter === label.id} onSelect={() => setLabelFilter(label.id)}>{label.name}</MenuItem>)}
-          <MenuSeparator /><MenuLabel>分组方式</MenuLabel>
+          <MenuSeparator /><MenuLabel>{t(`分组方式`)}</MenuLabel>
           {(Object.keys(ARRANGE) as Arrange[]).map((key) => <MenuItem key={key} checked={mode === key} onSelect={() => {
             setMode(key);
             if (key === 'project') void api<{ projects: Project[] }>(backend.apiBaseUrl, '/api/projects?include_conversations=true')
@@ -1173,83 +1174,83 @@ export default function Sidebar(props: SidebarProps) {
               .catch(() => setProjects([]));
           }}>{ARRANGE[key]}</MenuItem>)}
           <MenuSeparator />
-          <MenuItem checked={selectionMode} onSelect={() => { setSelectionMode((value) => !value); setSelectedIds([]); setConfirmBulkDelete(false); setConfirmBulkArchive(false); }}><Check />批量选择</MenuItem>
-          <MenuItem onSelect={() => setGroupEditor({ id: null, name: '' })}><Plus />新建自定义分组</MenuItem>
+          <MenuItem checked={selectionMode} onSelect={() => { setSelectionMode((value) => !value); setSelectedIds([]); setConfirmBulkDelete(false); setConfirmBulkArchive(false); }}><Check />{t("批量选择")}</MenuItem>
+          <MenuItem onSelect={() => setGroupEditor({ id: null, name: '' })}><Plus />{t("新建自定义分组")}</MenuItem>
         </MenuContent>
       </Menu>
     </div>
-    <section aria-label="自定义页面" className="shrink-0 px-1">
+    <section aria-label={t("自定义页面")} className="shrink-0 px-1">
       <div className="flex h-7 items-center gap-1">
         <button type="button" aria-expanded={pagesOpen} onClick={() => setPagesOpen((value) => !value)}
           className="flex min-w-0 flex-1 items-center gap-1 rounded-md px-1 text-left text-[11.5px] font-medium text-fg-3 hover:text-fg">
           <ChevronRight size={12} className={cn('shrink-0 transition-transform duration-150 ease-[var(--ease-out)]', pagesOpen && 'rotate-90')} aria-hidden="true" />
-          <span className="min-w-0 truncate">我的页面</span>
+          <span className="min-w-0 truncate">{t(`我的页面`)}</span>
           {props.userPages.length > 0 && <span className="shrink-0 tabular-nums">{props.userPages.length}</span>}
         </button>
-        <button type="button" aria-label="新建自定义页面" title="新建页面" onClick={() => setUserPageEditor({ id: null, title: '' })} className="pressable grid size-6 shrink-0 place-items-center rounded-md text-fg-3 hover:bg-hover hover:text-fg"><Plus size={14} strokeWidth={1.75} aria-hidden="true" /></button>
+        <button type="button" aria-label={t("新建自定义页面")} title={t("新建页面")} onClick={() => setUserPageEditor({ id: null, title: '' })} className="pressable grid size-6 shrink-0 place-items-center rounded-md text-fg-3 hover:bg-hover hover:text-fg"><Plus size={14} strokeWidth={1.75} aria-hidden="true" /></button>
       </div>
       {pagesOpen && props.userPages.length > 0 && <ul className="scroll-contain m-0 max-h-[min(26dvh,240px)] list-none overflow-auto p-0.5">
         {props.userPages.map((page, index) => {
           const active = props.view === 'user-page' && props.selectedUserPageId === page.id;
-          const title = page.title.trim() || '未命名页面';
+          const title = page.title.trim() || t("未命名页面");
           return <li key={page.id} className={cn('group flex min-h-7 items-center rounded-md px-1', active ? 'bg-selected text-fg' : 'text-fg-2 hover:bg-hover')}>
             <button type="button" onClick={() => props.onSelectUserPage(page.id)} aria-current={active ? 'page' : undefined} className="min-w-0 flex-1 truncate rounded py-1 pl-1.5 text-left text-[12px]" title={title}>{title}</button>
             <Menu>
-              <MenuTrigger asChild><button type="button" aria-label={`${title} 页面选项`} className={cn('grid size-6 shrink-0 place-items-center rounded text-fg-2 hover:bg-surface hover:text-fg focus-visible:opacity-100 data-[state=open]:opacity-100', !active && 'opacity-0 group-hover:opacity-100 [@media(pointer:coarse)]:opacity-100')}><MoreHorizontal size={14} aria-hidden="true" /></button></MenuTrigger>
+              <MenuTrigger asChild><button type="button" aria-label={t(`${title} 页面选项`)} className={cn('grid size-6 shrink-0 place-items-center rounded text-fg-2 hover:bg-surface hover:text-fg focus-visible:opacity-100 data-[state=open]:opacity-100', !active && 'opacity-0 group-hover:opacity-100 [@media(pointer:coarse)]:opacity-100')}><MoreHorizontal size={14} aria-hidden="true" /></button></MenuTrigger>
               <MenuContent align="end" className="w-[224px]">
                 <MenuLabel><span className="block truncate" title={title}>{title}</span></MenuLabel>
-                <MenuItem disabled={index === 0} onSelect={() => props.onMoveUserPage(page.id, -1)}><ArrowUp />上移</MenuItem>
-                <MenuItem disabled={index === props.userPages.length - 1} onSelect={() => props.onMoveUserPage(page.id, 1)}><ArrowDown />下移</MenuItem>
+                <MenuItem disabled={index === 0} onSelect={() => props.onMoveUserPage(page.id, -1)}><ArrowUp />{t("上移")}</MenuItem>
+                <MenuItem disabled={index === props.userPages.length - 1} onSelect={() => props.onMoveUserPage(page.id, 1)}><ArrowDown />{t("下移")}</MenuItem>
                 <MenuSeparator />
-                <MenuItem onSelect={() => setUserPageEditor({ id: page.id, title: page.title })}><Pencil />重命名</MenuItem>
-                <MenuItem onSelect={() => setUserPageDelete(page)}><Trash2 />删除页面</MenuItem>
+                <MenuItem onSelect={() => setUserPageEditor({ id: page.id, title: page.title })}><Pencil />{t("重命名")}</MenuItem>
+                <MenuItem onSelect={() => setUserPageDelete(page)}><Trash2 />{t("删除页面")}</MenuItem>
               </MenuContent>
             </Menu>
           </li>;
         })}
       </ul>}
     </section>
-    <div className="mt-2 flex min-h-0 flex-1 flex-col" aria-label="历史任务">
-      <div className="scroll-contain flex min-h-0 flex-1 flex-col overflow-auto pr-0.5" aria-label="历史会话">
-      {(workspaceFilter || statusFilter !== 'all') && <div className="mb-1 flex shrink-0 items-center gap-1 px-1 text-[10.5px] text-fg-3" aria-label="当前会话筛选">
-        <span className="shrink-0">筛选</span>
-        {statusFilter !== 'all' && <button type="button" onClick={() => setStatusFilter('all')} className="inline-flex items-center gap-1 rounded bg-selected px-1.5 py-0.5 text-fg-2 hover:text-fg" aria-label={`清除状态筛选：${STATUS_FILTERS[statusFilter]}`}>{STATUS_FILTERS[statusFilter]}<X size={10} /></button>}
-        {workspaceFilter && <button type="button" onClick={() => setWorkspaceFilter('')} className="inline-flex min-w-0 items-center gap-1 rounded bg-selected px-1.5 py-0.5 text-fg-2 hover:text-fg" aria-label={`清除工作区筛选：${workspaceFilter}`} title={workspaceFilter}><span className="max-w-[150px] truncate">{workspaceFilter}</span><X size={10} /></button>}
+    <div className="mt-2 flex min-h-0 flex-1 flex-col" aria-label={t("历史任务")}>
+      <div className="scroll-contain flex min-h-0 flex-1 flex-col overflow-auto pr-0.5" aria-label={t("历史会话")}>
+      {(workspaceFilter || statusFilter !== 'all') && <div className="mb-1 flex shrink-0 items-center gap-1 px-1 text-[10.5px] text-fg-3" aria-label={t("当前会话筛选")}>
+        <span className="shrink-0">{t(`筛选`)}</span>
+        {statusFilter !== 'all' && <button type="button" onClick={() => setStatusFilter('all')} className="inline-flex items-center gap-1 rounded bg-selected px-1.5 py-0.5 text-fg-2 hover:text-fg" aria-label={t(`清除状态筛选：${STATUS_FILTERS[statusFilter]}`)}>{STATUS_FILTERS[statusFilter]}<X size={10} /></button>}
+        {workspaceFilter && <button type="button" onClick={() => setWorkspaceFilter('')} className="inline-flex min-w-0 items-center gap-1 rounded bg-selected px-1.5 py-0.5 text-fg-2 hover:text-fg" aria-label={t(`清除工作区筛选：${workspaceFilter}`)} title={workspaceFilter}><span className="max-w-[150px] truncate">{workspaceFilter}</span><X size={10} /></button>}
       </div>}
-      {query && contentHits.length > 0 && <div className="scroll-contain mb-2 max-h-36 shrink-0 overflow-auto rounded-lg bg-sunken p-1" aria-label="正文搜索结果">
+      {query && contentHits.length > 0 && <div className="scroll-contain mb-2 max-h-36 shrink-0 overflow-auto rounded-lg bg-sunken p-1" aria-label={t("正文搜索结果")}>
         {contentHits.slice(0, 5).map((hit) => {
           const conversation = props.conversations.find((item) => item.id === hit.conversation_id);
           const snippet = cleanSearchSnippet(hit, query, 90);
           const who = searchHitRoleLabel(hit.role);
           return <button key={String(hit.id)} type="button" onClick={() => conversation && props.onJumpMessage?.(hit.conversation_id, String(hit.id))} className="block w-full rounded-md px-2 py-1.5 text-left hover:bg-hover">
-            <span className="block truncate text-[11px] text-fg-3" title={conversation?.title ?? hit.title ?? '对话'}>{who ? `${who} · ` : ''}{conversation?.title ?? hit.title ?? '对话'}</span><span className="block truncate text-[11.5px] text-fg-2" title={snippet}>{snippet}</span>
+            <span className="block truncate text-[11px] text-fg-3" title={conversation?.title ?? hit.title ?? '对话'}>{who ? `${who} · ` : ''}{conversation?.title ?? hit.title ?? t("对话")}</span><span className="block truncate text-[11.5px] text-fg-2" title={snippet}>{snippet}</span>
           </button>;
         })}
       </div>}
       {selectionMode && <div className="mb-2 grid shrink-0 gap-1 rounded-lg border border-line bg-sunken p-1.5">
-        <div className="flex items-center justify-between px-1 text-[11px] text-fg-2"><span className="tabular-nums">已选 {filteredSelectedCount} 项</span>
+        <div className="flex items-center justify-between px-1 text-[11px] text-fg-2"><span className="tabular-nums">{t(`已选 ${filteredSelectedCount} 项`)}</span>
           <span className="flex items-center gap-2">
-            <button onClick={() => setSelectedIds([...new Set(allMatched.map((item) => item.id))])} className="text-brand hover:underline">全选</button>
-            <button aria-label="退出批量选择" onClick={() => { setSelectionMode(false); setSelectedIds([]); setConfirmBulkDelete(false); setConfirmBulkArchive(false); }}
+            <button onClick={() => setSelectedIds([...new Set(allMatched.map((item) => item.id))])} className="text-brand hover:underline">{t(`全选`)}</button>
+            <button aria-label={t("退出批量选择")} onClick={() => { setSelectionMode(false); setSelectedIds([]); setConfirmBulkDelete(false); setConfirmBulkArchive(false); }}
               className="grid size-5 place-items-center rounded text-fg-3 hover:bg-hover hover:text-fg"><X size={12} /></button>
           </span>
         </div>
         <div className="grid grid-cols-3 gap-1">
-          <button onClick={() => bulk('pin')} disabled={!selectedIds.length} className="rounded-md px-1 py-1 text-[10.5px] text-fg-2 hover:bg-hover disabled:opacity-40">置顶</button>
-          <button onClick={() => bulk('unread')} disabled={!selectedIds.length || !props.onSetUnread} className="rounded-md px-1 py-1 text-[10.5px] text-fg-2 hover:bg-hover disabled:opacity-40">标未读</button>
-          <button onClick={() => bulk('archive')} disabled={!selectedIds.length} className="rounded-md px-1 py-1 text-[10.5px] text-fg-2 hover:bg-hover disabled:opacity-40">{confirmBulkArchive ? '确认归档' : '归档'}</button>
-          <button onClick={() => bulk('export-md')} disabled={!selectedIds.length} className="rounded-md px-1 py-1 text-[10.5px] text-fg-2 hover:bg-hover disabled:opacity-40">导出 MD</button>
-          <button onClick={() => bulk('export-json')} disabled={!selectedIds.length} className="rounded-md px-1 py-1 text-[10.5px] text-fg-2 hover:bg-hover disabled:opacity-40">导出 JSON</button>
-          <button onClick={() => bulk('delete')} disabled={!selectedIds.length} className="rounded-md px-1 py-1 text-[10.5px] text-danger hover:bg-danger/10 disabled:opacity-40">{confirmBulkDelete ? '确认删除' : '删除'}</button>
+          <button onClick={() => bulk('pin')} disabled={!selectedIds.length} className="rounded-md px-1 py-1 text-[10.5px] text-fg-2 hover:bg-hover disabled:opacity-40">{t(`置顶`)}</button>
+          <button onClick={() => bulk('unread')} disabled={!selectedIds.length || !props.onSetUnread} className="rounded-md px-1 py-1 text-[10.5px] text-fg-2 hover:bg-hover disabled:opacity-40">{t(`标未读`)}</button>
+          <button onClick={() => bulk('archive')} disabled={!selectedIds.length} className="rounded-md px-1 py-1 text-[10.5px] text-fg-2 hover:bg-hover disabled:opacity-40">{confirmBulkArchive ? t("确认归档") : t("归档")}</button>
+          <button onClick={() => bulk('export-md')} disabled={!selectedIds.length} className="rounded-md px-1 py-1 text-[10.5px] text-fg-2 hover:bg-hover disabled:opacity-40">{t(`导出 MD`)}</button>
+          <button onClick={() => bulk('export-json')} disabled={!selectedIds.length} className="rounded-md px-1 py-1 text-[10.5px] text-fg-2 hover:bg-hover disabled:opacity-40">{t(`导出 JSON`)}</button>
+          <button onClick={() => bulk('delete')} disabled={!selectedIds.length} className="rounded-md px-1 py-1 text-[10.5px] text-danger hover:bg-danger/10 disabled:opacity-40">{confirmBulkDelete ? t("确认删除") : t("删除")}</button>
         </div>
       </div>}
       <div className="min-h-0 flex-1">
         {(pinnedItems.length > 0 || draggingConversation) && <section className="mb-3"
           onDragOver={(event) => { if (canDropOn('pinned')) event.preventDefault(); }}
           onDrop={(event) => { event.preventDefault(); dropConversation('pinned'); }}>
-          <h3 className="m-0 px-2.5 pb-1 text-[11.5px] font-medium text-fg-3">置顶 <span className="tabular-nums">{pinnedItems.length}</span></h3>
+          <h3 className="m-0 px-2.5 pb-1 text-[11.5px] font-medium text-fg-3">{t("置顶")} <span className="tabular-nums">{pinnedItems.length}</span></h3>
           {pinnedItems.map((item) => row(item, 'pinned'))}
-          {!pinnedItems.length && <p className="m-0 px-2.5 py-1 text-[11px] text-fg-3">拖到这里置顶</p>}
+          {!pinnedItems.length && <p className="m-0 px-2.5 py-1 text-[11px] text-fg-3">{t(`拖到这里置顶`)}</p>}
         </section>}
         {groups.map(renderSection)}
         {(archivedItems.length > 0 || draggingConversation) && <section className="mb-3"
@@ -1257,19 +1258,19 @@ export default function Sidebar(props: SidebarProps) {
           onDrop={(event) => { event.preventDefault(); dropConversation('archived'); }}>
           <button onClick={() => setShowArchived((value) => !value)} aria-expanded={showArchived || statusFilter === 'archived'}
             className="flex w-full items-center gap-1 px-2.5 pb-1 text-left text-[11.5px] font-medium text-fg-3 hover:text-fg">
-            <ChevronRight size={13} className={cn('transition-transform duration-150 ease-[var(--ease-out)]', (showArchived || statusFilter === 'archived') && 'rotate-90')} aria-hidden="true" />已归档 <span className="tabular-nums">{archivedItems.length}</span>
+            <ChevronRight size={13} className={cn('transition-transform duration-150 ease-[var(--ease-out)]', (showArchived || statusFilter === 'archived') && 'rotate-90')} aria-hidden="true" />{t("已归档")} <span className="tabular-nums">{archivedItems.length}</span>
           </button>
           {(showArchived || statusFilter === 'archived') && archivedItems.map((item) => row(item, 'archived'))}
           {(showArchived || statusFilter === 'archived') && archivedItems.length > 0 && <div className="flex items-center justify-between gap-2 px-2.5 pt-1">
-            <span className="text-[11.5px] text-fg-3">可删除 <span className="tabular-nums">{allArchivedIds.length}</span> 个</span>
-            <button type="button" disabled={clearingArchived} aria-label={`${confirmClearArchived ? '确认删除全部归档' : '删除全部归档'}，${allArchivedIds.length} 个会话`}
+            <span className="text-[11.5px] text-fg-3">{t("可删除")} <span className="tabular-nums">{allArchivedIds.length}</span> 个</span>
+            <button type="button" disabled={clearingArchived} aria-label={t(`${confirmClearArchived ? '确认删除全部归档' : '删除全部归档'}，${allArchivedIds.length} 个会话`)}
               onClick={() => void clearArchived()} className="rounded px-2 py-1 text-[11.5px] text-danger hover:bg-danger/10 disabled:opacity-50">
-              {clearingArchived ? '正在删除…' : confirmClearArchived ? `确认删除 ${allArchivedIds.length} 个` : `删除全部归档 (${allArchivedIds.length})`}
+              {clearingArchived ? t("正在删除…") : confirmClearArchived ? t(`确认删除 ${allArchivedIds.length} 个`) : t(`删除全部归档 (${allArchivedIds.length})`)}
             </button>
           </div>}
-          {!archivedItems.length && <p className="m-0 px-2.5 py-1 text-[11px] text-fg-3">拖到这里归档</p>}
+          {!archivedItems.length && <p className="m-0 px-2.5 py-1 text-[11px] text-fg-3">{t(`拖到这里归档`)}</p>}
         </section>}
-        {!allMatched.length && <p className="px-2.5 text-[12.5px] text-fg-3">{props.conversationsLoading ? '正在加载…' : filterText || statusFilter !== 'all' || workspaceFilter ? '没有符合条件的会话。' : '还没有任务。点「新任务」开始。'}</p>}
+        {!allMatched.length && <p className="px-2.5 text-[12.5px] text-fg-3">{props.conversationsLoading ? t("正在加载…") : filterText || statusFilter !== 'all' || workspaceFilter ? t("没有符合条件的会话。") : t("还没有任务。点「新任务」开始。")}</p>}
         {feedback && <p role="status" aria-live="polite" className="px-2.5 py-1 text-[11px] text-fg-3">{feedback}</p>}
       </div>
       </div>
@@ -1288,25 +1289,25 @@ export default function Sidebar(props: SidebarProps) {
           {props.theme === 'dark' ? <Moon size={15} strokeWidth={1.75} aria-hidden="true" /> : props.theme === 'aurora' ? <Sparkles size={15} strokeWidth={1.75} aria-hidden="true" /> : <Sun size={15} strokeWidth={1.75} aria-hidden="true" />}
         </button>
       </Tip>
-      <Menu><MenuTrigger asChild><button type="button" aria-label={`侧栏缩放：${zoom === 'compact' ? '紧凑' : zoom === 'wide' ? '宽' : '默认'}`} title="侧栏缩放" className={toolButton}><ZoomIn size={15} strokeWidth={1.75} aria-hidden="true" /></button></MenuTrigger>
-        <MenuContent align="end" className="min-w-[150px]"><MenuLabel>侧栏缩放</MenuLabel>
-          <MenuItem checked={zoom === 'compact'} onSelect={() => props.onZoomChange('compact')}>紧凑 · {zoomWidths.compact} px</MenuItem>
-          <MenuItem checked={zoom === 'default'} onSelect={() => props.onZoomChange('default')}>默认 · {zoomWidths.default} px</MenuItem>
-          <MenuItem checked={zoom === 'wide'} onSelect={() => props.onZoomChange('wide')}>宽 · {zoomWidths.wide} px</MenuItem>
+      <Menu><MenuTrigger asChild><button type="button" aria-label={t(`侧栏缩放：${zoom === 'compact' ? '紧凑' : zoom === 'wide' ? '宽' : '默认'}`)} title={t("侧栏缩放")} className={toolButton}><ZoomIn size={15} strokeWidth={1.75} aria-hidden="true" /></button></MenuTrigger>
+        <MenuContent align="end" className="min-w-[150px]"><MenuLabel>{t(`侧栏缩放`)}</MenuLabel>
+          <MenuItem checked={zoom === 'compact'} onSelect={() => props.onZoomChange('compact')}>{t(`紧凑 · ${zoomWidths.compact} px`)}</MenuItem>
+          <MenuItem checked={zoom === 'default'} onSelect={() => props.onZoomChange('default')}>{t(`默认 · ${zoomWidths.default} px`)}</MenuItem>
+          <MenuItem checked={zoom === 'wide'} onSelect={() => props.onZoomChange('wide')}>{t(`宽 · ${zoomWidths.wide} px`)}</MenuItem>
         </MenuContent>
       </Menu>
-      <Tip label="设置 Ctrl ,"><button type="button" aria-label="设置" onClick={props.onSettings} className={toolButton}><Settings size={15} strokeWidth={1.75} aria-hidden="true" /></button></Tip>
+      <Tip label={t("设置 Ctrl ,")}><button type="button" aria-label={t("设置")} onClick={props.onSettings} className={toolButton}><Settings size={15} strokeWidth={1.75} aria-hidden="true" /></button></Tip>
     </div>
     </div>}
 
     <SidebarConversationDetails conversation={details} open={Boolean(details)} onOpenChange={(open) => { if (!open) setDetails(null); }}
       running={details ? isRunning(details.id) : false} unread={details ? isUnread(details.id) : false} waiting={details ? isWaiting(details) : false} />
     <TriageBoardDialog apiBaseUrl={backend.apiBaseUrl} open={triageOpen} onOpenChange={setTriageOpen} conversations={props.conversations} onOpenConversation={props.onOpenConversation} />
-    <Dialog open={searchDialogOpen} onOpenChange={setSearchDialogOpen} label="搜索侧栏会话"
+    <Dialog open={searchDialogOpen} onOpenChange={setSearchDialogOpen} label={t("搜索侧栏会话")}
       className="w-[min(440px,calc(100vw-28px))] border border-line bg-overlay p-4 shadow-2xl" align="top">
-      <h2 className="m-0 text-[16px] font-semibold text-heading">搜索会话</h2>
-      <input autoFocus type="search" aria-label="搜索侧栏会话" value={filterText} onChange={(event) => setFilterText(event.target.value)}
-        placeholder="按名称、工作区或项目搜索…" className="mt-3 h-9 w-full rounded-lg bg-sunken px-3 text-[13px] text-fg outline-none focus-visible:ring-1 focus-visible:ring-brand" />
+      <h2 className="m-0 text-[16px] font-semibold text-heading">{t(`搜索会话`)}</h2>
+      <input autoFocus type="search" aria-label={t("搜索侧栏会话")} value={filterText} onChange={(event) => setFilterText(event.target.value)}
+        placeholder={t("按名称、工作区或项目搜索…")} className="mt-3 h-9 w-full rounded-lg bg-sunken px-3 text-[13px] text-fg outline-none focus-visible:ring-1 focus-visible:ring-brand" />
       <div className="mt-2">
         <SessionList conversations={allMatched.slice(0, 30)} activeId={props.activeConversationId}
           running={runningIds} unread={unreadIds} waiting={waitingIds}
@@ -1314,9 +1315,9 @@ export default function Sidebar(props: SidebarProps) {
           emptyText={props.conversationsLoading ? '正在加载…' : '没有匹配的会话。'} loading={props.conversationsLoading} />
       </div>
     </Dialog>
-    <Dialog open={groupNavigatorOpen} onOpenChange={setGroupNavigatorOpen} label="切换会话组"
+    <Dialog open={groupNavigatorOpen} onOpenChange={setGroupNavigatorOpen} label={t("切换会话组")}
       className="w-[min(440px,calc(100vw-28px))] border border-line bg-overlay p-4 shadow-2xl" align="top">
-      <h2 className="m-0 text-[16px] font-semibold text-heading">会话组</h2>
+      <h2 className="m-0 text-[16px] font-semibold text-heading">{t(`会话组`)}</h2>
       <div className="scroll-contain mt-3 flex max-h-28 flex-wrap gap-1 overflow-auto">
         {groups.map((group) => <button key={group.id} type="button" aria-current={selectedGroup?.id === group.id ? 'true' : undefined}
           onClick={() => setFocusSectionId(group.id)}
@@ -1330,49 +1331,49 @@ export default function Sidebar(props: SidebarProps) {
           className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-[13px] text-fg-2 hover:bg-hover hover:text-fg">
           <MessageSquare size={14} className="shrink-0 text-fg-3" aria-hidden="true" /><span className="min-w-0 flex-1 truncate" title={displayTitle(conversation.title)}>{displayTitle(conversation.title)}</span>
         </button>)}
-        {!selectedGroup?.items.length && <p className="px-2 text-[12px] text-fg-3">这个组还没有会话。</p>}
+        {!selectedGroup?.items.length && <p className="px-2 text-[12px] text-fg-3">{t(`这个组还没有会话。`)}</p>}
       </div>
     </Dialog>
-    <Dialog open={projectPickerOpen} onOpenChange={setProjectPickerOpen} label="选择项目"
+    <Dialog open={projectPickerOpen} onOpenChange={setProjectPickerOpen} label={t("选择项目")}
       className="w-[min(420px,calc(100vw-28px))] border border-line bg-overlay p-4 shadow-2xl" align="top">
-      <h2 className="m-0 text-[16px] font-semibold text-heading">选择项目</h2>
-      <input autoFocus type="search" aria-label="查找项目" value={projectPickerQuery} onChange={(event) => setProjectPickerQuery(event.target.value)}
-        placeholder="查找项目…" className="mt-3 h-9 w-full rounded-lg bg-sunken px-3 text-[13px] text-fg outline-none focus-visible:ring-1 focus-visible:ring-brand" />
+      <h2 className="m-0 text-[16px] font-semibold text-heading">{t(`选择项目`)}</h2>
+      <input autoFocus type="search" aria-label={t("查找项目")} value={projectPickerQuery} onChange={(event) => setProjectPickerQuery(event.target.value)}
+        placeholder={t("查找项目…")} className="mt-3 h-9 w-full rounded-lg bg-sunken px-3 text-[13px] text-fg outline-none focus-visible:ring-1 focus-visible:ring-brand" />
       <div className="scroll-contain mt-2 max-h-[min(50vh,360px)] overflow-auto">
         {visibleProjects.map((project) => <button key={project.project_id} type="button"
           onClick={() => { const id = 'project:' + project.project_id; setMode('project'); setProjectPickerOpen(false); setCollapsed((value) => ({ ...value, [id]: false })); setFocusSectionId(id); if (mini) props.onToggleMini(); }}
           className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-[13px] text-fg-2 hover:bg-hover hover:text-fg">
           <ProjectIcon icon={project.icon} color={project.color || undefined} size={16} /><span className="min-w-0 flex-1 truncate" title={project.name}>{project.name}</span>
         </button>)}
-        {!visibleProjects.length && <p className="px-2 text-[12px] text-fg-3">{activeProjects.length ? '没有匹配的项目。' : '还没有可用项目。'}</p>}
+        {!visibleProjects.length && <p className="px-2 text-[12px] text-fg-3">{activeProjects.length ? t("没有匹配的项目。") : t("还没有可用项目。")}</p>}
       </div>
     </Dialog>
-    <Dialog open={Boolean(activityConversation)} onOpenChange={(open) => { if (!open) setActivityConversation(null); }} label="会话运行动态"
+    <Dialog open={Boolean(activityConversation)} onOpenChange={(open) => { if (!open) setActivityConversation(null); }} label={t("会话运行动态")}
       className="w-[min(500px,calc(100vw-28px))] border border-line bg-overlay p-4 shadow-2xl">
-      <h2 className="m-0 truncate text-[16px] font-semibold text-heading" title={activityConversation?.title || '会话'}>{activityConversation?.title || '会话'} · 运行动态</h2>
+      <h2 className="m-0 truncate text-[16px] font-semibold text-heading" title={activityConversation?.title || '会话'}>{t(`${activityConversation?.title || '会话'} · 运行动态`)}</h2>
       <div className="scroll-contain mt-3 max-h-[min(60vh,420px)] overflow-auto">
         {selectedActivityEvents.map((entry) => <div key={entry.event_id} className="border-b border-line px-1 py-2 last:border-0">
           <div className="flex items-center justify-between gap-2 text-[12px] text-fg">
             <span className="truncate">{entry.event.replace(/_/g, ' ')} · {entry.status}</span>
             <time className="shrink-0 text-[11px] text-fg-3" dateTime={entry.timestamp}>{new Date(entry.timestamp).toLocaleString()}</time>
           </div>
-          {entry.waiting_for && <p className="m-0 mt-1 text-[11px] text-brand">等待：{entry.waiting_for}</p>}
+          {entry.waiting_for && <p className="m-0 mt-1 text-[11px] text-brand">{t(`等待：${entry.waiting_for}`)}</p>}
           {typeof entry.detail === 'string' && entry.detail && <p className="m-0 mt-1 text-[11px] text-fg-3">{entry.detail}</p>}
         </div>)}
-        {!selectedActivityEvents.length && <p className="text-[12px] text-fg-3">还没有运行动态。</p>}
+        {!selectedActivityEvents.length && <p className="text-[12px] text-fg-3">{t(`还没有运行动态。`)}</p>}
       </div>
     </Dialog>
     <Dialog open={Boolean(groupEditor)} onOpenChange={(open) => { if (!open) setGroupEditor(null); }} label={groupEditor?.id ? '重命名分组' : '新建分组'}
       className="w-[min(380px,calc(100vw-28px))] border border-line bg-overlay p-5 shadow-2xl">
       <form onSubmit={(event) => { event.preventDefault(); createCustomGroup(); }}>
-        <h2 className="m-0 text-[16px] font-semibold text-heading">{groupEditor?.id ? '重命名自定义分组' : '新建自定义分组'}</h2>
-        <label className="mt-4 grid gap-1.5 text-[12px] text-fg-2">分组名称
+        <h2 className="m-0 text-[16px] font-semibold text-heading">{groupEditor?.id ? t("重命名自定义分组") : t("新建自定义分组")}</h2>
+        <label className="mt-4 grid gap-1.5 text-[12px] text-fg-2">{t("分组名称")}
           <input ref={groupEditorInputRef} required maxLength={48} value={groupEditor?.name ?? ''} onChange={(event) => setGroupEditor((current) => current ? { ...current, name: event.target.value } : current)}
             className="h-9 rounded-lg bg-sunken px-3 text-[13px] text-fg outline-none focus-visible:ring-1 focus-visible:ring-brand" />
         </label>
         <div className="mt-4 flex justify-end gap-2">
-          <button type="button" onClick={() => setGroupEditor(null)} className="rounded-lg px-3 py-2 text-[12px] text-fg-2 hover:bg-hover">取消</button>
-          <button type="submit" className="rounded-lg bg-brand px-3 py-2 text-[12px] font-medium text-on-primary">{groupEditor?.id ? '保存' : '创建分组'}</button>
+          <button type="button" onClick={() => setGroupEditor(null)} className="rounded-lg px-3 py-2 text-[12px] text-fg-2 hover:bg-hover">{t(`取消`)}</button>
+          <button type="submit" className="rounded-lg bg-brand px-3 py-2 text-[12px] font-medium text-on-primary">{groupEditor?.id ? t("保存") : t("创建分组")}</button>
         </div>
       </form>
     </Dialog>
@@ -1393,18 +1394,18 @@ export default function Sidebar(props: SidebarProps) {
         setUserPageEditor(null);
       }}
     >
-      <label className="grid gap-1.5 text-[12px] font-medium text-fg-2">页面名称
-        <input name="title" autoComplete="off" required maxLength={80} placeholder="例如，阅读笔记…" value={userPageEditor.title}
+      <label className="grid gap-1.5 text-[12px] font-medium text-fg-2">{t("页面名称")}
+        <input name="title" autoComplete="off" required maxLength={80} placeholder={t("例如，阅读笔记…")} value={userPageEditor.title}
           onChange={(event) => { const title = event.target.value; setUserPageEditor((current) => current && { ...current, title }); }}
           className="h-9 w-full rounded-lg border border-line bg-sunken px-3 text-[13px] text-fg placeholder:text-fg-2" />
       </label>
     </EditorDialog>}
-    {userPageDelete && <Dialog open onOpenChange={(open) => { if (!open) setUserPageDelete(null); }} label="删除自定义页面" initialFocus="button" className="w-[min(420px,calc(100vw-32px))] bg-overlay p-5">
-      <h2 className="m-0 text-[18px] font-semibold text-heading [overflow-wrap:anywhere]">删除“{userPageDelete.title.trim() || '未命名页面'}”？</h2>
-      <p className="mt-2 text-[13px] leading-relaxed text-fg-2">删除后，页面及其内容将永久从本机移除。</p>
+    {userPageDelete && <Dialog open onOpenChange={(open) => { if (!open) setUserPageDelete(null); }} label={t("删除自定义页面")} initialFocus="button" className="w-[min(420px,calc(100vw-32px))] bg-overlay p-5">
+      <h2 className="m-0 text-[18px] font-semibold text-heading [overflow-wrap:anywhere]">{t(`删除“${userPageDelete.title.trim() || '未命名页面'}”？`)}</h2>
+      <p className="mt-2 text-[13px] leading-relaxed text-fg-2">{t(`删除后，页面及其内容将永久从本机移除。`)}</p>
       <div className="mt-4 flex flex-wrap justify-end gap-2">
-        <Button variant="ghost" onClick={() => setUserPageDelete(null)}>取消</Button>
-        <Button variant="danger" onClick={() => { props.onDeleteUserPage(userPageDelete.id); setUserPageDelete(null); }}>删除页面</Button>
+        <Button variant="ghost" onClick={() => setUserPageDelete(null)}>{t(`取消`)}</Button>
+        <Button variant="danger" onClick={() => { props.onDeleteUserPage(userPageDelete.id); setUserPageDelete(null); }}>{t(`删除页面`)}</Button>
       </div>
     </Dialog>}
   </aside>;

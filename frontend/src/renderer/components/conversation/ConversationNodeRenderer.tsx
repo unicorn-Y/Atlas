@@ -1,6 +1,6 @@
-import { memo, type ReactNode } from 'react';
+import { memo, useSyncExternalStore, type ReactNode } from 'react';
 import { TimelineRow, type ConversationNodeProps } from '../ConversationActivity';
-import { resolveConversationNode } from './nodeRegistry';
+import { conversationNodeRevision, resolveConversationNode, subscribeConversationNodes } from './nodeRegistry';
 
 export interface ConversationNodeRendererProps extends ConversationNodeProps {
   /** 未注册 kind 的替代内容；默认 null（与 TimelineRow 对未知节点保持一致）。 */
@@ -15,6 +15,8 @@ export interface ConversationNodeRendererProps extends ConversationNodeProps {
 export const ConversationNodeRenderer = memo(function ConversationNodeRenderer({
   item, context, firstInTurn, last, fallback = null,
 }: ConversationNodeRendererProps) {
+  // Extension renderers may register after this row mounted; re-resolve when the registry moves.
+  useSyncExternalStore(subscribeConversationNodes, conversationNodeRevision, conversationNodeRevision);
   const binding = resolveConversationNode(item);
   if (!binding) return <>{fallback}</>;
   if (binding.source === 'builtin') {

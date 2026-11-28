@@ -1,3 +1,4 @@
+import { t } from '../services/i18n';
 import { useEffect, useMemo, useRef, useState, useId, type ReactNode } from 'react';
 import { MessageSquare, Search } from 'lucide-react';
 import { Dialog } from '../ui/Dialog';
@@ -126,10 +127,10 @@ export default function Palette({ items, open, onClose, search }: {
   };
   let lastGroup = '';
 
-  return <Dialog open={open} onOpenChange={(next) => { if (!next) onClose(); }} onEscapeKeyDown={handleEscape} label="搜索与命令" align="top" className="w-[min(620px,calc(100vw-32px))]">
+  return <Dialog open={open} onOpenChange={(next) => { if (!next) onClose(); }} onEscapeKeyDown={handleEscape} label={t("搜索与命令")} align="top" className="w-[min(620px,calc(100vw-32px))]">
     <label className="flex h-14 items-center gap-3 px-5 text-fg-3 shadow-[inset_0_-1px_0_var(--line)]">
       <Search size={18} />
-      <input ref={inputRef} autoFocus value={query} placeholder="搜索对话、页面或命令（> 命令 · # 会话 · @ 工作区）" aria-label="搜索对话、页面或命令"
+      <input ref={inputRef} autoFocus value={query} placeholder={t("搜索对话、页面或命令（> 命令 · # 会话 · @ 工作区）")} aria-label={t("搜索对话、页面或命令")}
         className="min-w-0 flex-1 border-0 bg-transparent text-[15px] text-fg outline-none placeholder:text-fg-3"
         onChange={(event) => setQuery(event.target.value)}
         onKeyDown={(event) => {
@@ -138,8 +139,8 @@ export default function Palette({ items, open, onClose, search }: {
           else if (isSubmitEnter(event)) { event.preventDefault(); choose(results[cursor], event.altKey); }
         }} />
     </label>
-    {!currentPage && !query.trim() && history.length > 0 && <section className="border-b border-line px-4 py-2" aria-label="最近搜索">
-      <div className="flex items-center gap-2"><button type="button" aria-expanded={historyOpen} onClick={() => setHistoryOpen((value) => !value)} className="text-[11.5px] text-fg-3">最近搜索 {historyOpen ? '收起' : '展开'}</button>{historyOpen && <button type="button" onClick={() => { try { localStorage.removeItem(HISTORY_KEY); } catch { /* storage unavailable */ } setHistory([]); }} className="ml-auto text-[11.5px] text-fg-3">清空</button>}</div>
+    {!currentPage && !query.trim() && history.length > 0 && <section className="border-b border-line px-4 py-2" aria-label={t("最近搜索")}>
+      <div className="flex items-center gap-2"><button type="button" aria-expanded={historyOpen} onClick={() => setHistoryOpen((value) => !value)} className="text-[11.5px] text-fg-3">{t(`最近搜索 ${historyOpen ? '收起' : '展开'}`)}</button>{historyOpen && <button type="button" onClick={() => { try { localStorage.removeItem(HISTORY_KEY); } catch { /* storage unavailable */ } setHistory([]); }} className="ml-auto text-[11.5px] text-fg-3">{t(`清空`)}</button>}</div>
       {historyOpen && <div className="mt-1.5 flex flex-wrap gap-1.5">{history.map((entry) => <button key={entry} type="button" onClick={() => setQuery(entry)} className="max-w-full truncate rounded-full bg-sunken px-2.5 py-1 text-[11px] text-fg-2 hover:bg-hover">{entry}</button>)}</div>}
     </section>}
     {currentPage && <div className="px-3 py-2 text-[12px] text-fg-3">{currentPage.title}</div>}
@@ -156,12 +157,12 @@ export default function Palette({ items, open, onClose, search }: {
           </button>
         </div>;
       })}
-      {!results.length && <div className="px-5 py-8 text-center text-[13.5px] text-fg-3"><b className="mb-1 block font-medium text-fg">没有匹配的结果</b>换个关键词试试。</div>}
+      {!results.length && <div className="px-5 py-8 text-center text-[13.5px] text-fg-3"><b className="mb-1 block font-medium text-fg">{t(`没有匹配的结果`)}</b>{t("换个关键词试试。")}</div>}
     </div>
     <div className="flex gap-4 px-5 py-2.5 text-[12px] text-fg-3 shadow-[inset_0_1px_0_var(--line)]">
-      <span className="flex items-center gap-1"><Kbd>↑</Kbd><Kbd>↓</Kbd>选择</span>
-      <span className="flex items-center gap-1"><Kbd>Enter</Kbd>打开</span>
-      <span className="flex items-center gap-1"><Kbd>Esc</Kbd>关闭</span>
+      <span className="flex items-center gap-1"><Kbd>↑</Kbd><Kbd>↓</Kbd>{t("选择")}</span>
+      <span className="flex items-center gap-1"><Kbd>Enter</Kbd>{t("打开")}</span>
+      <span className="flex items-center gap-1"><Kbd>Esc</Kbd>{t("关闭")}</span>
     </div>
   </Dialog>;
 }

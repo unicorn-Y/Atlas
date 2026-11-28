@@ -1,3 +1,4 @@
+import { localizeTable, t } from '../../services/i18n';
 import { useState } from 'react';
 import { AlertTriangle, Check, FolderLock, RotateCcw, ShieldAlert } from 'lucide-react';
 import { cn } from '../../ui/cn';
@@ -22,13 +23,13 @@ export interface SandboxDiagnosis {
   mode: string | null;
 }
 
-const CATEGORY_LABEL: Record<string, string> = {
+const CATEGORY_LABEL: Record<string, string> = localizeTable({
   policy_denial: '沙箱策略拒绝',
   runner_spawn_failure: '沙箱运行器启动失败',
   acl_prep_failure: '沙箱权限准备失败',
   sandbox_unavailable: '沙箱不可用',
   sandbox_failure: '沙箱执行失败',
-};
+});
 
 /** Known categories are the backend's `SANDBOX_DENIAL_CATEGORIES`; unknown values still render. */
 export function categoryLabel(category: string): string {
@@ -165,34 +166,34 @@ export default function ToolFailureDiagnosis({ step, runId = '' }: { step: Step;
     });
     setRequested(sent);
   };
-  return <section aria-label="工具失败诊断" data-tool-diagnosis={diagnosis.category}
+  return <section aria-label={t("工具失败诊断")} data-tool-diagnosis={diagnosis.category}
     className="my-2 overflow-hidden rounded-xl border border-danger/25 bg-danger-soft/40 text-[12.5px]">
     <div className="flex items-start gap-2.5 px-3 py-2.5">
       <ShieldAlert size={15} className="mt-0.5 shrink-0 text-danger" />
       <div className="min-w-0 flex-1">
         <p className="m-0 flex flex-wrap items-center gap-x-2 gap-y-1 font-medium text-heading">
-          <span>工具被沙箱拦截 · {categoryLabel(diagnosis.category)}</span>
+          <span>{t(`工具被沙箱拦截 · ${categoryLabel(diagnosis.category)}`)}</span>
           <span className="rounded bg-danger/10 px-1.5 py-0.5 font-mono text-[10.5px] font-normal text-danger">{diagnosis.category}</span>
         </p>
         {diagnosis.blockedPath && <p className="m-0 mt-1.5 flex min-w-0 items-start gap-1.5 text-fg-2">
           <FolderLock size={12} className="mt-0.5 shrink-0 text-fg-3" />
-          <span className="min-w-0 break-all">被拦截路径：<code className="rounded bg-code px-1 py-0.5 font-mono text-[11.5px] text-fg">{diagnosis.blockedPath}</code></span>
+          <span className="min-w-0 break-all">{t("被拦截路径：")}<code className="rounded bg-code px-1 py-0.5 font-mono text-[11.5px] text-fg">{diagnosis.blockedPath}</code></span>
         </p>}
         {diagnosis.detail && <p className="m-0 mt-1 break-words leading-relaxed text-fg-2">{diagnosis.detail}</p>}
-        {diagnosis.suggestedFix && <p className="m-0 mt-1 break-words text-[11.5px] leading-relaxed text-fg-3">建议：{diagnosis.suggestedFix}</p>}
+        {diagnosis.suggestedFix && <p className="m-0 mt-1 break-words text-[11.5px] leading-relaxed text-fg-3">{t(`建议：${diagnosis.suggestedFix}`)}</p>}
         <div className="mt-2 flex flex-wrap items-center gap-2">
           {canRequest ? <>
             <button type="button" onClick={request} disabled={requested}
               className="inline-flex items-center gap-1.5 rounded-lg bg-danger px-2.5 py-1 text-[12px] font-medium text-white hover:brightness-110 disabled:opacity-60">
-              {requested ? <Check size={13} /> : <RotateCcw size={13} />}{requested ? '已发出授权申请' : '申请授权重试'}
+              {requested ? <Check size={13} /> : <RotateCcw size={13} />}{requested ? t("已发出授权申请") : t("申请授权重试")}
             </button>
-            <span className="text-[11px] text-fg-3">升级目标：{diagnosis.escalationTarget}</span>
+            <span className="text-[11px] text-fg-3">{t(`升级目标：${diagnosis.escalationTarget}`)}</span>
           </> : <span className="inline-flex items-center gap-1.5 text-[11px] text-fg-3">
-            <AlertTriangle size={12} />{diagnosis.canEscalate ? '没有更宽的模式可升级，请按建议修复。' : '这个失败不能靠升级权限重试，请按建议修复。'}
+            <AlertTriangle size={12} />{diagnosis.canEscalate ? t("没有更宽的模式可升级，请按建议修复。") : t("这个失败不能靠升级权限重试，请按建议修复。")}
           </span>}
-          {diagnosis.mode && <span className={cn('rounded bg-sunken px-1.5 py-0.5 font-mono text-[10.5px] text-fg-3')}>当前模式 {diagnosis.mode}</span>}
+          {diagnosis.mode && <span className={cn('rounded bg-sunken px-1.5 py-0.5 font-mono text-[10.5px] text-fg-3')}>{t(`当前模式 ${diagnosis.mode}`)}</span>}
         </div>
-        {requested && <p role="status" className="m-0 mt-1 text-[11px] text-fg-3">已发送 {REQUEST_APPROVAL_EVENT} 事件，等待审批服务接入后弹出确认。</p>}
+        {requested && <p role="status" className="m-0 mt-1 text-[11px] text-fg-3">{t(`已发送 ${REQUEST_APPROVAL_EVENT} 事件，等待审批服务接入后弹出确认。`)}</p>}
       </div>
     </div>
   </section>;

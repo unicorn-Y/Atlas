@@ -92,6 +92,32 @@ def _service(name: str, services: AppServices) -> Any:
     return value
 
 
+async def _sync_task_index_best_effort(
+    services: AppServices,
+    conversation: dict[str, Any] | None,
+    *,
+    deleted: bool = False,
+) -> None:
+    """Mirror conversation metadata into the task index; never fail the request.
+
+    The index is a derived view. An absent/unavailable index (or any write
+    error) is logged and ignored so conversation create/rename/delete keeps its
+    own contract regardless of index health.
+    """
+    data = conversation if isinstance(conversation, dict) else None
+    if data is None and not deleted:
+        return
+    try:
+        from atlas.task_index import sync_task_index
+
+        await asyncio.to_thread(
+            sync_task_index, services, data or {}, deleted=deleted,
+        )
+    except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, AttributeError,
+            RuntimeError, LookupError, ImportError) as exc:
+        logger.warning("task index sync skipped: %s", exc)
+
+
 def _causal_message_id(message: dict[str, Any]) -> str:
     return str(message.get("_row_id") or message.get("id") or "")
 
@@ -558,6 +584,7 @@ async def create_conversation(
         )
     conversation = await memory.get_conversation(conversation_id)
     assert conversation is not None
+    await _sync_task_index_best_effort(services, conversation)
     return conversation
 
 
@@ -684,6 +711,76 @@ async def get_conversation_timeline(
             return db.get_session_timeline(conversation_id, limit=limit, after_row_id=after_row_id)
 
     return await asyncio.to_thread(load_timeline)
+
+
+@router.get("/api/conversations/{conversation_id}/session-events")
+async def get_conversation_session_events(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    conversation_id: str,
+    kind: str = Query("hook.ran"),
+    limit: int = Query(200, ge=1, le=500),
+) -> list[dict[str, Any]]:
+    """Read-only latest session events of one kind in append order.
+
+    Only ``hook.ran`` is exposed for now. Its journal payload is written
+    whitelisted by :mod:`atlas.runtime.hook_history`; the projection below
+    re-applies that whitelist so a legacy or foreign row cannot leak a
+    command, stdout/stderr, tool input or a filesystem path into the renderer.
+    """
+    if kind != "hook.ran":
+        raise HTTPException(status_code=422, detail="kind must be 'hook.ran'")
+    memory = services.memory
+    if memory is None:
+        from atlas import server as _atlas_server
+
+        memory = _atlas_server.memory
+    assert memory is not None
+    if await memory.get_conversation(conversation_id) is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+
+    from atlas.config import DATA_ROOT
+
+    state_db = DATA_ROOT / "engine" / "state.db"
+    if not state_db.is_file():
+        return []
+
+    from atlas.engine.state.atlas_state import SessionDB
+    from atlas.engine.state.atlas_state_events import read_valid_session_events
+    from atlas.runtime.hook_history import WHITELIST_FIELDS
+
+    def load_events() -> list[dict[str, Any]]:
+        matched: list[dict[str, Any]] = []
+        after_seq = 0
+        with SessionDB(db_path=state_db) as db:
+            while True:
+                page, _truncated = read_valid_session_events(
+                    db, conversation_id, after_seq=after_seq, limit=1000,
+                )
+                if not page:
+                    break
+                for row in page:
+                    if row.get("event_type") != kind:
+                        continue
+                    payload = row.get("payload")
+                    matched.append({
+                        "seq": row.get("seq"),
+                        "event_type": kind,
+                        "created_at": row.get("created_at"),
+                        "payload": {
+                            key: value for key, value in (payload or {}).items()
+                            if key in WHITELIST_FIELDS
+                        } if isinstance(payload, dict) else {},
+                    })
+                next_seq = int(page[-1]["seq"])
+                if next_seq <= after_seq or len(page) < 1000:
+                    break
+                after_seq = next_seq
+                # Keep the newest `limit` while scanning a long session.
+                if len(matched) > limit * 4:
+                    matched = matched[-limit:]
+        return matched[-limit:]
+
+    return await asyncio.to_thread(load_events)
 
 
 @router.post("/api/conversations/{conversation_id}/handoff-summary")
@@ -1513,6 +1610,10 @@ async def update_conversation(
 
         await asyncio.to_thread(
             set_user_title, DATA_ROOT / "engine", conversation_id, str(values["title"]),
+        )
+    if any(key in values for key in ("title", "pinned", "archived", "workspace")):
+        await _sync_task_index_best_effort(
+            services, await memory.get_conversation(conversation_id),
         )
     return {"status": "ok", "conversation_id": conversation_id}
 
@@ -2644,6 +2745,9 @@ async def delete_conversation(
     ok = await _delete_conversation_with_session_compensation(memory, conversation_id)
     if not ok:
         raise HTTPException(status_code=404, detail="Conversation not found")
+    await _sync_task_index_best_effort(
+        services, conv or {"id": conversation_id}, deleted=True,
+    )
     await _delete_conversation_deliverables(conversation_id)
     # Real session destruction point: fire SessionEnd after the delete succeeded.
     hook_store = _server()._hook_store()
@@ -2736,6 +2840,7 @@ async def delete_archived_conversations(
                 results.append({"conversation_id": conversation_id, "status": "failed", "reason": "Conversation could not be deleted"})
                 continue
             await _delete_conversation_deliverables(conversation_id)
+            await _sync_task_index_best_effort(services, conv, deleted=True)
             await hook_store.execute("SessionEnd", {
                 "conversation_id": conversation_id, "reason": "delete",
             }, cwd=conv.get("workspace"))

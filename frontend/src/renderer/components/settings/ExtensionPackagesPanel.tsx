@@ -1,3 +1,4 @@
+import { localizeTable, t } from '../../services/i18n';
 /**
  * Package-source inventory inspired by Pi resource packages and the Cline Marketplace.
  * Pi references: https://github.com/badlogic/pi-mono/blob/e37cdc420669e48b4df4bbce0fb2617fc3c71328/packages/coding-agent/docs/packages.md
@@ -25,9 +26,9 @@ export type ExtensionPackageSource = {
 };
 type ScopeCapability = { available: boolean; reason: string };
 type Draft = ExtensionPackageSource & { metadataText: string };
-const kinds: { id: PackageResourceKind; label: string }[] = [
-  { id: 'extension', label: '扩展' }, { id: 'skill', label: '技能' }, { id: 'prompt', label: '提示词' }, { id: 'theme', label: '主题' },
-];
+const kinds: { id: PackageResourceKind; label: string }[] = localizeTable([
+  { id: 'extension', label: t("扩展") }, { id: 'skill', label: t("技能") }, { id: 'prompt', label: t("提示词") }, { id: 'theme', label: t("主题") },
+]);
 const blank = (): Draft => ({ id: globalThis.crypto?.randomUUID?.() ?? `source-${Date.now()}`, name: '', scope: 'user', source_type: 'local', source: '', resource_kinds: ['extension'], registry_metadata: {}, validation_state: 'unvalidated', diagnostics: [], metadataText: '{}' });
 const toDraft = (source: ExtensionPackageSource): Draft => ({ ...source, metadataText: JSON.stringify(source.registry_metadata ?? {}, null, 2) });
 
@@ -93,16 +94,16 @@ export default function ExtensionPackagesPanel({ apiBaseUrl }: { apiBaseUrl: str
       id: draft.id, name: draft.name.trim(), scope: draft.scope, source_type: draft.source_type, source: draft.source.trim(),
       resource_kinds: draft.resource_kinds, registry_metadata: registryMetadata, validation_state: 'unvalidated', diagnostics: [],
     };
-    if (!payload.name || !payload.source || !payload.resource_kinds.length) { setMessage({ ok: false, text: '请填写名称、来源，并至少选择一种资源类型。' }); return; }
+    if (!payload.name || !payload.source || !payload.resource_kinds.length) { setMessage({ ok: false, text: t("请填写名称、来源，并至少选择一种资源类型。") }); return; }
     if (payload.scope === 'project' && !scopeCapabilities.project.available) {
-      setMessage({ ok: false, text: scopeCapabilities.project.reason || '当前后端不支持项目级来源。' });
+      setMessage({ ok: false, text: scopeCapabilities.project.reason || t("当前后端不支持项目级来源。") });
       return;
     }
     setBusy(true);
     try {
       const saved = await api<ExtensionPackageSource>(apiBaseUrl, isNew ? '/api/extension-packages' : `/api/extension-packages/${encodeURIComponent(payload.id)}`, { method: isNew ? 'POST' : 'PUT', json: payload });
       setSources((current) => isNew ? [...current, saved] : current.map((item) => item.id === saved.id ? saved : item));
-      setSelectedId(saved.id); setIsNew(false); setMessage({ ok: true, text: '来源信息已保存。可以进行只读声明检查。' });
+      setSelectedId(saved.id); setIsNew(false); setMessage({ ok: true, text: t("来源信息已保存。可以进行只读声明检查。") });
     } catch (error) { fail(error); }
     finally { setBusy(false); }
   };
@@ -113,7 +114,7 @@ export default function ExtensionPackagesPanel({ apiBaseUrl }: { apiBaseUrl: str
       const result = await api<ExtensionPackageSource>(apiBaseUrl, `/api/extension-packages/${encodeURIComponent(draft.id)}/validate`, { method: 'POST' });
       setSources((current) => current.map((item) => item.id === result.id ? result : item));
       setDraft(toDraft(result));
-      setMessage({ ok: result.validation_state === 'valid', text: result.validation_state === 'valid' ? '登记信息的 URL 格式有效。' : '检查完成；请查看诊断。' });
+      setMessage({ ok: result.validation_state === 'valid', text: result.validation_state === 'valid' ? t("登记信息的 URL 格式有效。") : t("检查完成；请查看诊断。") });
     } catch (error) { fail(error); }
     finally { setBusy(false); }
   };
@@ -124,36 +125,36 @@ export default function ExtensionPackagesPanel({ apiBaseUrl }: { apiBaseUrl: str
     try {
       await api(apiBaseUrl, `/api/extension-packages/${encodeURIComponent(draft.id)}`, { method: 'DELETE' });
       const remaining = sources.filter((item) => item.id !== draft.id);
-      setSources(remaining); setSelectedId(remaining[0]?.id ?? ''); setDraft(remaining[0] ? toDraft(remaining[0]) : null); setMessage({ ok: true, text: '来源已移除。' });
+      setSources(remaining); setSelectedId(remaining[0]?.id ?? ''); setDraft(remaining[0] ? toDraft(remaining[0]) : null); setMessage({ ok: true, text: t("来源已移除。") });
     } catch (error) { fail(error); }
     finally { setBusy(false); setDeleteArmed(false); }
   };
 
-  return <section className="grid gap-4" aria-label="扩展包来源">
-    <header><h2 className="text-[15px] font-semibold text-fg">扩展包来源</h2><p className="mt-1 text-[12.5px] text-fg-3">用户级技能来源可连接到 Atlas Skill Market。扩展代码、提示词和主题目前只登记为元数据，不会安装或执行；本地技能目录检查只读取目录结构，注册表检查不会抓取远端内容。</p></header>
+  return <section className="grid gap-4" aria-label={t("扩展包来源")}>
+    <header><h2 className="text-[15px] font-semibold text-fg">{t(`扩展包来源`)}</h2><p className="mt-1 text-[12.5px] text-fg-3">{t(`用户级技能来源可连接到 Atlas Skill Market。扩展代码、提示词和主题目前只登记为元数据，不会安装或执行；本地技能目录检查只读取目录结构，注册表检查不会抓取远端内容。`)}</p></header>
     <div className="rounded-xl bg-sunken px-3 py-2 text-[12px] text-fg-2" role="status">
-      <span className="font-medium">项目范围：{scopeCapabilities.project.available ? '可用' : '不可用'}</span>
-      <p className="mt-1 text-fg-3">{scopeCapabilities.project.reason || '后端未提供项目级来源能力。'}</p>
-      {!scopeCapabilities.project.available && <p className="mt-1 text-fg-3">当前运行时没有按活动 workspace 隔离的 workspace-scoped plugin loader；项目来源不可启用，也不会以项目元数据形式保存。</p>}
+      <span className="font-medium">{t(`项目范围：${scopeCapabilities.project.available ? '可用' : '不可用'}`)}</span>
+      <p className="mt-1 text-fg-3">{scopeCapabilities.project.reason || t("后端未提供项目级来源能力。")}</p>
+      {!scopeCapabilities.project.available && <p className="mt-1 text-fg-3">{t(`当前运行时没有按活动 workspace 隔离的 workspace-scoped plugin loader；项目来源不可启用，也不会以项目元数据形式保存。`)}</p>}
     </div>
     <div className="grid grid-cols-[190px_minmax(0,1fr)] gap-5">
-      <nav className="grid content-start gap-1" aria-label="包来源列表">
+      <nav className="grid content-start gap-1" aria-label={t("包来源列表")}>
         {sources.map((source) => <button key={source.id} onClick={() => { setSelectedId(source.id); setIsNew(false); setMessage(null); }} aria-current={!isNew && source.id === selectedId}
           className={cn('rounded-lg px-2.5 py-2 text-left text-[13px]', !isNew && source.id === selectedId ? 'bg-selected text-fg' : 'text-fg-2 hover:bg-hover')}>
           <span className="block truncate font-medium">{source.name}</span><span className="mt-0.5 block truncate text-[11px] text-fg-3">{source.scope} · {source.source_type} · {source.validation_state}</span>
         </button>)}
-        <Button variant="ghost" size="sm" className="justify-start" onClick={() => { setDraft(blank()); setSelectedId(''); setIsNew(true); setMessage(null); }}><Plus />添加来源</Button>
-        {!sources.length && !isNew && <p className="px-2 py-3 text-[12px] text-fg-3">尚未登记包来源。</p>}
+        <Button variant="ghost" size="sm" className="justify-start" onClick={() => { setDraft(blank()); setSelectedId(''); setIsNew(true); setMessage(null); }}><Plus />{t("添加来源")}</Button>
+        {!sources.length && !isNew && <p className="px-2 py-3 text-[12px] text-fg-3">{t(`尚未登记包来源。`)}</p>}
       </nav>
 
       {draft ? <form onSubmit={(event) => void save(event)} className="grid content-start gap-3 text-[12.5px] text-fg-2">
-        <div className="grid grid-cols-2 gap-3"><label className="grid gap-1">显示名称<input required value={draft.name} onChange={(event) => update({ name: event.target.value })} className={field} /></label><label className="grid gap-1">作用范围<select value={draft.scope} onChange={(event) => update({ scope: event.target.value as Draft['scope'] })} className={field}><option value="user" disabled={!scopeCapabilities.user.available}>用户</option><option value="project" disabled={!scopeCapabilities.project.available}>项目{scopeCapabilities.project.available ? '' : '（不可用）'}</option></select></label></div>
-        <div className="grid grid-cols-2 gap-3"><label className="grid gap-1">来源类型<select value={draft.source_type} onChange={(event) => update({ source_type: event.target.value as Draft['source_type'], validation_state: 'unvalidated', diagnostics: [] })} className={field}><option value="local">本地路径</option><option value="registry">注册表 URL</option></select></label><label className="grid gap-1">{draft.source_type === 'local' ? '本地路径（仅登记）' : '注册表 URL'}<input required value={draft.source} onChange={(event) => update({ source: event.target.value })} className={cn(field, 'font-mono text-[12px]')} placeholder={draft.source_type === 'local' ? 'D:\\packages\\my-extension' : 'https://example.com/catalog.json'} /></label></div>
-        <fieldset className="grid gap-2"><legend>资源类型</legend><div className="flex flex-wrap gap-2">{kinds.map((kind) => <label key={kind.id} className="flex items-center gap-1.5 rounded-lg bg-sunken px-2.5 py-1.5 shadow-[inset_0_0_0_1px_var(--line)]"><input type="checkbox" checked={draft.resource_kinds.includes(kind.id)} onChange={(event) => update({ resource_kinds: event.target.checked ? [...draft.resource_kinds, kind.id] : draft.resource_kinds.filter((value) => value !== kind.id) })} />{kind.label}</label>)}</div></fieldset>
-        <label className="grid gap-1">注册表元数据（JSON 对象）<small className="text-fg-3">可填写 registry、publisher、version、repository、catalog_url 等字段。</small><textarea rows={7} value={draft.metadataText} onChange={(event) => update({ metadataText: event.target.value })} className={area} /></label>
-        <div className="flex flex-wrap gap-2"><Button type="submit" variant="primary" disabled={busy}><Save />{busy ? '处理中…' : '保存来源'}</Button>{!isNew && <Button disabled={busy} onClick={() => void validate()}><RefreshCw />只读检查</Button>}{!isNew && <Button variant="danger" disabled={busy} onClick={() => void remove()}><Trash2 />{deleteArmed ? '再次点击确认移除' : '移除'}</Button>}</div>
+        <div className="grid grid-cols-2 gap-3"><label className="grid gap-1">{t("显示名称")}<input required value={draft.name} onChange={(event) => update({ name: event.target.value })} className={field} /></label><label className="grid gap-1">{t("作用范围")}<select value={draft.scope} onChange={(event) => update({ scope: event.target.value as Draft['scope'] })} className={field}><option value="user" disabled={!scopeCapabilities.user.available}>{t(`用户`)}</option><option value="project" disabled={!scopeCapabilities.project.available}>{t(`项目${scopeCapabilities.project.available ? '' : '（不可用）'}`)}</option></select></label></div>
+        <div className="grid grid-cols-2 gap-3"><label className="grid gap-1">{t("来源类型")}<select value={draft.source_type} onChange={(event) => update({ source_type: event.target.value as Draft['source_type'], validation_state: 'unvalidated', diagnostics: [] })} className={field}><option value="local">{t(`本地路径`)}</option><option value="registry">{t(`注册表 URL`)}</option></select></label><label className="grid gap-1">{draft.source_type === 'local' ? t("本地路径（仅登记）") : t("注册表 URL")}<input required value={draft.source} onChange={(event) => update({ source: event.target.value })} className={cn(field, 'font-mono text-[12px]')} placeholder={draft.source_type === 'local' ? 'D:\\packages\\my-extension' : 'https://example.com/catalog.json'} /></label></div>
+        <fieldset className="grid gap-2"><legend>{t(`资源类型`)}</legend><div className="flex flex-wrap gap-2">{kinds.map((kind) => <label key={kind.id} className="flex items-center gap-1.5 rounded-lg bg-sunken px-2.5 py-1.5 shadow-[inset_0_0_0_1px_var(--line)]"><input type="checkbox" checked={draft.resource_kinds.includes(kind.id)} onChange={(event) => update({ resource_kinds: event.target.checked ? [...draft.resource_kinds, kind.id] : draft.resource_kinds.filter((value) => value !== kind.id) })} />{kind.label}</label>)}</div></fieldset>
+        <label className="grid gap-1">{t("注册表元数据（JSON 对象）")}<small className="text-fg-3">{t(`可填写 registry、publisher、version、repository、catalog_url 等字段。`)}</small><textarea rows={7} value={draft.metadataText} onChange={(event) => update({ metadataText: event.target.value })} className={area} /></label>
+        <div className="flex flex-wrap gap-2"><Button type="submit" variant="primary" disabled={busy}><Save />{busy ? t("处理中…") : t("保存来源")}</Button>{!isNew && <Button disabled={busy} onClick={() => void validate()}><RefreshCw />{t("只读检查")}</Button>}{!isNew && <Button variant="danger" disabled={busy} onClick={() => void remove()}><Trash2 />{deleteArmed ? t("再次点击确认移除") : t("移除")}</Button>}</div>
         {!isNew && <div className={cn('grid gap-1 rounded-xl p-3 text-[12px]', draft.validation_state === 'invalid' ? 'bg-danger-soft text-danger' : draft.validation_state === 'valid' ? 'bg-selected text-brand' : 'bg-sunken text-fg-2')} role="status"><div className="flex items-center gap-2 font-medium">{draft.validation_state === 'invalid' ? <CircleAlert size={14} /> : <Check size={14} />}{draft.validation_state}</div>{draft.diagnostics.map((line, index) => <p key={index}>{line}</p>)}</div>}
-      </form> : <div className="grid min-h-48 place-items-center rounded-xl border border-dashed border-line text-[13px] text-fg-3">选择一个来源，或添加来源。</div>}
+      </form> : <div className="grid min-h-48 place-items-center rounded-xl border border-dashed border-line text-[13px] text-fg-3">{t(`选择一个来源，或添加来源。`)}</div>}
     </div>
     {message && <p role="status" className={cn('whitespace-pre-wrap text-[12px]', message.ok ? 'text-brand' : 'text-danger')}>{message.text}</p>}
   </section>;

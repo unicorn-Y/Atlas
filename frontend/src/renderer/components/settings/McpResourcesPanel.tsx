@@ -1,16 +1,23 @@
+import { t } from '../../services/i18n';
 /**
  * MCP resource browser backed by Atlas' connected MCP sessions. The backend
  * uses MCP Python SDK ClientSession.list_resources/read_resource; no tool
  * invocation schemas or synthetic resource rows are exposed here.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, Download, FileText, LoaderCircle, RefreshCw, RotateCw } from 'lucide-react';
 import styles from '../../App.module.css';
 import { Button } from '../../ui/Button';
 import { api } from '../../services/api';
 import { usePanelAlive } from './panelLifecycle';
-import { McpAppHost } from '../mcp-apps/McpAppHost';
+import { McpAppHost, type McpAppResourceUpdate } from '../mcp-apps/McpAppHost';
 import type { McpAppMethod } from '../mcp-apps/appBridge';
+import { ApprovalCard } from '../approval/ApprovalCard';
+import {
+  normalizePluginUiModelPreferences,
+  parsePluginUiSamplingParams,
+  type PluginUiSamplingRequest,
+} from '../plugins/PluginUiPage';
 
 type McpResource = {
   uri: string;
@@ -90,21 +97,21 @@ function templateVariables(uriTemplate: string): string[] {
 }
 
 function lifecycleLabel(server: McpResourceServer): string {
-  if (!server.enabled) return '已停用';
-  if (server.connected) return '已连接';
-  if (server.state === 'failed' || server.state === 'error') return '连接失败';
-  if (server.state === 'starting' || server.state === 'connecting') return '连接中';
-  if (server.state === 'stopped') return '已停止';
-  return '未连接';
+  if (!server.enabled) return t("已停用");
+  if (server.connected) return t("已连接");
+  if (server.state === 'failed' || server.state === 'error') return t("连接失败");
+  if (server.state === 'starting' || server.state === 'connecting') return t("连接中");
+  if (server.state === 'stopped') return t("已停止");
+  return t("未连接");
 }
 
 function resourceStateLabel(server: McpResourceServer): string {
-  if (server.resource_state === 'ready') return `资源 ${server.resources.length} 项`;
-  if (server.resource_state === 'unsupported') return '服务未提供资源接口';
-  if (server.resource_state === 'timeout') return '资源请求超时';
-  if (server.resource_state === 'limit_exceeded') return '资源响应超过安全上限';
-  if (server.resource_state === 'disconnected') return '当前未连接';
-  return '资源读取失败';
+  if (server.resource_state === 'ready') return t(`资源 ${server.resources.length} 项`);
+  if (server.resource_state === 'unsupported') return t("服务未提供资源接口");
+  if (server.resource_state === 'timeout') return t("资源请求超时");
+  if (server.resource_state === 'limit_exceeded') return t("资源响应超过安全上限");
+  if (server.resource_state === 'disconnected') return t("当前未连接");
+  return t("资源读取失败");
 }
 
 function saveBlob(item: ResourceContent) {
@@ -140,6 +147,20 @@ export default function McpResourcesPanel({ apiBaseUrl }: { apiBaseUrl: string }
   const [resolvedTemplateUri, setResolvedTemplateUri] = useState('');
   const [templateBusy, setTemplateBusy] = useState(false);
   const [templateReadError, setTemplateReadError] = useState('');
+  const [resourceUpdates, setResourceUpdates] = useState<McpAppResourceUpdate[]>([]);
+  const seenResourceEvents = useRef<Set<string>>(new Set());
+  const [samplingApproval, setSamplingApproval] = useState<{
+    id: string;
+    page: AppPage;
+    request: PluginUiSamplingRequest;
+    tool: string;
+    resolve: (value: unknown) => void;
+    reject: (reason: Error) => void;
+  } | null>(null);
+  const samplingApprovalRef = useRef<typeof samplingApproval>(null);
+  const samplingBusyRef = useRef(false);
+  const [samplingError, setSamplingError] = useState('');
+  const openAppCount = Object.keys(appPages).length;
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -150,7 +171,7 @@ export default function McpResourcesPanel({ apiBaseUrl }: { apiBaseUrl: string }
         api<TemplateListResponse>(apiBaseUrl, '/api/mcp/resource-templates'),
       ]);
       if (!alive.current) return;
-      if (!response.available) throw new Error(response.error || 'MCP runtime 不可用。');
+      if (!response.available) throw new Error(response.error || t("MCP runtime 不可用。"));
       setServers(response.servers);
       if (!templateResponse.available) setTemplateError(templateResponse.error || 'MCP resource templates 不可用。');
       else { setTemplateServers(templateResponse.servers); setTemplateError(''); }
@@ -162,6 +183,37 @@ export default function McpResourcesPanel({ apiBaseUrl }: { apiBaseUrl: string }
   }, [alive, apiBaseUrl]);
 
   useEffect(() => { void refresh(); }, [refresh]);
+
+  useEffect(() => {
+    if (!openAppCount) { setResourceUpdates([]); return undefined; }
+    let stopped = false;
+    const poll = async () => {
+      try {
+        const body = await api<{
+          events?: Array<{ event_id?: unknown; server?: unknown; uri?: unknown; kind?: unknown }>;
+        }>(apiBaseUrl, '/api/mcp/manager/events?limit=50');
+        if (stopped) return;
+        const fresh: McpAppResourceUpdate[] = [];
+        for (const event of body.events ?? []) {
+          const server = typeof event.server === 'string' ? event.server : '';
+          const eventId = typeof event.event_id === 'string' ? event.event_id : '';
+          if (!server || !eventId || seenResourceEvents.current.has(eventId)) continue;
+          seenResourceEvents.current.add(eventId);
+          fresh.push({
+            server,
+            uri: typeof event.uri === 'string' ? event.uri : null,
+            eventId,
+          });
+        }
+        if (fresh.length) setResourceUpdates(fresh);
+      } catch {
+        // Management events are best-effort; the app keeps working without push.
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 3000);
+    return () => { stopped = true; window.clearInterval(timer); };
+  }, [apiBaseUrl, openAppCount]);
 
   const read = async (server: McpResourceServer, resource: McpResource) => {
     setBusy(`read:${server.name}:${resource.uri}`);
@@ -193,19 +245,195 @@ export default function McpResourcesPanel({ apiBaseUrl }: { apiBaseUrl: string }
     if (method === 'tools/call') {
       const name = typeof params.name === 'string' ? params.name : '';
       const argumentsValue = params.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments) ? params.arguments : {};
-      if (!name) throw new Error('tools/call 缺少工具名称。');
+      if (!name) throw new Error(t("tools/call 缺少工具名称。"));
       return api(apiBaseUrl, '/api/mcp/apps/tools/call', { method: 'POST', json: { server_name: page.server_name, name, arguments: argumentsValue } });
+    }
+    if (method === 'tools/list') {
+      return api(apiBaseUrl, `/api/mcp/manager/servers/${encodeURIComponent(page.server_name)}/tools`);
+    }
+    if (method === 'resources/list') {
+      return api(apiBaseUrl, `/api/mcp/manager/servers/${encodeURIComponent(page.server_name)}/resources`);
     }
     if (method === 'resources/read') {
       const uri = typeof params.uri === 'string' ? params.uri : '';
-      if (!uri) throw new Error('resources/read 缺少资源 URI。');
+      if (!uri) throw new Error(t("resources/read 缺少资源 URI。"));
       return api(apiBaseUrl, '/api/mcp/resources/read', { method: 'POST', json: { server_name: page.server_name, uri } });
+    }
+    if (method === 'resources/subscribe' || method === 'resources/unsubscribe') {
+      const uri = typeof params.uri === 'string' ? params.uri : '';
+      if (!uri) throw new Error(t(`${method} 缺少资源 URI。`));
+      return api(apiBaseUrl, method === 'resources/subscribe'
+        ? '/api/mcp/apps/resources/subscribe'
+        : '/api/mcp/apps/resources/unsubscribe', {
+        method: 'POST', json: { server_name: page.server_name, uri },
+      });
+    }
+    if (method === 'sampling/createMessage') {
+      const request = parsePluginUiSamplingParams(params);
+      const toolRaw = params.tool ?? params.toolName ?? params.tool_name;
+      const tool = typeof toolRaw === 'string' && toolRaw.trim()
+        ? toolRaw.trim().slice(0, 256) : 'sampling/createMessage';
+      // Never call the model before the user explicitly allows this request.
+      return new Promise((resolve, reject) => {
+        const active = {
+          id: `${page.server_name}:${page.uri}:${Date.now()}`,
+          page,
+          request,
+          tool,
+          resolve,
+          reject,
+        };
+        samplingApprovalRef.current = active;
+        setSamplingApproval(active);
+      });
+    }
+    if (method === 'elicitation/create') {
+      const rawSchema = params.requestedSchema ?? params.requested_schema;
+      if (!rawSchema || typeof rawSchema !== 'object' || Array.isArray(rawSchema)) {
+        throw new Error(t("elicitation/create 缺少 requestedSchema。"));
+      }
+      const created = await api<{
+        request_id?: string;
+        action?: string;
+        message?: string;
+        fields?: Array<{
+          name?: string; title?: string; type?: string; required?: boolean;
+          choices?: string[]; minimum?: number | null; maximum?: number | null;
+        }>;
+      }>(apiBaseUrl, '/api/mcp/apps/elicit', {
+        method: 'POST',
+        json: {
+          server_name: page.server_name,
+          message: typeof params.message === 'string' ? params.message : '',
+          requested_schema: rawSchema,
+        },
+      });
+      if (created.action !== 'pending' || !created.request_id) return { action: 'decline' };
+      const fields = Array.isArray(created.fields) ? created.fields : [];
+      const confirmed = window.confirm(
+        t(`MCP App ${page.server_name} 请求填写：${created.message ?? ''} 是否允许此表单？`),
+      );
+      const decide = (decision: 'allow_once' | 'deny') => api<{ allowed?: boolean }>(
+        apiBaseUrl, `/api/approvals/${encodeURIComponent(String(created.request_id))}/decide`,
+        { method: 'POST', json: { decision } },
+      );
+      if (!confirmed) {
+        await decide('deny').catch(() => undefined);
+        return { action: 'decline' };
+      }
+      const content: Record<string, unknown> = {};
+      for (const field of fields) {
+        const name = typeof field.name === 'string' ? field.name : '';
+        if (!name) continue;
+        const label = field.title || name;
+        const answer = window.prompt(label, '');
+        if (answer === null) {
+          await decide('deny').catch(() => undefined);
+          return { action: 'cancel' };
+        }
+        if (answer === '') {
+          if (field.required) {
+            await decide('deny').catch(() => undefined);
+            return { action: 'decline' };
+          }
+          continue;
+        }
+        if (field.type === 'boolean') content[name] = /^(true|yes|1)$/i.test(answer);
+        else if (field.type === 'integer') content[name] = Number.parseInt(answer, 10);
+        else if (field.type === 'number') content[name] = Number(answer);
+        else content[name] = answer;
+      }
+      const outcome = await decide('allow_once');
+      return outcome?.allowed === true ? { action: 'accept', content } : { action: 'decline' };
+    }
+    if (method === 'logging/setLevel') {
+      // The host keeps this preference; notifications are forwarded by the
+      // panel's onNotification callback below.
+      return { level: params.level ?? 'info' };
+    }
+    if (method === 'ui/open-link') {
+      const url = typeof params.url === 'string' ? params.url : '';
+      let parsed: URL;
+      try { parsed = new URL(url); } catch { throw new Error(t("ui/open-link 的 url 无法解析。")); }
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw new Error(t("ui/open-link 只允许 http(s) 链接。"));
+      }
+      const opened = window.open(parsed.toString(), '_blank', 'noopener');
+      return { opened: Boolean(opened) };
     }
     if (method === 'ui/update-model-context' || method === 'ui/message' || method === 'ui/download-file') {
       window.dispatchEvent(new CustomEvent(`atlas:mcp-app:${method}`, { detail: { ...params, server_name: page.server_name, uri: page.uri } }));
       return { accepted: true };
     }
-    throw new Error(`不支持的 MCP App 请求：${method}`);
+    throw new Error(t(`不支持的 MCP App 请求：${method}`));
+  }, [apiBaseUrl]);
+
+  const appNotification = useCallback((page: AppPage, method: string, params: Record<string, unknown>) => {
+    if (method !== 'notifications/message') return;
+    const level = typeof params.level === 'string' ? params.level : 'info';
+    const rawData = params.data;
+    const message = typeof rawData === 'string'
+      ? rawData
+      : rawData && typeof rawData === 'object'
+        ? JSON.stringify(rawData)
+        : typeof params.message === 'string' ? params.message : '';
+    if (!message) return;
+    void api(apiBaseUrl, '/api/mcp/apps/log', {
+      method: 'POST',
+      json: {
+        server_name: page.server_name,
+        level,
+        ...(typeof params.logger === 'string' ? { logger: params.logger } : {}),
+        message,
+      },
+    }).catch(() => undefined);
+  }, [apiBaseUrl]);
+
+  const samplingSummary = (request: PluginUiSamplingRequest): string => {
+    const text = request.messages.find((message) => message.role === 'user')?.content
+      ?? request.messages[0]?.content ?? '';
+    return text.length > 160 ? `${text.slice(0, 160)}…` : text;
+  };
+
+  const decideSampling = useCallback(async (allow: boolean) => {
+    const active = samplingApprovalRef.current;
+    if (!active || samplingBusyRef.current) return;
+    samplingBusyRef.current = true;
+    setSamplingError('');
+    const finish = () => {
+      samplingApprovalRef.current = null;
+      setSamplingApproval(null);
+      samplingBusyRef.current = false;
+    };
+    if (!allow) {
+      active.reject(new Error(t("用户拒绝了模型采样请求。")));
+      setNotice(t(`已拒绝 ${active.page.server_name} 的模型采样请求。`));
+      finish();
+      return;
+    }
+    try {
+      const result = await api(apiBaseUrl, '/api/mcp/apps/sample', {
+        method: 'POST',
+        json: {
+          server_name: active.page.server_name,
+          messages: active.request.messages,
+          max_tokens: active.request.maxTokens,
+          ...(active.request.systemPrompt === undefined ? {} : { system_prompt: active.request.systemPrompt }),
+          ...(active.request.temperature === undefined ? {} : { temperature: active.request.temperature }),
+          stop_sequences: active.request.stopSequences,
+          ...(active.request.modelPreferences === undefined
+            ? {} : { model_preferences: normalizePluginUiModelPreferences(active.request.modelPreferences) }),
+        },
+      });
+      active.resolve(result);
+      setNotice(t(`MCP App ${active.page.server_name} 的模型采样已允许。`));
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message.slice(0, 300) : '模型采样失败。';
+      setSamplingError(message);
+      active.reject(new Error(message));
+    } finally {
+      finish();
+    }
   }, [apiBaseUrl]);
 
   const restart = async (server: McpResourceServer) => {
@@ -214,7 +442,7 @@ export default function McpResourcesPanel({ apiBaseUrl }: { apiBaseUrl: string }
     setNotice('');
     try {
       await api(apiBaseUrl, `/api/mcp/servers/${encodeURIComponent(server.name)}/restart`, { method: 'POST' });
-      setNotice(`已重启 ${server.name}，正在刷新资源和连接状态。`);
+      setNotice(t(`已重启 ${server.name}，正在刷新资源和连接状态。`));
       setSelected(null);
       setContents([]);
       await refresh();
@@ -250,24 +478,24 @@ export default function McpResourcesPanel({ apiBaseUrl }: { apiBaseUrl: string }
     finally { setTemplateBusy(false); }
   };
 
-  return <section className={styles.settingsCard} aria-label="MCP 资源浏览器">
+  return <section className={styles.settingsCard} aria-label={t("MCP 资源浏览器")}>
     <div className={styles.settingsCardHeading}>
       <div>
-        <h2>MCP 资源</h2>
-        <p>浏览当前已连接服务实际声明的资源，并读取选中的 URI。</p>
+        <h2>{t(`MCP 资源`)}</h2>
+        <p>{t(`浏览当前已连接服务实际声明的资源，并读取选中的 URI。`)}</p>
       </div>
       <Button variant="secondary" size="sm" disabled={loading || Boolean(busy)} onClick={() => void refresh()}>
-        {loading ? <LoaderCircle className="spin" /> : <RefreshCw />}刷新
+        {loading ? <LoaderCircle className="spin" /> : <RefreshCw />}{t("刷新")}
       </Button>
     </div>
 
     {error && <p className={styles.settingsError} role="alert">{error}</p>}
     {notice && <p className={styles.settingsStatus} role="status">{notice}</p>}
     <p className="m-0 text-[12px] leading-[1.6] text-fg-3">
-      这里只显示 MCP 服务返回的 resources/list 内容。工具输入参数不会展示；服务未实现资源接口、断开或读取失败时会标明状态。
+      {t("这里只显示 MCP 服务返回的 resources/list 内容。工具输入参数不会展示；服务未实现资源接口、断开或读取失败时会标明状态。")}
     </p>
 
-    <div className="grid gap-3" aria-label="MCP 资源服务列表" aria-busy={loading}>
+    <div className="grid gap-3" aria-label={t("MCP 资源服务列表")} aria-busy={loading}>
       {servers.map((server) => <article key={server.name} className="grid gap-2.5 rounded-xl bg-sunken p-3.5 shadow-[inset_0_0_0_1px_var(--line)]">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="grid min-w-0 gap-1">
@@ -275,12 +503,12 @@ export default function McpResourcesPanel({ apiBaseUrl }: { apiBaseUrl: string }
             <span className="text-[11.5px] text-fg-3">{lifecycleLabel(server)} · {resourceStateLabel(server)}</span>
           </div>
           <Button variant="ghost" size="sm" disabled={!server.connected || Boolean(busy)} onClick={() => void restart(server)}>
-            {busy === `restart:${server.name}` ? <LoaderCircle className="spin" /> : <RotateCw />}重启服务
+            {busy === `restart:${server.name}` ? <LoaderCircle className="spin" /> : <RotateCw />}{t("重启服务")}
           </Button>
         </div>
         {server.error && <p className="m-0 rounded-lg bg-danger-soft px-2.5 py-2 text-[12px] leading-[1.5] text-danger" role="status">
           <AlertCircle className="mr-1 inline size-3.5 align-[-2px]" />{server.error}
-          {server.error_code !== null && server.error_code !== undefined ? `（错误码 ${server.error_code}）` : ''}
+          {server.error_code !== null && server.error_code !== undefined ? t(`（错误码 ${server.error_code}）`) : ''}
         </p>}
         {server.resource_state === 'ready' && server.resources.length > 0 && <ul className="m-0 grid gap-1.5 p-0">
           {server.resources.map((resource) => {
@@ -295,18 +523,18 @@ export default function McpResourcesPanel({ apiBaseUrl }: { apiBaseUrl: string }
             </li>;
           })}
         </ul>}
-        {server.resource_state === 'ready' && server.resources.length === 0 && <p className="m-0 text-[12px] text-fg-3">此服务当前未声明资源。</p>}
+        {server.resource_state === 'ready' && server.resources.length === 0 && <p className="m-0 text-[12px] text-fg-3">{t(`此服务当前未声明资源。`)}</p>}
       </article>)}
-      {!loading && !servers.length && !error && <p className="m-0 rounded-xl bg-sunken px-3.5 py-4 text-[12.5px] text-fg-3">没有已配置的 MCP 服务。</p>}
-      {loading && !servers.length && <p className="m-0 text-[12px] text-fg-3">正在读取 MCP 资源与连接状态…</p>}
+      {!loading && !servers.length && !error && <p className="m-0 rounded-xl bg-sunken px-3.5 py-4 text-[12.5px] text-fg-3">{t(`没有已配置的 MCP 服务。`)}</p>}
+      {loading && !servers.length && <p className="m-0 text-[12px] text-fg-3">{t(`正在读取 MCP 资源与连接状态…`)}</p>}
     </div>
 
-    <section className="grid gap-3" aria-label="MCP resource templates 浏览器">
-      <div><h3 className="m-0 text-[14px] font-semibold text-fg">Resource templates</h3><p className="m-0 mt-1 text-[11.5px] text-fg-3">按 MCP 服务分组浏览 URI 模板，填写变量后读取资源。</p></div>
+    <section className="grid gap-3" aria-label={t("MCP resource templates 浏览器")}>
+      <div><h3 className="m-0 text-[14px] font-semibold text-fg">Resource templates</h3><p className="m-0 mt-1 text-[11.5px] text-fg-3">{t(`按 MCP 服务分组浏览 URI 模板，填写变量后读取资源。`)}</p></div>
       {templateError && <p className="m-0 rounded-lg bg-danger-soft p-2.5 text-[12px] text-danger" role="alert">{templateError}</p>}
-      {!templateServers.length && !templateError && !loading && <p className="m-0 rounded-xl bg-sunken px-3.5 py-3 text-[12px] text-fg-3">没有已连接服务声明 resource templates。</p>}
+      {!templateServers.length && !templateError && !loading && <p className="m-0 rounded-xl bg-sunken px-3.5 py-3 text-[12px] text-fg-3">{t(`没有已连接服务声明 resource templates。`)}</p>}
       {templateServers.map((server) => <article key={`templates:${server.name}`} className="grid gap-2 rounded-xl bg-sunken p-3.5 shadow-[inset_0_0_0_1px_var(--line)]">
-        <div className="flex flex-wrap items-center gap-2"><strong className="flex-1 break-all text-[12.5px] text-fg">{server.name}</strong><span className="text-[11px] text-fg-3">{server.template_state === 'ready' ? `模板 ${server.templates.length} 项` : server.template_state === 'unsupported' ? '未提供 templates/list' : server.template_state === 'timeout' ? '模板请求超时' : server.template_state === 'disconnected' ? '未连接' : server.template_state === 'limit_exceeded' ? '超过响应上限' : '读取失败'}</span></div>
+        <div className="flex flex-wrap items-center gap-2"><strong className="flex-1 break-all text-[12.5px] text-fg">{server.name}</strong><span className="text-[11px] text-fg-3">{server.template_state === 'ready' ? t(`模板 ${server.templates.length} 项`) : server.template_state === 'unsupported' ? t("未提供 templates/list") : server.template_state === 'timeout' ? t("模板请求超时") : server.template_state === 'disconnected' ? t("未连接") : server.template_state === 'limit_exceeded' ? t("超过响应上限") : t("读取失败")}</span></div>
         {server.error && <p className="m-0 text-[11.5px] text-danger" role="status">{server.error}</p>}
         {server.templates.map((template) => <button key={template.uri_template} type="button" onClick={() => {
           setSelectedTemplate({ server_name: server.name, template });
@@ -316,36 +544,54 @@ export default function McpResourcesPanel({ apiBaseUrl }: { apiBaseUrl: string }
           <span className="text-[12px] font-medium text-fg">{template.title || template.name || template.uri_template}</span><code className="break-all font-mono text-[10.5px] text-fg-3">{template.uri_template}</code>
           {(template.description || template.mime_type) && <span className="text-[11px] text-fg-3">{template.description || template.mime_type}</span>}
         </button>)}
-        {server.next_cursor && <Button variant="ghost" size="sm" disabled={Boolean(busy) || templateBusy} onClick={() => void loadMoreTemplates(server)}>继续加载模板</Button>}
-        {server.template_state === 'ready' && !server.templates.length && <p className="m-0 text-[11px] text-fg-3">此服务当前未声明 resource templates。</p>}
+        {server.next_cursor && <Button variant="ghost" size="sm" disabled={Boolean(busy) || templateBusy} onClick={() => void loadMoreTemplates(server)}>{t(`继续加载模板`)}</Button>}
+        {server.template_state === 'ready' && !server.templates.length && <p className="m-0 text-[11px] text-fg-3">{t(`此服务当前未声明 resource templates。`)}</p>}
       </article>)}
     </section>
 
-    {selectedTemplate && <section className="grid gap-2 rounded-xl bg-sunken p-3.5 shadow-[inset_0_0_0_1px_var(--line)]" aria-label="MCP resource template 参数和内容" aria-busy={templateBusy}>
+    {selectedTemplate && <section className="grid gap-2 rounded-xl bg-sunken p-3.5 shadow-[inset_0_0_0_1px_var(--line)]" aria-label={t("MCP resource template 参数和内容")} aria-busy={templateBusy}>
       <div><h3 className="m-0 text-[13px] font-semibold text-fg">{selectedTemplate.server_name} · {selectedTemplate.template.title || selectedTemplate.template.name || 'Resource template'}</h3><code className="break-all text-[10.5px] text-fg-3">{selectedTemplate.template.uri_template}</code></div>
-      {templateVariables(selectedTemplate.template.uri_template).map((name) => <label key={name} className="grid gap-1 text-[11.5px] text-fg-2">{name}<input aria-label={`模板参数 ${name}`} value={templateValues[name] ?? ''} onChange={(event) => setTemplateValues((current) => ({ ...current, [name]: event.target.value }))} className="h-8 rounded-lg bg-canvas px-2.5 text-[12px] text-fg" /></label>)}
-      {!templateVariables(selectedTemplate.template.uri_template).length && <p className="m-0 text-[11px] text-fg-3">此 URI 模板不含变量。</p>}
-      <Button variant="secondary" size="sm" disabled={templateBusy} onClick={() => void readTemplate()}>{templateBusy ? <LoaderCircle className="spin" /> : <FileText />}读取模板资源</Button>
+      {templateVariables(selectedTemplate.template.uri_template).map((name) => <label key={name} className="grid gap-1 text-[11.5px] text-fg-2">{name}<input aria-label={t(`模板参数 ${name}`)} value={templateValues[name] ?? ''} onChange={(event) => setTemplateValues((current) => ({ ...current, [name]: event.target.value }))} className="h-8 rounded-lg bg-canvas px-2.5 text-[12px] text-fg" /></label>)}
+      {!templateVariables(selectedTemplate.template.uri_template).length && <p className="m-0 text-[11px] text-fg-3">{t(`此 URI 模板不含变量。`)}</p>}
+      <Button variant="secondary" size="sm" disabled={templateBusy} onClick={() => void readTemplate()}>{t(`${templateBusy ? <LoaderCircle className="spin" /> : <FileText />}读取模板资源`)}</Button>
       {templateReadError && <p className="m-0 rounded-lg bg-danger-soft p-2.5 text-[12px] text-danger" role="alert">{templateReadError}</p>}
-      {resolvedTemplateUri && <code className="break-all text-[10.5px] text-fg-3">解析 URI：{resolvedTemplateUri}</code>}
-      {templateContents.map((item, index) => item.type === 'text' ? <pre key={`${item.uri}:${index}`} className="m-0 max-h-[420px] overflow-auto whitespace-pre-wrap break-words rounded-lg bg-canvas p-3 text-[12px] leading-relaxed text-fg">{item.text}</pre> : <div key={`${item.uri}:${index}`} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-canvas p-3 text-[12px] text-fg-2"><span>{item.mime_type || '二进制资源'} · 模板资源内容</span><Button variant="secondary" size="sm" disabled={!item.base64} onClick={() => saveBlob(item)}><Download />下载</Button></div>)}
-      {!templateBusy && resolvedTemplateUri && !templateContents.length && !templateReadError && <p className="m-0 text-[12px] text-fg-3">服务返回了空内容。</p>}
+      {resolvedTemplateUri && <code className="break-all text-[10.5px] text-fg-3">{t(`解析 URI：${resolvedTemplateUri}`)}</code>}
+      {templateContents.map((item, index) => item.type === 'text' ? <pre key={`${item.uri}:${index}`} className="m-0 max-h-[420px] overflow-auto whitespace-pre-wrap break-words rounded-lg bg-canvas p-3 text-[12px] leading-relaxed text-fg">{item.text}</pre> : <div key={`${item.uri}:${index}`} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-canvas p-3 text-[12px] text-fg-2"><span>{t(`${item.mime_type || '二进制资源'} · 模板资源内容`)}</span><Button variant="secondary" size="sm" disabled={!item.base64} onClick={() => saveBlob(item)}><Download />{t("下载")}</Button></div>)}
+      {!templateBusy && resolvedTemplateUri && !templateContents.length && !templateReadError && <p className="m-0 text-[12px] text-fg-3">{t(`服务返回了空内容。`)}</p>}
     </section>}
 
-    {selected && <section className="grid gap-2 rounded-xl bg-sunken p-3.5 shadow-[inset_0_0_0_1px_var(--line)]" aria-label="MCP 资源内容" aria-busy={busy.startsWith('read:')}>
+    {selected && <section className="grid gap-2 rounded-xl bg-sunken p-3.5 shadow-[inset_0_0_0_1px_var(--line)]" aria-label={t("MCP 资源内容")} aria-busy={busy.startsWith('read:')}>
       <div className="grid gap-1">
-        <h3 className="m-0 text-[13px] font-semibold text-fg">{selected.server_name} · 资源内容</h3>
+        <h3 className="m-0 text-[13px] font-semibold text-fg">{t(`${selected.server_name} · 资源内容`)}</h3>
         <code className="break-all text-[10.5px] text-fg-3">{selected.uri}</code>
       </div>
-      {busy.startsWith('read:') && <p className="m-0 text-[12px] text-fg-3"><LoaderCircle className="mr-1 inline size-3.5 animate-spin" />正在读取…</p>}
-      {!busy.startsWith('read:') && !contents.length && !error && <p className="m-0 text-[12px] text-fg-3">服务返回了空内容。</p>}
+      {busy.startsWith('read:') && <p className="m-0 text-[12px] text-fg-3"><LoaderCircle className="mr-1 inline size-3.5 animate-spin" />{t("正在读取…")}</p>}
+      {!busy.startsWith('read:') && !contents.length && !error && <p className="m-0 text-[12px] text-fg-3">{t(`服务返回了空内容。`)}</p>}
       {contents.some((item) => item.ui?.diagnostic) && <p className="m-0 rounded-lg bg-warn-soft p-2.5 text-[12px] text-warn" role="status">{contents.find((item) => item.ui?.diagnostic)?.ui?.diagnostic}</p>}
       {contents.map((item, index) => item.type === 'text' ? <pre key={`${item.uri}:${index}`} className="m-0 max-h-[420px] overflow-auto whitespace-pre-wrap break-words rounded-lg bg-canvas p-3 text-[12px] leading-relaxed text-fg">{item.text}</pre> : <div key={`${item.uri}:${index}`} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-canvas p-3 text-[12px] text-fg-2">
-        <span>{item.mime_type || '二进制资源'} · Base64 内容可下载</span>
-        <Button variant="secondary" size="sm" disabled={!item.base64} onClick={() => saveBlob(item)}><Download />下载</Button>
+        <span>{t(`${item.mime_type || '二进制资源'} · Base64 内容可下载`)}</span>
+        <Button variant="secondary" size="sm" disabled={!item.base64} onClick={() => saveBlob(item)}><Download />{t("下载")}</Button>
       </div>)}
     </section>}
-    {Object.entries(appPages).length > 0 && <nav className="flex flex-wrap gap-1" aria-label="打开的 MCP App 页面">{Object.entries(appPages).map(([id, page]) => <button key={id} type="button" aria-current={activeAppId === id ? 'page' : undefined} className="rounded-lg bg-sunken px-2 py-1 text-[11px] text-fg-2" onClick={() => setActiveAppId(id)}>{page.server_name} · {page.uri}</button>)}</nav>}
-    {Object.entries(appPages).map(([id, page]) => <McpAppHost key={id} id={id} title={`${page.server_name} · ${page.uri}`} html={page.html} csp={page.csp} visible={activeAppId === id} onRequest={(method, params) => appRequest(page, method, params)} onClose={() => { setAppPages((current) => { const next = { ...current }; delete next[id]; return next; }); setActiveAppId((active) => active === id ? Object.keys(appPages).find((key) => key !== id) ?? '' : active); }} />)}
+    {samplingApproval ? <section className="grid gap-2" aria-label={t("MCP App 模型采样请求")}>
+      <ApprovalCard
+        requestKey={samplingApproval.id}
+        title={t(`MCP App ${samplingApproval.page.server_name} 请求使用模型`)}
+        description={t(`${samplingApproval.tool} 请求采样；允许后才会调用模型。`)}
+        detail={<div className="grid gap-1">
+          <span>{t(`服务：${samplingApproval.page.server_name}`)}</span>
+          <span>{t(`工具：${samplingApproval.tool}`)}</span>
+          <span>{t(`提示：${samplingSummary(samplingApproval.request)}`)}</span>
+          <span>{t(`上限：${samplingApproval.request.maxTokens} tokens`)}</span>
+        </div>}
+        allowLabel={t("允许采样")}
+        rejectLabel={t("拒绝")}
+        onAllow={() => void decideSampling(true)}
+        onReject={() => void decideSampling(false)}
+      />
+      {samplingError ? <p role="alert" className="m-0 text-[10.5px] text-danger">{samplingError}</p> : null}
+    </section> : null}
+    {Object.entries(appPages).length > 0 && <nav className="flex flex-wrap gap-1" aria-label={t("打开的 MCP App 页面")}>{Object.entries(appPages).map(([id, page]) => <button key={id} type="button" aria-current={activeAppId === id ? 'page' : undefined} className="rounded-lg bg-sunken px-2 py-1 text-[11px] text-fg-2" onClick={() => setActiveAppId(id)}>{page.server_name} · {page.uri}</button>)}</nav>}
+    {Object.entries(appPages).map(([id, page]) => <McpAppHost key={id} id={id} title={`${page.server_name} · ${page.uri}`} html={page.html} csp={page.csp} server={page.server_name} visible={activeAppId === id} resourceUpdates={resourceUpdates} onNotification={(method, params) => appNotification(page, method, params)} onRequest={(method, params) => appRequest(page, method, params)} onClose={() => { setAppPages((current) => { const next = { ...current }; delete next[id]; return next; }); setActiveAppId((active) => active === id ? Object.keys(appPages).find((key) => key !== id) ?? '' : active); }} />)}
   </section>;
 }

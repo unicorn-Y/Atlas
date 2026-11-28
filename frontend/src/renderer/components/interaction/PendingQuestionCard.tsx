@@ -1,3 +1,4 @@
+import { localizeTable, t } from '../../services/i18n';
 import { useEffect, useMemo, useState } from 'react';
 import { Check, CircleAlert } from 'lucide-react';
 import { Button } from '../../ui/Button';
@@ -27,13 +28,13 @@ export interface PendingQuestionCardProps {
   onSnoozeAutoResolution?: () => void;
 }
 
-const STATUS_TAG = {
-  idle: { tone: 'info' as const, label: '等待回答' },
-  submitting: { tone: 'neutral' as const, label: '提交中' },
-  submitted: { tone: 'success' as const, label: '已回答' },
-  failed: { tone: 'danger' as const, label: '提交失败' },
-  cancelled: { tone: 'quiet' as const, label: '已取消' },
-};
+const STATUS_TAG = localizeTable({
+  idle: { tone: 'info' as const, label: t("等待回答") },
+  submitting: { tone: 'neutral' as const, label: t("提交中") },
+  submitted: { tone: 'success' as const, label: t("已回答") },
+  failed: { tone: 'danger' as const, label: t("提交失败") },
+  cancelled: { tone: 'quiet' as const, label: t("已取消") },
+});
 
 /**
  * Structured question card for `input.required`.
@@ -44,7 +45,7 @@ const STATUS_TAG = {
  * with a fresh-draft action, and a failure alert with retry.
  */
 export function PendingQuestionCard({
-  state, dispatch, onSubmit, onCancel, onStopRun, title = 'Atlas 需要你的回答', request,
+  state, dispatch, onSubmit, onCancel, onStopRun, title = t("Atlas 需要你的回答"), request,
   autoContinueAt, onSnoozeAutoResolution,
 }: PendingQuestionCardProps) {
   const viewState = useMemo(() => restoreStructuredDraft(state, request), [state, request]);
@@ -70,11 +71,11 @@ export function PendingQuestionCard({
         <header className="flex flex-wrap items-center gap-2">
           <h3 className="m-0 flex items-center gap-2 text-[14px] font-semibold text-heading"><CircleAlert aria-hidden className="size-4 text-brand" />{title}</h3>
           <Tag tone={tag.tone}>{tag.label}</Tag>
-          {viewState.questions.length > 1 && <span className="text-[11.5px] text-fg-3">{viewState.questions.length} 个问题</span>}
+          {viewState.questions.length > 1 && <span className="text-[11.5px] text-fg-3">{t(`${viewState.questions.length} 个问题`)}</span>}
           {secondsLeft !== null && <span role="timer" aria-live="polite" className="text-[11.5px] text-fg-3">
-            {secondsLeft > 0 ? `${secondsLeft} 秒后自动继续` : '即将自动继续'}
+            {secondsLeft > 0 ? t(`${secondsLeft} 秒后自动继续`) : t("即将自动继续")}
             {onSnoozeAutoResolution && <button type="button" onClick={onSnoozeAutoResolution}
-              className="ml-1 underline underline-offset-2 hover:text-fg">暂停倒计时</button>}
+              className="ml-1 underline underline-offset-2 hover:text-fg">{t("暂停倒计时")}</button>}
           </span>}
         </header>
 
@@ -87,10 +88,10 @@ export function PendingQuestionCard({
           </ul>
           : viewState.status === 'cancelled'
             ? <div className="mt-3 grid gap-2">
-              <p className="m-0 text-[13px] text-fg-2">已取消回答，草稿已清理。任务仍在等待，重新打开即可继续填写。</p>
+              <p className="m-0 text-[13px] text-fg-2">{t(`已取消回答，草稿已清理。任务仍在等待，重新打开即可继续填写。`)}</p>
               <div className="flex gap-2">
-                <Button size="sm" onClick={() => dispatch({ type: 'reset' })}>重新打开</Button>
-                {onStopRun && <Button size="sm" variant="ghost" onClick={onStopRun}>停止任务</Button>}
+                <Button size="sm" onClick={() => dispatch({ type: 'reset' })}>{t(`重新打开`)}</Button>
+                {onStopRun && <Button size="sm" variant="ghost" onClick={onStopRun}>{t(`停止任务`)}</Button>}
               </div>
             </div>
             : <QuestionForm state={viewState} dispatch={dispatch} completed={completed} busy={busy}
@@ -157,11 +158,11 @@ function QuestionForm({
     />)}
 
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <span className="text-[11.5px] text-fg-3">{completed ? '已全部回答，可以提交' : '每题选择一项、填写补充，或明确跳过'}</span>
+      <span className="text-[11.5px] text-fg-3">{completed ? t("已全部回答，可以提交") : t("每题选择一项、填写补充，或明确跳过")}</span>
       <span className="flex gap-2">
-        <Button type="button" variant="ghost" disabled={busy} onClick={() => onCancel?.()}>取消并清理草稿</Button>
-        {onStopRun && <Button type="button" variant="ghost" disabled={busy} onClick={onStopRun}>停止任务</Button>}
-        <Button type="submit" variant="primary" disabled={!completed || busy}>{busy ? '提交中…' : '提交回答'}</Button>
+        <Button type="button" variant="ghost" disabled={busy} onClick={() => onCancel?.()}>{t(`取消并清理草稿`)}</Button>
+        {onStopRun && <Button type="button" variant="ghost" disabled={busy} onClick={onStopRun}>{t(`停止任务`)}</Button>}
+        <Button type="submit" variant="primary" disabled={!completed || busy}>{busy ? t("提交中…") : t("提交回答")}</Button>
       </span>
     </div>
   </form>;
@@ -223,7 +224,7 @@ function QuestionField({
     </div>}
 
     <Input
-      aria-label={`其他回答：${question.question}`}
+      aria-label={t(`其他回答：${question.question}`)}
       placeholder={question.options.length ? '其他（自填）' : '写下你的回答'}
       value={answer?.custom ?? ''}
       disabled={disabled}
@@ -237,8 +238,8 @@ function QuestionField({
         disabled={disabled}
         onClick={() => dispatch({ type: answer?.skipped ? 'unskip' : 'skip', questionId: question.id })}
         className="justify-self-start rounded-md px-1.5 py-0.5 text-[11.5px] text-fg-3 hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-      >{answer?.skipped ? '已跳过 · 点此撤销' : '跳过这题'}</button>
-      {answer?.skipped && <span className="text-[11px] text-fg-3">模型会收到“已跳过”</span>}
+      >{answer?.skipped ? t("已跳过 · 点此撤销") : t("跳过这题")}</button>
+      {answer?.skipped && <span className="text-[11px] text-fg-3">{t(`模型会收到“已跳过”`)}</span>}
     </div>
   </section>;
 }

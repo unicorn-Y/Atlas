@@ -1,10 +1,11 @@
+import { localizeTable, loadLocaleMessages, readLocale, registerDeferredLocaleNamespace, registerLocaleNamespace, saveLocale, t, tn, type Locale } from '../../services/i18n';
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { Check, Moon, RotateCcw, Volume2 } from 'lucide-react';
 import styles from '../../App.module.css';
 import { THEMES, activateCustomTheme, applyCustomTheme, applyStoredTheme, clearCustomTheme, createCustomTheme, parseCustomTheme, parseThemeDirectoryFiles, readCustomTheme, type CustomTheme, type Theme } from '../../shell/themes';
 import { readNotificationPreferences, saveNotificationPreferences, type NotificationKind, type NotificationPreferences } from '../../services/notificationsSettings';
 import { cn } from '../../ui/cn';
-import { loadLocaleMessages, readLocale, registerDeferredLocaleNamespace, registerLocaleNamespace, saveLocale, t, tn } from '../../services/i18n';
+
 import { useLocaleText } from '../../services/i18nLocaleResources';
 import { usePanelAlive } from './panelLifecycle';
 
@@ -19,21 +20,21 @@ export interface AppearanceNotificationsPanelProps {
   onSpeechVoiceChange?: (value: string) => void; onSpeechRateChange?: (value: number) => void; onSpeechPreview?: () => void;
 }
 
-const CATEGORY_LABELS: Array<[NotificationKind, string, string]> = [
+const CATEGORY_LABELS: Array<[NotificationKind, string, string]> = localizeTable([
   ['completion', '任务完成', '一轮工作结束时提醒'],
   ['failure', '任务失败', '运行报错或失败时提醒'],
   ['approval', '需要批准', '有需要你确认的操作时提醒'],
   ['question', '需要回复', 'Atlas 正在等你补充信息时提醒'],
   ['background', '后台活动', '后台运行状态变化时提醒'],
-];
+]);
 
-const COLOR_LABELS: Array<[keyof CustomTheme['colors'], string]> = [
+const COLOR_LABELS: Array<[keyof CustomTheme['colors'], string]> = localizeTable([
   ['background', '背景'], ['foreground', '文字'], ['accent', '强调色'], ['surface', '面板'], ['codeBackground', '代码区'], ['promptBackground', 'Session prompt 背景'], ['promptForeground', 'Session prompt 文字'],
-];
+]);
 
 const SETTINGS_NAMESPACE = 'settings';
 const SETTINGS_LOCALE_TRIGGER = '界面语言';
-const APPEARANCE_SETTINGS_COPY = [...new Set([
+const APPEARANCE_SETTINGS_COPY = localizeTable([...new Set([
   '外观与语音', '外观与通知', '桌面通知', '界面', '通知级别、专注模式与系统权限；仅保存在这台电脑。',
   '主题、界面字号、语音与桌面通知；仅保存在这台电脑的本地偏好里。',
   '切换 Atlas 界面语言；仅影响这台设备。', '简体中文', '界面字号', '调整应用界面文字大小。',
@@ -61,7 +62,7 @@ const APPEARANCE_SETTINGS_COPY = [...new Set([
   ...CATEGORY_LABELS.flatMap(([, label, hint]) => [label, hint]),
   ...COLOR_LABELS.map(([, label]) => label),
   ...THEMES.flatMap((theme) => [theme.label, theme.hint]),
-])];
+])]);
 
 // Resource registration is module-scoped: opening and closing this panel only
 // adds/removes React subscriptions; it never registers another catalog.
@@ -156,7 +157,7 @@ export default function AppearanceNotificationsPanel({ theme, onThemeChange, onT
       onToast?.(tx('界面偏好保存失败；已恢复原来的值'));
     }
   };
-  const changeLocale = (value: 'zh-CN' | 'en-US') => {
+  const changeLocale = (value: Locale) => {
     setLocale(value); saveLocale(value);
   };
   const setNotificationLevel = (level: NotificationPreferences['level']) => {
@@ -301,8 +302,8 @@ export default function AppearanceNotificationsPanel({ theme, onThemeChange, onT
         <p id="appearance-interface-label" className="m-0 px-1 text-[11.5px] font-medium text-fg-3">{tx('界面')}</p>
         <div className="divide-y divide-line rounded-2xl bg-card ring-1 ring-line">
           <SettingRow label={localeLabel} hint={tx('切换 Atlas 界面语言；仅影响这台设备。')}>
-            <select aria-label={localeLabel} value={locale} onChange={(event) => changeLocale(event.target.value as 'zh-CN' | 'en-US')} className={selectClass}>
-              <option value="zh-CN">{tx('简体中文')}</option><option value="en-US">English</option>
+            <select aria-label={localeLabel} value={locale} onChange={(event) => changeLocale(event.target.value as Locale)} className={selectClass}>
+              <option value="zh-CN">{tx('简体中文')}</option><option value="en-US">English</option><option value="ja-JP">日本語</option><option value="ko-KR">한국어</option><option value="ru-RU">Русский</option>
             </select>
           </SettingRow>
           <SettingRow label={tx('界面字号')} hint={tx('调整应用界面文字大小。')}>

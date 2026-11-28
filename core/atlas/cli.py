@@ -1131,6 +1131,92 @@ def serve(port: int | None, host: str | None, reload: bool, safe_mode: bool) -> 
     )
 
 
+@main.command("web")
+@click.option(
+    "--workspace", type=click.Path(exists=True, file_okay=False, path_type=Path), default=None,
+    help="新对话默认使用的工作目录（浏览器里仍可选择其它已授权目录）。",
+)
+@click.option("--port", default=None, type=int, help="Web 客户端端口（默认取配置里的后端端口）。")
+@click.option("--host", default="127.0.0.1", show_default=True, help="绑定地址；非 loopback 自动生成访问令牌。")
+@click.option("--no-open", is_flag=True, help="不自动打开浏览器，只打印网址。")
+@click.option("--token", default=None, help="自定义访问令牌（8–256 个 URL 安全字符）；非 loopback 缺省时自动生成。")
+def web_command(workspace: Path | None, port: int | None, host: str, no_open: bool, token: str | None) -> None:
+    """Start the full Atlas workspace UI in a browser (ZCode-style `--web`)."""
+    import secrets
+
+    import uvicorn
+
+    from atlas.config import get_config
+    from atlas.web_client import (
+        WebPortInUse,
+        build_web_url,
+        create_web_app,
+        default_dist_dir,
+        ensure_port_free,
+        missing_web_build,
+        open_web_browser,
+        resolve_web_token,
+    )
+
+    cfg = get_config()
+    actual_port = int(port or cfg.server_port)
+    dist_dir = default_dist_dir()
+    problem = missing_web_build(dist_dir)
+    if problem:
+        raise click.ClickException(problem)
+
+    # L6: a bind failure is the latest possible signal. Probe first so an
+    # already-running backend is named instead of looking like a dead web page.
+    try:
+        ensure_port_free(host, actual_port)
+    except WebPortInUse as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise SystemExit(2) from exc
+
+    try:
+        session_token = resolve_web_token(host, token)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+    # OriginGuard trusts only token-bearing traffic. The browser session is
+    # translated into this per-process credential by AtlasWebApp, so mint it
+    # before atlas.server builds its app and reads the environment.
+    os.environ.setdefault("ATLAS_API_TOKEN", secrets.token_urlsafe(32))
+    from atlas.server import app as backend_app
+
+    workspace_path = str(workspace.resolve()) if workspace is not None else None
+    app = create_web_app(
+        backend_app,
+        dist_dir=dist_dir,
+        host=host,
+        port=actual_port,
+        token=session_token,
+        workspace=workspace_path,
+    )
+    url = build_web_url(host, actual_port, session_token)
+
+    console.print("[bold]Atlas Web[/bold] 已启动。")
+    click.echo(f"网址：{url}")
+    if workspace_path:
+        click.echo(f"默认工作区：{workspace_path}")
+    if session_token:
+        click.echo("访问令牌：已生成；首个带 token 的请求会换成 HttpOnly 会话 cookie。")
+    click.echo(
+        "浏览器模式仍不可用：选择/打开本机文件、系统窗口控制、截图与桌宠、"
+        "全局快捷键、剪贴板图片读取。聊天、工作区文件与工具都由后端完成。"
+    )
+    click.echo("按 Ctrl+C 停止。")
+    if not no_open:
+        open_web_browser(url)
+    try:
+        # access_log=False keeps the first ?token=... request out of stderr logs.
+        uvicorn.run(app, host=host, port=actual_port, access_log=False)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        click.echo("Atlas Web 已停止。")
+
+
 @main.group("dashboard")
 def dashboard_group() -> None:
     """Start, inspect, or stop the loopback-only browser console."""
@@ -1618,6 +1704,55 @@ def chat(model: str | None, resume_id: str | None, safe_mode: bool, toolsearch_m
             message = f"已发现 {ide_context.get('editor') or 'IDE'} 上下文：工作区 {ide_context.get('workspace')}{file_hint}；首次提问时附上。\n"
             chat_console.print(f"[dim]{message}[/dim]" if use_tui else message)
         attach_ide_context = bool(ide_context)
+
+        # Native TUI: ``--tui`` is the default for an interactive terminal.
+        # A redirected stdin/stdout keeps the line-oriented loop below so pipes
+        # and tests never enter raw mode.
+        if use_tui and sys.stdin.isatty() and sys.stdout.isatty():
+            from atlas.tui import run_atlas_tui
+
+            def _model_list() -> list[dict[str, Any]]:
+                return [dict(item) for item in model_mgr.list_models()]
+
+            async def _tui_app_handler(context: Any, argument: str) -> bool:
+                """`/app [draft]` for the native TUI: open this session in Atlas."""
+                draft = (argument or "").strip()
+                if len(draft) > 12000:
+                    context.write_error("草稿超过 12000 个字符；请缩短后重试。")
+                    return True
+                deep_link = f"atlas://conversation/{context.session.conversation_id}"
+                if draft:
+                    deep_link += "?" + urlencode({"draft": draft})
+                try:
+                    if not _queue_cli_desktop_handoff(context.session.conversation_id, draft):
+                        _open_atlas_deep_link(deep_link)
+                except OSError as exc:
+                    context.write_error(
+                        f"无法打开 Atlas 桌面端：{exc}\n请在 Atlas 地址栏打开：{deep_link}"
+                    )
+                    return True
+                context.write("已请求 Atlas 打开当前会话；命令后附带的文本已作为草稿载入桌面输入框，需手动发送。")
+                return True
+
+            await run_atlas_tui(
+                orch,
+                conversation_id=conv_id,
+                memory=memory,
+                workspace=workspace,
+                model=model_mgr.current_model,
+                model_ids=lambda: [str(item.get("id", "")) for item in model_mgr.list_models()],
+                model_lister=_model_list,
+                model_selector=model_mgr.select,
+                slash_handlers={"/app": _tui_app_handler},
+                initial_context=(
+                    format_ide_context(ide_context)
+                    if ide_context and attach_ide_context else None
+                ),
+                daybreak=daybreak,
+                daybreak_notice=_daybreak_terminal_notice,
+            )
+            await memory.close()
+            return
 
         while True:
             try:

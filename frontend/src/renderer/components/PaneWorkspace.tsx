@@ -1,3 +1,4 @@
+import { t } from '../services/i18n';
 import { useEffect, useMemo, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { ArrowDown, X } from 'lucide-react';
 import type { ConversationSummary } from '@atlas/backend-adapter';
@@ -141,18 +142,18 @@ export default function PaneWorkspace({ besideId, activeId, conversations, usern
         className={`relative flex min-h-0 min-w-0 flex-1 flex-col ${focused === node.id ? 'ring-1 ring-inset ring-brand/60' : ''}`}
         onDragStart={(event) => { setDragged(node.id); event.dataTransfer.setData('text/plain', node.id); event.dataTransfer.effectAllowed = 'move'; }} draggable>
         <div className="no-drag flex h-7 shrink-0 items-center justify-end gap-1 border-b border-line px-1.5">
-          <select aria-label="添加分屏会话" value="" disabled={!canAddPane} onChange={(event) => { if (event.target.value) addAt(node.id, event.target.value, 'row'); }} className="min-w-0 max-w-32 shrink truncate rounded bg-sunken px-1 py-0.5 text-[11.5px] text-fg-2">
-            <option value="">＋右侧会话</option>{canAddPane && conversations.filter((item) => item.id !== activeId && !panes.includes(item.id)).map((item) => <option key={item.id} value={item.id}>{item.title || '未命名'}</option>)}
+          <select aria-label={t("添加分屏会话")} value="" disabled={!canAddPane} onChange={(event) => { if (event.target.value) addAt(node.id, event.target.value, 'row'); }} className="min-w-0 max-w-32 shrink truncate rounded bg-sunken px-1 py-0.5 text-[11.5px] text-fg-2">
+            <option value="">{t(`＋右侧会话`)}</option>{canAddPane && conversations.filter((item) => item.id !== activeId && !panes.includes(item.id)).map((item) => <option key={item.id} value={item.id}>{item.title || t("未命名")}</option>)}
           </select>
-          <button type="button" aria-label="新增下方分屏" title="新增下方分屏" disabled={!canAddPane} onClick={() => { const id = conversations.find((item) => item.id !== activeId && !panes.includes(item.id))?.id; if (id) addAt(node.id, id, 'column'); }} className="pressable grid size-7 shrink-0 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg disabled:opacity-40"><ArrowDown size={12} aria-hidden="true" /></button>
-          <button type="button" aria-label="关闭分屏" title="关闭分屏" onClick={() => { setLayout((current) => remove(current, node.id)); onRemove(node.id); if (focused === node.id) setFocused(activeId); }} className="pressable grid size-7 shrink-0 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg"><X size={12} aria-hidden="true" /></button>
+          <button type="button" aria-label={t("新增下方分屏")} title={t("新增下方分屏")} disabled={!canAddPane} onClick={() => { const id = conversations.find((item) => item.id !== activeId && !panes.includes(item.id))?.id; if (id) addAt(node.id, id, 'column'); }} className="pressable grid size-7 shrink-0 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg disabled:opacity-40"><ArrowDown size={12} aria-hidden="true" /></button>
+          <button type="button" aria-label={t("关闭分屏")} title={t("关闭分屏")} onClick={() => { setLayout((current) => remove(current, node.id)); onRemove(node.id); if (focused === node.id) setFocused(activeId); }} className="pressable grid size-7 shrink-0 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg"><X size={12} aria-hidden="true" /></button>
         </div>
         <div className="min-h-0 flex-1"><SidePane conversation={conversation} username={username} onClose={() => { setLayout((current) => remove(current, node.id)); onRemove(node.id); }} onSwitch={() => onSwitch(conversation)} /></div>
       </section>;
     }
     return <div key={node.splitId} className={`flex min-h-0 min-w-0 flex-1 ${node.axis === 'row' ? 'flex-row' : 'flex-col'}`}>
       <div className="flex min-h-0 min-w-0" style={{ flex: `${node.ratio} 1 0%` }}>{render(node.first)}</div>
-      <div role="separator" aria-orientation={node.axis === 'row' ? 'vertical' : 'horizontal'} aria-label="调整分屏比例"
+      <div role="separator" aria-orientation={node.axis === 'row' ? 'vertical' : 'horizontal'} aria-label={t("调整分屏比例")}
         aria-valuemin={18} aria-valuemax={82} aria-valuenow={Math.round(node.ratio * 100)} tabIndex={0}
         onPointerDown={(event) => resize(event, node)}
         onKeyDown={(event) => {
@@ -169,7 +170,7 @@ export default function PaneWorkspace({ besideId, activeId, conversations, usern
   // The main conversation (with the composer) renders in the pane whose id is activeId. A new-task draft has
   // no activeId yet, so a saved split layout would hide the composer entirely: show the main view alone.
   if (!boundedLayout || !activeId || !ids(boundedLayout).includes(activeId)) return <div className="flex min-h-0 min-w-0 flex-1">{children}</div>;
-  return <div className="flex min-h-0 min-w-0 flex-1" aria-label="多会话分屏"><div className="sr-only">焦点分屏：{byId.get(focused)?.title || '当前对话'}。最多显示 {MAX_WORKBENCH_PANES} 个会话窗格。拖动会话标题可重新排列，分隔条可调整大小。</div>{render(boundedLayout)}</div>;
+  return <div className="flex min-h-0 min-w-0 flex-1" aria-label={t("多会话分屏")}><div className="sr-only">{t(`焦点分屏：${byId.get(focused)?.title || '当前对话'}。最多显示 ${MAX_WORKBENCH_PANES} 个会话窗格。拖动会话标题可重新排列，分隔条可调整大小。`)}</div>{render(boundedLayout)}</div>;
 }
 
 function updateRatio(root: PaneNode, target: Split, ratio: number): PaneNode {

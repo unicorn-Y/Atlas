@@ -21,6 +21,7 @@ const THEME_BLOCKS = {
   light: themeBlock(':root, [data-theme=light]'),
   aurora: themeBlock('[data-theme=aurora]'),
   dark: themeBlock('[data-theme=dark]'),
+  zai: themeBlock('[data-theme=zai]'),
 };
 
 describe('Inspector design tokens', () => {
@@ -86,7 +87,7 @@ describe('Inspector design tokens', () => {
 describe('app-wide theme contract (W8-4)', () => {
   it('covers the shell, sidebar, composer, panel and message regions', () => {
     expect(APP_THEME_ATTRIBUTE).toBe('data-theme');
-    expect(appThemeIds).toEqual(['light', 'aurora', 'dark']);
+    expect(appThemeIds).toEqual(['light', 'aurora', 'dark', 'zai']);
     expect(globalThemeRegionIds).toEqual(['shell', 'sidebar', 'composer', 'panel', 'message']);
     for (const region of globalThemeRegionIds) {
       expect(Object.keys(globalThemeRegions[region]).length).toBeGreaterThan(3);

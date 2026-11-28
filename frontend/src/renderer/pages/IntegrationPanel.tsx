@@ -1,3 +1,4 @@
+import { localizeTable, t } from '../services/i18n';
 import { useCallback, useEffect, useState } from 'react';
 import { LoaderCircle, RefreshCw } from 'lucide-react';
 import styles from '../App.module.css';
@@ -17,7 +18,7 @@ interface RegistryResponse {
   capabilities: Integration[];
 }
 
-const labels: Record<string, [string, string]> = {
+const labels: Record<string, [string, string]> = localizeTable({
   'atlas.native': ['Atlas 核心', '负责思考和调度的主引擎'],
   'local.full_access': ['本机操作', '读写文件、运行命令'],
   'computer.cua': ['电脑操控 · Cua', '看屏幕、点鼠标、敲键盘'],
@@ -35,13 +36,13 @@ const labels: Record<string, [string, string]> = {
   'agent.hermes': ['Hermes', '外部 Agent'],
   'agent.pi': ['Pi', '外部编程 Agent'],
   'agent.zcode': ['ZCode', '外部编程 Agent'],
-};
+});
 
 function stateOf(item: Integration): { text: string; tone: 'ok' | 'warn' | 'bad' | 'off' } {
-  if (!item.enabled) return { text: '已停用', tone: 'off' };
-  if (item.status === 'ready') return { text: item.connected ? '运行中' : '可用', tone: 'ok' };
-  if (item.status === 'degraded') return { text: '部分可用', tone: 'warn' };
-  return { text: '不可用', tone: 'bad' };
+  if (!item.enabled) return { text: t("已停用"), tone: 'off' };
+  if (item.status === 'ready') return { text: item.connected ? t("运行中") : t("可用"), tone: 'ok' };
+  if (item.status === 'degraded') return { text: t("部分可用"), tone: 'warn' };
+  return { text: t("不可用"), tone: 'bad' };
 }
 const TONE = { ok: 'var(--ok)', warn: 'var(--brand)', bad: 'var(--danger)', off: 'var(--fg-3)' };
 
@@ -82,11 +83,11 @@ export default function IntegrationPanel({ apiBaseUrl }: { apiBaseUrl: string })
     }
   };
 
-  return <section className={styles.settingsCard} aria-label="集成与能力">
+  return <section className={styles.settingsCard} aria-label={t("集成与能力")}>
     <div className={styles.settingsCardHeading}>
-      <div><h2>能力与集成</h2><p>Atlas 能用的 {items.length} 项能力，以及它们现在的状态。</p></div>
+      <div><h2>{t(`能力与集成`)}</h2><p>{t(`Atlas 能用的 ${items.length} 项能力，以及它们现在的状态。`)}</p></div>
       <button className={styles.settingsActionSecondary} disabled={busy} onClick={() => void refresh()}>
-        {busy ? <LoaderCircle size={14} className={styles.settingsSpinner} /> : <RefreshCw size={14} />}刷新
+        {busy ? <LoaderCircle size={14} className={styles.settingsSpinner} /> : <RefreshCw size={14} />}{t("刷新")}
       </button>
     </div>
     {error && <p className={styles.settingsError} role="alert">{error}</p>}
@@ -95,18 +96,18 @@ export default function IntegrationPanel({ apiBaseUrl }: { apiBaseUrl: string })
         const [name, hint] = labels[item.id] ?? [item.id, item.kind];
         const state = stateOf(item);
         return <div className={styles.integrationRow} key={item.id} title={`${item.id}，${item.kind}，${item.version ?? '未安装'}，${item.source}`}>
-        <div><strong>{name}</strong><small>{hint}{item.version ? `，版本 ${item.version}` : ''}</small>
+        <div><strong>{name}</strong><small>{hint}{item.version ? t(`，版本 ${item.version}`) : ''}</small>
           {item.last_error && <small className={styles.integrationError}>{item.last_error}</small>}
         </div>
         <span className={styles.integrationState} style={{ color: TONE[state.tone], display: 'inline-flex', alignItems: 'center', gap: 6 }}>
           <i style={{ width: 6, height: 6, borderRadius: '50%', background: 'currentColor' }} />{state.text}
         </span>
         <button className={styles.settingsActionSecondary} disabled={busy || item.id === 'atlas.native' || item.id === 'local.full_access'} onClick={() => void toggle(item)}>
-          {item.enabled ? '停用' : '启用'}
+          {item.enabled ? t("停用") : t("启用")}
         </button>
       </div>;
       })}
-      {!items.length && !busy && <p>后端未返回集成状态。</p>}
+      {!items.length && !busy && <p>{t(`后端未返回集成状态。`)}</p>}
     </div>
   </section>;
 }

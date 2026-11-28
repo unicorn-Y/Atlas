@@ -1,3 +1,5 @@
+import { localizeTable } from './i18n';
+import { t } from './i18n';
 /** Typed client for the Skill Market backend (GET/POST/DELETE /api/skills/market/*).
  * Follows the same fetch style as services/api.ts, but keeps the HTTP status so
  * the 409 same-name conflict can drive the overwrite confirm dialog. */
@@ -90,7 +92,7 @@ async function request<T>(apiBaseUrl: string, path: string, init?: RequestInit &
     });
   } catch (cause) {
     // 断网、代理失败时 fetch 抛的是英文 TypeError；换成用户能读懂的一句话。
-    const error = new Error('连接不上技能市场，请检查网络或代理设置后重试。');
+    const error = new Error(t("连接不上技能市场，请检查网络或代理设置后重试。"));
     (error as Error & { cause?: unknown }).cause = cause;
     throw error;
   }
@@ -102,7 +104,7 @@ async function request<T>(apiBaseUrl: string, path: string, init?: RequestInit &
         : typeof body.detail === 'string' ? body.detail
         : JSON.stringify(body.error ?? body.detail ?? body);
     } catch { /* 非 JSON 错误体，忽略 */ }
-    throw new MarketApiError(response.status, detail ? `HTTP ${response.status}：${detail}` : `技能市场返回了 HTTP ${response.status}，请稍后重试。`);
+    throw new MarketApiError(response.status, detail ? `HTTP ${response.status}：${detail}` : t(`技能市场返回了 HTTP ${response.status}，请稍后重试。`));
   }
   if (response.status === 204) return undefined as T;
   return response.json() as Promise<T>;
@@ -284,9 +286,9 @@ export async function removeMarketSource(apiBaseUrl: string, id: string, fetcher
 }
 
 /** 来源类型的中文名，卡片、筛选和来源管理共用。 */
-export const SOURCE_KIND_LABEL: Record<MarketSourceKind, string> = {
+export const SOURCE_KIND_LABEL: Record<MarketSourceKind, string> = localizeTable({
   official: '官方市场', skillssh: 'skills.sh', clawhub: 'ClawHub', github: 'GitHub', custom: '自定义',
-};
+});
 
 /** origin_kind → 中文徽标文案（未知值原样展示，缺省按「本地」）。 */
 export function originLabel(originKind?: string | null): string {
@@ -294,6 +296,6 @@ export function originLabel(originKind?: string | null): string {
     marketplace: '市场', plugin: '插件', project: '项目', user: '用户',
     local_recorded: '本机录制', local_evolved: '自学候选',
   };
-  if (!originKind) return '本地';
+  if (!originKind) return t("本地");
   return known[originKind] ?? originKind;
 }

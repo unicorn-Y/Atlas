@@ -1,3 +1,4 @@
+import { t } from '../services/i18n';
 import {
   comboFromEvent,
   findDuplicateBinding,
@@ -99,7 +100,7 @@ export function captureShortcut(
 
   if (isPlainClearKey(event)) {
     if (target.bindingIndex === null) {
-      return { kind: 'rejected', message: '请在已有按键上按 Backspace 或 Delete 清除该绑定' };
+      return { kind: 'rejected', message: t("请在已有按键上按 Backspace 或 Delete 清除该绑定") };
     }
     const current = [...bindings[target.action]];
     current.splice(target.bindingIndex, 1);
@@ -109,7 +110,7 @@ export function captureShortcut(
       edit: current.length
         ? { kind: 'set', action: target.action, bindings: current }
         : { kind: 'delete', action: target.action },
-      message: current.length ? '已清除这组按键' : '已清除最后一组按键，这个操作现在没有快捷键',
+      message: current.length ? t("已清除这组按键") : t("已清除最后一组按键，这个操作现在没有快捷键"),
     };
   }
 
@@ -122,10 +123,10 @@ export function captureShortcut(
     return { kind: 'unchanged' };
   }
   if (findDuplicateBinding(target.action, combo, bindings)) {
-    return { kind: 'rejected', message: `「${shortcutActionLabel(target.action)}」已经有 ${combo}` };
+    return { kind: 'rejected', message: t(`「${shortcutActionLabel(target.action)}」已经有 ${combo}`) };
   }
   if (isSystemReservedCombo(combo)) {
-    return { kind: 'rejected', message: `${combo} 是系统保留快捷键，无法分配给 Atlas` };
+    return { kind: 'rejected', message: t(`${combo} 是系统保留快捷键，无法分配给 Atlas`) };
   }
   const rejection = shortcutRejection(combo);
   if (rejection) return { kind: 'rejected', message: rejection };

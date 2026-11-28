@@ -1,3 +1,4 @@
+import { t } from '../services/i18n';
 /**
  * Renderer boot runtime.
  *
@@ -142,8 +143,8 @@ function validateLocalAssets(manifest: BootManifest): void {
       throw new BootRuntimeError(
         'MISSING_LOCAL_ASSET',
         `$.batches[${batchIndex}].url`,
-        `批次 ${batch.phase} 引用的本地资源不在构建清单中：${batch.url}`,
-        '重新构建渲染层，或回退到无清单的兼容启动。',
+        t(`批次 ${batch.phase} 引用的本地资源不在构建清单中：${batch.url}`),
+        t("重新构建渲染层，或回退到无清单的兼容启动。"),
       );
     }
   }
@@ -152,8 +153,8 @@ function validateLocalAssets(manifest: BootManifest): void {
       throw new BootRuntimeError(
         'MISSING_LOCAL_ASSET',
         `$.entries[${moduleIndex}].url`,
-        `条目 ${module.id} 引用的本地资源不在构建清单中：${module.url}`,
-        '重新构建渲染层，或回退到无清单的兼容启动。',
+        t(`条目 ${module.id} 引用的本地资源不在构建清单中：${module.url}`),
+        t("重新构建渲染层，或回退到无清单的兼容启动。"),
       );
     }
   }
@@ -222,8 +223,8 @@ export async function runBootManifest(raw: unknown, options: BootRunOptions): Pr
         throw new BootRuntimeError(
           'MISSING_ROOT_MODULE',
           '$.batches',
-          `启动清单没有安排根装配模块 ${mountModuleId}，无法挂载应用。`,
-          '清单必须包含 atlas.app.root 且位于 application 批次。',
+          t(`启动清单没有安排根装配模块 ${mountModuleId}，无法挂载应用。`),
+          t("清单必须包含 atlas.app.root 且位于 application 批次。"),
         );
       }
     }
@@ -282,8 +283,8 @@ export async function runBootManifest(raw: unknown, options: BootRunOptions): Pr
       throw new BootRuntimeError(
         'MOUNT_NOT_REACHED',
         '$.batches',
-        '启动清单执行完毕但根装配模块没有挂载应用。',
-        '检查 atlas.app.root 是否持有挂载回调。',
+        t("启动清单执行完毕但根装配模块没有挂载应用。"),
+        t("检查 atlas.app.root 是否持有挂载回调。"),
       );
     }
     return finish();

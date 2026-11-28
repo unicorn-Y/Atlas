@@ -109,7 +109,7 @@ PROVIDER_KIND_SPECS: dict[str, ProviderKindSpec] = {
 #: A provider id is a label used in state and routes, but it still must be one
 #: token: no separator, no whitespace, no ``..``. Uppercase is allowed.
 _PROVIDER_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-_MANIFEST_NAMES = (".claude-plugin/plugin.json", "plugin.json")
+_MANIFEST_NAMES = (".zcode-plugin/plugin.json", ".claude-plugin/plugin.json", "plugin.json")
 
 
 class ProviderKindError(ValueError):

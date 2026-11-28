@@ -1,13 +1,15 @@
-/** The three looks Atlas ships with. The id is written to <html data-theme>. */
-export type Theme = 'light' | 'aurora' | 'dark';
+import { localizeTable, t } from '../services/i18n';
+/** The four looks Atlas ships with. The id is written to <html data-theme>. */
+export type Theme = 'light' | 'aurora' | 'dark' | 'zai';
 
-export const THEMES: Array<{ id: Theme; label: string; hint: string; swatch: string; windowColor: string }> = [
+export const THEMES: Array<{ id: Theme; label: string; hint: string; swatch: string; windowColor: string }> = localizeTable([
   { id: 'light', label: '白瓷', hint: '白色纸面，暖灰底，几乎只用黑白', swatch: 'linear-gradient(135deg,#FFFFFF 50%,#F4F3F0 50%)', windowColor: '#F4F3F0' },
   { id: 'aurora', label: '晨光', hint: '柔和极光，半透明面板', swatch: 'linear-gradient(135deg,#E3DEFB,#FCE3D6 55%,#D8E8FB)', windowColor: '#F1F0F8' },
   { id: 'dark', label: '夜航', hint: '中性深灰，黄铜点缀', swatch: 'linear-gradient(135deg,#232322,#0D0D0C 60%,#D9AF69)', windowColor: '#0D0D0C' },
-];
+  { id: 'zai', label: 'Zai', hint: '深蓝夜幕，电光蓝强调，Z.ai 风格', swatch: 'linear-gradient(135deg,#0A0E1A,#1B2A5E 55%,#6E8BFF)', windowColor: '#0A0E1A' },
+]);
 
-export const isTheme = (value: unknown): value is Theme => value === 'light' || value === 'aurora' || value === 'dark';
+export const isTheme = (value: unknown): value is Theme => value === 'light' || value === 'aurora' || value === 'dark' || value === 'zai';
 export const themeInfo = (id: Theme) => THEMES.find((theme) => theme.id === id)!;
 export const nextTheme = (id: Theme): Theme => THEMES[(THEMES.findIndex((theme) => theme.id === id) + 1) % THEMES.length].id;
 
@@ -33,6 +35,7 @@ const DEFAULT_COLORS: Record<Theme, CustomTheme['colors']> = {
   light: { background: '#F4F3F0', foreground: '#1A1A19', accent: '#A8762E', surface: '#FFFFFF', codeBackground: '#F6F6F4', promptBackground: '#E8E5DF', promptForeground: '#1A1A19' },
   aurora: { background: '#F1F0F8', foreground: '#1C1D30', accent: '#5B6CF0', surface: '#FBFAFE', codeBackground: '#F1F0F8', promptBackground: '#E6E3F5', promptForeground: '#1C1D30' },
   dark: { background: '#0D0D0C', foreground: '#ECECEA', accent: '#D9AF69', surface: '#171716', codeBackground: '#121211', promptBackground: '#242422', promptForeground: '#ECECEA' },
+  zai: { background: '#0A0E1A', foreground: '#E8ECF8', accent: '#6E8BFF', surface: '#121A2E', codeBackground: '#0D1425', promptBackground: '#1A2742', promptForeground: '#E8ECF8' },
 };
 
 const isSafeColor = (value: unknown): value is string => typeof value === 'string' && /^#[\da-f]{6}(?:[\da-f]{2})?$/i.test(value);
@@ -46,16 +49,16 @@ export function createCustomTheme(base: Theme, name = '我的主题'): CustomThe
 
 /** Validate the import format before persisting or applying any CSS values. */
 export function parseCustomTheme(value: unknown): CustomTheme {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('主题文件必须是 JSON 对象');
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(t("主题文件必须是 JSON 对象"));
   const input = value as { version?: number; name?: unknown; base?: unknown; colors?: Partial<CustomTheme['colors']> & { promptBackground?: unknown; promptForeground?: unknown } };
-  if (input.version !== 1 && input.version !== 2) throw new Error('不支持这个主题版本（支持 1 和 2）');
-  if (!isTheme(input.base)) throw new Error('主题底色必须是 light、aurora 或 dark');
+  if (input.version !== 1 && input.version !== 2) throw new Error(t("不支持这个主题版本（支持 1 和 2）"));
+  if (!isTheme(input.base)) throw new Error(t("主题底色必须是 light、aurora 或 dark"));
   const colors = input.colors;
-  if (!colors || !COLOR_KEYS.slice(0, 5).every((key) => isSafeColor(colors[key]))) throw new Error('background、foreground、accent、surface 和 codeBackground 都必须是 6 位或 8 位十六进制颜色');
+  if (!colors || !COLOR_KEYS.slice(0, 5).every((key) => isSafeColor(colors[key]))) throw new Error(t("background、foreground、accent、surface 和 codeBackground 都必须是 6 位或 8 位十六进制颜色"));
   const defaults = DEFAULT_COLORS[input.base];
   const promptBackground = colors.promptBackground ?? defaults.promptBackground;
   const promptForeground = colors.promptForeground ?? defaults.promptForeground;
-  if (!isSafeColor(promptBackground) || !isSafeColor(promptForeground)) throw new Error('promptBackground 和 promptForeground 必须是 6 位或 8 位十六进制颜色');
+  if (!isSafeColor(promptBackground) || !isSafeColor(promptForeground)) throw new Error(t("promptBackground 和 promptForeground 必须是 6 位或 8 位十六进制颜色"));
   const name = typeof input.name === 'string' ? input.name.trim().slice(0, 48) : '';
   return { version: 2, name: name || '导入的主题', base: input.base, colors: { ...(Object.fromEntries(COLOR_KEYS.slice(0, 5).map((key) => [key, colors[key]])) as Omit<CustomTheme['colors'], 'promptBackground' | 'promptForeground'>), promptBackground, promptForeground } };
 }

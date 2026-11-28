@@ -1,3 +1,4 @@
+import { t } from '../services/i18n';
 import { useEffect, useMemo, useState, type RefObject } from 'react';
 import type { ConversationMessage } from '@atlas/backend-adapter';
 import { cn } from '../ui/cn';
@@ -45,7 +46,7 @@ export default function TimelineNav({ threadRef, resetKey, history, items }: {
 
   if (marks.length < 3) return null;
   const jump = (rowId: string) => window.dispatchEvent(new CustomEvent('atlas:jump-thread-row', { detail: { conversationId: resetKey, rowId } }));
-  return <nav aria-label="对话时间线" className="absolute top-1/2 right-0.5 z-10 flex max-h-[54%] -translate-y-1/2 flex-col gap-1 overflow-y-auto py-1"
+  return <nav aria-label={t("对话时间线")} className="absolute top-1/2 right-0.5 z-10 flex max-h-[54%] -translate-y-1/2 flex-col gap-1 overflow-y-auto py-1"
     onKeyDown={(event) => {
       const buttons = [...event.currentTarget.querySelectorAll('button')];
       const index = buttons.indexOf(event.target as HTMLButtonElement);

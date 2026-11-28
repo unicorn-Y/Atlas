@@ -1,3 +1,4 @@
+import { t } from '../../services/i18n';
 import { useRef, useState, type ChangeEvent } from 'react';
 import { api } from '../../services/api';
 import styles from '../../App.module.css';
@@ -58,7 +59,7 @@ export default function ConfigTransferPanel({ apiBaseUrl }: { apiBaseUrl: string
       const exported = await api<ExportResult>(apiBaseUrl, '/api/settings/export');
       const date = new Date().toISOString().slice(0, 10).replaceAll('-', '');
       downloadJson(`atlas-settings-${date}.json`, exported);
-      setMessage('安全设置已导出。文件只包含 Atlas 支持的非秘密偏好。');
+      setMessage(t("安全设置已导出。文件只包含 Atlas 支持的非秘密偏好。"));
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
@@ -76,7 +77,7 @@ export default function ConfigTransferPanel({ apiBaseUrl }: { apiBaseUrl: string
     setMessage(null);
     if (!file) return;
     if (file.size > MAX_IMPORT_BYTES) {
-      setError('文件超过 128 KiB，无法导入。');
+      setError(t("文件超过 128 KiB，无法导入。"));
       return;
     }
     setBusy(true);
@@ -87,9 +88,9 @@ export default function ConfigTransferPanel({ apiBaseUrl }: { apiBaseUrl: string
       });
       setDocumentToImport(parsed);
       setPreview(result);
-      setMessage('预览已生成。检查每项变更后，勾选确认再应用。');
+      setMessage(t("预览已生成。检查每项变更后，勾选确认再应用。"));
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : '文件格式无效');
+      setError(reason instanceof Error ? reason.message : t("文件格式无效"));
     } finally {
       setBusy(false);
     }
@@ -104,7 +105,7 @@ export default function ConfigTransferPanel({ apiBaseUrl }: { apiBaseUrl: string
       const result = await api<{ applied: string[] }>(apiBaseUrl, '/api/settings/import/apply', {
         method: 'POST', json: { document: documentToImport, preview_hash: preview.preview_hash },
       });
-      setMessage(result.applied.length ? `已导入：${result.applied.join('、')}` : '设置内容与当前值相同，没有需要应用的更改。');
+      setMessage(result.applied.length ? t(`已导入：${result.applied.join('、')}`) : t("设置内容与当前值相同，没有需要应用的更改。"));
       setDocumentToImport(null);
       setPreview(null);
       setReviewed(false);
@@ -116,14 +117,14 @@ export default function ConfigTransferPanel({ apiBaseUrl }: { apiBaseUrl: string
     }
   };
 
-  return <section className={styles.settingsCard} aria-label="设置导入与导出">
-    <div className={styles.settingsCardHeading}><h2>安全设置转移</h2></div>
-    <p>导出和导入已知的非秘密偏好。API 密钥、令牌、服务地址、路径、插件安装状态等本机数据不会进入文件。</p>
+  return <section className={styles.settingsCard} aria-label={t("设置导入与导出")}>
+    <div className={styles.settingsCardHeading}><h2>{t(`安全设置转移`)}</h2></div>
+    <p>{t(`导出和导入已知的非秘密偏好。API 密钥、令牌、服务地址、路径、插件安装状态等本机数据不会进入文件。`)}</p>
     <div className="flex flex-wrap items-end gap-3">
       <button className={styles.settingsActionSecondary} type="button" disabled={busy} onClick={() => void exportSettings()}>
-        {busy ? '处理中…' : '导出安全设置'}
+        {busy ? t("处理中…") : t("导出安全设置")}
       </button>
-      <label className="min-w-0 flex-1">选择 Atlas 设置文件
+      <label className="min-w-0 flex-1">{t("选择 Atlas 设置文件")}
         <input ref={fileRef} type="file" accept="application/json,.json" disabled={busy} onChange={(event) => void previewFile(event)} />
       </label>
     </div>
@@ -131,22 +132,22 @@ export default function ConfigTransferPanel({ apiBaseUrl }: { apiBaseUrl: string
     {message && <p role="status">{message}</p>}
     {preview && <div className="mt-3 grid gap-3" aria-live="polite">
       <div>
-        <strong>导入预览</strong>
+        <strong>{t(`导入预览`)}</strong>
         {preview.changes.length ? <ul>
           {preview.changes.map((change) => <li key={change.key}>
             <code>{change.key}</code>：{displayValue(change.before, change.before_set)} → {displayValue(change.after)}
-            {!change.changed && <span className="ml-2 text-fg-3">（无变化）</span>}
+            {!change.changed && <span className="ml-2 text-fg-3">{t(`（无变化）`)}</span>}
           </li>)}
-        </ul> : <p>文件中没有可导入的设置。</p>}
-        {preview.unchanged_fields.length > 0 && <p>与当前值相同：{preview.unchanged_fields.join('、')}</p>}
+        </ul> : <p>{t(`文件中没有可导入的设置。`)}</p>}
+        {preview.unchanged_fields.length > 0 && <p>{t(`与当前值相同：${preview.unchanged_fields.join('、')}`)}</p>}
       </div>
       <label className="flex items-center gap-2">
         <input type="checkbox" checked={reviewed} disabled={busy || preview.changes.length === 0}
           onChange={(event) => setReviewed(event.target.checked)} style={{ width: 16, minHeight: 16 }} />
-        我已检查以上预览，确认应用这些更改。
+        {t("我已检查以上预览，确认应用这些更改。")}
       </label>
       <div><button className={styles.settingsAction} type="button" disabled={busy || !reviewed || preview.changes.length === 0} onClick={() => void applyImport()}>
-        {busy ? '正在应用…' : '确认并应用设置'}
+        {busy ? t("正在应用…") : t("确认并应用设置")}
       </button></div>
     </div>}
   </section>;

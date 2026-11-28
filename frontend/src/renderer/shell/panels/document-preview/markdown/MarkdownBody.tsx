@@ -1,3 +1,4 @@
+import { t } from '../../../../services/i18n';
 /**
  * Markdown 预览：react-markdown + remark-gfm + rehype-highlight + KaTeX。
  * 前导 frontmatter 会被拆出来用字段面板展示，而不是当成正文标题。
@@ -36,8 +37,8 @@ export function MarkdownBody({ path, content, onClose }: DocumentBodyProps): Rea
     <div className="flex shrink-0 items-center gap-1.5 border-b border-line px-2.5 py-1.5 text-[11.5px] text-fg-3">
       <span className="min-w-0 flex-1 truncate font-mono">{path}</span>
       {split !== undefined && <span className="shrink-0 rounded bg-sunken px-1.5 py-0.5 text-[10.5px]">frontmatter</span>}
-      {truncated && <span className="shrink-0 rounded bg-warn-soft px-1.5 py-0.5 text-[10.5px] text-fg-2">已截断</span>}
-      {onClose !== undefined && <button type="button" aria-label="关闭预览" title="关闭预览" onClick={onClose}
+      {truncated && <span className="shrink-0 rounded bg-warn-soft px-1.5 py-0.5 text-[10.5px] text-fg-2">{t(`已截断`)}</span>}
+      {onClose !== undefined && <button type="button" aria-label={t("关闭预览")} title={t("关闭预览")} onClick={onClose}
         className="grid size-6 place-items-center rounded text-fg-3 hover:bg-hover hover:text-fg"><X size={12} /></button>}
     </div>
     <div className="min-h-0 flex-1 overflow-auto">

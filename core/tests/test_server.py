@@ -844,18 +844,17 @@ class TestWebSocketProtocol:
                 "arguments": {"path": "README.md"},
             },
         )
-        assert _map_tool_runtime_event({
+        mapped_name, mapped_payload = _map_tool_runtime_event({
             "type": "tool_result", "id": "tc-1", "name": "filesystem__read_file",
             "content": [{"type": "text", "text": "# Atlas"}], "is_error": False,
-        }) == (
-            "tool.completed",
-            {
-                "tool_call_id": "tc-1",
-                "name": "filesystem__read_file",
-                "result": [{"type": "text", "text": "# Atlas"}],
-                "is_error": False,
-            },
-        )
+        })
+        assert mapped_name == "tool.completed"
+        assert mapped_payload["tool_call_id"] == "tc-1"
+        assert mapped_payload["name"] == "filesystem__read_file"
+        assert mapped_payload["result"] == [{"type": "text", "text": "# Atlas"}]
+        assert mapped_payload["is_error"] is False
+        # Newer contract: every tool result carries its render/presentation contract.
+        assert mapped_payload["output_contract"]["render"] == "text"
         assert _map_tool_runtime_event({"type": "chunk", "content": "text"}) is None
 
     async def test_backend_failure_emits_terminal_protocol_event(self, monkeypatch) -> None:
@@ -1058,8 +1057,10 @@ class TestWebSocketProtocol:
                 assert seqs == sorted(seqs)
                 assert len(set(seqs)) == len(seqs)  # all unique
 
-                # First event should be run.started
-                assert events[0]["event"] == "run.started"
+                # First lifecycle event should be run.started; rules/context preambles may
+                # arrive before the run itself.
+                lifecycle = [e for e in events if e["event"] not in {"rules.loaded", "run.context.sources"}]
+                assert lifecycle and lifecycle[0]["event"] == "run.started"
 
                 # Last event should be run.completed or run.failed
                 assert events[-1]["event"] in ("run.completed", "run.failed")

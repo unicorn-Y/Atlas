@@ -13,6 +13,7 @@
  * 常量未移植，等 Atlas 出现对应工具或会话卡片插槽时再接。
  */
 
+import { t } from '../../services/i18n';
 import type { AtlasScheduleRecord, TaskStatus } from './task-record.ts';
 import {
   isAgentTurn, taskLastRunAt, taskName, taskNextRunAt, taskPrompt, taskPromptFirstLine, taskStatus,
@@ -103,6 +104,6 @@ export function scheduleTasksForConversation(
 
 /** 卡片上的一句话运行结果（最近一次）。 */
 export function scheduledTurnOutcome(projection: ScheduledTurnProjection): string {
-  if (projection.lastStatus === '') return '尚未运行';
-  return `上次运行：${projection.lastStatus}`;
+  if (projection.lastStatus === '') return t("尚未运行");
+  return t(`上次运行：${projection.lastStatus}`);
 }

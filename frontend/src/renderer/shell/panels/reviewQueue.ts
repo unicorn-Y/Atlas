@@ -1,3 +1,4 @@
+import { t } from '../../services/i18n';
 /**
  * Forge-style review queue for the Changes/Diff panel.
  *
@@ -113,9 +114,9 @@ export function reviewComposerAvailability(state: ReviewQueueState, draftText: s
 export function formatReviewPrompt(items: readonly ReviewCommentDraft[]): string {
   const body = items.map((comment, index) => {
     const location = `${comment.path}${comment.line ? `:${comment.line}` : ''}`;
-    return `${index + 1}. \`${location}\`${comment.side === 'old' ? '（删掉的那行）' : ''}\n   代码：\`${(comment.code || '').trim().slice(0, 200)}\`\n   意见：${comment.text.trim()}`;
+    return t(`${index + 1}. \`${location}\`${comment.side === 'old' ? '（删掉的那行）' : ''}\n   代码：\`${(comment.code || '').trim().slice(0, 200)}\`\n   意见：${comment.text.trim()}`);
   }).join('\n');
-  return `我看了这次的改动，有 ${items.length} 处要调整：\n\n${body}\n\n按这些意见修改，改完说明每一处怎么处理的。`;
+  return t(`我看了这次的改动，有 ${items.length} 处要调整：\n\n${body}\n\n按这些意见修改，改完说明每一处怎么处理的。`);
 }
 
 let commentSequence = 0;

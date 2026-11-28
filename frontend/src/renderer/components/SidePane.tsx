@@ -1,3 +1,4 @@
+import { t } from '../services/i18n';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { ArrowLeftRight, X, MessageSquareQuote, Plus } from 'lucide-react';
@@ -59,29 +60,29 @@ export default function SidePane({ conversation, username, onClose, onSwitch }: 
   const runPrompt = live ? String(live.events.find((event) => event.type === 'run.started')?.data.content ?? '') : '';
   const shown = messages && runPrompt ? messages.slice(0, Math.max(0, messages.map((item) => item.role === 'user' ? item.content : null).lastIndexOf(runPrompt))) : messages;
 
-  return <section aria-label={`旁边的对话：${conversation.title}`} className="flex min-w-0 flex-1 flex-col shadow-[inset_1px_0_0_var(--line)]">
+  return <section aria-label={t(`旁边的对话：${conversation.title}`)} className="flex min-w-0 flex-1 flex-col shadow-[inset_1px_0_0_var(--line)]">
     <header className="flex h-10 shrink-0 items-center gap-2 pr-2 pl-5 shadow-[inset_0_-1px_0_var(--line)]">
-      {live && <span aria-label="运行中" className="size-1.5 shrink-0 animate-pulse rounded-full bg-brand" />}
+      {live && <span aria-label={t("运行中")} className="size-1.5 shrink-0 animate-pulse rounded-full bg-brand" />}
       <span className="min-w-0 flex-1 truncate text-[13px] text-fg-2" title={conversation.title}>{conversation.title}</span>
-      <button onClick={onSwitch} title="切到这个对话" className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-2 text-[12.5px] text-fg-3 hover:bg-hover hover:text-fg"><ArrowLeftRight size={13} />切过去</button>
-      <button aria-label="关闭旁边的对话" onClick={onClose} className="grid size-7 shrink-0 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg"><X size={15} /></button>
+      <button onClick={onSwitch} title={t("切到这个对话")} className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-2 text-[12.5px] text-fg-3 hover:bg-hover hover:text-fg"><ArrowLeftRight size={13} />{t("切过去")}</button>
+      <button aria-label={t("关闭旁边的对话")} onClick={onClose} className="grid size-7 shrink-0 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg"><X size={15} /></button>
     </header>
     {!minimized && <div data-no-i18n ref={scrollRef} onMouseUp={() => {
       const selected = window.getSelection()?.toString().trim();
       if (selected) setAnnotationComment((current) => current || '');
     }} onScroll={() => { const el = scrollRef.current; if (el) followRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 160; }} className="min-h-0 flex-1 overflow-auto px-6 pt-1 pb-8">
-      {shown === null ? <p className="py-6 text-center text-[13px] text-fg-3">正在载入…</p>
-        : !shown.length && !live ? <p className="py-6 text-center text-[13px] text-fg-3">这个对话还是空的。</p>
+      {shown === null ? <p className="py-6 text-center text-[13px] text-fg-3">{t("正在载入…")}</p>
+        : !shown.length && !live ? <p className="py-6 text-center text-[13px] text-fg-3">{t("这个对话还是空的。")}</p>
         : shown.map((message) => <div key={message.id} data-message-id={message.id} data-message-text={String(message.content ?? '')}><ConversationMessage role={message.role === 'user' ? 'user' : 'assistant'} content={message.content} username={username} /></div>)}
       {live && <ConversationActivity events={live.events} store={store} username={username} setTab={() => onSwitch()} />}
     </div>}
     <footer className="shrink-0 border-t border-line px-3 py-2">
       <div className="flex items-center justify-between text-[11px] text-fg-3">
-        <button type="button" onClick={() => { const next = !minimized; setMinimized(next); try { localStorage.setItem(`atlas.sidepane.minimized.${conversation.id}`, String(next)); } catch { /* storage may be unavailable */ } }} className="rounded px-1.5 py-1">{minimized ? '展开对话' : '收起对话'}</button>
-        <span>批注 {annotations.length} 段</span>
+        <button type="button" onClick={() => { const next = !minimized; setMinimized(next); try { localStorage.setItem(`atlas.sidepane.minimized.${conversation.id}`, String(next)); } catch { /* storage may be unavailable */ } }} className="rounded px-1.5 py-1">{minimized ? t("展开对话") : t("收起对话")}</button>
+        <span>{t(`批注 ${annotations.length} 段`)}</span>
       </div>
       {!minimized && <div className="mt-1 flex gap-1.5">
-        <button type="button" aria-label="将当前选区加入批注" title="先在正文选中文本，再加入批注" onClick={() => {
+        <button type="button" aria-label={t("将当前选区加入批注")} title={t("先在正文选中文本，再加入批注")} onClick={() => {
           const text = window.getSelection()?.toString().trim();
           if (!text) return;
           const anchor = window.getSelection()?.anchorNode;
@@ -91,11 +92,11 @@ export default function SidePane({ conversation, username, onClose, onSwitch }: 
           setAnnotations((current) => [...current, { id: crypto.randomUUID(), messageId: message?.dataset.messageId ?? conversation.id, text, comment: annotationComment.trim(), start: Math.max(0, start), end: Math.max(0, start) + text.length }]);
           setAnnotationComment('');
         }} className="grid size-8 shrink-0 place-items-center rounded-md text-brand hover:bg-hover"><Plus size={14} /></button>
-        <input value={annotationComment} onChange={(event) => setAnnotationComment(event.target.value)} placeholder="为选区添加评论" aria-label="旁栏选区评论" className="h-8 min-w-0 flex-1 rounded-md bg-sunken px-2 text-[12px]" />
+        <input value={annotationComment} onChange={(event) => setAnnotationComment(event.target.value)} placeholder={t("为选区添加评论")} aria-label={t("旁栏选区评论")} className="h-8 min-w-0 flex-1 rounded-md bg-sunken px-2 text-[12px]" />
         <button type="button" disabled={!annotations.length} onClick={() => {
-          const text = `[旁栏正文批注汇总]\n${annotations.map((item, index) => `${index + 1}. ${item.text}\n评论：${item.comment || '（未填写）'}`).join('\n\n')}`;
+          const text = `[旁栏正文批注汇总]\n${annotations.map((item, index) => t(`${index + 1}. ${item.text}\n评论：${item.comment || '（未填写）'}`)).join('\n\n')}`;
           window.dispatchEvent(new CustomEvent('atlas:add-selection-to-draft', { detail: { text } })); setAnnotations([]);
-        }} className="inline-flex items-center gap-1 rounded-md px-2 text-[11px] text-brand disabled:opacity-40"><MessageSquareQuote size={13} />发回主会话</button>
+        }} className="inline-flex items-center gap-1 rounded-md px-2 text-[11px] text-brand disabled:opacity-40"><MessageSquareQuote size={13} />{t("发回主会话")}</button>
       </div>}
       {annotations.length > 0 && <div className="mt-1 flex gap-1 overflow-x-auto">{annotations.map((item, index) => <button key={item.id} type="button" title={item.text} onClick={() => setAnnotations((current) => current.filter((entry) => entry.id !== item.id))} className="max-w-36 shrink-0 truncate rounded bg-hover px-2 py-1 text-[10px] text-fg-3">{index + 1}. {item.text} ×</button>)}</div>}
     </footer>

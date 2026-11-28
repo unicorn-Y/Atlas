@@ -1,3 +1,4 @@
+import { t } from '../../services/i18n';
 /** Manage Atlas user and project Markdown slash commands; other sources stay read-only. */
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { FileText, Plus, Save, Trash2 } from 'lucide-react';
@@ -92,16 +93,16 @@ export default function CustomCommandsPanel({ apiBaseUrl }: { apiBaseUrl: string
     event.preventDefault();
     if (!draft) return;
     const name = draft.name.trim();
-    if (isNew && !NAME.test(name)) { setMessage({ ok: false, text: '名称需为 1–63 位字母、数字、短横线或下划线，且以字母或数字开头。' }); return; }
-    if (!draft.body.trim()) { setMessage({ ok: false, text: '命令正文不能为空。' }); return; }
+    if (isNew && !NAME.test(name)) { setMessage({ ok: false, text: t("名称需为 1–63 位字母、数字、短横线或下划线，且以字母或数字开头。") }); return; }
+    if (!draft.body.trim()) { setMessage({ ok: false, text: t("命令正文不能为空。") }); return; }
     setBusy(true);
     try {
       const targetScope = isNew ? scope : selectedScope ?? scope;
-      if (targetScope !== 'atlas-user' && !workspace) { setMessage({ ok: false, text: '请先选择一个项目工作区，再创建或编辑项目命令。' }); return; }
+      if (targetScope !== 'atlas-user' && !workspace) { setMessage({ ok: false, text: t("请先选择一个项目工作区，再创建或编辑项目命令。") }); return; }
       const payload = { ...(isNew ? { name } : {}), description: draft.description, argument_hint: draft.argument_hint, body: draft.body };
       const saved = await api<CommandDocument>(apiBaseUrl, documentPath(targetScope, isNew ? undefined : name), { method: isNew ? 'POST' : 'PUT', json: payload });
       setDraft({ name: saved.name, description: saved.description, argument_hint: saved.argument_hint, body: saved.body });
-      setIsNew(false); setSelectedId(saved.id); setMessage({ ok: true, text: `${sourceLabel(saved.source)}命令已保存。` });
+      setIsNew(false); setSelectedId(saved.id); setMessage({ ok: true, text: t(`${sourceLabel(saved.source)}命令已保存。`) });
       await load();
       refreshChatCommands();
     } catch (error) { fail(error); }
@@ -115,17 +116,17 @@ export default function CustomCommandsPanel({ apiBaseUrl }: { apiBaseUrl: string
     try {
       await api(apiBaseUrl, documentPath(selectedScope!, selected.name), { method: 'DELETE' });
       const remaining = await load();
-      setSelectedId(remaining[0]?.id ?? ''); setDraft(null); setMessage({ ok: true, text: `${sourceLabel(selected.source)}命令已删除。` });
+      setSelectedId(remaining[0]?.id ?? ''); setDraft(null); setMessage({ ok: true, text: t(`${sourceLabel(selected.source)}命令已删除。`) });
       refreshChatCommands();
     } catch (error) { fail(error); }
     finally { setBusy(false); setDeleteArmed(false); }
   };
 
-  return <section className="grid gap-4" aria-label="自定义斜杠命令">
-    <header><h2 className="text-[15px] font-semibold text-fg">自定义斜杠命令</h2><p className="mt-1 text-[12.5px] text-fg-3">支持管理 Atlas 用户命令，以及当前工作区中的 <code>.atlas/commands</code> 和 <code>.claude/commands</code> 命令。保存、删除后聊天输入框命令列表会即时刷新。</p></header>
+  return <section className="grid gap-4" aria-label={t("自定义斜杠命令")}>
+    <header><h2 className="text-[15px] font-semibold text-fg">{t(`自定义斜杠命令`)}</h2><p className="mt-1 text-[12.5px] text-fg-3">{t("支持管理 Atlas 用户命令，以及当前工作区中的")} <code>.atlas/commands</code> 和 <code>.claude/commands</code> {t("命令。保存、删除后聊天输入框命令列表会即时刷新。")}</p></header>
     <div className="grid grid-cols-[220px_minmax(0,1fr)] gap-5">
-      <nav className="grid content-start gap-2" aria-label="可用命令列表">
-        <input aria-label="搜索命令" placeholder="搜索命令" value={query} onChange={(event) => setQuery(event.target.value)} className={field} />
+      <nav className="grid content-start gap-2" aria-label={t("可用命令列表")}>
+        <input aria-label={t("搜索命令")} placeholder={t("搜索命令")} value={query} onChange={(event) => setQuery(event.target.value)} className={field} />
         <div className="grid max-h-[28rem] content-start gap-1 overflow-auto">
           {visible.map((command) => <button type="button" key={command.id} onClick={() => { setSelectedId(command.id); setIsNew(false); if (command.source === 'atlas') setScope('atlas-user'); else if (command.source === 'atlas-project' || command.source === 'claude-project') setScope(command.source); setMessage(null); }} aria-current={!isNew && selectedId === command.id}
             className={cn('rounded-lg px-2.5 py-2 text-left', !isNew && selectedId === command.id ? 'bg-selected text-fg' : 'text-fg-2 hover:bg-hover')}>
@@ -133,21 +134,21 @@ export default function CustomCommandsPanel({ apiBaseUrl }: { apiBaseUrl: string
             <span className="mt-1 block truncate text-[10.5px] text-fg-3">{sourceLabel(command.source)}{command.argument_hint ? ` · ${command.argument_hint}` : ''}</span>
             {command.description && <span className="mt-0.5 block truncate text-[10.5px] text-fg-3">{command.description}</span>}
           </button>)}
-          {!visible.length && <p className="px-2 py-3 text-[11.5px] text-fg-3">{loading ? '正在读取命令…' : '没有找到命令。'}</p>}
+          {!visible.length && <p className="px-2 py-3 text-[11.5px] text-fg-3">{loading ? t("正在读取命令…") : t("没有找到命令。")}</p>}
         </div>
-        <label className="grid gap-1 px-1 text-[11px] text-fg-3">新命令保存范围<select aria-label="新命令保存范围" value={scope} onChange={(event) => setScope(event.target.value as Scope)} className={field}><option value="atlas-user">Atlas 用户</option><option value="atlas-project" disabled={!workspace}>Atlas 项目</option><option value="claude-project" disabled={!workspace}>Claude 项目</option></select></label>
-        <Button variant="ghost" size="sm" className="justify-start" onClick={() => { setDraft(blank()); setSelectedId(''); setIsNew(true); setMessage(null); }}><Plus />新建命令</Button>
+        <label className="grid gap-1 px-1 text-[11px] text-fg-3">{t("新命令保存范围")}<select aria-label={t("新命令保存范围")} value={scope} onChange={(event) => setScope(event.target.value as Scope)} className={field}><option value="atlas-user">{t(`Atlas 用户`)}</option><option value="atlas-project" disabled={!workspace}>{t(`Atlas 项目`)}</option><option value="claude-project" disabled={!workspace}>{t(`Claude 项目`)}</option></select></label>
+        <Button variant="ghost" size="sm" className="justify-start" onClick={() => { setDraft(blank()); setSelectedId(''); setIsNew(true); setMessage(null); }}><Plus />{t("新建命令")}</Button>
       </nav>
 
       {draft ? <form onSubmit={(event) => void save(event)} className="grid content-start gap-3 text-[12.5px] text-fg-2">
         <div className="grid grid-cols-2 gap-3">
-          <label className="grid gap-1">命令名称<input required disabled={!isNew} value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, '-') })} className={field} placeholder="review-notes" /><small className="text-fg-3">保存为 {draft.name ? `commands/${draft.name}.md` : 'commands/&lt;name&gt;.md'}</small></label>
-          <label className="grid gap-1">参数提示（可选）<input value={draft.argument_hint} onChange={(event) => setDraft({ ...draft, argument_hint: event.target.value })} className={field} placeholder="文件或主题" /></label>
+          <label className="grid gap-1">{t("命令名称")}<input required disabled={!isNew} value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, '-') })} className={field} placeholder="review-notes" /><small className="text-fg-3">{t(`保存为 ${draft.name ? `commands/${draft.name}.md` : 'commands/&lt;name&gt;.md'}`)}</small></label>
+          <label className="grid gap-1">{t("参数提示（可选）")}<input value={draft.argument_hint} onChange={(event) => setDraft({ ...draft, argument_hint: event.target.value })} className={field} placeholder={t("文件或主题")} /></label>
         </div>
-        <label className="grid gap-1">说明（可选）<input value={draft.description} onChange={(event) => setDraft({ ...draft, description: event.target.value })} className={field} placeholder="告诉你这个命令做什么" /></label>
-        <label className="grid gap-1">Markdown 命令正文 <small className="text-fg-3">支持 Claude 风格参数占位符，例如 $ARGUMENTS、$1 或 $FILE。</small><textarea required rows={16} value={draft.body} onChange={(event) => setDraft({ ...draft, body: event.target.value })} className={area} placeholder="检查 $ARGUMENTS，并给出简洁的结论。" /></label>
-        <div className="flex gap-2"><Button type="submit" variant="primary" disabled={busy || (scope !== 'atlas-user' && !workspace)}><Save />{busy ? '保存中…' : '保存命令'}</Button>{!isNew && manageable && <Button type="button" variant="danger" disabled={busy} onClick={() => void remove()}><Trash2 />{deleteArmed ? '再次点击确认删除' : '删除'}</Button>}</div>
-      </form> : <div className="grid min-h-48 place-items-center rounded-xl border border-dashed border-line px-4 text-center text-[12px] text-fg-3">{selected ? <>「/{selected.name}」来自 {sourceLabel(selected.source)}。<br />可管理 Atlas 用户命令及当前工作区的 Atlas / Claude 项目命令。</> : '选择一个可管理的命令，或新建命令。'}</div>}
+        <label className="grid gap-1">{t("说明（可选）")}<input value={draft.description} onChange={(event) => setDraft({ ...draft, description: event.target.value })} className={field} placeholder={t("告诉你这个命令做什么")} /></label>
+        <label className="grid gap-1">{t("Markdown 命令正文")} <small className="text-fg-3">{t(`支持 Claude 风格参数占位符，例如 $ARGUMENTS、$1 或 $FILE。`)}</small><textarea required rows={16} value={draft.body} onChange={(event) => setDraft({ ...draft, body: event.target.value })} className={area} placeholder={t("检查 $ARGUMENTS，并给出简洁的结论。")} /></label>
+        <div className="flex gap-2"><Button type="submit" variant="primary" disabled={busy || (scope !== 'atlas-user' && !workspace)}><Save />{busy ? t("保存中…") : t("保存命令")}</Button>{!isNew && manageable && <Button type="button" variant="danger" disabled={busy} onClick={() => void remove()}><Trash2 />{deleteArmed ? t("再次点击确认删除") : t("删除")}</Button>}</div>
+      </form> : <div className="grid min-h-48 place-items-center rounded-xl border border-dashed border-line px-4 text-center text-[12px] text-fg-3">{selected ? <>「/{selected.name}{t("」来自")} {sourceLabel(selected.source)}。<br />{t("可管理 Atlas 用户命令及当前工作区的 Atlas / Claude 项目命令。")}</> : t("选择一个可管理的命令，或新建命令。")}</div>}
     </div>
     {message && <p role="status" className={cn('whitespace-pre-wrap text-[12px]', message.ok ? 'text-brand' : 'text-danger')}>{message.text}</p>}
   </section>;

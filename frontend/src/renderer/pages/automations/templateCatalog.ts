@@ -1,3 +1,4 @@
+import { localizeTable } from '../../services/i18n';
 /** Versioned built-in automation templates; selected templates materialize once into normal records. */
 export const AUTOMATION_TEMPLATE_CATALOG_VERSION = 1;
 
@@ -18,7 +19,7 @@ export interface AutomationTemplate {
   prompt: string;
 }
 
-export const AUTOMATION_TEMPLATES: readonly AutomationTemplate[] = [
+export const AUTOMATION_TEMPLATES: readonly AutomationTemplate[] = localizeTable([
   {
     id: 'weekday-brief', version: 1, name: '工作日简报', purpose: '每天汇总需要关注的项目变化，适合每日信息整理。',
     trigger: { kind: 'cron', cron: '0 9 * * 1-5' },
@@ -37,7 +38,7 @@ export const AUTOMATION_TEMPLATES: readonly AutomationTemplate[] = [
     parameters: [{ key: 'folder', label: '监视目录', defaultValue: '', placeholder: 'C:\\Projects\\docs' }, { key: 'audience', label: '读者或关注点', defaultValue: '项目成员' }],
     prompt: '检查文档目录 {{folder}} 中发生变化的 Markdown 文件，面向 {{audience}}总结变更内容、待确认问题和后续行动。只报告真实读取到的变化。',
   },
-];
+]);
 
 export function materializeAutomationTemplate(template: AutomationTemplate, parameters: Record<string, string>): string {
   return template.prompt.replace(/\{\{([a-z][a-z0-9_]*)\}\}/gi, (placeholder, key: string) =>

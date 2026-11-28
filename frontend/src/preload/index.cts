@@ -1,8 +1,41 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
-import type { AtlasDeepLink, AtlasDesktopApi, BackendLifecycleEvent, BackendStartupProgress, ClipboardImageResult, FileDragValidationRequest, FileDragValidationResult, PlatformEditorId, ReleaseUpdateStatus, TitlebarAppearance, TitlebarAppearanceState, UpdateChannel, UpdateChannelChangeResult, UpdateChannelState } from '../shared/ipc.js';
+import type { AtlasDeepLink, AtlasDesktopApi, BackendLifecycleEvent, BackendStartupProgress, BrowserHostApi, BrowserHostBounds, BrowserHostCreateInput, BrowserHostEvent, BrowserHostFindOptions, BrowserHostFindStopAction, ClipboardImageResult, CuaOverlayContent, ElectronAppMetric, FileDragValidationRequest, FileDragValidationResult, PlatformEditorId, ReleaseUpdateStatus, TitlebarAppearance, TitlebarAppearanceState, UpdateChannel, UpdateChannelChangeResult, UpdateChannelState } from '../shared/ipc.js';
 
 const BACKEND_STARTUP_CHANNEL = 'backend:startup-progress';
 const UPDATE_CHANNEL_CHANNEL = 'update-channel:changed';
+// Literals instead of the shared constants: the preload lifecycle test executes
+// this file as a single transform (no bundling), so a runtime import of
+// ../shared/ipc.js would try to require a second module inside its sandbox.
+const CUA_OVERLAY_SHOW_CHANNEL = 'atlas:cua-overlay:show';
+const CUA_OVERLAY_HIDE_CHANNEL = 'atlas:cua-overlay:hide';
+const RESOURCE_MANAGER_OPEN_CHANNEL = 'atlas:resource-manager:open';
+// Same reason: the host channels stay literal strings here instead of importing the
+// shared registry at runtime.
+const BROWSER_HOST_EVENT_CHANNEL = 'browser-host:event';
+
+const browserHost: BrowserHostApi = {
+  create: (input: BrowserHostCreateInput) => ipcRenderer.invoke('browser-host:create', input),
+  navigate: (id: string, url: string) => ipcRenderer.invoke('browser-host:navigate', id, url),
+  back: (id: string) => ipcRenderer.invoke('browser-host:back', id),
+  forward: (id: string) => ipcRenderer.invoke('browser-host:forward', id),
+  reload: (id: string) => ipcRenderer.invoke('browser-host:reload', id),
+  stop: (id: string) => ipcRenderer.invoke('browser-host:stop', id),
+  close: (id: string) => ipcRenderer.invoke('browser-host:close', id),
+  activate: (id: string) => ipcRenderer.invoke('browser-host:activate', id),
+  bounds: (bounds: BrowserHostBounds, visible: boolean) => ipcRenderer.invoke('browser-host:bounds', bounds, visible),
+  list: () => ipcRenderer.invoke('browser-host:list'),
+  execute: (id: string, code: string) => ipcRenderer.invoke('browser-host:execute', id, code),
+  capture: (id: string) => ipcRenderer.invoke('browser-host:capture', id),
+  find: (id: string, query: string, options?: BrowserHostFindOptions) => ipcRenderer.invoke('browser-host:find', id, query, options),
+  stopFind: (id: string, action: BrowserHostFindStopAction) => ipcRenderer.invoke('browser-host:stop-find', id, action),
+  openDevTools: (id: string) => ipcRenderer.invoke('browser-host:open-devtools', id),
+  setZoom: (id: string, factor: number) => ipcRenderer.invoke('browser-host:zoom', id, factor),
+  onEvent: (callback: (event: BrowserHostEvent) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, event: BrowserHostEvent) => callback(event);
+    ipcRenderer.on(BROWSER_HOST_EVENT_CHANNEL, listener);
+    return () => ipcRenderer.removeListener(BROWSER_HOST_EVENT_CHANNEL, listener);
+  },
+};
 
 const desktopApi: AtlasDesktopApi = {
   platform: process.platform,
@@ -93,6 +126,8 @@ const desktopApi: AtlasDesktopApi = {
   openSystemPrivacySettings: () => ipcRenderer.invoke('platform:open-system-privacy-settings'),
   setKeepAwake: (enabled) => ipcRenderer.invoke('platform:set-keep-awake', enabled) as Promise<void>,
   setRuntimeState: (state) => ipcRenderer.send('runtime:set-state', state),
+  showCuaOverlay: (content: CuaOverlayContent) => ipcRenderer.send(CUA_OVERLAY_SHOW_CHANNEL, content),
+  hideCuaOverlay: () => ipcRenderer.send(CUA_OVERLAY_HIDE_CHANNEL),
   toggleTaskHud: () => ipcRenderer.invoke('task-hud:toggle') as Promise<boolean>,
   updateTaskHud: (data) => ipcRenderer.send('task-hud:update', data),
   setTaskHudClickThrough: (enabled) => ipcRenderer.send('task-hud:click-through', enabled),
@@ -122,6 +157,8 @@ const desktopApi: AtlasDesktopApi = {
     ipcRenderer.invoke('platform:open-workspace-in-editor', editor, workspacePath),
   showFloatingComposer: (context) => ipcRenderer.invoke('floating-composer:show', context),
   openConversationWindow: (conversationId: string) => ipcRenderer.invoke('conversation:open-window', conversationId),
+  openResourceManagerWindow: () => ipcRenderer.send(RESOURCE_MANAGER_OPEN_CHANNEL),
+  getAppMetrics: () => ipcRenderer.invoke('app:get-metrics') as Promise<ElectronAppMetric[]>,
   focusApp: () => ipcRenderer.invoke('app:focus-window'),
   openSideChatWindow: (conversationId: string, initialQuestion?: string) => ipcRenderer.invoke('side-chat:open-window', conversationId, initialQuestion),
   openNewWindow: () => ipcRenderer.invoke('conversation:open-window'),
@@ -202,6 +239,7 @@ const desktopApi: AtlasDesktopApi = {
   },
   setBrowserAddressShortcutWebContents: (webContentsId) => ipcRenderer.send('browser:address-shortcut-target', webContentsId),
   onBrowserAddressShortcut: (callback) => { const listener = () => callback(); ipcRenderer.on('browser:focus-address', listener); return () => ipcRenderer.removeListener('browser:focus-address', listener); },
+  browserHost,
 };
 
 contextBridge.exposeInMainWorld('atlasDesktop', desktopApi);

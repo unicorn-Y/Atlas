@@ -51,6 +51,45 @@ DEFAULT_REMOTE_COMMAND_TIMEOUT_SECONDS = 120.0
 #: Upper bound for one line-paged ``read_file`` response from an SSH workspace.
 _MAX_REMOTE_READ_PAGE_BYTES = 1024 * 1024
 
+#: The editor save route refuses to rewrite anything larger than this.
+_MAX_EDITABLE_REMOTE_FILE_BYTES = 512 * 1024
+
+#: Bound for one remote watcher snapshot walk (files / directories / depth).
+_REMOTE_WATCH_MAX_FILES = 2_000
+_REMOTE_WATCH_MAX_DIRS = 400
+_REMOTE_WATCH_MAX_DEPTH = 12
+_REMOTE_WATCH_SCAN_TIMEOUT_SECONDS = 20.0
+
+
+class RemoteWorkspaceFileError(Exception):
+    """A remote workspace file operation failed with an HTTP-mappable status."""
+
+    status_code = 400
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+
+
+class RemoteWorkspaceFileNotFound(RemoteWorkspaceFileError):
+    status_code = 404
+
+
+class RemoteWorkspaceFileConflict(RemoteWorkspaceFileError):
+    status_code = 409
+
+
+class RemoteWorkspaceFileTooLarge(RemoteWorkspaceFileError):
+    status_code = 413
+
+
+class RemoteWorkspaceFileBinary(RemoteWorkspaceFileError):
+    status_code = 415
+
+
+class RemoteWorkspaceFileWriteFailed(RemoteWorkspaceFileError):
+    status_code = 500
+
+
 #: Finished managed-process records keep their bounded output this long before
 #: the idle reaper drops them; the newest records are always retained.
 _PROCESS_RECORD_RETENTION_SECONDS = 30 * 60.0
@@ -650,6 +689,41 @@ class SSHWorkspaceManager:
         # make every lexical containment check reject its own children.
         return parsed.hostname.casefold(), posixpath.normpath(path.replace("\\", "/"))
 
+    def terminal_cwd(self, workspace: str, *, shell: str = "posix") -> dict[str, Any]:
+        """Resolve an ``ssh://`` workspace into a validated remote terminal target.
+
+        Used by the desktop PTY bridge: the local OpenSSH client is launched with
+        ``ssh -tt <alias> <command>``, so the command must already ``cd`` into the
+        remote workspace.  ``shell="posix"`` builds a login-shell command; the
+        Windows variant is quoted PowerShell.  No network I/O happens here — the
+        caller decides which variant applies.
+        """
+        host, path = self.parse_workspace(workspace)
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,252}", host):
+            raise ValueError("SSH workspace host alias contains invalid characters")
+        if any(char in path for char in ("\x00", "\r", "\n")):
+            raise ValueError("SSH workspace path contains invalid characters")
+        canonical = PurePosixPath(path)
+        if not canonical.is_absolute() or ".." in canonical.parts:
+            raise ValueError("SSH workspace path must be absolute")
+        if shell == "windows":
+            script = (
+                "$ProgressPreference = 'SilentlyContinue'; Set-Location -LiteralPath "
+                + self._powershell_quote(path)
+                + " -ErrorAction Stop"
+            )
+            encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
+            command = f"powershell.exe -NoLogo -NoProfile -NoExit -EncodedCommand {encoded}"
+        else:
+            command = f"cd -- {shlex.quote(path)} && exec \"${{SHELL:-/bin/sh}}\" -l"
+        return {
+            "host": host,
+            "cwd": path,
+            "workspace": f"ssh://{host}{path}",
+            "command": command,
+            "shell": shell,
+        }
+
     def _has_configured_alias(self, alias: str) -> bool:
         """Find exact Host declarations, following OpenSSH Include patterns."""
         pending = [Path(self.config_path)]
@@ -961,6 +1035,34 @@ class SSHWorkspaceManager:
         script = f"$ProgressPreference = 'SilentlyContinue'; {script}; exit $LASTEXITCODE"
         encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
         return f"powershell -NoProfile -NonInteractive -EncodedCommand {encoded}"
+
+    @classmethod
+    def atomic_replace_command(
+        cls, temp_path: str, target_path: str, *, remote_os: str = "posix",
+    ) -> str:
+        """Build the final rename of an atomic remote write.
+
+        Both values are already canonical workspace paths; they are still
+        quoted because a filename may contain quotes, spaces or shell syntax.
+        POSIX hosts use ``mv -f --`` (single atomic rename on one filesystem);
+        Windows hosts use PowerShell because the default shell is ``cmd.exe``.
+        """
+        if str(remote_os).casefold() == "windows":
+            script = (
+                "Move-Item -LiteralPath " + cls._powershell_quote(temp_path)
+                + " -Destination " + cls._powershell_quote(target_path)
+                + " -Force -ErrorAction Stop"
+            )
+            return cls._powershell_command(script)
+        return f"mv -f -- {shlex.quote(temp_path)} {shlex.quote(target_path)}"
+
+    @staticmethod
+    def _remote_stat_signature(attrs: Any) -> tuple[int, int]:
+        """(mtime_ns, size) identity used to detect an edit between read and rename."""
+        mtime_ns = getattr(attrs, "mtime_ns", None)
+        if mtime_ns is None:
+            mtime_ns = int(getattr(attrs, "mtime", 0) or 0) * 1_000_000_000
+        return int(mtime_ns), int(getattr(attrs, "size", 0) or 0)
 
     async def call_tool(
         self, name: str, arguments: dict[str, Any], workspace: str, run_id: str | None = None,
@@ -1560,11 +1662,24 @@ class SSHWorkspaceManager:
             return {"ok": False, "os": None, "detail": str(exc)}
 
     async def read_bytes(self, host: str, path: str, *,
-                         expected_authority_id: str | None = None) -> bytes:
+                         expected_authority_id: str | None = None,
+                         max_bytes: int | None = None) -> bytes:
         conn = await self._connect(host, expected_authority_id=expected_authority_id)
         async with conn.client.start_sftp_client() as sftp:
+            if max_bytes is not None:
+                attrs = await sftp.stat(path)
+                size = int(getattr(attrs, "size", 0) or 0)
+                if size > int(max_bytes):
+                    raise RemoteWorkspaceFileTooLarge(
+                        f"Remote file exceeds {int(max_bytes)} bytes"
+                    )
             async with sftp.open(path, "rb") as stream:
-                return await stream.read()
+                data = await stream.read()
+            if max_bytes is not None and len(data) > int(max_bytes):
+                raise RemoteWorkspaceFileTooLarge(
+                    f"Remote file exceeds {int(max_bytes)} bytes"
+                )
+            return data
 
     async def _canonical_workspace_target(self, sftp: Any, root: str, target: str) -> tuple[str, str]:
         import asyncssh
@@ -1755,6 +1870,222 @@ class SSHWorkspaceManager:
         async with conn.client.start_sftp_client() as sftp:
             async with sftp.open(path, "wb") as stream:
                 await stream.write(data)
+
+    async def write_workspace_file(
+        self, workspace: str, raw_path: str, data: bytes, *,
+        expected_sha256: str, max_bytes: int = _MAX_EDITABLE_REMOTE_FILE_BYTES,
+        observation_owner_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Atomically replace one existing SSH workspace file.
+
+        The editor's optimistic-concurrency contract is preserved: the file
+        must still hash to ``expected_sha256`` and keep the same
+        ``(mtime_ns, size)`` up to the rename.  The new bytes are written to a
+        unique sibling through SFTP, then ``mv -f`` (or PowerShell
+        ``Move-Item`` on Windows) replaces the target in one rename, so a
+        dropped connection never leaves a half-written file.
+        """
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            raise RemoteWorkspaceFileError("File path must not be empty")
+        if any(char in raw_path for char in ("\x00", "\r", "\n")):
+            raise RemoteWorkspaceFileError("File path contains invalid characters")
+        if not isinstance(data, (bytes, bytearray)):
+            raise TypeError("data must be bytes")
+        payload = bytes(data)
+        if len(payload) > int(max_bytes):
+            raise RemoteWorkspaceFileTooLarge("Edited files are limited to 512 KiB")
+        expected = str(expected_sha256 or "").strip().lower()
+        if len(expected) != 64 or any(char not in "0123456789abcdef" for char in expected):
+            raise RemoteWorkspaceFileError("expected_sha256 is required")
+
+        host, root = self.parse_workspace(workspace)
+        try:
+            target = self._remote_path(root, raw_path)
+        except ValueError as exc:
+            raise RemoteWorkspaceFileError("File is outside the active SSH workspace") from exc
+        authority = await self.resolve_authority(host)
+        conn = await self._connect(host, expected_authority_id=authority.id)
+        if conn.authority_id != authority.id:
+            raise PermissionError("SSH workspace authority changed before file write")
+
+        conn.active_leases += 1
+        try:
+            async with conn.client.start_sftp_client() as sftp:
+                temp_path = ""
+                try:
+                    existing = await self._lstat_or_none(sftp, target)
+                    if existing is None:
+                        raise RemoteWorkspaceFileNotFound("Workspace file not found")
+                    kind = self._remote_entry_kind(existing)
+                    if kind in {"symlink", "unknown"}:
+                        raise RemoteWorkspaceFileError(
+                            "Refusing to write through a symbolic link or unknown entry"
+                        )
+                    if kind != "file":
+                        raise RemoteWorkspaceFileNotFound("Workspace file not found")
+                    canonical_root, canonical_target = await self._canonical_workspace_target(
+                        sftp, root, target,
+                    )
+                    attrs = await sftp.stat(canonical_target)
+                    if attrs.permissions is not None and not stat.S_ISREG(attrs.permissions):
+                        raise RemoteWorkspaceFileNotFound("Workspace file not found")
+                    if int(getattr(attrs, "size", 0) or 0) > int(max_bytes):
+                        raise RemoteWorkspaceFileTooLarge(
+                            "Files over 512 KiB cannot be edited here"
+                        )
+                    async with sftp.open(canonical_target, "rb") as stream:
+                        current = await stream.read()
+                    if len(current) > int(max_bytes):
+                        raise RemoteWorkspaceFileTooLarge(
+                            "Files over 512 KiB cannot be edited here"
+                        )
+                    if hashlib.sha256(current).hexdigest() != expected:
+                        raise RemoteWorkspaceFileConflict(
+                            "File changed on disk; reload it before saving"
+                        )
+                    if b"\x00" in current or b"\x00" in payload:
+                        raise RemoteWorkspaceFileBinary("Binary files cannot be edited here")
+                    encoded = payload
+                    if b"\r\n" in current and b"\r\n" not in encoded:
+                        encoded = encoded.replace(b"\n", b"\r\n")
+                    if len(encoded) > int(max_bytes):
+                        raise RemoteWorkspaceFileTooLarge(
+                            "Edited files are limited to 512 KiB"
+                        )
+
+                    parent = posixpath.dirname(canonical_target) or "/"
+                    temp_path = posixpath.join(
+                        parent, f".atlas-write-{uuid.uuid4().hex}.tmp",
+                    )
+                    async with sftp.open(temp_path, "wb") as stream:
+                        await stream.write(encoded)
+                    if attrs.permissions is not None:
+                        with suppress(Exception):
+                            await sftp.chmod(temp_path, int(attrs.permissions) & 0o7777)
+
+                    latest = await sftp.stat(canonical_target)
+                    if self._remote_stat_signature(latest) != self._remote_stat_signature(attrs):
+                        raise RemoteWorkspaceFileConflict(
+                            "File changed on disk; reload it before saving"
+                        )
+                    remote_os_name = await self.remote_os(
+                        host, expected_authority_id=authority.id,
+                    )
+                    command = self.atomic_replace_command(
+                        temp_path, canonical_target, remote_os=remote_os_name,
+                    )
+                    result = await conn.client.run(command, check=False, timeout=30)
+                    if int(getattr(result, "exit_status", 0) or 0):
+                        detail = str(getattr(result, "stderr", "") or "").strip()
+                        raise RemoteWorkspaceFileWriteFailed(
+                            detail or "Could not save workspace file"
+                        )
+                    # The rename consumed the temp name; do not try to remove it.
+                    temp_path = ""
+
+                    relative = posixpath.relpath(canonical_target, canonical_root)
+                    if relative == ".." or relative.startswith("../"):
+                        raise RemoteWorkspaceFileError(
+                            "File is outside the active SSH workspace"
+                        )
+                    digest = hashlib.sha256(encoded).hexdigest()
+                    if observation_owner_id:
+                        self._remote_file_observations[
+                            (str(observation_owner_id), authority.id, canonical_target)
+                        ] = digest
+                    return {"path": relative, "sha256": digest}
+                finally:
+                    if temp_path:
+                        with suppress(Exception):
+                            await sftp.remove(temp_path)
+        finally:
+            conn.active_leases = max(0, conn.active_leases - 1)
+            conn.last_used = time.monotonic()
+
+    async def snapshot_tree(
+        self, workspace: str, *, ignores: Any = (),
+        max_files: int = _REMOTE_WATCH_MAX_FILES,
+        max_dirs: int = _REMOTE_WATCH_MAX_DIRS,
+        max_depth: int = _REMOTE_WATCH_MAX_DEPTH,
+        timeout: float = _REMOTE_WATCH_SCAN_TIMEOUT_SECONDS,
+    ) -> tuple[dict[str, tuple[int, int, int]], bool]:
+        """Take a bounded ``relative path -> (mtime_ns, size, 0)`` snapshot.
+
+        The watcher polls this through SFTP so it works on every remote OS
+        (GNU/BSD ``find`` disagree about ``-printf``/``stat``).  Symlinks are
+        skipped, and the walk stops at the file/dir/depth/deadline caps; the
+        boolean return reports whether a cap was hit.
+        """
+        host, root = self.parse_workspace(workspace)
+        authority = await self.resolve_authority(host)
+        conn = await self._connect(host, expected_authority_id=authority.id)
+        if conn.authority_id != authority.id:
+            raise PermissionError("SSH workspace authority changed before tree snapshot")
+        conn.active_leases += 1
+        try:
+            deadline = time.monotonic() + max(0.1, float(timeout))
+            ignored = {str(name) for name in ignores or ()}
+            snapshot: dict[str, tuple[int, int, int]] = {}
+            truncated = False
+            async with conn.client.start_sftp_client() as sftp:
+                canonical_root, _target = await self._canonical_workspace_target(
+                    sftp, root, root,
+                )
+                stack: list[tuple[str, str, int]] = [(canonical_root, "", 0)]
+                directories = 0
+                while stack:
+                    if time.monotonic() > deadline:
+                        truncated = True
+                        break
+                    directory, relative, depth = stack.pop()
+                    directories += 1
+                    if directories > int(max_dirs):
+                        truncated = True
+                        break
+                    try:
+                        entries = await sftp.readdir(directory)
+                    except Exception as exc:
+                        if self._missing_remote_path_error(exc):
+                            continue
+                        raise
+                    capped = False
+                    for entry in entries:
+                        name = str(getattr(entry, "filename", "") or "")
+                        if not name or name in {".", ".."} or name in ignored:
+                            continue
+                        attrs = getattr(entry, "attrs", None)
+                        kind = self._remote_entry_kind(attrs)
+                        if kind in {"symlink", "unknown", "missing", "other"}:
+                            continue
+                        child_relative = (
+                            posixpath.join(relative, name) if relative else name
+                        )
+                        if kind == "dir":
+                            if depth + 1 >= int(max_depth):
+                                truncated = True
+                                continue
+                            stack.append((
+                                posixpath.join(directory, name), child_relative, depth + 1,
+                            ))
+                            continue
+                        if kind != "file":
+                            continue
+                        if len(snapshot) >= int(max_files):
+                            truncated = True
+                            capped = True
+                            break
+                        mtime_ns = getattr(attrs, "mtime_ns", None)
+                        if mtime_ns is None:
+                            mtime_ns = int(getattr(attrs, "mtime", 0) or 0) * 1_000_000_000
+                        snapshot[child_relative] = (
+                            int(mtime_ns), int(getattr(attrs, "size", 0) or 0), 0,
+                        )
+                    if capped:
+                        break
+            return snapshot, truncated
+        finally:
+            conn.active_leases = max(0, conn.active_leases - 1)
+            conn.last_used = time.monotonic()
 
     def make_lsp_process_factory(
         self, workspace: str, owner_loop: asyncio.AbstractEventLoop, *,

@@ -1,3 +1,4 @@
+import { localizeTable, t } from '../../services/i18n';
 export const MOCK_MEMLIB_ENABLED = false;
 
 export type MemlibKind = 'fact' | 'episode' | 'diary' | 'dream' | 'raw';
@@ -28,8 +29,8 @@ export type Stats = {
 };
 
 const start = new Date('2026-10-16T01:12:00+08:00').getTime();
-const projects = ['Atlas 记忆库', 'Atlas 联网搜索', 'Atlas 竞品', 'DeepSeek Harness', 'AIPlan'];
-const samples = [
+const projects = localizeTable(['Atlas 记忆库', 'Atlas 联网搜索', 'Atlas 竞品', 'DeepSeek Harness', 'AIPlan']);
+const samples = localizeTable([
   'W2 记忆浏览器实现了虚拟滚动，保留出处和原文跳转。',
   '项目约定：每次改动先查当前分支与工作区状态。',
   '确认使用本地向量索引，避免额外运行一个服务。',
@@ -38,9 +39,9 @@ const samples = [
   '执行结果通过构建确认，异常输出保留在变更记录。',
   '决定每条经历保留文件、命令、关键数字和未完成项。',
   '用户偏好中文沟通，界面文案也使用简体中文。',
-];
-const sourceNames = ['你说的', '你改的', '推测', '经历', '整理', '原对话'];
-const srcKey: Record<string, string> = { '你说的': '你说的', '你改的': '你改的', '推测': '推测', '经历': '经历', '整理': '整理', '原对话': '原对话' };
+]);
+const sourceNames = localizeTable(['你说的', '你改的', '推测', '经历', '整理', '原对话']);
+const srcKey: Record<string, string> = localizeTable({ '你说的': '你说的', '你改的': '你改的', '推测': '推测', '经历': '经历', '整理': '整理', '原对话': '原对话' });
 
 function mockItem(index: number): MemlibItem {
   const at = new Date(start - index * 12 * 60_000).toISOString();
@@ -49,7 +50,7 @@ function mockItem(index: number): MemlibItem {
   const text = samples[index % samples.length];
   return {
     id: `mock-${index}`, kind, path: kind === 'episode' ? `经历/${at.slice(0, 10)}.md` : `事/${project}.md`,
-    title: `${project} · ${['实现记录', '检索方案', '验证结果', '项目约定'][index % 4]}`,
+    title: `${project} · ${[t("实现记录"), t("检索方案"), t("验证结果"), t("项目约定")][index % 4]}`,
     text, snippet: text, src: srcKey[sourceNames[index % sourceNames.length]], at,
     ref: `mock-session-${index}`, score: 1 - (index % 1000) / 10000, project,
   };
@@ -60,7 +61,7 @@ export const mockStats: Stats = {
   facts: 16_360, episodes: 3_640, projects: 37, diary_days: 1_221, today_added: 27,
   last_dream: '2026-10-16T03:30:00+08:00', pending_failed: 0, embed: 'ready',
 };
-export const mockMemlib = {
+export const mockMemlib = localizeTable({
   search(params: URLSearchParams) {
     const q = (params.get('q') ?? '').trim().toLocaleLowerCase();
     const sources = (params.get('src') ?? '').split(',').filter(Boolean);
@@ -105,4 +106,4 @@ export const mockMemlib = {
       { tool: { name: 'memory_search', ok: true, args: `ref=${ref}`, output: '来源片段已展开。' } },
     ] };
   },
-};
+});

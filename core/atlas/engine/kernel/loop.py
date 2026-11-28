@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -1012,6 +1013,282 @@ class _SteerTarget:
         return False
 
 
+#: A pending user input outranks a continuation the runtime invents for itself.
+#: ZCode's active-target driver checks ``runtimeCommandQueue.hasPending()``
+#: before every automatic continuation and returns immediately so the queue can
+#: drain. Atlas has no runtime command queue; the equivalent pending facts are
+#: the run's steer queue and the durable inbox lanes. The kernel applies the
+#: same rule to its own synthesized continuations (verification nudge, Stop-hook
+#: continuation, unfulfilled-action continuation): pending input wins, and the
+#: gate reports resumed once the input has been drained.
+class TargetContinuationGate:
+    """Yield to pending input, then resume automatic continuation after drain."""
+
+    def __init__(self) -> None:
+        self.deferred = False
+        self.deferrals = 0
+        self.resumes = 0
+        self.reason = ""
+
+    def evaluate(self, pending: int | bool, *, reason: str = "") -> str:
+        """Return ``deferred`` / ``resumed`` / ``continue`` for one decision point."""
+        has_pending = bool(pending) if isinstance(pending, bool) else int(pending) > 0
+        if has_pending:
+            if not self.deferred:
+                self.deferrals += 1
+            self.deferred = True
+            self.reason = str(reason or "pending_input")
+            return "deferred"
+        if self.deferred:
+            self.deferred = False
+            self.resumes += 1
+            self.reason = ""
+            return "resumed"
+        return "continue"
+
+    def snapshot(self) -> dict[str, Any]:
+        return {
+            "deferred": self.deferred,
+            "deferrals": self.deferrals,
+            "resumes": self.resumes,
+            "reason": self.reason,
+        }
+
+
+def pending_steer_count(steer_queue: Any) -> int:
+    """How many queued steers are waiting for a model turn."""
+    if steer_queue is None:
+        return 0
+    try:
+        return max(0, int(steer_queue.qsize()))
+    except (AttributeError, TypeError, ValueError):
+        return 0
+
+
+async def pending_continuation_inputs(request: Any, inbox: Any = None) -> int:
+    """Count pending input that must take precedence over a continuation.
+
+    Reads the run's steer queue and (when present) the durable inbox heads for
+    both lanes. Reading never consumes anything and never fails a turn: a
+    broken queue is treated as empty, because deferring must be a safe extra
+    step, not a new failure mode.
+    """
+    pending = pending_steer_count(getattr(request, "steer_queue", None))
+    peek = getattr(inbox, "peek", None)
+    if callable(peek):
+        for lane in ("next-step", "next-turn"):
+            try:
+                item = peek(lane)
+                if hasattr(item, "__await__"):
+                    item = await item
+            except (LookupError, OSError, RuntimeError, ValueError, TypeError,
+                    KeyError, AttributeError):
+                continue
+            if item is not None:
+                pending += 1
+    return pending
+
+
+#: ZCode rapid-refill breaker constants (turn-loop-state.ts).
+RAPID_REFILL_TOOL_TURN_THRESHOLD = 3
+MAX_CONSECUTIVE_RAPID_REFILLS = 3
+RAPID_REFILL_COOLDOWN_SECONDS = 30.0
+_MAX_TRACKED_REFILL_SESSIONS = 256
+
+
+class CompactionRapidRefillBreaker:
+    """Stop auto-compaction when the context refills faster than it is cut.
+
+    ZCode parity: a compaction counts as "rapid" when fewer than
+    ``tool_turn_threshold`` tool batches ran since the previous compaction.
+    ``max_consecutive`` rapid refills trip the breaker. Atlas additionally
+    applies a **cooldown**: after a trip, auto-compaction is skipped (with a
+    notice) for ``cooldown_seconds`` so the exact same request cannot loop
+    summarize -> blow up -> summarize immediately. Forced compaction on a
+    provider overflow is *not* blocked — that path is the recovery for the
+    request already in flight, not the automatic cycle the breaker guards.
+    """
+
+    def __init__(
+        self,
+        *,
+        tool_turn_threshold: int = RAPID_REFILL_TOOL_TURN_THRESHOLD,
+        max_consecutive: int = MAX_CONSECUTIVE_RAPID_REFILLS,
+        cooldown_seconds: float = RAPID_REFILL_COOLDOWN_SECONDS,
+        clock: Callable[[], float] | None = None,
+    ) -> None:
+        self.tool_turn_threshold = max(1, int(tool_turn_threshold))
+        self.max_consecutive = max(1, int(max_consecutive))
+        self.cooldown_seconds = max(0.0, float(cooldown_seconds))
+        self._clock = clock or time.monotonic
+        self.tool_turns_since_compact = 0
+        self.consecutive_rapid_refills = 0
+        self.blocked_until = 0.0
+        self.trips = 0
+
+    @classmethod
+    def from_config(
+        cls, config: dict[str, Any] | None, *, clock: Callable[[], float] | None = None,
+    ) -> "CompactionRapidRefillBreaker":
+        source = dict(config or {})
+        engine = source.get("engine")
+        if isinstance(engine, dict):
+            # ``raw_config`` nests engine settings; a caller may also pass the
+            # engine block itself. Accept both shapes.
+            source = {**source, **engine}
+        nested = source.get("context_compaction")
+        if isinstance(nested, dict):
+            source = {**source, **nested}
+        return cls(
+            tool_turn_threshold=source.get(
+                "rapid_refill_tool_turn_threshold", RAPID_REFILL_TOOL_TURN_THRESHOLD,
+            ),
+            max_consecutive=source.get(
+                "rapid_refill_max_consecutive", MAX_CONSECUTIVE_RAPID_REFILLS,
+            ),
+            cooldown_seconds=source.get(
+                "rapid_refill_cooldown_seconds", RAPID_REFILL_COOLDOWN_SECONDS,
+            ),
+            clock=clock,
+        )
+
+    def record_tool_turn(self) -> int:
+        self.tool_turns_since_compact += 1
+        return self.tool_turns_since_compact
+
+    def record_compaction(self, decision: dict[str, Any]) -> None:
+        self.consecutive_rapid_refills = int(decision.get("consecutive", 0) or 0)
+        self.tool_turns_since_compact = 0
+
+    def cooldown_remaining(self) -> float:
+        return max(0.0, float(self.blocked_until) - float(self._clock()))
+
+    def in_cooldown(self) -> bool:
+        return self.cooldown_remaining() > 0
+
+    def trip(self) -> None:
+        self.blocked_until = float(self._clock()) + self.cooldown_seconds
+        self.trips += 1
+        # The tripped streak is closed: after the cooldown a fresh attempt is
+        # allowed, and only genuinely rapid refills can trip it again.
+        self.consecutive_rapid_refills = 0
+        self.tool_turns_since_compact = 0
+
+    def evaluate(self, *, compact_due: bool = True) -> dict[str, Any]:
+        rapid = self.tool_turns_since_compact < self.tool_turn_threshold
+        consecutive = self.consecutive_rapid_refills + 1 if rapid else 0
+        cooldown = self.cooldown_remaining()
+        should_block = bool(compact_due) and consecutive >= self.max_consecutive
+        if cooldown > 0:
+            # While cooling down, skip the automatic path entirely; do not trip
+            # repeatedly and do not present a new failure to the model.
+            should_block = False
+        return {
+            "consecutive": consecutive,
+            "should_block": should_block,
+            "rapid": rapid,
+            "cooldown_active": cooldown > 0,
+            "cooldown_remaining_seconds": round(cooldown, 3),
+            "tool_turns_since_compact": self.tool_turns_since_compact,
+            "tool_turn_threshold": self.tool_turn_threshold,
+            "max_consecutive": self.max_consecutive,
+        }
+
+    def snapshot(self) -> dict[str, Any]:
+        return {
+            "tool_turns_since_compact": self.tool_turns_since_compact,
+            "consecutive_rapid_refills": self.consecutive_rapid_refills,
+            "cooldown_remaining_seconds": round(self.cooldown_remaining(), 3),
+            "trips": self.trips,
+        }
+
+
+_REFILL_BREAKERS: dict[str, CompactionRapidRefillBreaker] = {}
+_REFILL_BREAKERS_LOCK = threading.Lock()
+
+
+def rapid_refill_breaker_for(
+    session_id: str, config: dict[str, Any] | None = None,
+) -> CompactionRapidRefillBreaker:
+    """Process-wide breaker per conversation, so cooldown survives one turn.
+
+    A turn-local breaker would forget the trip the moment the failed run ends;
+    the very next automatic continuation would summarize and blow up again.
+    The registry is bounded: the oldest session is dropped once the cap is
+    crossed.
+    """
+    key = str(session_id or "@anonymous")
+    with _REFILL_BREAKERS_LOCK:
+        breaker = _REFILL_BREAKERS.get(key)
+        if breaker is None:
+            breaker = CompactionRapidRefillBreaker.from_config(config)
+            _REFILL_BREAKERS[key] = breaker
+            while len(_REFILL_BREAKERS) > _MAX_TRACKED_REFILL_SESSIONS:
+                oldest = next(iter(_REFILL_BREAKERS), None)
+                if oldest is None or oldest == key:
+                    break
+                _REFILL_BREAKERS.pop(oldest, None)
+        return breaker
+
+
+def reset_rapid_refill_breakers() -> None:
+    """Test hook: clear process-wide breaker state."""
+    with _REFILL_BREAKERS_LOCK:
+        _REFILL_BREAKERS.clear()
+
+
+def _record_approval_fact(
+    *, turn_id: str, approval_id: str, tool_name: str, decision: str, wait_ms: int,
+) -> None:
+    """Best-effort approval fact; a missing ledger must never fail an approval."""
+    try:
+        from atlas.usage import record_approval_usage
+
+        record_approval_usage(
+            approval_id=approval_id, turn_id=turn_id, tool_name=tool_name,
+            decision=decision, wait_ms=wait_ms,
+        )
+    except Exception:  # noqa: BLE001 - facts are observability, not control flow
+        log.warning(
+            "kernel.approval_usage_record_failed", tool=tool_name, exc_info=True,
+        )
+
+
+def _record_turn_fact(
+    *, turn_id: str, conversation_id: str, model: str, input_tokens: int,
+    output_tokens: int, latency_ms: int, status: str,
+) -> None:
+    """Best-effort terminal turn fact, mirroring the model-request ledger policy."""
+    try:
+        from atlas.usage import record_turn_usage
+
+        record_turn_usage(
+            turn_id=turn_id, run_id=turn_id, conversation_id=conversation_id,
+            model=model, input_tokens=input_tokens, output_tokens=output_tokens,
+            latency_ms=latency_ms, status=status,
+        )
+    except Exception:  # noqa: BLE001
+        log.warning("kernel.turn_usage_record_failed", turn_id=turn_id, exc_info=True)
+
+
+def _record_tool_fact(
+    *, turn_id: str, call_id: str, tool_name: str, duration_ms: int,
+    status: str, error_kind: str,
+) -> None:
+    """Best-effort per-call tool fact; upserts by call id, so retries stay one row."""
+    try:
+        from atlas.usage import record_tool_usage
+
+        record_tool_usage(
+            call_id=call_id, turn_id=turn_id, tool_name=tool_name,
+            duration_ms=duration_ms, status=status, error_kind=error_kind,
+        )
+    except Exception:  # noqa: BLE001
+        log.warning(
+            "kernel.tool_usage_record_failed", tool=tool_name, exc_info=True,
+        )
+
+
 class AtlasKernel:
     """One loop per run; policy, tool bodies and durable history remain Atlas-owned."""
 
@@ -1200,6 +1477,37 @@ class AtlasKernel:
         def finish_turn(reason: TurnEndReason) -> None:
             if lifecycle.end_turn(reason):
                 record("turn_end", reason=reason.value)
+                # One terminal fact per turn id: completed / failed / cancelled
+                # all meet here, and the upsert keeps a repeated close harmless.
+                try:
+                    model_tokens: dict[str, int] = {}
+                    for usage_row in usage_rows:
+                        row_model = str(usage_row.get("model") or "")
+                        row_input = int(usage_row.get("input_tokens") or 0)
+                        row_output = int(usage_row.get("output_tokens") or 0)
+                        model_tokens[row_model] = (
+                            model_tokens.get(row_model, 0) + row_input + row_output
+                        )
+                    dominant_model = (
+                        max(model_tokens, key=lambda name: model_tokens[name])
+                        if model_tokens else ""
+                    )
+                    _record_turn_fact(
+                        turn_id=run_id,
+                        conversation_id=session_id,
+                        model=dominant_model or selected_model,
+                        input_tokens=sum(
+                            int(row.get("input_tokens") or 0) for row in usage_rows),
+                        output_tokens=sum(
+                            int(row.get("output_tokens") or 0) for row in usage_rows),
+                        latency_ms=int((time.monotonic() - started_at) * 1000),
+                        status=reason.value,
+                    )
+                except Exception:  # noqa: BLE001 - fact maths never blocks turn close
+                    log.warning(
+                        "kernel.turn_usage_record_failed",
+                        extra={"run_id": run_id}, exc_info=True,
+                    )
                 if not request.ephemeral:
                     from atlas.engine.session_sync import mark_session_turn_active
 
@@ -1636,6 +1944,17 @@ class AtlasKernel:
             )
             proxy_runtime = copy.copy(runtime)
             proxy_runtime.event_queue = event_queue
+            # HPACK policy seam: expose this run's agent, the queue-carrying
+            # proxy runtime and the live loop to the Atlas policy hooks. The
+            # hooks are sync and bridge back to this loop, so the tool stages
+            # call them through ``asyncio.to_thread`` above.
+            try:
+                if os.environ.get("ATLAS_POLICY_CONTEXT", "1") != "0":
+                    from atlas.engine.tool_registry import activate_atlas_tool_context
+
+                    activate_atlas_tool_context(agent, proxy_runtime, asyncio.get_running_loop())
+            except (ImportError, OSError, RuntimeError, ValueError, TypeError):
+                pass
             proxy_runtime.exec_manager = exec_manager
             # The tool handlers receive this shallow copy, so a mode write here
             # would never be visible to the prompt builder reading `runtime`.
@@ -1674,6 +1993,15 @@ class AtlasKernel:
                 """Run the existing PreToolUse hook at the scheduler's pre-execute seam."""
                 if name == "concludeTurn" or not runtime_tool_allowed(runtime, name):
                     return ToolDecision()
+                # Emergency stop is process-wide: engage must stop new tool work,
+                # not just set a flag for an API reader.
+                from atlas.engine.kernel import estop
+
+                if estop.is_engaged():
+                    pretool_blocked.add(call_id)
+                    return ToolDecision.deny(
+                        "Emergency stop is engaged; tools are disabled until it is released."
+                    )
                 if call_id in bad_tool_args:
                     return ToolDecision()
                 offered_schema = offered_schemas.get(name)
@@ -1681,6 +2009,74 @@ class AtlasKernel:
                     return ToolDecision()
                 if _plan_mode_denies(proxy_runtime, name, args):
                     return ToolDecision()
+                # Atlas policy seam: write checkpoints, path containment, SSH
+                # patch restrictions and user tool hooks. Approval prompting is
+                # left to the kernel's existing approval block below so a call
+                # is never asked twice.
+                if hasattr(agent, "_checkpoint_path") and hasattr(agent, "checkpoints"):
+                    try:
+                        from atlas.engine import atlas_policy
+
+                        policy_result = await asyncio.to_thread(
+                            atlas_policy.pre_tool_call, name, copy.deepcopy(args),
+                            session_id=session_id, tool_call_id=call_id,
+                            enable_approvals=False, enable_checkpoints=False,
+                        )
+                    except (ImportError, OSError, RuntimeError, ValueError, TypeError,
+                            AttributeError, KeyError) as exc:
+                        log.warning("atlas_policy.pre_tool_call_failed", tool=name,
+                                    error=str(exc), exc_info=True)
+                        policy_result = None
+                    if isinstance(policy_result, dict) and policy_result.get("action") == "block":
+                        reason = str(policy_result.get("message") or "Blocked by Atlas policy")
+                        pretool_blocked.add(call_id)
+                        return ToolDecision.deny(reason)
+                # Dangerous-command analyzer: the fail-closed verdict always
+                # blocks, including in full-access runs. "review" is advisory
+                # here (the user already chose a permission mode); the kernel's
+                # approval block below remains the single prompting authority.
+                command = ""
+                if name == "local_exec":
+                    # local_exec carries executable+args, not command/cmd; join
+                    # them or the analyzer sees nothing and the call passes.
+                    executable = str(args.get("executable") or args.get("command") or "")
+                    argv = args.get("args") or args.get("argv")
+                    parts = [str(part) for part in argv] if isinstance(argv, list) else [str(argv)] if argv else []
+                    command = " ".join([part for part in [executable, *parts] if part])
+                elif name in {"terminal", "local_shell", "exec_command",
+                              "execute_command", "run_script", "powershell"}:
+                    command = str(args.get("command") or args.get("cmd") or "")
+                elif name in {"execute_code", "run_code", "node_repl"}:
+                    # Code tools are the same execution surface as a shell; run
+                    # the same fail-closed verdict over their source text.
+                    command = str(args.get("code") or args.get("source") or "")
+                elif name == "local_process" and str(args.get("action") or "") in {"start", "run"}:
+                    executable = str(args.get("executable") or "")
+                    argv = args.get("argv") or args.get("args")
+                    joined = " ".join(str(part) for part in argv) if isinstance(argv, list) else str(argv or "")
+                    command = " ".join(part for part in [executable, joined] if part)
+                    command = command or str(args.get("command") or args.get("cmd") or "")
+                if command:
+                    try:
+                        from atlas.safety.command_approval import analyze_command
+
+                        assessment = analyze_command(command, cwd=request.workspace or None)
+                    except (ImportError, OSError, RuntimeError, ValueError, TypeError) as exc:
+                        log.warning("command_approval.analyzer_failed", tool=name,
+                                    error=str(exc), exc_info=True)
+                        assessment = None
+                    if assessment is not None and assessment.verdict == "deny":
+                        detail = "; ".join(
+                            f"{finding.dimension}:{finding.severity}"
+                            for finding in assessment.findings[:4]
+                        ) or "unresolved command"
+                        reason = (
+                            "The command was denied by the Atlas command-approval "
+                            f"analyzer ({detail}). Rephrase it as a simpler, explicit "
+                            "command or ask the user to run it manually."
+                        )
+                        pretool_blocked.add(call_id)
+                        return ToolDecision.deny(reason)
                 pre_tool = await self._run_hook(request, "PreToolUse", {
                     "tool_name": name, "tool_use_id": call_id,
                     "tool_input": copy.deepcopy(args), "conversation_id": session_id,
@@ -1917,10 +2313,16 @@ class AtlasKernel:
                             "_approval_resource": str(permission_hook.get("resource")
                                                       or pre_tool.get("resource") or ""),
                         }
+                        approval_started = time.monotonic()
                         choice = approval_callback(approval_id, name, approval_args)
                         if hasattr(choice, "__await__"):
                             choice = await choice
                         outcome = normalize_approval(choice)
+                        _record_approval_fact(
+                            turn_id=run_id, approval_id=approval_id, tool_name=name,
+                            decision=outcome,
+                            wait_ms=int((time.monotonic() - approval_started) * 1000),
+                        )
                         if outcome != APPROVAL_ALLOWED:
                             # A timeout / missing channel is not a refusal: the
                             # model must not conclude the user said no.
@@ -1946,11 +2348,21 @@ class AtlasKernel:
                 ) is not None
                 if (sandbox_escalation_requested and not callable(sandbox_callback)
                         and not native_sandbox_available):
+                    sandbox_approval_started = time.monotonic()
                     authorization = await authorize_local_sandbox_request(
                         tool_args, getattr(proxy_runtime, "approval_callback", None),
                         tool_name=name, tool_call_id=call_id,
                         sandbox_executor_available=False,
                     )
+                    if authorization.get("approval_outcome"):
+                        _record_approval_fact(
+                            turn_id=run_id,
+                            approval_id=f"approval:{call_id}:sandbox",
+                            tool_name=name,
+                            decision=str(authorization["approval_outcome"]),
+                            wait_ms=int(
+                                (time.monotonic() - sandbox_approval_started) * 1000),
+                        )
                     if authorization.get("is_error"):
                         record("tool_blocked", tool_call_id=call_id, name=name,
                                decision="sandbox_escalation_unavailable",
@@ -2007,6 +2419,7 @@ class AtlasKernel:
                 result_stage=result_stage,
             )
             context_manager = ContextManager(raw_config, output_dir=run_dir / "compact-output")
+            refill_breaker = rapid_refill_breaker_for(session_id, raw_config)
             def context_remaining_callback() -> dict[str, Any]:
                 budget = context_manager.budget(model_window)
                 used = estimate_tokens(messages)
@@ -2238,6 +2651,7 @@ class AtlasKernel:
             final_response = ""
             steer_target = _SteerTarget()
             steer_messages: list[str] = []
+            continuation_gate = TargetContinuationGate()
             pending_nudges: list[dict[str, str]] = []
             # Images returned by tools, keyed by tool_call_id. SessionDB only
             # persists text, so these are reattached to the reloaded tool
@@ -2313,6 +2727,31 @@ class AtlasKernel:
                     if steer is not None:
                         accepted.append(steer)
                 return accepted
+
+            async def continuation_slot(reason: str) -> bool:
+                """Whether one synthesized continuation may proceed now.
+
+                Pending steer/inbox input outranks it (ZCode's
+                ``runtimeCommandQueue.hasPending`` rule). Returning false here
+                does not end the turn: the caller falls through to the pending
+                input, which owns the next model request.
+                """
+                pending = await pending_continuation_inputs(request, inbox)
+                decision = continuation_gate.evaluate(pending, reason=reason)
+                if decision == "deferred":
+                    record("target_continuation_deferred", reason=reason,
+                           pending=pending, deferrals=continuation_gate.deferrals)
+                elif decision == "resumed":
+                    record("target_continuation_resumed", reason=reason,
+                           resumes=continuation_gate.resumes)
+                    await event_queue.put({
+                        "type": "run.recovery.notice",
+                        "data": {
+                            "message": "待处理的用户输入已清空，自动续跑恢复。",
+                            "target_continuation": "resumed",
+                        },
+                    })
+                return decision != "deferred"
 
             previous_turn_model = selected_model
             for turn_index in range(max_turns):
@@ -2630,7 +3069,55 @@ class AtlasKernel:
                         })
                         inbox_items_in_flight[item.event_id] = item
                 compaction_started = time.monotonic()
-                compaction = await prepare_compaction()
+                # ZCode rapid-refill breaker: decide *before* paying for a
+                # summary. A context that refills within fewer than the tool
+                # turn threshold after each compaction cannot be fixed by
+                # compacting again; stop and tell the model why.
+                pre_state = context_manager.warning_state(
+                    estimate_tokens(messages), model_window,
+                )
+                compact_due = bool(
+                    pre_state["is_above_auto_compact"]
+                    or pre_state["is_at_blocking_limit"]
+                )
+                refill_decision = refill_breaker.evaluate(compact_due=compact_due)
+                if refill_decision["should_block"]:
+                    refill_breaker.trip()
+                    record("compaction_rapid_refill_blocked", **refill_decision)
+                    yield emit("run.recovery.notice", data={
+                        "message": (
+                            "自动压缩已停止：压缩后上下文在很少的工具轮内再次膨胀，"
+                            "连续多次如此。可能有单个文件或工具输出过大；请分块读取或开新会话。"
+                        ),
+                        "compaction": "rapid_refill_blocked",
+                        **refill_decision,
+                    })
+                    raise ModelCallError(
+                        "Autocompact stopped because the context refilled within fewer than "
+                        f"{refill_decision['tool_turn_threshold']} tool turns after compaction "
+                        f"{refill_decision['max_consecutive']} times in a row. A file or tool "
+                        "output may be too large. Read it in smaller chunks, or start a new session.",
+                        category="context_budget",
+                    )
+                if refill_decision["cooldown_active"]:
+                    # Cooldown suppresses only the automatic path. A provider
+                    # overflow still force-compacts below (recovery of the
+                    # in-flight request is not the cycle this breaker guards).
+                    record("compaction_rapid_refill_cooldown", **refill_decision)
+                    yield emit("run.recovery.notice", data={
+                        "message": "自动压缩处于冷却期，本轮跳过自动压缩。",
+                        "compaction": "rapid_refill_cooldown",
+                        **refill_decision,
+                    })
+                    size = estimate_tokens(messages)
+                    compaction = CompactionResult(
+                        copy.deepcopy(messages), "none", size, size,
+                        context_manager.budget(model_window),
+                    )
+                else:
+                    compaction = await prepare_compaction()
+                    if compaction.method not in {"none", "microcompact"}:
+                        refill_breaker.record_compaction(refill_decision)
                 if turn_index == 0:
                     prep_mark("compaction")
                 if compaction.method != "none":
@@ -2709,7 +3196,7 @@ class AtlasKernel:
                         })
                         and tool_allowed(str(schema["function"]["name"]), tool_allow, tool_deny)
                         and runtime_tool_allowed(runtime, str(schema["function"]["name"]))
-                        and not (read_only and schema["function"]["name"] == "workflow")
+                        and not (read_only and schema["function"]["name"] in {"workflow", "CreateWorkflow"})
                     ],
                     sort=False,
                 )
@@ -3367,9 +3854,44 @@ class AtlasKernel:
                             inbox_items_in_flight.pop(item.event_id, None)
                     if (response.finish_reason in {"length", "max_tokens"}
                             and not response.tool_calls):
-                        if await recover_output_limit(response.text, "finish_reason"):
-                            continue
-                        record("output_limit_recovery_exhausted", chars=len(response.text))
+                        # HPACK-05 recovery policy decides whether another call is
+                        # useful and how much extra output room to ask for.
+                        decision = None
+                        try:
+                            from atlas.engine.kernel.recovery_policy import (
+                                TruncationKind,
+                                classify_truncation,
+                            )
+
+                            decision = classify_truncation(
+                                finish_reason=response.finish_reason,
+                                content=response.text,
+                                has_tool_calls=bool(response.tool_calls),
+                                reasoning=response.reasoning_content,
+                                prompt_tokens=getattr(response, "prompt_tokens", None),
+                                context_tokens=model_window,
+                                continuation_count=output_recovery_count,
+                                requested_cap=output_token_limit,
+                                model_output_limit=getattr(
+                                    response, "max_output_tokens", None,
+                                ),
+                            )
+                        except (ImportError, ValueError, TypeError, AttributeError):
+                            decision = None
+                        if decision is not None and decision.kind == TruncationKind.STOP:
+                            record("output_limit_recovery_stopped", reason=decision.reason,
+                                   chars=len(response.text))
+                        else:
+                            if (decision is not None and decision.boosted_output_cap
+                                    and decision.boosted_output_cap > output_token_limit):
+                                output_token_limit = decision.boosted_output_cap
+                            reason = (
+                                f"finish_reason:{decision.reason}" if decision is not None
+                                else "finish_reason"
+                            )
+                            if await recover_output_limit(response.text, reason):
+                                continue
+                            record("output_limit_recovery_exhausted", chars=len(response.text))
                     if not response.tool_calls and request.steer_queue and not request.steer_queue.empty():
                         # Let the current model response finish; then persist it and
                         # inject queued user input before starting the next request.
@@ -3452,7 +3974,8 @@ class AtlasKernel:
                                 if isinstance(path, str) and requires_verification(path)
                             })
                             if (verify_paths
-                                    and app_config.get("agent.verify_before_stop", True)):
+                                    and app_config.get("agent.verify_before_stop", True)
+                                    and await continuation_slot("verification_nudge")):
                                 # This is the stop gate the legacy policy hook used
                                 # to provide: accept one more model turn whose only
                                 # job is to verify the code it just changed.
@@ -3482,29 +4005,35 @@ class AtlasKernel:
                     })
                     stop_blocked = bool(stop_hook.get("blocked")) or stop_hook.get("continue") is False
                     if stop_blocked and not stop_hook_active:
-                        stop_hook_active = True
-                        if final_response:
-                            blocked_response = {
-                                "role": "assistant", "content": final_response,
-                            }
-                            pending_stop_responses.append(blocked_response)
-                            messages.append(copy.deepcopy(blocked_response))
-                        feedback = str(stop_hook.get("reason") or
-                                       stop_hook.get("additional_context") or
-                                       stop_hook.get("feedback") or
-                                       "Stop hook requested another assistant response.")
-                        queue_nudge(feedback)
-                        record("hook_blocked", hook="Stop", reason=feedback,
-                               stop_hook_active=True)
-                        yield emit("run.recovery.notice", data={"message": feedback})
-                        continue
+                        if not await continuation_slot("stop_hook"):
+                            # The pending steer/inbox input owns the next model
+                            # request; do not synthesize the hook continuation.
+                            stop_blocked = False
+                        else:
+                            stop_hook_active = True
+                            if final_response:
+                                blocked_response = {
+                                    "role": "assistant", "content": final_response,
+                                }
+                                pending_stop_responses.append(blocked_response)
+                                messages.append(copy.deepcopy(blocked_response))
+                            feedback = str(stop_hook.get("reason") or
+                                           stop_hook.get("additional_context") or
+                                           stop_hook.get("feedback") or
+                                           "Stop hook requested another assistant response.")
+                            queue_nudge(feedback)
+                            record("hook_blocked", hook="Stop", reason=feedback,
+                                   stop_hook_active=True)
+                            yield emit("run.recovery.notice", data={"message": feedback})
+                            continue
                     if stop_blocked:
                         record("hook_block_ignored", hook="Stop",
                                reason=str(stop_hook.get("reason") or ""),
                                stop_hook_active=True)
                     if (not stop_blocked
                             and unfulfilled_action_continuations < MAX_UNFULFILLED_ACTION_CONTINUATIONS
-                            and _is_unfulfilled_action_intent(final_response)):
+                            and _is_unfulfilled_action_intent(final_response)
+                            and await continuation_slot("unfulfilled_action")):
                         unfulfilled_action_continuations += 1
                         continuation = (
                             "You just stated an intention to act, but this run has not made any tool call "
@@ -3532,6 +4061,33 @@ class AtlasKernel:
                             "message": "模型只表态未执行操作，内核正在续跑原任务。",
                             "attempt": unfulfilled_action_continuations,
                             "max_attempts": MAX_UNFULFILLED_ACTION_CONTINUATIONS,
+                        })
+                        state.streamed_text = ""
+                        state.streamed_reasoning = ""
+                        state.streamed_refusal = ""
+                        state.streamed_tool_calls.clear()
+                        transition(RunPhase.AWAITING_MODEL_RESPONSE)
+                        continue
+                    if continuation_gate.deferred:
+                        # Every synthesized continuation point was skipped
+                        # because pending input exists. Persist this answer, then
+                        # let the next iteration drain the input before the model
+                        # runs again; the gate clears itself on the next slot.
+                        if final_response:
+                            await persist_async("assistant", final_response, {
+                                "kernel_run_id": run_id,
+                                "finish_reason": "target_continuation_deferred",
+                            })
+                        record("target_continuation_yielded",
+                               reason=continuation_gate.reason,
+                               deferrals=continuation_gate.deferrals)
+                        await event_queue.put({
+                            "type": "run.recovery.notice",
+                            "data": {
+                                "message": "检测到待处理的用户输入，自动续跑已让位。",
+                                "target_continuation": "deferred",
+                                "deferrals": continuation_gate.deferrals,
+                            },
                         })
                         state.streamed_text = ""
                         state.streamed_reasoning = ""
@@ -3637,6 +4193,23 @@ class AtlasKernel:
                     for result in results:
                         receipt = result.receipt.as_dict()
                         receipts.append(receipt)
+                        # One fact per call id; the receipt carries the scheduler's
+                        # real duration, including denials and failures.
+                        try:
+                            _record_tool_fact(
+                                turn_id=run_id,
+                                call_id=result.call_id,
+                                tool_name=result.name,
+                                duration_ms=int(receipt.get("duration_ms") or 0),
+                                status=str(receipt.get("state") or ""),
+                                error_kind=str(receipt.get("error_code") or ""),
+                            )
+                        except Exception:  # noqa: BLE001
+                            log.warning(
+                                "kernel.tool_usage_record_failed",
+                                extra={"run_id": run_id, "tool_call_id": result.call_id},
+                                exc_info=True,
+                            )
                         tool_args = tool_inputs.get(result.call_id, next(
                             (call["args"] for call in calls if call["id"] == result.call_id), {}
                         ))
@@ -3834,6 +4407,8 @@ class AtlasKernel:
                 transition(RunPhase.AGGREGATING_RESULTS)
                 for result_event in await consume_tool_results(results):
                     yield result_event
+                if results:
+                    refill_breaker.record_tool_turn()
                 # Inputs received during a tool batch stay queued until all tool
                 # results are recorded. Inject them at this boundary so they are
                 # present in the next model request without interrupting tools.
@@ -4163,6 +4738,16 @@ class AtlasKernel:
         if tool_mode == "ptc" and nested and name in {"execute_code", "run_code"}:
             return {"content": "Nested code execution is disabled in PTC mode.",
                     "is_error": True, "outcome": "denied"}
+        # External-Agent file aliases: the kernel edit manager owns ``write`` and
+        # ``edit``. Models and imported conversations still emit the historical
+        # ``write_file`` / ``edit_file`` names; map them before the registry
+        # fallback can turn them into "Unknown tool".
+        if name in {"write_file", "edit_file"}:
+            alias = "write" if name == "write_file" else "edit"
+            arguments = dict(arguments)
+            if alias == "write" and "content" not in arguments and "text" in arguments:
+                arguments["content"] = arguments.get("text", "")
+            name = alias
         if name == "run_code" and tool_mode != "ptc":
             return {"content": "run_code is available only in PTC mode.",
                     "is_error": True, "outcome": "denied"}
@@ -4275,10 +4860,17 @@ class AtlasKernel:
             })
             approval_args = {**dict(arguments), "_approval_reason": reason,
                              "_approval_scope": "this tool call"}
+            approval_started = time.monotonic()
             decision = approval(approval_id, name, approval_args)
             if hasattr(decision, "__await__"):
                 decision = await decision
-            return normalize_approval(decision) == APPROVAL_ALLOWED
+            outcome = normalize_approval(decision)
+            _record_approval_fact(
+                turn_id=str(getattr(runtime, "run_id", "") or ""),
+                approval_id=approval_id, tool_name=name, decision=outcome,
+                wait_ms=int((time.monotonic() - approval_started) * 1000),
+            )
+            return outcome == APPROVAL_ALLOWED
 
         if name == "browser_use":
             operation = str(arguments.get("operation") or "").strip().lower()
@@ -4343,6 +4935,10 @@ class AtlasKernel:
 
             return await f1_d_dispatch(name, arguments, agent, runtime)
 
+        if name == "node_repl":
+            from atlas.engine.tools.node_repl_tool import dispatch_node_repl
+
+            return await dispatch_node_repl(arguments, runtime)
         if name in {
             "workflow_run_manage", "workspace_session_manage", "workspace_worktree_manage",
             "model_provider_discovery", "workspace_app_manage", "visualization_artifact",
@@ -4631,8 +5227,17 @@ class AtlasKernel:
                     "arguments": dict(tool_arguments),
                     "reason": "Plugin management can change or execute installed code.",
                 })
+                approval_started = time.monotonic()
                 choice = approval(approval_id, tool_name, dict(tool_arguments))
-                return await choice if hasattr(choice, "__await__") else choice
+                if hasattr(choice, "__await__"):
+                    choice = await choice
+                _record_approval_fact(
+                    turn_id=str(getattr(runtime, "run_id", "") or ""),
+                    approval_id=approval_id, tool_name=tool_name,
+                    decision=normalize_approval(choice),
+                    wait_ms=int((time.monotonic() - approval_started) * 1000),
+                )
+                return choice
 
             # Permission-preset translation for the adapter contract: read-only
             # runs deny mutations outright; full-access runs are the documented
@@ -4747,6 +5352,26 @@ class AtlasKernel:
             except ValueError as exc:
                 return {"content": str(exc), "is_error": True, "outcome": "failed"}
             return {"content": json.dumps(recorded, ensure_ascii=False), "data": recorded,
+                    "outcome": "completed"}
+        if name == "memory_forget":
+            from atlas.memory.library import get_library
+
+            library = get_library()
+            if library is None:
+                return {"content": "The memory library is turned off.", "is_error": True}
+            entry_id = str(arguments.get("id") or "").strip()
+            if not entry_id:
+                return {"content": "memory_forget requires the exact id returned by memory_search.",
+                        "is_error": True, "outcome": "failed"}
+            try:
+                forgotten = await asyncio.to_thread(library.forget_entry, entry_id)
+            except KeyError:
+                return {"content": "No memory entry has that id. Search the library again for the exact id.",
+                        "is_error": True, "outcome": "failed"}
+            except (ValueError, OSError) as exc:
+                return {"content": f"{type(exc).__name__}: {exc}", "is_error": True,
+                        "outcome": "failed"}
+            return {"content": json.dumps(forgotten, ensure_ascii=False), "data": forgotten,
                     "outcome": "completed"}
         if name == "tool_search":
             from atlas.engine.kernel.tools import kernel_tool_schemas
@@ -5166,19 +5791,20 @@ class AtlasKernel:
                 max_tokens=int(arguments.get("max_tokens", 2048)),
             )
             return {"content": result, "outcome": "completed"}
-        if name == "workflow":
-            from atlas.engine.kernel.workflow_tool import execute_workflow_tool
+        if name in {"workflow", "CreateWorkflow", "EvalWorkflowSnippet"}:
+            from atlas.engine.kernel.workflow_tool import WORKFLOW_TOOL_EXECUTORS
 
-            result = await execute_workflow_tool(
+            result = await WORKFLOW_TOOL_EXECUTORS[name](
                 agent,
                 runtime,
                 arguments,
                 usage_callback=getattr(runtime, "workflow_usage_callback", None),
             )
+            failed = result.get("status") == "failed" or result.get("ok") is False
             return {
                 "content": json.dumps(result, ensure_ascii=False),
                 "data": result,
-                "outcome": "failed" if result.get("status") == "failed" else "completed",
+                "outcome": "failed" if failed else "completed",
             }
 
         from langchain_core.messages import AIMessage

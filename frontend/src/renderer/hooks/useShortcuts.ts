@@ -1,3 +1,4 @@
+import { localizeTable } from '../services/i18n';
 import { useEffect, useRef } from 'react';
 import { comboFromEvent, shortcutSignature } from '../services/shortcuts';
 
@@ -209,13 +210,13 @@ export function installShortcutListener(
 }
 
 /** The bindings this wave wires; ids are namespaced so callers can route them. */
-export const ATLAS_SHORTCUT_ACTIONS = [
+export const ATLAS_SHORTCUT_ACTIONS = localizeTable([
   { id: 'terminal.toggle', combo: ['Ctrl+`'], description: '打开/关闭终端面板' },
   { id: 'terminal.new-tab', combo: ['Ctrl+Shift+T'], description: '新建终端标签' },
   { id: 'terminal.close-tab', combo: ['Ctrl+Shift+X'], description: '关闭当前终端标签' },
   { id: 'sidebar.toggle', combo: ['Ctrl+B'], description: '折叠/展开侧栏' },
   { id: 'composer.focus', combo: ['Ctrl+L'], description: '聚焦输入框' },
-] as const;
+] as const);
 
 export type AtlasShortcutId = (typeof ATLAS_SHORTCUT_ACTIONS)[number]['id'];
 

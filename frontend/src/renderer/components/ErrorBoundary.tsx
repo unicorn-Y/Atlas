@@ -1,3 +1,4 @@
+import { t } from '../services/i18n';
 import { Component, Fragment, useState, type ErrorInfo, type ReactNode } from 'react';
 import { CircleCheck, RotateCcw, TriangleAlert } from 'lucide-react';
 import { cn } from '../ui/cn';
@@ -89,7 +90,7 @@ function LoadFailedFallback({
             {label ? <span className="text-fg-3"> · {label}</span> : null}
           </div>
           <div className={cn('mt-0.5 text-fg-3', compact ? 'text-[11.5px]' : 'text-[12.5px]')}>
-            可以重试；如果一直失败，展开详情看原因。
+            {t("可以重试；如果一直失败，展开详情看原因。")}
           </div>
         </div>
       </div>
@@ -101,7 +102,7 @@ function LoadFailedFallback({
           className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-brand px-2.5 text-[12.5px] font-medium text-on-primary hover:brightness-[1.06]"
         >
           <RotateCcw className="size-3.5" aria-hidden />
-          重试
+          {t("重试")}
         </button>
         <button
           type="button"
@@ -109,7 +110,7 @@ function LoadFailedFallback({
           aria-expanded={open}
           className="inline-flex h-7 items-center rounded-lg px-2.5 text-[12.5px] text-fg-2 hover:bg-hover hover:text-fg"
         >
-          {open ? '收起详情' : '查看详情'}
+          {open ? t("收起详情") : t("查看详情")}
         </button>
         {open ? (
           <button
@@ -118,7 +119,7 @@ function LoadFailedFallback({
             className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[12.5px] text-fg-2 hover:bg-hover hover:text-fg"
           >
             {copied ? <CircleCheck className="size-3.5 text-ok" aria-hidden /> : null}
-            {copied ? '已复制' : '复制错误信息'}
+            {copied ? t("已复制") : t("复制错误信息")}
           </button>
         ) : null}
       </div>

@@ -1,3 +1,4 @@
+import { localizeTable } from '../services/i18n';
 /**
  * The complete set of modules the renderer boot runtime may assemble.
  *
@@ -56,7 +57,7 @@ function applyBootstrapFontsReadiness(context: BootModuleContext): Promise<void>
   return Promise.race([fonts.ready.then(() => undefined), delay(1500)]);
 }
 
-export const LOCAL_BOOT_MODULES = {
+export const LOCAL_BOOT_MODULES = localizeTable({
   'atlas.shell.styles': {
     id: 'atlas.shell.styles',
     description: '等待本地构建样式表可用（bootstrap）',
@@ -94,7 +95,7 @@ export const LOCAL_BOOT_MODULES = {
       };
     },
   },
-} satisfies LocalBootModuleTable;
+} satisfies LocalBootModuleTable);
 
 export type LocalBootModuleId = keyof typeof LOCAL_BOOT_MODULES;
 

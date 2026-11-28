@@ -32,9 +32,10 @@ import secrets
 import socket
 import threading
 import time
+from collections import deque
 from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from atlas.config import DATA_ROOT
@@ -885,6 +886,457 @@ async def follow(
     finally:
         with _POLICY_LOCK:
             _FOLLOWERS.discard(follower)
+
+
+# ---------------------------------------------------------------------------
+# Replayable per-conversation event buffer (mobile /ws/remote/replay)
+# ---------------------------------------------------------------------------
+#
+# Desktop keeps talking to the continuous ``/ws/chat`` stream: it sees live
+# run events while the run exists. A mobile page can disappear for minutes,
+# so the remote surface keeps a small, bounded tail per conversation and lets
+# the client resume from its last applied sequence. The buffer is deliberately
+# lossy: when the requested gap has already fallen out of the tail the server
+# answers with a snapshot (and the page reloads the stored transcript) instead
+# of pretending it can replay history it no longer holds.
+
+REPLAY_MAX_EVENTS = 256
+REPLAY_MAX_BYTES = 1_000_000
+REPLAY_MAX_CONVERSATIONS = 512
+REPLAY_IDLE_TTL = 30 * 60.0
+REPLAY_SUBSCRIBER_QUEUE = 512
+
+
+@dataclass(slots=True)
+class _BufferedEvent:
+    frame: dict[str, Any]
+    size: int
+
+
+@dataclass(slots=True)
+class _ConversationReplay:
+    frames: deque[_BufferedEvent] = field(default_factory=deque)
+    next_sequence: int = 1
+    bytes: int = 0
+    last_active: float = 0.0
+
+
+class ReplayFollower:
+    """One live tail reader for one conversation."""
+
+    __slots__ = ("conversation_id", "_loop", "_queue", "_closed", "_on_close")
+
+    def __init__(
+        self,
+        conversation_id: str,
+        loop: asyncio.AbstractEventLoop,
+        on_close: Callable[[ReplayFollower], None],
+    ) -> None:
+        self.conversation_id = conversation_id
+        self._loop = loop
+        self._queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(REPLAY_SUBSCRIBER_QUEUE)
+        self._closed = False
+        self._on_close = on_close
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+    def offer(self, frame: dict[str, Any]) -> None:
+        if self._closed:
+            return
+        try:
+            self._loop.call_soon_threadsafe(self._deliver, frame)
+        except RuntimeError:  # the reader's loop is gone
+            pass
+
+    def _deliver(self, frame: dict[str, Any]) -> None:
+        if self._closed:
+            return
+        try:
+            self._queue.put_nowait(frame)
+        except asyncio.QueueFull:
+            # A slow mobile client can always repair the gap with resume: the
+            # bound is per reader, the durable tail is per conversation.
+            pass
+
+    async def get(self, timeout: float | None = None) -> dict[str, Any] | None:
+        try:
+            if timeout is None:
+                return await self._queue.get()
+            return await asyncio.wait_for(self._queue.get(), timeout)
+        except TimeoutError:
+            return None
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._on_close(self)
+
+
+class ReplayLog:
+    """Bounded event tails plus live followers, keyed by conversation id."""
+
+    def __init__(
+        self,
+        *,
+        max_events: int = REPLAY_MAX_EVENTS,
+        max_bytes: int = REPLAY_MAX_BYTES,
+        max_conversations: int = REPLAY_MAX_CONVERSATIONS,
+        idle_ttl: float = REPLAY_IDLE_TTL,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        self.max_events = max(1, int(max_events))
+        self.max_bytes = max(0, int(max_bytes))
+        self.max_conversations = max(1, int(max_conversations))
+        self.idle_ttl = max(0.0, float(idle_ttl))
+        self.clock = clock
+        self._lock = threading.RLock()
+        self._entries: dict[str, _ConversationReplay] = {}
+        self._subscribers: dict[str, set[ReplayFollower]] = {}
+
+    # -- append ---------------------------------------------------------
+    def append(
+        self, conversation_id: str, event: str, data: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        cid = str(conversation_id or "").strip()[:256]
+        if not cid:
+            raise ValueError("replay event needs a conversation id")
+        now = self.clock()
+        with self._lock:
+            self._prune_locked(now)
+            entry = self._entries.get(cid)
+            if entry is None:
+                entry = _ConversationReplay(last_active=now)
+                self._entries[cid] = entry
+                self._evict_conversations_locked()
+            sequence = entry.next_sequence
+            entry.next_sequence += 1
+            frame: dict[str, Any] = {
+                "type": "event",
+                "mode": "replayable",
+                "conversation_id": cid,
+                "event": str(event),
+                "data": dict(data or {}),
+                "sequence": sequence,
+                "timestamp": now,
+            }
+            size = _frame_bytes(frame)
+            entry.frames.append(_BufferedEvent(frame, size))
+            entry.bytes += size
+            entry.last_active = now
+            while len(entry.frames) > self.max_events or (
+                self.max_bytes and entry.bytes > self.max_bytes
+            ):
+                evicted = entry.frames.popleft()
+                entry.bytes = max(0, entry.bytes - evicted.size)
+                if not entry.frames:
+                    break
+            followers = tuple(self._subscribers.get(cid, ()))
+        for follower in followers:
+            follower.offer(frame)
+        return frame
+
+    def _frame_bytes(self, frame: Mapping[str, Any]) -> int:
+        return _frame_bytes(frame)
+
+    # -- reads ----------------------------------------------------------
+    def resume(
+        self,
+        conversation_id: str,
+        after_sequence: int = 0,
+        watermark: int | None = None,
+        limit: int | None = None,
+    ) -> dict[str, Any]:
+        cid = str(conversation_id or "").strip()[:256]
+        try:
+            after = max(0, int(after_sequence or 0))
+        except (TypeError, ValueError):
+            after = 0
+        try:
+            mark = None if watermark is None else max(0, int(watermark))
+        except (TypeError, ValueError):
+            mark = None
+        size = max(1, min(int(limit or self.max_events), 500))
+        now = self.clock()
+        with self._lock:
+            self._prune_locked(now)
+            entry = self._entries.get(cid)
+            if entry is None:
+                return {
+                    "type": "snapshot",
+                    "mode": "replayable",
+                    "conversation_id": cid,
+                    "watermark": 0,
+                    "oldest_sequence": 0,
+                    "events": [],
+                    "gap": True,
+                    "reason": "no-buffer",
+                    "requested_after": after,
+                    "has_more": False,
+                    "generated_at": now,
+                }
+            frames = tuple(entry.frames)
+            latest = entry.next_sequence - 1
+            oldest = frames[0].frame["sequence"] if frames else latest + 1
+            if (mark is not None and mark > latest) or after > latest:
+                return self._snapshot_locked(
+                    cid, frames, latest, oldest, now,
+                    reason="client-ahead", after=after, reset=True,
+                )
+            effective = max(after, mark or 0)
+            if after < oldest - 1:
+                return self._snapshot_locked(
+                    cid, frames, latest, oldest, now,
+                    reason="buffer-gap", after=after,
+                )
+            if not frames and effective < latest:
+                return self._snapshot_locked(
+                    cid, frames, latest, oldest, now,
+                    reason="buffer-gap", after=after,
+                )
+            selected = [
+                item.frame for item in frames if int(item.frame["sequence"]) > effective
+            ]
+            has_more = len(selected) > size
+            if has_more:
+                selected = selected[:size]
+            return {
+                "type": "replay",
+                "mode": "replayable",
+                "conversation_id": cid,
+                "from_sequence": effective,
+                "next_sequence": (
+                    int(selected[-1]["sequence"]) if selected else effective
+                ),
+                "watermark": latest,
+                "oldest_sequence": oldest,
+                "events": selected,
+                "gap": False,
+                "has_more": has_more,
+                "generated_at": now,
+            }
+
+    def snapshot(self, conversation_id: str, limit: int | None = None) -> dict[str, Any]:
+        cid = str(conversation_id or "").strip()[:256]
+        size = max(1, min(int(limit or self.max_events), 500))
+        now = self.clock()
+        with self._lock:
+            self._prune_locked(now)
+            entry = self._entries.get(cid)
+            if entry is None:
+                return {
+                    "type": "snapshot",
+                    "mode": "replayable",
+                    "conversation_id": cid,
+                    "watermark": 0,
+                    "oldest_sequence": 0,
+                    "events": [],
+                    "gap": True,
+                    "reason": "no-buffer",
+                    "has_more": False,
+                    "generated_at": now,
+                }
+            frames = tuple(entry.frames)
+            latest = entry.next_sequence - 1
+            oldest = frames[0].frame["sequence"] if frames else latest + 1
+            return self._snapshot_locked(
+                cid, frames, latest, oldest, now,
+                reason="snapshot", after=None, limit=size,
+            )
+
+    def _snapshot_locked(
+        self,
+        cid: str,
+        frames: tuple[_BufferedEvent, ...],
+        latest: int,
+        oldest: int,
+        now: float,
+        *,
+        reason: str,
+        after: int | None,
+        limit: int | None = None,
+        reset: bool = False,
+    ) -> dict[str, Any]:
+        tail = frames[-limit:] if limit else frames
+        return {
+            "type": "snapshot",
+            "mode": "replayable",
+            "conversation_id": cid,
+            "watermark": latest,
+            "oldest_sequence": oldest,
+            "events": [item.frame for item in tail],
+            "gap": True,
+            "reason": reason,
+            "requested_after": after,
+            "reset": bool(reset),
+            "has_more": False,
+            "generated_at": now,
+        }
+
+    def watermark(self, conversation_id: str) -> int:
+        cid = str(conversation_id or "").strip()[:256]
+        now = self.clock()
+        with self._lock:
+            self._prune_locked(now)
+            entry = self._entries.get(cid)
+            return 0 if entry is None else entry.next_sequence - 1
+
+    # -- followers ------------------------------------------------------
+    def subscribe(self, conversation_id: str) -> ReplayFollower:
+        cid = str(conversation_id or "").strip()[:256]
+        loop = asyncio.get_running_loop()
+        follower = ReplayFollower(cid, loop, self._discard)
+        with self._lock:
+            self._subscribers.setdefault(cid, set()).add(follower)
+        return follower
+
+    def _discard(self, follower: ReplayFollower) -> None:
+        with self._lock:
+            subscribers = self._subscribers.get(follower.conversation_id)
+            if not subscribers:
+                return
+            subscribers.discard(follower)
+            if not subscribers:
+                self._subscribers.pop(follower.conversation_id, None)
+
+    # -- maintenance ----------------------------------------------------
+    def _prune_locked(self, now: float) -> None:
+        if self.idle_ttl <= 0:
+            return
+        for cid, entry in list(self._entries.items()):
+            if cid in self._subscribers:
+                continue
+            if now - entry.last_active > self.idle_ttl:
+                self._entries.pop(cid, None)
+
+    def _evict_conversations_locked(self) -> None:
+        while len(self._entries) > self.max_conversations:
+            oldest = min(
+                (
+                    (entry.last_active, cid)
+                    for cid, entry in self._entries.items()
+                    if cid not in self._subscribers
+                ),
+                default=None,
+            )
+            if oldest is None:
+                return
+            self._entries.pop(oldest[1], None)
+
+    def state(self, conversation_id: str | None = None) -> dict[str, Any]:
+        """Test/observability view without any event payloads."""
+
+        now = self.clock()
+        with self._lock:
+            self._prune_locked(now)
+            if conversation_id is not None:
+                cid = str(conversation_id).strip()[:256]
+                entry = self._entries.get(cid)
+                if entry is None:
+                    return {}
+                frames = tuple(entry.frames)
+                return {
+                    "conversation_id": cid,
+                    "events": len(frames),
+                    "bytes": entry.bytes,
+                    "watermark": entry.next_sequence - 1,
+                    "oldest_sequence": frames[0].frame["sequence"] if frames else 0,
+                    "last_active": entry.last_active,
+                    "subscribers": len(self._subscribers.get(cid, ())),
+                }
+            return {
+                "conversations": {
+                    cid: {
+                        "events": len(entry.frames),
+                        "bytes": entry.bytes,
+                        "watermark": entry.next_sequence - 1,
+                    }
+                    for cid, entry in self._entries.items()
+                },
+                "subscribers": {
+                    cid: len(items) for cid, items in self._subscribers.items()
+                },
+                "max_events": self.max_events,
+                "max_bytes": self.max_bytes,
+            }
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+            for followers in self._subscribers.values():
+                for follower in tuple(followers):
+                    follower._closed = True  # noqa: SLF001 - owner-only teardown
+            self._subscribers.clear()
+
+
+def _frame_bytes(frame: Mapping[str, Any]) -> int:
+    try:
+        return len(
+            json.dumps(frame, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        )
+    except (TypeError, ValueError):
+        return len(str(frame).encode("utf-8", "replace"))
+
+
+_REPLAY = ReplayLog()
+
+
+def replay_append(
+    conversation_id: str, event: str, data: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Append one redacted run event to its conversation tail."""
+
+    return _REPLAY.append(conversation_id, event, data)
+
+
+def replay_resume(
+    conversation_id: str,
+    after_sequence: int = 0,
+    watermark: int | None = None,
+    limit: int | None = None,
+) -> dict[str, Any]:
+    """Answer a mobile resume/gap request with a replay or a snapshot."""
+
+    return _REPLAY.resume(conversation_id, after_sequence, watermark, limit)
+
+
+def replay_snapshot(conversation_id: str, limit: int | None = None) -> dict[str, Any]:
+    return _REPLAY.snapshot(conversation_id, limit)
+
+
+def replay_watermark(conversation_id: str) -> int:
+    return _REPLAY.watermark(conversation_id)
+
+
+def subscribe_replay(conversation_id: str) -> ReplayFollower:
+    return _REPLAY.subscribe(conversation_id)
+
+
+def replay_state(conversation_id: str | None = None) -> dict[str, Any]:
+    return _REPLAY.state(conversation_id)
+
+
+def replay_reset_for_tests(
+    *,
+    max_events: int = REPLAY_MAX_EVENTS,
+    max_bytes: int = REPLAY_MAX_BYTES,
+    max_conversations: int = REPLAY_MAX_CONVERSATIONS,
+    idle_ttl: float = REPLAY_IDLE_TTL,
+    clock: Callable[[], float] = time.time,
+) -> ReplayLog:
+    """Replace the process-wide buffer; tests only."""
+
+    global _REPLAY
+    _REPLAY = ReplayLog(
+        max_events=max_events,
+        max_bytes=max_bytes,
+        max_conversations=max_conversations,
+        idle_ttl=idle_ttl,
+        clock=clock,
+    )
+    return _REPLAY
 
 
 class _SessionGrantPolicy:

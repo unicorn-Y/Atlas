@@ -1,3 +1,4 @@
+import { t } from '../../services/i18n';
 import { useCallback, useEffect, useState } from 'react';
 import { Plus, Radio, Trash2 } from 'lucide-react';
 import { agentsApi, channelsApi, type AgentChannelBinding } from '../../services/persistentApi';
@@ -60,7 +61,7 @@ export default function AgentChannelsTab({ apiBaseUrl, agent, onToast }: {
       if (form.mentionNames.trim()) binding.mention_names = form.mentionNames.split(',').map((name) => name.trim().replace(/^@/, '')).filter(Boolean);
       setChannels((await agentsApi.addChannel(base, agentId, binding)).channels);
       setForm({ channel: form.channel, target: '', account: '', mentionNames: '' });
-      onToast('绑定已添加');
+      onToast(t("绑定已添加"));
     } catch (error) { onToast(error instanceof Error ? error.message : String(error)); }
     setBusy(false);
   };
@@ -68,23 +69,23 @@ export default function AgentChannelsTab({ apiBaseUrl, agent, onToast }: {
     setBusy(true);
     try {
       setChannels((await agentsApi.removeChannel(base, agentId, binding.channel, binding.target, binding.account)).channels);
-      onToast('绑定已移除');
+      onToast(t("绑定已移除"));
     } catch (error) { onToast(error instanceof Error ? error.message : String(error)); }
     setBusy(false);
   };
 
   return <div className="grid max-w-[640px] gap-5">
     <p className="m-0 text-[12.5px] leading-[1.6] text-fg-3 [overflow-wrap:anywhere]">
-      绑定后，来自这个渠道 + 目标（群 / 聊天 ID）的消息会交给这个 Agent，而不是主 Atlas。渠道账号的密钥在「设置 → 渠道与 Gateway」里配。
+      {t("绑定后，来自这个渠道 + 目标（群 / 聊天 ID）的消息会交给这个 Agent，而不是主 Atlas。渠道账号的密钥在「设置 → 渠道与 Gateway」里配。")}
     </p>
-    {channels.some((binding) => binding.channel === 'feishu') && <p className="m-0 rounded-lg bg-sunken px-3 py-2 text-[11.5px] text-fg-3">飞书绑定按群组话题隔离上下文；群组话题协作与增量历史开关在「设置 → 渠道与 Gateway → 飞书」配置。</p>}
-    {!!Object.keys(webhookBots).length && <section aria-label="多 Bot Webhook 状态" className="grid gap-1 rounded-xl bg-sunken px-3 py-2.5">
-      <b className="text-[11.5px] text-fg">多 Bot Webhook 状态</b>
-      {Object.entries(webhookBots).map(([bot, health]) => <div key={bot} className="flex flex-wrap gap-x-2 text-[10.5px] text-fg-3"><code>{bot}</code><span>成功 {health.accepted} · 失败 {health.failed}</span>{health.last_delivery_at && <span>最近 {new Date(health.last_delivery_at * 1000).toLocaleString()}</span>}{health.last_error && <span className="text-danger">{health.last_error}</span>}</div>)}
+    {channels.some((binding) => binding.channel === 'feishu') && <p className="m-0 rounded-lg bg-sunken px-3 py-2 text-[11.5px] text-fg-3">{t(`飞书绑定按群组话题隔离上下文；群组话题协作与增量历史开关在「设置 → 渠道与 Gateway → 飞书」配置。`)}</p>}
+    {!!Object.keys(webhookBots).length && <section aria-label={t("多 Bot Webhook 状态")} className="grid gap-1 rounded-xl bg-sunken px-3 py-2.5">
+      <b className="text-[11.5px] text-fg">{t(`多 Bot Webhook 状态`)}</b>
+      {Object.entries(webhookBots).map(([bot, health]) => <div key={bot} className="flex flex-wrap gap-x-2 text-[10.5px] text-fg-3"><code>{bot}</code><span>{t(`成功 ${health.accepted} · 失败 ${health.failed}`)}</span>{health.last_delivery_at && <span>{t(`最近 ${new Date(health.last_delivery_at * 1000).toLocaleString()}`)}</span>}{health.last_error && <span className="text-danger">{health.last_error}</span>}</div>)}
     </section>}
 
-    <section className="grid gap-2" aria-label="已绑定渠道">
-      <SectionTitle hint={<><span className="tabular-nums">{channels.length}</span> 条绑定</>}>入站绑定</SectionTitle>
+    <section className="grid gap-2" aria-label={t("已绑定渠道")}>
+      <SectionTitle hint={<><span className="tabular-nums">{channels.length}</span> {t("条绑定")}</>}>{t(`入站绑定`)}</SectionTitle>
       <div className="overflow-hidden rounded-xl bg-sunken shadow-[inset_0_0_0_1px_var(--line)]">
         {channels.map((binding, index) => <div key={`${binding.channel}:${binding.target}:${index}`}
           className="flex items-center gap-2.5 border-t border-line px-3 py-2 text-[13px] first:border-t-0">
@@ -92,33 +93,33 @@ export default function AgentChannelsTab({ apiBaseUrl, agent, onToast }: {
           <b className="shrink-0 font-medium text-fg">{binding.channel}</b>
           <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-fg-2" title={binding.target}>{binding.target}</span>
           {!!binding.mention_names?.length && <span className="max-w-[40%] shrink-0 truncate text-[11.5px] text-fg-3" title={binding.mention_names.join(' / @')}>@{binding.mention_names.join(' / @')}</span>}
-          {binding.account && <span className="max-w-[28%] shrink-0 truncate text-[11.5px] text-fg-3" title={binding.account}>账号 {binding.account}</span>}
-          <Button size="icon-sm" variant="ghost" aria-label="移除绑定" disabled={busy} onClick={() => void remove(binding)}><Trash2 /></Button>
+          {binding.account && <span className="max-w-[28%] shrink-0 truncate text-[11.5px] text-fg-3" title={binding.account}>{t(`账号 ${binding.account}`)}</span>}
+          <Button size="icon-sm" variant="ghost" aria-label={t("移除绑定")} disabled={busy} onClick={() => void remove(binding)}><Trash2 /></Button>
         </div>)}
-        {!channels.length && <p className="m-0 px-3 py-4 text-[12.5px] text-fg-3">还没有绑定。请选择已注册渠道并填写目标 chat id。</p>}
+        {!channels.length && <p className="m-0 px-3 py-4 text-[12.5px] text-fg-3">{t(`还没有绑定。请选择已注册渠道并填写目标 chat id。`)}</p>}
       </div>
     </section>
 
     <form className="grid gap-2.5" onSubmit={(event) => { event.preventDefault(); void add(); }}>
-      <SectionTitle hint="选一个已注册的渠道">添加绑定</SectionTitle>
+      <SectionTitle hint={t("选一个已注册的渠道")}>{t(`添加绑定`)}</SectionTitle>
       <div className="flex flex-wrap items-end gap-2">
-        <label className="grid gap-1 text-[12.5px] text-fg-2">渠道
+        <label className="grid gap-1 text-[12.5px] text-fg-2">{t("渠道")}
           <select value={form.channel} disabled={!gateway.length} onChange={(event) => patch({ channel: event.target.value })} className={cn(field, 'w-36')}>
-            {!gateway.length && <option value="">暂无已注册渠道</option>}{gateway.map((name) => <option key={name} value={name}>{name}</option>)}
+            {!gateway.length && <option value="">{t(`暂无已注册渠道`)}</option>}{gateway.map((name) => <option key={name} value={name}>{name}</option>)}
           </select>
         </label>
-        <label className="grid min-w-[180px] flex-1 gap-1 text-[12.5px] text-fg-2">目标（chat id / 群 id）
+        <label className="grid min-w-[180px] flex-1 gap-1 text-[12.5px] text-fg-2">{t("目标（chat id / 群 id）")}
           <input required value={form.target} onChange={(event) => patch({ target: event.target.value })} placeholder="123456789" className={cn(field, 'font-mono text-[12px]')} />
         </label>
-        <label className="grid gap-1 text-[12.5px] text-fg-2">账号（可选）
+        <label className="grid gap-1 text-[12.5px] text-fg-2">{t("账号（可选）")}
           <input value={form.account} onChange={(event) => patch({ account: event.target.value })} className={cn(field, 'w-36 text-[12.5px]')} />
         </label>
       </div>
       <div className="flex flex-wrap items-end gap-2">
-        <label className="grid min-w-[200px] flex-1 gap-1 text-[12.5px] text-fg-2">群聊提及名（逗号分隔）
+        <label className="grid min-w-[200px] flex-1 gap-1 text-[12.5px] text-fg-2">{t("群聊提及名（逗号分隔）")}
           <input value={form.mentionNames} onChange={(event) => patch({ mentionNames: event.target.value })} placeholder={`@${agent.id}, ${agent.name}`} className={cn(field, 'text-[12.5px]')} />
         </label>
-        <Button type="submit" variant="secondary" disabled={busy || !form.channel || !gateway.includes(form.channel) || !form.target.trim()}><Plus />添加绑定</Button>
+        <Button type="submit" variant="secondary" disabled={busy || !form.channel || !gateway.includes(form.channel) || !form.target.trim()}><Plus />{t("添加绑定")}</Button>
       </div>
     </form>
   </div>;

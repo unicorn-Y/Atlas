@@ -1,3 +1,4 @@
+import { localizeTable, t } from '../../services/i18n';
 /**
  * Wire contract shared with ``core/atlas/api/voice_router.py``.
  *
@@ -44,7 +45,7 @@ export interface VoiceLimits {
 
 export const DEFAULT_VOICE_LIMITS: VoiceLimits = { maxAudioBytes: 10 * 1024 * 1024, maxDurationSeconds: 60 };
 
-const ERROR_PREFIX: Record<string, string> = {
+const ERROR_PREFIX: Record<string, string> = localizeTable({
   invalid_audio: '录音格式无效',
   unsupported_audio: '录音格式不受支持',
   audio_too_large: '录音文件过大',
@@ -54,7 +55,7 @@ const ERROR_PREFIX: Record<string, string> = {
   model_unavailable: '本地 SenseVoice 模型不可用',
   transcription_failed: '语音识别失败',
   cancelled: '语音识别已取消',
-};
+});
 
 /** SenseVoice accepts six language hints; map BCP-47-ish tags (zh-CN, en-US…). */
 export function senseVoiceLanguage(tag: string): string {
@@ -70,7 +71,7 @@ export function senseVoiceLanguage(tag: string): string {
 
 /** Provider readiness normalizes both the new and legacy status payloads. */
 export function senseVoiceReadiness(status: VoiceStatusResponse | null): { ready: boolean; detail: string; hint: string } {
-  if (!status) return { ready: false, detail: '语音服务没有返回状态。', hint: '' };
+  if (!status) return { ready: false, detail: t("语音服务没有返回状态。"), hint: '' };
   const providers = Array.isArray(status.providers) ? status.providers : [];
   const provider = providers.find(item => item.id === 'sensevoice-local') ?? providers[0];
   if (provider) {
@@ -138,7 +139,7 @@ export async function fetchVoiceStatus(apiBaseUrl: string): Promise<VoiceStatusR
     // The router may not be mounted yet in an older deployment; the WebSocket ASR
     // status still reports the same SenseVoice assets.
     const legacy = await fetch(`${apiBaseUrl}/api/asr/status`, { headers: { Accept: 'application/json' } });
-    if (!legacy.ok) throw new Error(`语音服务状态检查失败（HTTP ${legacy.status}）。`);
+    if (!legacy.ok) throw new Error(t(`语音服务状态检查失败（HTTP ${legacy.status}）。`));
     return await legacy.json() as VoiceStatusResponse;
   }
   throw new Error(await readVoiceError(primary));
@@ -162,9 +163,9 @@ export async function requestTranscription(
   try {
     payload = await response.json();
   } catch {
-    throw new Error('语音服务返回了无法识别的结果。');
+    throw new Error(t("语音服务返回了无法识别的结果。"));
   }
   const parsed = parseTranscription(payload);
-  if (parsed === null) throw new Error('语音服务返回了无法识别的结果。');
+  if (parsed === null) throw new Error(t("语音服务返回了无法识别的结果。"));
   return parsed;
 }

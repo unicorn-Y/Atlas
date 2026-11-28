@@ -1,3 +1,4 @@
+import { localizeTable, t } from '../../services/i18n';
 import { isSubmitEnter } from '../../ui/inputModality';
 import { useEffect, useRef, useState } from 'react';
 import { Box, FileCheck2, FolderPlus, Globe, LoaderCircle, RefreshCw, ShieldCheck, X } from 'lucide-react';
@@ -8,14 +9,14 @@ import { backend } from '../../store/useAtlasStore';
 
 type Patch = Omit<ConversationUpdate, 'title' | 'pinned' | 'archived'>;
 
-const permissionOptions: Array<{ value: PermissionMode; label: string; hint: string }> = [
-  { value: 'full_access', label: '完全访问', hint: 'Atlas 直接读写文件、运行命令（默认）。' },
-  { value: 'ask_each', label: '每步确认', hint: '每次调用工具前都先问你。' },
-  { value: 'ask_writes', label: '改前问我', hint: '改文件、运行命令前先问你。' },
-  { value: 'auto_file', label: '自动改文件', hint: '文件编辑自动进行，命令和 MCP 写操作前先问你。' },
-  { value: 'plan', label: '计划模式', hint: '只读探索并先提交计划，批准后再执行。' },
-  { value: 'read_only', label: '只读', hint: '只能查看，不能修改。' },
-];
+const permissionOptions: Array<{ value: PermissionMode; label: string; hint: string }> = localizeTable([
+  { value: 'full_access', label: t("完全访问"), hint: t("Atlas 直接读写文件、运行命令（默认）。") },
+  { value: 'ask_each', label: t("每步确认"), hint: t("每次调用工具前都先问你。") },
+  { value: 'ask_writes', label: t("改前问我"), hint: t("改文件、运行命令前先问你。") },
+  { value: 'auto_file', label: t("自动改文件"), hint: t("文件编辑自动进行，命令和 MCP 写操作前先问你。") },
+  { value: 'plan', label: t("计划模式"), hint: t("只读探索并先提交计划，批准后再执行。") },
+  { value: 'read_only', label: t("只读"), hint: t("只能查看，不能修改。") },
+]);
 
 /** A standing grant: one "always allow" the user handed the agent. */
 interface StandingGrant {
@@ -287,11 +288,11 @@ export default function WorkspaceSecurityPanel({ apiBaseUrl, conversation, onCha
     }
   };
 
-  return <section className={styles.settingsCard} aria-label="工作区安全设置">
+  return <section className={styles.settingsCard} aria-label={t("工作区安全设置")}>
     <div className={styles.settingsCardHeading}>
       <div>
-        <h2>工作区安全</h2>
-        <p>规则信任、会话权限和命令隔离。</p>
+        <h2>{t(`工作区安全`)}</h2>
+        <p>{t(`规则信任、会话权限和命令隔离。`)}</p>
       </div>
       <ShieldCheck size={18} className="text-fg-3" />
     </div>
@@ -300,32 +301,32 @@ export default function WorkspaceSecurityPanel({ apiBaseUrl, conversation, onCha
       <div className="flex items-start gap-2.5">
         <FileCheck2 size={16} className="mt-0.5 shrink-0 text-fg-3" />
         <div className="grid gap-1">
-          <strong className="text-[13px] font-medium text-fg">AGENTS.md / CLAUDE.md 规则信任</strong>
+          <strong className="text-[13px] font-medium text-fg">{t(`AGENTS.md / CLAUDE.md 规则信任`)}</strong>
           <p className="m-0 text-[12px] leading-[1.55] text-fg-3">
-            运行前会检查工作区的 AGENTS.md、CLAUDE.md、.atlas/rules.md、.atlas/NOTES.md 和支持的 Agent 规则文件。检测到未信任规则时，对话中会出现“信任并加载”或“不加载，继续”的确认卡。接受后，该工作区的信任会保存在本机；拒绝只会跳过这次运行的规则文件。
+            {t("运行前会检查工作区的 AGENTS.md、CLAUDE.md、.atlas/rules.md、.atlas/NOTES.md 和支持的 Agent 规则文件。检测到未信任规则时，对话中会出现“信任并加载”或“不加载，继续”的确认卡。接受后，该工作区的信任会保存在本机；拒绝只会跳过这次运行的规则文件。")}
           </p>
-          <p className="m-0 text-[12px] leading-[1.55] text-fg-3">
-            工作区规则可以给 Atlas 任意指令；只信任你了解的项目。状态按本机工作区信任表读取，撤销后只影响之后的运行。当前工作区：{workspace || '尚未设置'}
-          </p>
+          <p className="m-0 text-[12px] leading-[1.55] text-fg-3">{t(`
+ 工作区规则可以给 Atlas 任意指令；只信任你了解的项目。状态按本机工作区信任表读取，撤销后只影响之后的运行。当前工作区：${workspace || t("尚未设置")}
+ `)}</p>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className={`break-all text-[12px] ${trustState?.trusted ? 'text-ok' : 'text-fg-3'}`}>
-              {!workspace ? '先为此对话选择工作区。'
-                : remoteWorkspace ? '远程 SSH 工作区的信任仍由运行时确认卡管理。'
-                  : trustLoading ? '正在读取本机信任状态…'
-                    : trustError ? '无法读取工作区信任状态。'
-                      : trustState?.trusted ? `已信任：${trustState.root}`
-                        : `尚未信任：${trustState?.root ?? workspace}`}
+              {!workspace ? t("先为此对话选择工作区。")
+                : remoteWorkspace ? t("远程 SSH 工作区的信任仍由运行时确认卡管理。")
+                  : trustLoading ? t("正在读取本机信任状态…")
+                    : trustError ? t("无法读取工作区信任状态。")
+                      : trustState?.trusted ? t(`已信任：${trustState.root}`)
+                        : t(`尚未信任：${trustState?.root ?? workspace}`)}
             </span>
             {workspace && !remoteWorkspace && <div className="flex gap-2">
               <Button variant="ghost" size="sm" disabled={trustLoading || trustBusy} onClick={() => setTrustRefresh((value) => value + 1)}>
-                {trustLoading ? <LoaderCircle className="spin" /> : <RefreshCw />}刷新
+                {trustLoading ? <LoaderCircle className="spin" /> : <RefreshCw />}{t("刷新")}
               </Button>
               {trustState?.trusted && <Button variant="danger" size="sm" disabled={trustBusy} onClick={() => void revokeTrust()}>
-                {trustBusy ? <LoaderCircle className="spin" /> : null}撤销信任
+                {trustBusy ? <LoaderCircle className="spin" /> : null}{t("撤销信任")}
               </Button>}
             </div>}
           </div>
-          {trustError && <p className={`${styles.settingsError} m-0`} role="alert">读取或撤销信任失败：{trustError}</p>}
+          {trustError && <p className={`${styles.settingsError} m-0`} role="alert">{t(`读取或撤销信任失败：${trustError}`)}</p>}
           {trustNotice && <p className={`${styles.settingsStatus} m-0`} role="status">{trustNotice}</p>}
         </div>
       </div>
@@ -333,24 +334,24 @@ export default function WorkspaceSecurityPanel({ apiBaseUrl, conversation, onCha
 
     <div className="grid gap-3 rounded-xl bg-sunken p-3.5 shadow-[inset_0_0_0_1px_var(--line)]">
       <div className="grid gap-1">
-        <strong className="text-[13px] font-medium text-fg">文件工具允许目录</strong>
-        <p className="m-0 text-[12px] leading-[1.55] text-fg-3">
-          {restrictedPaths
-            ? `当前限制已开启。主工作区${workspace ? `（${workspace}）` : ''}始终允许，下面列出的本机目录也允许文件工具访问。`
-            : '当前未设置目录 allowlist；文件工具不受额外路径列表限制。设置后，文件工具只能访问主工作区和列出的目录。'}
-          {' '}此列表只检查工具调用中明确提供的路径参数，不是操作系统沙箱；命令本身的文件访问需用 Docker 隔离。
-        </p>
+        <strong className="text-[13px] font-medium text-fg">{t(`文件工具允许目录`)}</strong>
+        <p className="m-0 text-[12px] leading-[1.55] text-fg-3">{t(`
+ ${restrictedPaths
+ ? t(`当前限制已开启。主工作区${workspace ? `（${workspace}）` : ''}始终允许，下面列出的本机目录也允许文件工具访问。`)
+ : t("当前未设置目录 allowlist；文件工具不受额外路径列表限制。设置后，文件工具只能访问主工作区和列出的目录。")}
+ ${' '}此列表只检查工具调用中明确提供的路径参数，不是操作系统沙箱；命令本身的文件访问需用 Docker 隔离。
+ `)}</p>
       </div>
       {restrictedPaths && <div className="grid gap-1.5">
-        <p className="m-0 text-[11.5px] text-fg-3">主工作区：{workspace || '未设置；当前没有隐含的主工作区根目录'}</p>
+        <p className="m-0 text-[11.5px] text-fg-3">{t(`主工作区：${workspace || '未设置；当前没有隐含的主工作区根目录'}`)}</p>
         {additionalAllowedPaths.length ? additionalAllowedPaths.map((path) => <div key={path} className="flex min-w-0 items-center gap-2 rounded-lg bg-card px-2.5 py-2 shadow-[inset_0_0_0_1px_var(--line)]">
           <span className="min-w-0 flex-1 break-all text-[12px] text-fg" title={path}>{path}</span>
-          <Button type="button" variant="ghost" size="icon-sm" aria-label={`移除允许目录 ${path}`} title="移除允许目录" onClick={() => removeAllowedPath(path)}><X /></Button>
-        </div>) : <p className="m-0 text-[12px] text-fg-3">目前只允许主工作区。</p>}
+          <Button type="button" variant="ghost" size="icon-sm" aria-label={t(`移除允许目录 ${path}`)} title={t("移除允许目录")} onClick={() => removeAllowedPath(path)}><X /></Button>
+        </div>) : <p className="m-0 text-[12px] text-fg-3">{t(`目前只允许主工作区。`)}</p>}
       </div>}
       <div className="flex flex-wrap gap-2">
         <input
-          aria-label="本机绝对路径"
+          aria-label={t("本机绝对路径")}
           className={pathInputClass}
           value={allowedPathDraft}
           onChange={(event) => { setAllowedPathDraft(event.target.value); setPathError(''); }}
@@ -358,51 +359,51 @@ export default function WorkspaceSecurityPanel({ apiBaseUrl, conversation, onCha
           placeholder={remoteWorkspace ? '远程工作区不支持添加本机允许目录' : '本机绝对路径，例如 D:\\Projects\\Atlas'}
           disabled={remoteWorkspace}
         />
-        <Button type="button" variant="secondary" size="sm" disabled={remoteWorkspace || !allowedPathDraft.trim()} onClick={addAllowedPath}><FolderPlus />允许目录</Button>
-        {!restrictedPaths && <Button type="button" variant="ghost" size="sm" disabled={!workspace || remoteWorkspace} onClick={() => { onChange({ allowed_paths: [workspace] }); setPathError(''); }}>仅限主工作区</Button>}
-        {restrictedPaths && <Button type="button" variant="ghost" size="sm" onClick={() => { onChange({ allowed_paths: [] }); setPathError(''); }}>恢复不限目录</Button>}
+        <Button type="button" variant="secondary" size="sm" disabled={remoteWorkspace || !allowedPathDraft.trim()} onClick={addAllowedPath}><FolderPlus />{t("允许目录")}</Button>
+        {!restrictedPaths && <Button type="button" variant="ghost" size="sm" disabled={!workspace || remoteWorkspace} onClick={() => { onChange({ allowed_paths: [workspace] }); setPathError(''); }}>{t(`仅限主工作区`)}</Button>}
+        {restrictedPaths && <Button type="button" variant="ghost" size="sm" onClick={() => { onChange({ allowed_paths: [] }); setPathError(''); }}>{t(`恢复不限目录`)}</Button>}
       </div>
       <div className="grid gap-1 border-t border-line pt-3">
-        <strong className="text-[13px] font-medium text-fg">附加工作区目录 <span className="font-normal text-fg-3">{extraRoots.length}/5</span></strong>
+        <strong className="text-[13px] font-medium text-fg">{t("附加工作区目录")} <span className="font-normal text-fg-3">{extraRoots.length}/5</span></strong>
         <p className="m-0 text-[12px] leading-[1.55] text-fg-3">
-          附加目录会加入新运行的工作区上下文，并检查其中的支持规则文件；未信任的规则仍会由运行时确认卡询问。开启上方 allowlist 时，本机附加目录也会并入允许路径。
+          {t("附加目录会加入新运行的工作区上下文，并检查其中的支持规则文件；未信任的规则仍会由运行时确认卡询问。开启上方 allowlist 时，本机附加目录也会并入允许路径。")}
         </p>
         {extraRoots.length > 0 && <div className="grid gap-1.5">
           {extraRoots.map((path) => <div key={path} className="flex min-w-0 items-center gap-2 rounded-lg bg-card px-2.5 py-2 shadow-[inset_0_0_0_1px_var(--line)]">
             <span className="min-w-0 flex-1 break-all text-[12px] text-fg" title={path}>{path}</span>
-            <Button type="button" variant="ghost" size="icon-sm" aria-label={`移除附加目录 ${path}`} title="移除附加目录" onClick={() => onChange({ extra_roots: extraRoots.filter((item) => item !== path) })}><X /></Button>
+            <Button type="button" variant="ghost" size="icon-sm" aria-label={t(`移除附加目录 ${path}`)} title={t("移除附加目录")} onClick={() => onChange({ extra_roots: extraRoots.filter((item) => item !== path) })}><X /></Button>
           </div>)}
         </div>}
         <div className="flex flex-wrap gap-2">
           <input
-            aria-label="附加目录路径"
+            aria-label={t("附加目录路径")}
             className={pathInputClass}
             value={extraRootDraft}
             onChange={(event) => { setExtraRootDraft(event.target.value); setPathError(''); }}
             onKeyDown={(event) => { if (isSubmitEnter(event)) { event.preventDefault(); addExtraRoot(); } }}
-            placeholder="本机绝对路径或 ssh://user@host/path"
+            placeholder={t("本机绝对路径或 ssh://user@host/path")}
             disabled={extraRoots.length >= 5}
           />
-          <Button type="button" variant="secondary" size="sm" disabled={extraRoots.length >= 5 || !extraRootDraft.trim()} onClick={addExtraRoot}><FolderPlus />添加目录</Button>
+          <Button type="button" variant="secondary" size="sm" disabled={extraRoots.length >= 5 || !extraRootDraft.trim()} onClick={addExtraRoot}><FolderPlus />{t("添加目录")}</Button>
         </div>
       </div>
       {pathError && <p className={`${styles.settingsError} m-0`} role="alert">{pathError}</p>}
-      <p className="m-0 text-[11.5px] text-fg-3">目录修改会自动保存到当前对话，只影响后续启动的运行；清空 allowed_paths 会恢复默认的不限制路径列表。服务端检查绝对路径和 SSH 地址格式，但不验证本机目录是否存在。</p>
+      <p className="m-0 text-[11.5px] text-fg-3">{t(`目录修改会自动保存到当前对话，只影响后续启动的运行；清空 allowed_paths 会恢复默认的不限制路径列表。服务端检查绝对路径和 SSH 地址格式，但不验证本机目录是否存在。`)}</p>
     </div>
 
     <div className="grid gap-2.5 rounded-xl bg-sunken p-3.5 shadow-[inset_0_0_0_1px_var(--line)]">
       <label className="grid gap-1.5 text-[12px] text-fg-2" htmlFor="workspace-permission-mode">
-        <span className="font-medium text-fg">后续运行的工具权限</span>
+        <span className="font-medium text-fg">{t(`后续运行的工具权限`)}</span>
         <select id="workspace-permission-mode" className={fieldClass} value={permission}
           onChange={(event) => selectPermission(event.target.value as PermissionMode)}>
           {permissionOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
         </select>
       </label>
-      <p className="m-0 text-[12px] leading-[1.55] text-fg-3">
-        {permissionOptions.find((option) => option.value === permission)?.hint} 设置保存在当前对话，只影响之后启动的运行。
-      </p>
+      <p className="m-0 text-[12px] leading-[1.55] text-fg-3">{t(`
+ ${permissionOptions.find((option) => option.value === permission)?.hint} 设置保存在当前对话，只影响之后启动的运行。
+ `)}</p>
       {externalExecutor && <p className="m-0 text-[12px] leading-[1.55] text-fg-3">
-        当前使用外部 Agent。外部 Agent 不经过 Atlas 的工具确认；选择任何非“完全访问”模式会按现有行为自动切回 Atlas。
+        {t("当前使用外部 Agent。外部 Agent 不经过 Atlas 的工具确认；选择任何非“完全访问”模式会按现有行为自动切回 Atlas。")}
       </p>}
     </div>
 
@@ -411,10 +412,10 @@ export default function WorkspaceSecurityPanel({ apiBaseUrl, conversation, onCha
         <ShieldCheck size={16} className="mt-0.5 shrink-0 text-fg-3" />
         <div className="grid min-w-0 flex-1 gap-1">
           <strong className="text-[13px] font-medium text-fg">
-            长期授权 <span className="font-normal text-fg-3">{grants ? `${grants.count} 条` : '读取中…'}</span>
+            {t("长期授权")} <span className="font-normal text-fg-3">{grants ? t(`${grants.count} 条`) : t("读取中…")}</span>
           </strong>
           <p className="m-0 text-[12px] leading-[1.55] text-fg-3">
-            在确认卡上点“始终允许”会写入一条长期授权，对所有之后的工作区生效。这里能看到它们，也能单条撤销或全部清空；此前只能添加，无法查看和撤销。
+            {t("在确认卡上点“始终允许”会写入一条长期授权，对所有之后的工作区生效。这里能看到它们，也能单条撤销或全部清空；此前只能添加，无法查看和撤销。")}
           </p>
         </div>
       </div>
@@ -425,23 +426,23 @@ export default function WorkspaceSecurityPanel({ apiBaseUrl, conversation, onCha
             key={`${grant.request_fingerprint || grant.tool || grant.workspace || index}`}
             className="flex min-w-0 items-center gap-2 rounded-lg bg-card px-2.5 py-2 shadow-[inset_0_0_0_1px_var(--line)]">
             <div className="grid min-w-0 flex-1 gap-0.5">
-              <span className="truncate text-[12px] text-fg" title={grant.scope || grant.tool}>{grant.tool || '未标注工具'}</span>
-              <span className="truncate text-[11px] text-fg-3" title={grant.workspace}>{grant.workspace || '所有工作区'}</span>
+              <span className="truncate text-[12px] text-fg" title={grant.scope || grant.tool}>{grant.tool || t("未标注工具")}</span>
+              <span className="truncate text-[11px] text-fg-3" title={grant.workspace}>{grant.workspace || t("所有工作区")}</span>
             </div>
             <Button type="button" variant="ghost" size="icon-sm" disabled={grantsBusy}
-              aria-label={`撤销 ${grant.tool || '这条授权'}`} title="撤销这条授权"
+              aria-label={t(`撤销 ${grant.tool || '这条授权'}`)} title={t("撤销这条授权")}
               onClick={() => void revokeGrant(grant)}><X /></Button>
           </div>)}
-          {grants.count > 12 && <p className="m-0 text-[11.5px] text-fg-3">还有 {grants.count - 12} 条未列出；清空会一并处理。</p>}
+          {grants.count > 12 && <p className="m-0 text-[11.5px] text-fg-3">{t(`还有 ${grants.count - 12} 条未列出；清空会一并处理。`)}</p>}
         </div>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-[11.5px] text-fg-3">
             {Object.entries(grants.by_tool).slice(0, 4).map(([tool, count]) => `${tool} × ${count}`).join('、')}
           </span>
-          <Button type="button" variant="ghost" size="sm" disabled={grantsBusy} onClick={() => void revokeAllGrants()}>全部撤销</Button>
+          <Button type="button" variant="ghost" size="sm" disabled={grantsBusy} onClick={() => void revokeAllGrants()}>{t(`全部撤销`)}</Button>
         </div>
       </>}
-      {grants && grants.count === 0 && <p className="m-0 text-[12px] text-fg-3">当前没有长期授权；每一步都会按上面的权限模式询问。</p>}
+      {grants && grants.count === 0 && <p className="m-0 text-[12px] text-fg-3">{t(`当前没有长期授权；每一步都会按上面的权限模式询问。`)}</p>}
       {grantsNotice && <p className="m-0 text-[12px] text-ok" role="status">{grantsNotice}</p>}
     </div>
 
@@ -449,11 +450,11 @@ export default function WorkspaceSecurityPanel({ apiBaseUrl, conversation, onCha
       <div className="flex items-start gap-2.5">
         <Box size={16} className="mt-0.5 shrink-0 text-fg-3" />
         <div className="grid min-w-0 flex-1 gap-1">
-          <strong className="text-[13px] font-medium text-fg">{remoteWorkspace ? 'SSH Linux 命令隔离' : 'Docker 命令隔离'}</strong>
+          <strong className="text-[13px] font-medium text-fg">{remoteWorkspace ? t("SSH Linux 命令隔离") : t("Docker 命令隔离")}</strong>
           <p className="m-0 text-[12px] leading-[1.55] text-fg-3">
             {remoteWorkspace
-              ? '目标机须运行 Linux 并安装受信任的 bwrap；未通过探测时运行会失败关闭。网络默认关闭。'
-              : '容器设置保存在当前对话，只对之后的运行生效；容器联网默认关闭。'}
+              ? t("目标机须运行 Linux 并安装受信任的 bwrap；未通过探测时运行会失败关闭。网络默认关闭。")
+              : t("容器设置保存在当前对话，只对之后的运行生效；容器联网默认关闭。")}
           </p>
         </div>
       </div>
@@ -463,22 +464,22 @@ export default function WorkspaceSecurityPanel({ apiBaseUrl, conversation, onCha
         <div className="flex flex-wrap items-center justify-between gap-3">
           <label className="flex items-center gap-2 text-[12.5px] text-fg">
             <input type="checkbox" checked={Boolean(activeSandbox.network)} onChange={toggleNetwork} />
-            <Globe size={15} />{remoteWorkspace ? '允许隔离命令联网' : '允许容器联网'}
+            <Globe size={15} />{remoteWorkspace ? t("允许隔离命令联网") : t("允许容器联网")}
           </label>
-          <Button variant="ghost" size="sm" onClick={disableSandbox}>{remoteWorkspace ? '关闭 SSH 隔离' : '关闭 Docker 隔离'}</Button>
+          <Button variant="ghost" size="sm" onClick={disableSandbox}>{remoteWorkspace ? t("关闭 SSH 隔离") : t("关闭 Docker 隔离")}</Button>
         </div>
         {activeSandbox.network && <p className="m-0 text-[12px] leading-[1.55] text-fg-3">
-          {remoteWorkspace ? '联网权限会开放给远端隔离命令；只在安装依赖或访问网络资源时开启。' : '联网权限会开放给容器内运行的命令；只在安装依赖或访问网络资源时开启。'}
+          {remoteWorkspace ? t("联网权限会开放给远端隔离命令；只在安装依赖或访问网络资源时开启。") : t("联网权限会开放给容器内运行的命令；只在安装依赖或访问网络资源时开启。")}
         </p>}
       </> : <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-[12px] text-fg-3">
-          {sandboxBlock || (remoteWorkspace ? '远端命令尚未隔离。' : checkingDocker ? '正在检查 Docker…' : '当前命令在本机运行。')}
+          {sandboxBlock || (remoteWorkspace ? t("远端命令尚未隔离。") : checkingDocker ? t("正在检查 Docker…") : t("当前命令在本机运行。"))}
         </span>
         <Button variant="secondary" size="sm" disabled={remoteWorkspace ? Boolean(sandboxBlock) : checkingDocker || !sandboxStatus || Boolean(sandboxBlock)} onClick={enableSandbox}>
-          {remoteWorkspace ? '启用 SSH 隔离' : '启用 Docker 隔离'}
+          {remoteWorkspace ? t("启用 SSH 隔离") : t("启用 Docker 隔离")}
         </Button>
       </div>}
-      {!remoteWorkspace && dockerError && <p className={styles.settingsError} role="alert">Docker 状态检查失败：{dockerError}</p>}
+      {!remoteWorkspace && dockerError && <p className={styles.settingsError} role="alert">{t(`Docker 状态检查失败：${dockerError}`)}</p>}
     </div>
   </section>;
 }

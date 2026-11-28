@@ -1,4 +1,5 @@
 /** 电子表格预览的注册入口（Phase 2 已接管，含 CSV/TSV）。 */
+import { t } from '../../../../services/i18n';
 import type { DocumentPreviewDefinition } from '../document/contract';
 import { LazyExcelBody } from './LazyExcelBody';
 
@@ -18,7 +19,7 @@ export function excelPreviewDefinition(): DocumentPreviewDefinition {
     extensions: EXCEL_EXTENSIONS,
     binaryExtensions: EXCEL_BINARY_EXTENSIONS,
     priority: 'builtin',
-    title: () => '表格',
+    title: () => t('表格'),
     loading: 'bytes',
     wrap: false,
     renderer: LazyExcelBody,

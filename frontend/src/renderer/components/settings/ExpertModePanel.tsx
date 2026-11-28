@@ -1,3 +1,4 @@
+import { localizeTable, t } from '../../services/i18n';
 import { isSubmitEnter } from '../../ui/inputModality';
 import { useEffect, useState } from 'react';
 import { FolderOpen, Plus, RefreshCw, Zap } from 'lucide-react';
@@ -21,7 +22,7 @@ async function call<T>(base: string, path: string, init?: RequestInit): Promise<
   const response = await fetch(`${base}${path}`, { ...init, headers: { 'Content-Type': 'application/json', ...init?.headers } });
   if (!response.ok) {
     const body = await response.json().catch(() => ({})) as { detail?: unknown };
-    throw new Error(typeof body.detail === 'string' ? body.detail : `请求失败（HTTP ${response.status}）`);
+    throw new Error(typeof body.detail === 'string' ? body.detail : t(`请求失败（HTTP ${response.status}）`));
   }
   return response.json() as Promise<T>;
 }
@@ -29,14 +30,14 @@ async function call<T>(base: string, path: string, init?: RequestInit): Promise<
 const area = 'w-full rounded-lg bg-sunken px-2.5 py-2 font-mono text-[12.5px] leading-[1.55] text-fg outline-none shadow-[inset_0_0_0_1px_var(--line)] focus:shadow-[inset_0_0_0_1px_var(--brand)]';
 const field = 'h-9 rounded-lg border border-line bg-sunken px-2.5 text-[13px] text-fg placeholder:text-fg-3 outline-none focus:border-brand';
 
-const TABS: { id: Kind | 'config'; label: string; hint: string }[] = [
-  { id: 'prompts', label: '提示词', hint: '装上的按名字顺序拼到系统提示词末尾。' },
-  { id: 'skills', label: '技能', hint: '和普通技能同格式（SKILL.md）；名字只能用小写字母、数字、连字符，同名时这里的优先。' },
-  { id: 'plugins', label: '插件', hint: '和普通插件同格式，多文件的请点「打开文件夹」放进去。' },
-  { id: 'tools', label: '工具', hint: '和自定义工具同格式（tool.json + 脚本），编号只能用小写字母、数字、连字符。' },
-  { id: 'mcp', label: 'MCP', hint: '每项一个 MCP 服务器，字段同 atlas.toml 的 [tools.servers.x]。' },
-  { id: 'config', label: '配置覆盖', hint: '和 atlas.toml 同写法，只写要改的部分，按小节深度合并。' },
-];
+const TABS: { id: Kind | 'config'; label: string; hint: string }[] = localizeTable([
+  { id: 'prompts', label: t("提示词"), hint: t("装上的按名字顺序拼到系统提示词末尾。") },
+  { id: 'skills', label: t("技能"), hint: t("和普通技能同格式（SKILL.md）；名字只能用小写字母、数字、连字符，同名时这里的优先。") },
+  { id: 'plugins', label: t("插件"), hint: t("和普通插件同格式，多文件的请点「打开文件夹」放进去。") },
+  { id: 'tools', label: t("工具"), hint: t("和自定义工具同格式（tool.json + 脚本），编号只能用小写字母、数字、连字符。") },
+  { id: 'mcp', label: 'MCP', hint: t("每项一个 MCP 服务器，字段同 atlas.toml 的 [tools.servers.x]。") },
+  { id: 'config', label: t("配置覆盖"), hint: t("和 atlas.toml 同写法，只写要改的部分，按小节深度合并。") },
+]);
 
 /** 设置 → 专家模式：开关、仓库同步，以及仓库里各项的编辑和装卸。 */
 export default function ExpertModePanel({ apiBaseUrl, onToast }: { apiBaseUrl: string; onToast: (text: string) => void }) {
@@ -98,7 +99,7 @@ export default function ExpertModePanel({ apiBaseUrl, onToast }: { apiBaseUrl: s
     setEditing(null); return next;
   }, '已保存，下一轮对话生效');
   const remove = (kind: Kind, name: string) => {
-    if (!window.confirm(`从仓库里删除「${name}」？\n只想不用的话点「卸载」就行；删除后再同步，仓库里也会删掉（git 历史里还找得回）。`)) return;
+    if (!window.confirm(t(`从仓库里删除「${name}」？\n只想不用的话点「卸载」就行；删除后再同步，仓库里也会删掉（git 历史里还找得回）。`))) return;
     void run(() => call(apiBaseUrl, item(kind, name), json('DELETE')), `已删除「${name}」`);
   };
   const openFolder = (kind = '', name = '') => {
@@ -113,7 +114,7 @@ export default function ExpertModePanel({ apiBaseUrl, onToast }: { apiBaseUrl: s
     return data.status;
   });
 
-  if (!status) return <p className="m-0 text-[13px] text-fg-3">加载中…</p>;
+  if (!status) return <p className="m-0 text-[13px] text-fg-3">{t(`加载中…`)}</p>;
   const current = TABS.find((entry) => entry.id === tab)!;
   const items = tab === 'config' ? [] : status.items[tab].filter((entry) => filter === 'all' || (filter === 'on') === entry.installed);
   const git = status.git;
@@ -125,33 +126,33 @@ export default function ExpertModePanel({ apiBaseUrl, onToast }: { apiBaseUrl: s
     <section className={cn('flex flex-wrap items-center gap-3 rounded-2xl bg-card p-4 ring-1 ring-line', status.enabled && 'bg-brand-soft')}>
       <Zap size={18} className={status.enabled ? 'text-brand' : 'text-fg-3'} aria-hidden />
       <div className="min-w-0 flex-1 text-[13px]">
-        <p className="m-0 flex items-center gap-2 font-semibold text-fg"><i className={cn('size-1.5 rounded-full', status.enabled ? 'bg-ok' : 'bg-line-strong')} aria-hidden />{status.enabled ? '专家模式已开启' : '现在是普通模式'}</p>
-        <p className="m-0 text-[12px] text-fg-3">开启后额外加载下面「已安装」的内容；关掉后全部不加载，普通配置原样不动。切换和装卸都即时生效。</p>
+        <p className="m-0 flex items-center gap-2 font-semibold text-fg"><i className={cn('size-1.5 rounded-full', status.enabled ? 'bg-ok' : 'bg-line-strong')} aria-hidden />{status.enabled ? t("专家模式已开启") : t("现在是普通模式")}</p>
+        <p className="m-0 text-[12px] text-fg-3">{t(`开启后额外加载下面「已安装」的内容；关掉后全部不加载，普通配置原样不动。切换和装卸都即时生效。`)}</p>
       </div>
-      <Button variant={status.enabled ? 'secondary' : 'primary'} disabled={busy} onClick={() => void toggle()}>{status.enabled ? '切回普通模式' : '切到专家模式'}</Button>
+      <Button variant={status.enabled ? 'secondary' : 'primary'} disabled={busy} onClick={() => void toggle()}>{status.enabled ? t("切回普通模式") : t("切到专家模式")}</Button>
     </section>
 
-    <section className="grid gap-2 rounded-2xl bg-card p-4 ring-1 ring-line" aria-label="内容仓库">
+    <section className="grid gap-2 rounded-2xl bg-card p-4 ring-1 ring-line" aria-label={t("内容仓库")}>
       <div className="flex flex-wrap items-center gap-2">
-        <span className="font-semibold text-fg">内容仓库</span>
+        <span className="font-semibold text-fg">{t(`内容仓库`)}</span>
         <code className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-fg-3" title={status.dir}>{status.dir}</code>
-        <Button variant="ghost" onClick={() => openFolder()}><FolderOpen aria-hidden />打开目录</Button>
-        <Button variant="secondary" disabled={busy} onClick={() => void sync()}><RefreshCw className={cn(busy && 'animate-spin')} aria-hidden />同步</Button>
+        <Button variant="ghost" onClick={() => openFolder()}><FolderOpen aria-hidden />{t("打开目录")}</Button>
+        <Button variant="secondary" disabled={busy} onClick={() => void sync()}><RefreshCw className={cn(busy && 'animate-spin')} aria-hidden />{t("同步")}</Button>
       </div>
       <p className="m-0 text-[12px] tabular-nums text-fg-3 [overflow-wrap:anywhere]">{gitLine}{git.remote ? ` · ${git.remote}` : ''}</p>
-      <p className="m-0 text-[12px] text-fg-3">同步 = 提交本机改动、拉取仓库、再推上去。新拉下来的内容默认不安装，在下面挑着装。</p>
+      <p className="m-0 text-[12px] text-fg-3">{t(`同步 = 提交本机改动、拉取仓库、再推上去。新拉下来的内容默认不安装，在下面挑着装。`)}</p>
       {conflict && <div className="grid gap-2 rounded-xl bg-danger-soft p-3 text-danger">
-        <p className="m-0 [overflow-wrap:anywhere]">本机和仓库都改了这些文件：{conflict.join('、') || '（未知）'}。选一边保留：</p>
+        <p className="m-0 [overflow-wrap:anywhere]">{t(`本机和仓库都改了这些文件：${conflict.join('、') || '（未知）'}。选一边保留：`)}</p>
         <div className="flex flex-wrap gap-2">
-          <Button variant="secondary" disabled={busy} onClick={() => void sync('local')}>保留本机的</Button>
-          <Button variant="secondary" disabled={busy} onClick={() => void sync('remote')}>用仓库里的</Button>
-          <Button variant="ghost" onClick={() => setConflict(null)}>先不处理</Button>
+          <Button variant="secondary" disabled={busy} onClick={() => void sync('local')}>{t(`保留本机的`)}</Button>
+          <Button variant="secondary" disabled={busy} onClick={() => void sync('remote')}>{t(`用仓库里的`)}</Button>
+          <Button variant="ghost" onClick={() => setConflict(null)}>{t(`先不处理`)}</Button>
         </div>
       </div>}
     </section>
 
     <div className="grid gap-3">
-      <div role="tablist" aria-label="专家内容" className="flex flex-wrap gap-0.5 rounded-lg bg-sunken p-[3px] shadow-[inset_0_0_0_1px_var(--line)]">
+      <div role="tablist" aria-label={t("专家内容")} className="flex flex-wrap gap-0.5 rounded-lg bg-sunken p-[3px] shadow-[inset_0_0_0_1px_var(--line)]">
         {TABS.map((entry) => {
           const list = entry.id === 'config' ? null : status.items[entry.id];
           return <button key={entry.id} type="button" role="tab" aria-selected={tab === entry.id} onClick={() => { setTab(entry.id); setEditing(null); }}
@@ -164,34 +165,34 @@ export default function ExpertModePanel({ apiBaseUrl, onToast }: { apiBaseUrl: s
 
       {tab === 'config' ? <div className="grid gap-1.5">
         <textarea className={area} rows={12} spellCheck={false} value={configText} onChange={(event) => setConfigText(event.target.value)}
-          aria-label="专家配置覆盖" placeholder={'# 例如\n[models]\ndefault = "某个模型"'} />
-        {status.config_error && <span className="text-[12px] text-danger [overflow-wrap:anywhere]">现有文件写法有错，没有生效：{status.config_error}</span>}
-        {!!status.overlay_sections.length && <span className="text-[12px] text-fg-3">会覆盖的小节：{status.overlay_sections.join('、')}</span>}
-        <span className="text-[12px] text-fg-3">模型网关等启动时读取的项要重启 Atlas 才生效；其余下一轮对话起生效。</span>
+          aria-label={t("专家配置覆盖")} placeholder={t('# 例如\n[models]\ndefault = "某个模型"')} />
+        {status.config_error && <span className="text-[12px] text-danger [overflow-wrap:anywhere]">{t(`现有文件写法有错，没有生效：${status.config_error}`)}</span>}
+        {!!status.overlay_sections.length && <span className="text-[12px] text-fg-3">{t(`会覆盖的小节：${status.overlay_sections.join('、')}`)}</span>}
+        <span className="text-[12px] text-fg-3">{t(`模型网关等启动时读取的项要重启 Atlas 才生效；其余下一轮对话起生效。`)}</span>
         <div className="flex justify-end gap-2">
-          {configText !== status.config_text && <Button variant="ghost" onClick={() => setConfigText(status.config_text)}>撤销修改</Button>}
-          <Button variant="primary" disabled={configText === status.config_text || busy} onClick={() => void saveConfig()}>保存</Button>
+          {configText !== status.config_text && <Button variant="ghost" onClick={() => setConfigText(status.config_text)}>{t(`撤销修改`)}</Button>}
+          <Button variant="primary" disabled={configText === status.config_text || busy} onClick={() => void saveConfig()}>{t(`保存`)}</Button>
         </div>
       </div> : editing ? <div className="grid gap-1.5">
-        <span className="text-[12.5px] font-semibold text-fg">编辑「{editing.name}」</span>
-        <textarea className={area} rows={18} spellCheck={false} value={editing.text} onChange={(event) => setEditing({ ...editing, text: event.target.value })} aria-label={`编辑 ${editing.name} 的内容`} />
+        <span className="text-[12.5px] font-semibold text-fg">{t(`编辑「${editing.name}」`)}</span>
+        <textarea className={area} rows={18} spellCheck={false} value={editing.text} onChange={(event) => setEditing({ ...editing, text: event.target.value })} aria-label={t(`编辑 ${editing.name} 的内容`)} />
         <div className="flex justify-end gap-2">
-          <Button variant="ghost" onClick={() => openFolder(editing.kind, editing.name)}><FolderOpen aria-hidden />打开文件夹</Button>
-          <Button variant="ghost" onClick={() => setEditing(null)}>{editing.text === editing.original ? '返回' : '放弃修改'}</Button>
-          <Button variant="primary" disabled={editing.text === editing.original || busy} onClick={() => void saveEditor()}>保存</Button>
+          <Button variant="ghost" onClick={() => openFolder(editing.kind, editing.name)}><FolderOpen aria-hidden />{t("打开文件夹")}</Button>
+          <Button variant="ghost" onClick={() => setEditing(null)}>{editing.text === editing.original ? t("返回") : t("放弃修改")}</Button>
+          <Button variant="primary" disabled={editing.text === editing.original || busy} onClick={() => void saveEditor()}>{t(`保存`)}</Button>
         </div>
       </div> : <>
         <div className="flex flex-wrap items-center gap-2">
           <input className={cn(field, 'w-48')} value={newName} placeholder={tab === 'tools' ? '新工具编号，如 my-tool' : tab === 'skills' ? '技能名，如 my-skill' : '新建一项的名字'}
-            aria-label="新建内容名称" onChange={(event) => setNewName(event.target.value)} onKeyDown={(event) => { if (isSubmitEnter(event)) void create(tab); }} />
-          <Button variant="secondary" disabled={!newName.trim() || busy} onClick={() => void create(tab)}><Plus aria-hidden />新建</Button>
+            aria-label={t("新建内容名称")} onChange={(event) => setNewName(event.target.value)} onKeyDown={(event) => { if (isSubmitEnter(event)) void create(tab); }} />
+          <Button variant="secondary" disabled={!newName.trim() || busy} onClick={() => void create(tab)}><Plus aria-hidden />{t("新建")}</Button>
           <div className="ml-auto flex gap-1">
             {(['all', 'on', 'off'] as const).map((value) => <Button key={value} variant={filter === value ? 'secondary' : 'ghost'} onClick={() => setFilter(value)}>
               {{ all: '全部', on: '已安装', off: '未安装' }[value]}
             </Button>)}
           </div>
         </div>
-        {!items.length && <p className="m-0 rounded-xl bg-sunken px-4 py-6 text-center text-[12.5px] text-fg-3">这里还没有内容。新建一项，或者放进仓库目录后点「同步」。</p>}
+        {!items.length && <p className="m-0 rounded-xl bg-sunken px-4 py-6 text-center text-[12.5px] text-fg-3">{t(`这里还没有内容。新建一项，或者放进仓库目录后点「同步」。`)}</p>}
         <ul className="set-list m-0 list-none p-0">
           {items.map((entry) => <li key={entry.name} className="set-row">
             <span className="flex min-w-0 items-center gap-2">
@@ -202,10 +203,10 @@ export default function ExpertModePanel({ apiBaseUrl, onToast }: { apiBaseUrl: s
               </span>
             </span>
             <span className="flex flex-wrap items-center justify-end gap-1.5">
-              <Button variant="secondary" disabled={busy} onClick={() => void install(tab, entry)}>{entry.installed ? '卸载' : '安装'}</Button>
-              {entry.editable && <Button variant="ghost" onClick={() => void openEditor(tab, entry.name)}>编辑</Button>}
-              <Button size="icon" variant="ghost" title="打开文件夹" aria-label={`打开「${entry.name}」的文件夹`} onClick={() => openFolder(tab, entry.name)}><FolderOpen /></Button>
-              <Button variant="danger" disabled={busy} onClick={() => remove(tab, entry.name)}>删除</Button>
+              <Button variant="secondary" disabled={busy} onClick={() => void install(tab, entry)}>{entry.installed ? t("卸载") : t("安装")}</Button>
+              {entry.editable && <Button variant="ghost" onClick={() => void openEditor(tab, entry.name)}>{t(`编辑`)}</Button>}
+              <Button size="icon" variant="ghost" title={t("打开文件夹")} aria-label={t(`打开「${entry.name}」的文件夹`)} onClick={() => openFolder(tab, entry.name)}><FolderOpen /></Button>
+              <Button variant="danger" disabled={busy} onClick={() => remove(tab, entry.name)}>{t(`删除`)}</Button>
             </span>
           </li>)}
         </ul>
@@ -218,9 +219,9 @@ export default function ExpertModePanel({ apiBaseUrl, onToast }: { apiBaseUrl: s
 export function ExpertModeBadge({ apiBaseUrl, onOpen }: { apiBaseUrl: string; onOpen: () => void }) {
   const [enabled] = useExpertMode(apiBaseUrl);
   if (!enabled) return null;
-  return <button onClick={onOpen} title="专家模式已开启，点这里查看或关闭"
+  return <button onClick={onOpen} title={t("专家模式已开启，点这里查看或关闭")}
     className="fixed top-2 right-36 z-40 inline-flex items-center gap-1 rounded-full bg-brand px-2.5 py-0.5 text-[11.5px] font-semibold text-on-primary shadow-md [-webkit-app-region:no-drag]">
-    <Zap size={12} className="fill-current" />专家模式
+    <Zap size={12} className="fill-current" />{t("专家模式")}
   </button>;
 }
 
@@ -255,6 +256,6 @@ export function ExpertModeToggle({ apiBaseUrl }: { apiBaseUrl: string }) {
     className={cn('inline-flex h-8 shrink-0 items-center gap-1 rounded-full text-[12px] font-medium transition-colors duration-200 ease-[var(--ease-out)] motion-reduce:transition-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand disabled:opacity-60',
       enabled ? 'min-w-8 justify-center bg-brand-soft px-2 text-brand @[640px]:px-2.5' : 'w-8 justify-center text-fg-3 hover:bg-hover hover:text-fg')}>
     <Zap size={15} className={cn('transition-transform duration-150 ease-[var(--ease-out)] motion-reduce:transition-none', enabled && 'fill-current')} />
-    {enabled && <span className="hidden @[640px]:inline">专家</span>}
+    {enabled && <span className="hidden @[640px]:inline">{t(`专家`)}</span>}
   </button>;
 }

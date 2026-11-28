@@ -1,6 +1,7 @@
+import { localizeTable, t } from '../services/i18n';
 import { isImeComposing, isSubmitEnter } from '../ui/inputModality';
 import { memo, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
-import { BookMarked, Check, ClipboardCopy, FileCheck2, FileWarning, SearchCheck, ChevronRight, CircleDashed, LoaderCircle, FileText, FlaskConical, ListChecks, MessageCircleQuestion, Repeat2, RotateCcw, Send, ShieldAlert, Square, Target, Users, X } from 'lucide-react';
+import { BookMarked, Check, ClipboardCopy, FileCheck2, FileWarning, SearchCheck, ChevronRight, CircleDashed, LoaderCircle, FileText, FlaskConical, ListChecks, MessageCircleQuestion, Repeat2, RotateCcw, Send, ShieldAlert, Square, Target, TriangleAlert, Users, X } from 'lucide-react';
 import type { AgentEvent } from '../../types/runtime';
 import { useAtlasStore } from '../store/useAtlasStore';
 import { Button } from '../ui/Button';
@@ -90,6 +91,9 @@ export default function ConversationActivity({ events, store, username, setTab, 
     if (projectionRef.current?.runId !== runId) projectionRef.current = { runId, projection: new TimelineProjection() };
     return projectionRef.current.projection.project(events);
   }, [events, runId]);
+  // A stall notice stays until the run produces another event; the backend only
+  // emits a new notice after a genuine recovery → stall episode.
+  const stalled = useMemo(() => latestStallNotice(events), [events]);
   const busy = store.busy && !store.paused;
   // Each Atlas turn shows its header once; later steps and replies in the same turn hang beneath it.
   let headed = false;
@@ -99,7 +103,31 @@ export default function ConversationActivity({ events, store, username, setTab, 
     const firstInTurn = item.kind !== 'user' && !headed;
     if (item.kind !== 'user') headed = true;
     return <TimelineRow key={item.id} item={item} context={{ events, store, username, setTab, busy, onOpenBrowser }} firstInTurn={firstInTurn} last={last} />;
-  })}</>;
+  })}{stalled && <StallNoticeLine event={stalled} />}</>;
+}
+
+/** The latest `run.stalled` only while no event has arrived after it. */
+export function latestStallNotice(events: readonly AgentEvent[]): AgentEvent | null {
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    if (events[index].type === 'run.stalled') return index === events.length - 1 ? events[index] : null;
+  }
+  return null;
+}
+
+/** A yellow notice, not an error: the run has outstanding inbound work but no progress. */
+function StallNoticeLine({ event }: { event: AgentEvent }) {
+  const message = typeof event.data.message === 'string' && event.data.message.trim()
+    ? event.data.message.trim()
+    : '我似乎卡住了，已经很久没有新的进展。';
+  const hint = typeof event.data.hint === 'string' && event.data.hint.trim() ? event.data.hint.trim() : '';
+  return <div role="status" data-run-stalled={event.runId}
+    className="my-3 flex items-start gap-2 rounded-lg border border-warn/30 bg-warn-soft px-3 py-2 text-[12.5px] text-fg-2">
+    <TriangleAlert size={14} className="mt-0.5 shrink-0 text-warn" aria-hidden="true" />
+    <span className="min-w-0 [overflow-wrap:anywhere]">
+      <span className="font-medium text-warn">{message}</span>
+      {hint && !message.includes(hint) && <span className="ml-1">{hint}</span>}
+    </span>
+  </div>;
 }
 
 
@@ -111,13 +139,13 @@ function DoneLine({ item, events, store, setTab }: { item: Extract<TimelineItem,
   const cached = summary ? null : cacheShare(item.usage);
   const changed = item.changes && item.changes.files > 0 ? item.changes : null;
   return <div className="my-4 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] tabular-nums text-fg-2">
-    <Check size={14} className="text-ok" />完成{item.startedAt ? `，用时 ${duration(item.startedAt, item.endedAt)}` : ''}
+    <Check size={14} className="text-ok" />{t("完成")}{item.startedAt ? t(`，用时 ${duration(item.startedAt, item.endedAt)}`) : ''}
     {summary && <TokenUsageToggle usage={summary} open={usageOpen} onToggle={() => setUsageOpen((value) => !value)} />}
     {tokens && <span className="tabular-nums">· {tokens} tokens{cached ? `（${cached}）` : ''}</span>}
     {changed && <RunChangesSummary changes={changed} onOpen={() => setTab('changes')} />}
-    <button className="ml-2 text-fg-2 underline decoration-line-strong underline-offset-[3px] hover:text-fg" onClick={() => setTab('activity')}>全部步骤</button>
+    <button className="ml-2 text-fg-2 underline decoration-line-strong underline-offset-[3px] hover:text-fg" onClick={() => setTab('activity')}>{t(`全部步骤`)}</button>
     {changed && <button className="ml-2 inline-flex items-center gap-1 text-fg-2 hover:text-fg"
-      onClick={() => void store.sendMessage('/review')}><SearchCheck size={13} />审查本次改动</button>}
+      onClick={() => void store.sendMessage('/review')}><SearchCheck size={13} />{t("审查本次改动")}</button>}
     {events[0] && <SaveRecipe runId={events[0].runId} store={store} />}
     {summary && usageOpen && <TokenUsageCard usage={summary} />}
     <RunTraceDetails events={events} usage={summary} />
@@ -125,10 +153,10 @@ function DoneLine({ item, events, store, setTab }: { item: Extract<TimelineItem,
 }
 
 export function RunChangesSummary({ changes, onOpen }: { changes: { files: number; additions: number; deletions: number }; onOpen: () => void }) {
-  return <button type="button" onClick={onOpen} aria-label="查看本回合文件改动摘要"
+  return <button type="button" onClick={onOpen} aria-label={t("查看本回合文件改动摘要")}
     className="mt-1 flex basis-full items-center gap-3 rounded-lg bg-card px-3 py-2 text-left text-[13px] text-fg-2 ring-1 ring-line shadow-[inset_0_1px_0_var(--surface-edge)] hover:bg-hover">
     <FileText size={15} aria-hidden="true" />
-    <span className="min-w-0 flex-1 tabular-nums">本回合改了 {changes.files} 个文件</span>
+    <span className="min-w-0 flex-1 tabular-nums">{t(`本回合改了 ${changes.files} 个文件`)}</span>
     <span className="tabular-nums text-ok">+{changes.additions}</span>
     <span className="tabular-nums text-danger">−{changes.deletions}</span>
     <ChevronRight size={13} aria-hidden="true" />
@@ -192,21 +220,21 @@ function RunTraceDetails({ events, usage }: { events: AgentEvent[]; usage: Retur
   return <details className="basis-full rounded-lg bg-card px-2.5 py-2 ring-1 ring-line shadow-[inset_0_1px_0_var(--surface-edge)]">
     <summary className="cursor-pointer text-[12px] tabular-nums text-fg-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand">{label}</summary>
     <div className="mt-2 grid gap-2 text-left">
-      <p className="m-0 text-[11.5px] text-fg-3">模型和用量来自 <code>run.usage</code>，工具步骤来自运行时工具事件。推理文本只有在 <code>run.status</code> 明确提供时才会单独显示。</p>
+      <p className="m-0 text-[11.5px] text-fg-3">{t("模型和用量来自")} <code>run.usage</code>{t("，工具步骤来自运行时工具事件。推理文本只有在")} <code>run.status</code> {t("明确提供时才会单独显示。")}</p>
       {usage && <div className="grid gap-1 text-[12px] text-fg-2">
-        {usage.byModel.map((model) => <p key={model.model} className="m-0">{model.model} · {model.requests} 次 · 输入 {model.input.toLocaleString()} / 输出 {model.output.toLocaleString()} tokens</p>)}
-        <p className="m-0">推理 tokens：{reasoningTokens === null ? '提供方未返回' : reasoningTokens.toLocaleString()}{usage.cost !== null ? ` · 费用 $${usage.cost.toFixed(4)}` : ''}</p>
+        {usage.byModel.map((model) => <p key={model.model} className="m-0">{t(`${model.model} · ${model.requests} 次 · 输入 ${model.input.toLocaleString()} / 输出 ${model.output.toLocaleString()} tokens`)}</p>)}
+        <p className="m-0">{t(`推理 tokens：${reasoningTokens === null ? '提供方未返回' : reasoningTokens.toLocaleString()}${usage.cost !== null ? ` · 费用 $${usage.cost.toFixed(4)}` : ''}`)}</p>
       </div>}
-      {switches.map((event) => <p key={event.id} className="m-0 text-[12px] text-fg-2">模型切换：{String(event.data.from ?? '未知模型')} → {String(event.data.to ?? '未知模型')}{typeof event.data.reason === 'string' && event.data.reason ? `（${event.data.reason}）` : ''}</p>)}
+      {switches.map((event) => <p key={event.id} className="m-0 text-[12px] text-fg-2">{t(`模型切换：${String(event.data.from ?? '未知模型')} → ${String(event.data.to ?? '未知模型')}${typeof event.data.reason === 'string' && event.data.reason ? `（${event.data.reason}）` : ''}`)}</p>)}
       {steps.length > 0 && <ol className="scroll-contain m-0 grid max-h-48 gap-1 overflow-auto pl-5 text-[12px] text-fg-2">
-        {steps.map((step) => <li key={step.id}>{step.verb}{step.target ? ` · ${step.target}` : ''} · {step.state === 'failed' ? `失败：${step.failureReason ?? '未提供原因'}` : step.state === 'cancelled' ? '已取消' : step.state === 'running' ? '进行中' : step.summary ?? '完成'}</li>)}
+        {steps.map((step) => <li key={step.id}>{step.verb}{step.target ? ` · ${step.target}` : ''} · {step.state === 'failed' ? t(`失败：${step.failureReason ?? '未提供原因'}`) : step.state === 'cancelled' ? t("已取消") : step.state === 'running' ? t("进行中") : step.summary ?? t("完成")}</li>)}
       </ol>}
       <button type="button" onClick={() => {
         if (!navigator.clipboard) { setCopyStatus('复制失败，浏览器未提供剪贴板权限'); return; }
         void navigator.clipboard.writeText(traceText).then(() => setCopyStatus('已复制轨迹摘要')).catch(() => setCopyStatus('复制失败，浏览器未提供剪贴板权限'));
       }}
         className="inline-flex w-fit items-center gap-1 rounded-md px-2 py-1 text-[11.5px] text-fg-2 hover:bg-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand">
-        <ClipboardCopy size={13} aria-hidden="true" />复制轨迹摘要
+        <ClipboardCopy size={13} aria-hidden="true" />{t("复制轨迹摘要")}
       </button>
       <span role="status" aria-live="polite" className="sr-only">{copyStatus}</span>
     </div>
@@ -218,7 +246,7 @@ function TurnHeader({ working }: { working: boolean }) {
   if (!working) return <div className="mt-5" />;
   return <div className="mt-5 flex items-center gap-2 text-[12px] text-fg-3">
     <Mark className="size-4" working />
-    <span className="text-shimmer">正在处理</span>
+    <span className="text-shimmer">{t(`正在处理`)}</span>
   </div>;
 }
 
@@ -250,7 +278,7 @@ function StepTrack({ steps, live, runId, store, onCancelSubtask }: { steps: Step
     const label = stage[0].category === 'file-read' ? '读取阶段' : stage[0].category === 'search' ? '搜索阶段' : '网页浏览阶段';
     return <li key={`stage-${stage[0].id}`} className="my-1 rounded-lg bg-sunken/60 px-1.5 py-1">
       <details open={running}>
-        <summary className="cursor-pointer px-1 py-0.5 text-[11.5px] text-fg-3">{label} · {stage.length} 项{stage.some((step) => step.state === 'running') && live ? ' · 进行中' : ''}</summary>
+        <summary className="cursor-pointer px-1 py-0.5 text-[11.5px] text-fg-3">{t(`${label} · ${stage.length} 项${stage.some((step) => step.state === 'running') && live ? ' · 进行中' : ''}`)}</summary>
         <ol className="m-0 list-none border-l border-line pl-1">{stage.map((step) => <StepLine key={step.id} step={step} live={live} runId={runId} />)}</ol>
       </details>
     </li>;
@@ -262,23 +290,23 @@ function StepTrack({ steps, live, runId, store, onCancelSubtask }: { steps: Step
         ? <LoaderCircle size={13} className="spin shrink-0 text-brand" aria-hidden="true" />
         : <ListChecks size={13} aria-hidden="true" className={cn('shrink-0', failed > 0 ? 'text-danger' : 'text-fg-3')} />}
       <span className="min-w-0 flex-1 truncate" title={summary}>{summary}</span>
-      {failed > 0 && <span className="shrink-0 tabular-nums text-danger">· {failed} 步失败</span>}
+      {failed > 0 && <span className="shrink-0 tabular-nums text-danger">{t(`· ${failed} 步失败`)}</span>}
       {!running && startedAt && endedAt && <span className="shrink-0 text-[11.5px] tabular-nums text-fg-2">· {duration(startedAt, endedAt)}</span>}
       <ChevronRight size={13} className={cn('shrink-0 text-fg-3 transition-transform duration-150 ease-[var(--ease-out)]', expanded && 'rotate-90')} />
     </button>}
-    {expanded && <ol className={cn('m-0 list-none p-0 px-2 py-1.5', foldable && 'border-t border-line bg-sunken/50')} aria-label="Atlas 的步骤">
+    {expanded && <ol className={cn('m-0 list-none p-0 px-2 py-1.5', foldable && 'border-t border-line bg-sunken/50')} aria-label={t("Atlas 的步骤")}>
       {stages.map(renderStage)}
     </ol>}
   </div>;
 }
 
-const STEP_GROUPS: Array<{ match: (step: Step) => boolean; done: (n: number) => string; doing: (n: number) => string }> = [
+const STEP_GROUPS: Array<{ match: (step: Step) => boolean; done: (n: number) => string; doing: (n: number) => string }> = localizeTable([
   { match: (s) => s.category === 'file-read', done: (n) => `读取了 ${n} 个文件`, doing: (n) => `读取 ${n} 个文件` },
   { match: (s) => s.category === 'file-write' || s.category === 'file-edit' || s.category === 'file-patch', done: (n) => `改动了 ${n} 个文件`, doing: (n) => `改动 ${n} 个文件` },
   { match: (s) => s.category === 'shell' || s.category === 'exec' || s.category === 'process', done: (n) => `运行了 ${n} 条命令`, doing: (n) => `运行 ${n} 条命令` },
   { match: (s) => s.category === 'search', done: (n) => `搜索了 ${n} 次`, doing: (n) => `搜索 ${n} 次` },
   { match: (s) => s.category === 'web' || s.category === 'browser', done: (n) => `访问了 ${n} 次网页`, doing: (n) => `访问 ${n} 次网页` },
-];
+]);
 
 function summarizeSteps(steps: Step[], running: boolean): string {
   const parts: string[] = [];
@@ -308,17 +336,17 @@ function StepLine({ step, live, runId }: { step: Step; live: boolean; runId?: st
         ? <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-fg-2" title={step.target}>{step.target}</span>
         : <span className="flex-1" />}
       {step.state === 'failed' ? <X size={12} className="shrink-0 text-danger" />
-        : step.state === 'cancelled' ? <span className="shrink-0 text-[11px] text-fg-2">已取消</span>
+        : step.state === 'cancelled' ? <span className="shrink-0 text-[11px] text-fg-2">{t(`已取消`)}</span>
           : step.endedAt ? <span className="shrink-0 text-[11px] tabular-nums text-fg-2 opacity-0 group-hover:opacity-100">{duration(step.startedAt, step.endedAt)}</span> : null}
     </button>
     {step.failureReason && !open && <p className="m-0 ml-[29px] truncate text-[12px] text-danger" title={step.failureReason}>{step.failureReason}</p>}
     {open && <div className="anim-fade mb-1.5 ml-[29px] mt-1 grid gap-2 text-[12.5px]">
       {step.summary && <p className="m-0 break-words text-fg-2">{step.summary.replace(/\s+/g, ' ').trim()}</p>}
-      {step.failureReason && <p role="alert" className="m-0 break-words text-danger">失败原因：{step.failureReason}</p>}
-      {step.input && <Detail label="输入参数" value={step.input} copyLabel="复制输入" />}
-      {step.result && <Detail label="工具结果" value={step.result} copyLabel="复制结果" />}
-      {step.output && <Detail label="运行输出" value={step.output} copyLabel="复制输出" />}
-      {step.fullOutputPath && <p className="m-0 text-[11.5px] text-fg-2">完整输出：{window.atlasDesktop?.openPath
+      {step.failureReason && <p role="alert" className="m-0 break-words text-danger">{t(`失败原因：${step.failureReason}`)}</p>}
+      {step.input && <Detail label={t("输入参数")} value={step.input} copyLabel={t("复制输入")} />}
+      {step.result && <Detail label={t("工具结果")} value={step.result} copyLabel={t("复制结果")} />}
+      {step.output && <Detail label={t("运行输出")} value={step.output} copyLabel={t("复制输出")} />}
+      {step.fullOutputPath && <p className="m-0 text-[11.5px] text-fg-2">{t("完整输出：")}{window.atlasDesktop?.openPath
         ? <button type="button" onClick={() => void window.atlasDesktop!.openPath(step.fullOutputPath!)} className="pressable font-mono text-fg-2 underline decoration-line-strong underline-offset-2 [overflow-wrap:anywhere] hover:text-fg">{step.fullOutputPath}</button>
         : <code className="[overflow-wrap:anywhere]">{step.fullOutputPath}</code>}</p>}
     </div>}
@@ -337,8 +365,8 @@ function SubtaskRow({ step, live, runId, store, onCancelSubtask }: { step: Step;
   return <li className="my-1.5">
     <ToolExecutionCard step={step} live={live}>
       {running && step.subtaskId && <div className="flex items-center justify-between gap-2">
-        <span className="text-[11.5px] text-fg-3">子 Agent 正在运行</span>
-        <button type="button" onClick={() => onCancelSubtask(step.subtaskId!)} className="rounded-md px-1.5 py-0.5 text-[11.5px] text-fg-3 hover:bg-hover hover:text-danger">停止这个子任务</button>
+        <span className="text-[11.5px] text-fg-3">{t(`子 Agent 正在运行`)}</span>
+        <button type="button" onClick={() => onCancelSubtask(step.subtaskId!)} className="rounded-md px-1.5 py-0.5 text-[11.5px] text-fg-3 hover:bg-hover hover:text-danger">{t(`停止这个子任务`)}</button>
       </div>}
     {running && step.subtaskId && <form className="mt-2 flex items-center gap-2" onSubmit={(event) => {
       event.preventDefault();
@@ -351,12 +379,12 @@ function SubtaskRow({ step, live, runId, store, onCancelSubtask }: { step: Step;
         setSteerText('');
       }
     }}>
-      <input aria-label="补充子任务要求" value={steerText} onChange={(event) => setSteerText(event.target.value)} placeholder="补充要求给这个子 Agent…"
+      <input aria-label={t("补充子任务要求")} value={steerText} onChange={(event) => setSteerText(event.target.value)} placeholder={t("补充要求给这个子 Agent…")}
         className="min-w-0 flex-1 rounded-lg border border-line bg-sheet px-2.5 py-1.5 text-[12px] text-fg outline-none placeholder:text-fg-3 focus:border-brand" />
-      <Button type="submit" size="sm" variant="ghost" disabled={!steerText.trim()}><Send size={13} />发送</Button>
+      <Button type="submit" size="sm" variant="ghost" disabled={!steerText.trim()}><Send size={13} />{t("发送")}</Button>
     </form>}
     {steerState && <p role="status" className={cn('m-0 mt-1 text-[11px]', steerFeedback?.type === 'subtask.steer_rejected' ? 'text-danger' : 'text-fg-3')}>
-      {steerFeedback?.type === 'subtask.steer_rejected' ? `子任务拒绝补充：${String(steerFeedback.data.reason ?? '子任务已不在运行')}` : steerFeedback?.type === 'subtask.steered' ? '补充要求已送达' : `已发送补充要求：${steerState.text}`}
+      {steerFeedback?.type === 'subtask.steer_rejected' ? t(`子任务拒绝补充：${String(steerFeedback.data.reason ?? '子任务已不在运行')}`) : steerFeedback?.type === 'subtask.steered' ? t("补充要求已送达") : t(`已发送补充要求：${steerState.text}`)}
     </p>}
     {step.state === 'failed' && <ToolFailureDiagnosis step={step} runId={runId} />}
     </ToolExecutionCard>
@@ -406,7 +434,7 @@ function approvalPromptFromEvent(event: AgentEvent): ApprovalPrompt {
     toolName,
     callId: typeof data.tool_call_id === 'string' ? data.tool_call_id : undefined,
     reason: typeof data.reason === 'string' ? data.reason : undefined,
-    title: `需要你确认：${verb}${target ? ` ${target}` : ''}`,
+    title: t(`需要你确认：${verb}${target ? ` ${target}` : ''}`),
     description: !warning && typeof data.description === 'string' && data.description ? data.description : undefined,
     warning,
     status: 'pending',
@@ -426,7 +454,7 @@ function approvalPromptFromServer(item: ServerPendingApproval): ApprovalPrompt {
     toolName: item.tool,
     callId: item.call_id ?? undefined,
     reason: item.reason ?? undefined,
-    title: `需要你确认：${item.tool}`,
+    title: t(`需要你确认：${item.tool}`),
     description: warning ? undefined : item.reason ?? undefined,
     warning,
     status: 'pending',
@@ -485,26 +513,26 @@ export function PendingApprovalDock({ events, store }: { events: AgentEvent[]; s
     setRejectReason('');
   };
   const rejectOpen = rejectingKey !== null && approvals.some((prompt) => prompt.requestKey === rejectingKey);
-  return <section aria-label="待处理审批" aria-live="polite" className="scroll-contain max-h-[min(65vh,28rem)] shrink-0 overflow-auto @min-[520px]:max-h-[min(50vh,28rem)]">
-    <ApprovalPanel approvals={approvals} title="待审批操作"
+  return <section aria-label={t("待处理审批")} aria-live="polite" className="scroll-contain max-h-[min(65vh,28rem)] shrink-0 overflow-auto @min-[520px]:max-h-[min(50vh,28rem)]">
+    <ApprovalPanel approvals={approvals} title={t("待审批操作")}
       onAllow={(key) => respond(key, 'allow_once')}
       onReject={(key) => { setRejectingKey(key); setRejectReason(''); }}
       onAlways={(key) => respond(key, 'allow_always')} />
-    {rejectOpen && <form aria-label="拒绝理由" className="mt-2 rounded-xl bg-card px-4 py-3 ring-1 ring-line shadow-[inset_0_1px_0_var(--surface-edge)]" onSubmit={(submitEvent) => {
+    {rejectOpen && <form aria-label={t("拒绝理由")} className="mt-2 rounded-xl bg-card px-4 py-3 ring-1 ring-line shadow-[inset_0_1px_0_var(--surface-edge)]" onSubmit={(submitEvent) => {
       submitEvent.preventDefault();
       if (!rejectingKey || !rejectReason.trim()) return;
       respond(rejectingKey, 'deny', rejectReason.trim());
     }}>
-      <label className="text-[12px] text-fg-2" htmlFor="pending-approval-reason">拒绝理由</label>
+      <label className="text-[12px] text-fg-2" htmlFor="pending-approval-reason">{t(`拒绝理由`)}</label>
       <textarea id="pending-approval-reason" autoFocus rows={2} maxLength={1000} value={rejectReason}
         onChange={(changeEvent) => setRejectReason(changeEvent.target.value)}
-        placeholder="说明为什么拒绝这次操作"
+        placeholder={t("说明为什么拒绝这次操作")}
         className="mt-1 block w-full resize-none rounded-lg bg-overlay px-2.5 py-1.5 text-[12.5px] text-fg outline-none shadow-[inset_0_0_0_1px_var(--line)] focus:shadow-[inset_0_0_0_1px_var(--brand)]" />
       <div className="mt-2 flex items-center justify-between gap-2">
         <span className="text-[11px] tabular-nums text-fg-3">{rejectReason.length}/1000</span>
         <span className="flex gap-2">
-          <Button type="button" variant="ghost" onClick={() => { setRejectingKey(null); setRejectReason(''); }}>取消</Button>
-          <Button type="submit" disabled={!rejectReason.trim()}>提交拒绝</Button>
+          <Button type="button" variant="ghost" onClick={() => { setRejectingKey(null); setRejectReason(''); }}>{t(`取消`)}</Button>
+          <Button type="submit" disabled={!rejectReason.trim()}>{t(`提交拒绝`)}</Button>
         </span>
       </div>
     </form>}
@@ -538,29 +566,29 @@ function Approval({ event, store }: { event: AgentEvent; store: ReturnType<typeo
       {choice === 'deny' ? <X size={14} className="shrink-0 text-danger" aria-hidden="true" />
         : choice ? <Check size={14} className="shrink-0 text-ok" aria-hidden="true" />
           : <ShieldAlert size={14} className="shrink-0 text-warn" aria-hidden="true" />}
-      {choice === 'deny' ? '已拒绝' : choice === 'allow_always' ? '始终允许' : choice ? '已允许一次' : '等待审批'}
+      {choice === 'deny' ? t("已拒绝") : choice === 'allow_always' ? t("始终允许") : choice ? t("已允许一次") : t("等待审批")}
     </div>
     <div className="px-4 pb-3.5 pt-3">
       <div className="min-w-0">
-        <p className="m-0 [overflow-wrap:anywhere] text-[14px] font-semibold text-heading">需要你确认：{verb}{target ? <code className="ml-1.5 rounded-[5px] bg-code px-1.5 font-mono text-[12.5px] font-normal text-fg-2">{target}</code> : null}</p>
+        <p className="m-0 [overflow-wrap:anywhere] text-[14px] font-semibold text-heading">{t(`需要你确认：${verb}${target ? <code className="ml-1.5 rounded-[5px] bg-code px-1.5 font-mono text-[12.5px] font-normal text-fg-2">{target}</code> : null}`)}</p>
         {typeof data.description === 'string' && data.description && <p className="mt-1 mb-0 [overflow-wrap:anywhere] text-[13px] text-fg-2">{data.description}</p>}
         {warning !== undefined && <div className="mt-2"><ApprovalWarning warning={warning} /></div>}
-        {permissionScope && <p className="mt-1 mb-0 [overflow-wrap:anywhere] text-[12px] text-fg-2">始终允许范围：{String(permissionScope.workspace ?? '')} · {String(permissionScope.tool ?? toolName)}{permissionScope.resource ? ` · ${String(permissionScope.resource)}` : ' · 精确调用'}</p>}
-        {!permissionScope && Boolean(data.scope || data.resource) && <p className="mt-1 mb-0 [overflow-wrap:anywhere] text-[12px] text-fg-2">范围：{String(data.scope ?? '单次请求')}{data.resource ? ` · 资源：${String(data.resource)}` : ''}</p>}
+        {permissionScope && <p className="mt-1 mb-0 [overflow-wrap:anywhere] text-[12px] text-fg-2">{t(`始终允许范围：${String(permissionScope.workspace ?? '')} · ${String(permissionScope.tool ?? toolName)}${permissionScope.resource ? ` · ${String(permissionScope.resource)}` : ' · 精确调用'}`)}</p>}
+        {!permissionScope && Boolean(data.scope || data.resource) && <p className="mt-1 mb-0 [overflow-wrap:anywhere] text-[12px] text-fg-2">{t(`范围：${String(data.scope ?? '单次请求')}${data.resource ? ` · 资源：${String(data.resource)}` : ''}`)}</p>}
         {choice
-          ? <p className="mt-2.5 mb-0 flex items-center gap-1.5 text-[13px] text-fg-2">{choice === 'deny' ? <><X size={14} className="text-danger" />已拒绝{typeof response?.data.reason === 'string' && response.data.reason ? `：${response.data.reason}` : ''}</> : <><Check size={14} className="text-ok" />{choice === 'allow_always' ? response?.data.source === 'persisted_grant' ? '按已保存的始终允许规则通过' : '始终允许' : '已允许一次'}</>}</p>
+          ? <p className="mt-2.5 mb-0 flex items-center gap-1.5 text-[13px] text-fg-2">{choice === 'deny' ? <><X size={14} className="text-danger" />{t("已拒绝")}{typeof response?.data.reason === 'string' && response.data.reason ? `：${response.data.reason}` : ''}</> : <><Check size={14} className="text-ok" />{choice === 'allow_always' ? response?.data.source === 'persisted_grant' ? t("按已保存的始终允许规则通过") : t("始终允许") : t("已允许一次")}</>}</p>
           : <>
             <div className="mt-3 flex flex-wrap gap-2">
-              <Button variant="primary" title="快捷键 Alt+1" onClick={() => store.respondToApproval(event.id, 'allow_once')}>允许一次</Button>
-              {allowAlwaysAvailable && <Button title="快捷键 Alt+2" onClick={() => store.respondToApproval(event.id, 'allow_always')}>始终允许</Button>}
-              <Button title="快捷键 Alt+3" onClick={() => setRejecting((value) => !value)}>拒绝并说明</Button>
-              {args !== undefined && <Button variant="ghost" onClick={() => setDetails((open) => !open)}>{details ? '收起详情' : '查看详情'}</Button>}
+              <Button variant="primary" title={t("快捷键 Alt+1")} onClick={() => store.respondToApproval(event.id, 'allow_once')}>{t(`允许一次`)}</Button>
+              {allowAlwaysAvailable && <Button title={t("快捷键 Alt+2")} onClick={() => store.respondToApproval(event.id, 'allow_always')}>{t(`始终允许`)}</Button>}
+              <Button title={t("快捷键 Alt+3")} onClick={() => setRejecting((value) => !value)}>{t(`拒绝并说明`)}</Button>
+              {args !== undefined && <Button variant="ghost" onClick={() => setDetails((open) => !open)}>{details ? t("收起详情") : t("查看详情")}</Button>}
             </div>
             {rejecting && <form className="mt-3 grid gap-2" onSubmit={(submitEvent) => { submitEvent.preventDefault(); if (!reason.trim()) return; store.respondToApproval(event.id, 'deny', reason); }}>
-              <label className="text-[12px] text-fg-2">拒绝理由</label>
-              <textarea autoFocus rows={2} maxLength={1000} value={reason} onChange={(changeEvent) => setReason(changeEvent.target.value)} placeholder="说明为什么拒绝这次操作" className="rounded-lg bg-overlay px-2.5 py-1.5 text-[12.5px] text-fg outline-none shadow-[inset_0_0_0_1px_var(--line)] focus:shadow-[inset_0_0_0_1px_var(--brand)]"
+              <label className="text-[12px] text-fg-2">{t(`拒绝理由`)}</label>
+              <textarea autoFocus rows={2} maxLength={1000} value={reason} onChange={(changeEvent) => setReason(changeEvent.target.value)} placeholder={t("说明为什么拒绝这次操作")} className="rounded-lg bg-overlay px-2.5 py-1.5 text-[12.5px] text-fg outline-none shadow-[inset_0_0_0_1px_var(--line)] focus:shadow-[inset_0_0_0_1px_var(--brand)]"
                 onKeyDown={(keyEvent) => { if (keyEvent.defaultPrevented || isImeComposing(keyEvent)) return; if (isSubmitEnter(keyEvent) && (keyEvent.ctrlKey || keyEvent.metaKey)) { keyEvent.preventDefault(); if (reason.trim()) store.respondToApproval(event.id, 'deny', reason); } if (keyEvent.key === 'Escape') { keyEvent.preventDefault(); setRejecting(false); } }} />
-              <div className="flex items-center justify-between gap-2"><span className="text-[11px] tabular-nums text-fg-3">{reason.length}/1000</span><span className="flex gap-2"><Button type="button" variant="ghost" onClick={() => setRejecting(false)}>取消</Button><Button type="submit" disabled={!reason.trim()}>提交拒绝</Button></span></div>
+              <div className="flex items-center justify-between gap-2"><span className="text-[11px] tabular-nums text-fg-3">{reason.length}/1000</span><span className="flex gap-2"><Button type="button" variant="ghost" onClick={() => setRejecting(false)}>{t(`取消`)}</Button><Button type="submit" disabled={!reason.trim()}>{t(`提交拒绝`)}</Button></span></div>
             </form>}
           </>}
         {details && args !== undefined && <pre className="scroll-contain anim-fade mt-3 mb-0 max-h-60 overflow-auto rounded-lg bg-code px-3 py-2.5 font-mono text-[12.5px] leading-[1.6] whitespace-pre-wrap [overflow-wrap:anywhere] text-fg-2 ring-1 ring-line ring-inset">{typeof args === 'string' ? args : JSON.stringify(args, null, 2)}</pre>}
@@ -610,21 +638,21 @@ function SessionProposal({ event, store }: { event: AgentEvent; store: Store }) 
     <div className="flex items-start gap-3.5 px-4 py-3.5">
       <MessageCircleQuestion size={18} className="mt-0.5 shrink-0 text-brand" />
       <div className="min-w-0 flex-1">
-        <p className="m-0 [overflow-wrap:anywhere] text-[14px] font-semibold text-heading">建议另开会话：{title}</p>
+        <p className="m-0 [overflow-wrap:anywhere] text-[14px] font-semibold text-heading">{t(`建议另开会话：${title}`)}</p>
         <p className="mt-1 mb-0 [overflow-wrap:anywhere] text-[13px] text-fg-2">{description}</p>
         {answer?.startsWith('started:') ? <div className="mt-3 flex items-center gap-2 text-[12.5px] text-fg-2">
-          <span>{childStatus && !['completed', 'failed', 'cancelled'].includes(childStatus) ? '后台会话正在运行' : childStatus === 'completed' ? '后台会话已完成' : childStatus === 'failed' ? '后台会话失败' : childStatus === 'cancelled' ? '后台会话已停止' : '后台会话已启动'}</span>
-          <Button size="sm" variant="ghost" onClick={openChild}>打开会话</Button>
-        </div> : answer !== undefined ? <p className="mt-3 mb-0 text-[12.5px] text-fg-3">已忽略这个建议。</p>
+          <span>{childStatus && !['completed', 'failed', 'cancelled'].includes(childStatus) ? t("后台会话正在运行") : childStatus === 'completed' ? t("后台会话已完成") : childStatus === 'failed' ? t("后台会话失败") : childStatus === 'cancelled' ? t("后台会话已停止") : t("后台会话已启动")}</span>
+          <Button size="sm" variant="ghost" onClick={openChild}>{t(`打开会话`)}</Button>
+        </div> : answer !== undefined ? <p className="mt-3 mb-0 text-[12.5px] text-fg-3">{t(`已忽略这个建议。`)}</p>
           : canDecide ? <div className="mt-3 flex gap-2">
             <Button variant="primary" disabled={starting} onClick={() => { void (async () => {
               setStarting(true);
               const id = await store.startProposedConversation(title, task, parentId);
               if (id) store.answerInput(event.runId, eventId, `started:${id}`);
               setStarting(false);
-            })(); }}>{starting ? '正在启动…' : '开始'}</Button>
-            <Button variant="ghost" onClick={() => store.answerInput(event.runId, eventId, 'ignored')}>忽略</Button>
-          </div> : <p className="mt-3 mb-0 text-[12.5px] text-fg-3">任务已经结束，这个建议没有执行。</p>}
+            })(); }}>{starting ? t("正在启动…") : t("开始")}</Button>
+            <Button variant="ghost" onClick={() => store.answerInput(event.runId, eventId, 'ignored')}>{t(`忽略`)}</Button>
+          </div> : <p className="mt-3 mb-0 text-[12.5px] text-fg-3">{t(`任务已经结束，这个建议没有执行。`)}</p>}
       </div>
     </div>
   </div>;
@@ -644,26 +672,26 @@ function Plan({ event, store }: { event: AgentEvent; store: Store }) {
   const open = decided === undefined && (!run || !['completed', 'failed', 'cancelled'].includes(run.status));
   return <div className="my-4 overflow-hidden rounded-xl card-surface">
     <div className="px-4 py-3.5">
-      <p className="m-0 flex items-center gap-2 [overflow-wrap:anywhere] text-[14px] font-semibold text-heading"><ListChecks size={17} className="shrink-0 text-brand" />计划：{plan.goal ?? '待确认'}</p>
+      <p className="m-0 flex items-center gap-2 [overflow-wrap:anywhere] text-[14px] font-semibold text-heading"><ListChecks size={17} className="shrink-0 text-brand" />{t("计划：")}{plan.goal ?? t("待确认")}</p>
       {steps.length > 0
         ? <ol className="mt-3 mb-0 grid list-none gap-2 p-0 text-[13.5px]">
           {steps.map((step, index) => <li key={step.id ?? index} className="flex gap-2.5">
             <CircleDashed size={15} className="mt-[3px] shrink-0 text-fg-3" />
-            <span className="min-w-0"><span className="text-fg">{step.title ?? step.id}</span>{step.verification && <small className="block text-[12px] text-fg-3">怎么验证：{step.verification}</small>}</span>
+            <span className="min-w-0"><span className="text-fg">{step.title ?? step.id}</span>{step.verification && <small className="block text-[12px] text-fg-3">{t(`怎么验证：${step.verification}`)}</small>}</span>
           </li>)}
         </ol>
         : plan.steps && <div className="mt-2 text-[13.5px] whitespace-pre-wrap text-fg-2">{plan.steps}</div>}
       {decided !== undefined
-        ? <p className="mt-3 mb-0 flex items-center gap-1.5 text-[13px] text-fg-2"><Check size={14} className="text-ok" />{decided === 'approved' ? '已批准，按计划执行' : `已批准，并补充：${decided}`}</p>
+        ? <p className="mt-3 mb-0 flex items-center gap-1.5 text-[13px] text-fg-2"><Check size={14} className="text-ok" />{decided === 'approved' ? t("已批准，按计划执行") : t(`已批准，并补充：${decided}`)}</p>
         : open ? <>
-          {adding && <textarea autoFocus value={edits} onChange={(changeEvent) => setEdits(changeEvent.target.value)} rows={3} placeholder="描述要调整、删除或新增的步骤" aria-label="修改计划"
+          {adding && <textarea autoFocus value={edits} onChange={(changeEvent) => setEdits(changeEvent.target.value)} rows={3} placeholder={t("描述要调整、删除或新增的步骤")} aria-label={t("修改计划")}
             className="mt-3 block w-full resize-none rounded-[9px] bg-sunken p-2.5 text-[13.5px] text-fg outline-none shadow-[inset_0_0_0_1px_var(--line)] focus:shadow-[inset_0_0_0_1px_var(--brand)]" />}
           <div className="mt-3 flex flex-wrap gap-2">
-            <Button variant="primary" onClick={() => store.approvePlan(event.runId, eventId, adding ? edits : '')}>{adding && edits.trim() ? '按修改后的计划执行' : '按计划执行'}</Button>
-            {!adding && <Button onClick={() => setAdding(true)}>修改计划</Button>}
-            <Button variant="ghost" onClick={() => store.stopTask()}>不执行</Button>
+            <Button variant="primary" onClick={() => store.approvePlan(event.runId, eventId, adding ? edits : '')}>{adding && edits.trim() ? t("按修改后的计划执行") : t("按计划执行")}</Button>
+            {!adding && <Button onClick={() => setAdding(true)}>{t(`修改计划`)}</Button>}
+            <Button variant="ghost" onClick={() => store.stopTask()}>{t(`不执行`)}</Button>
           </div>
-        </> : <p className="mt-3 mb-0 text-[13px] text-fg-3">这个计划没有执行。</p>}
+        </> : <p className="mt-3 mb-0 text-[13px] text-fg-3">{t(`这个计划没有执行。`)}</p>}
     </div>
   </div>;
 }
@@ -673,13 +701,13 @@ function SaveRecipe({ runId, store }: { runId: string; store: Store }) {
   const [naming, setNaming] = useState(false);
   const [name, setName] = useState('');
   const [saved, setSaved] = useState(false);
-  if (saved) return <span className="ml-2 inline-flex items-center gap-1 text-ok"><Check size={13} />已存为配方，/recipe 可以复跑</span>;
-  if (!naming) return <button className="ml-2 inline-flex items-center gap-1 text-fg-2 hover:text-fg" onClick={() => setNaming(true)}><BookMarked size={13} />存为配方</button>;
+  if (saved) return <span className="ml-2 inline-flex items-center gap-1 text-ok"><Check size={13} />{t("已存为配方，/recipe 可以复跑")}</span>;
+  if (!naming) return <button className="ml-2 inline-flex items-center gap-1 text-fg-2 hover:text-fg" onClick={() => setNaming(true)}><BookMarked size={13} />{t("存为配方")}</button>;
   return <form className="ml-2 inline-flex items-center gap-1.5" onSubmit={(event) => { event.preventDefault(); if (name.trim()) void store.saveRecipe(runId, name).then((ok) => setSaved(ok)); }}>
-    <input autoFocus value={name} onChange={(event) => setName(event.target.value)} placeholder="配方名称" aria-label="配方名称"
+    <input autoFocus value={name} onChange={(event) => setName(event.target.value)} placeholder={t("配方名称")} aria-label={t("配方名称")}
       className="h-6 w-36 rounded-md bg-sunken px-2 text-[12.5px] text-fg outline-none shadow-[inset_0_0_0_1px_var(--line)] focus:shadow-[inset_0_0_0_1px_var(--brand)]" />
-    <button type="submit" disabled={!name.trim()} className="text-fg-2 hover:text-fg disabled:opacity-40">保存</button>
-    <button type="button" onClick={() => setNaming(false)} className="text-fg-3 hover:text-fg">取消</button>
+    <button type="submit" disabled={!name.trim()} className="text-fg-2 hover:text-fg disabled:opacity-40">{t(`保存`)}</button>
+    <button type="button" onClick={() => setNaming(false)} className="text-fg-3 hover:text-fg">{t(`取消`)}</button>
   </form>;
 }
 
@@ -688,17 +716,17 @@ function WorkerGroup({ item }: { item: Extract<TimelineItem, { kind: 'group' }> 
   const ok = item.results.filter((result) => result.accepted === true).length;
   const unverified = item.results.filter((result) => result.accepted === undefined).length;
   return <div className="my-4 overflow-hidden rounded-xl card-surface px-4 py-3.5 text-[13px]">
-    <p className="m-0 flex items-center gap-2 font-semibold text-heading"><Users size={15} className="shrink-0 text-brand" /><span className="tabular-nums">{item.results.length} 个 Worker 并行完成</span>
-      <span className="font-normal tabular-nums text-fg-3">{ok} 个验收通过{unverified ? `，${unverified} 个未验收` : ''}{item.results.length - ok - unverified ? `，${item.results.length - ok - unverified} 个未通过` : ''}</span></p>
+    <p className="m-0 flex items-center gap-2 font-semibold text-heading"><Users size={15} className="shrink-0 text-brand" /><span className="tabular-nums">{t(`${item.results.length} 个 Worker 并行完成`)}</span>
+      <span className="font-normal tabular-nums text-fg-3">{t(`${ok} 个验收通过${unverified ? `，${unverified} 个未验收` : ''}${item.results.length - ok - unverified ? `，${item.results.length - ok - unverified} 个未通过` : ''}`)}</span></p>
     <ul className="m-0 mt-2 grid list-none gap-1 p-0">
       {item.results.map((result) => {
         const good = result.accepted === true;
         return <li key={result.index} className="flex items-start gap-2" title={result.summary}>
           {good ? <Check size={14} className="mt-0.5 shrink-0 text-ok" /> : <X size={14} className="mt-0.5 shrink-0 text-danger" />}
-          <span className="min-w-0 flex-1 text-fg-2">{result.title || `Worker ${result.index + 1}`} <span className="text-fg-3">{good ? '验收通过' : result.accepted === false ? '验收未通过' : result.status === 'failed' ? '执行失败' : '未验收'}</span>{result.verifier_note && <span className="block text-fg-3">{result.verifier_note}</span>}</span>
-          {result.changed_files.length > 0 && <span className="shrink-0 text-[12px] text-fg-3" title={result.changed_files.join('\n')}>改了 {result.changed_files.length} 个文件</span>}
+          <span className="min-w-0 flex-1 text-fg-2">{result.title || `Worker ${result.index + 1}`} <span className="text-fg-3">{good ? t("验收通过") : result.accepted === false ? t("验收未通过") : result.status === 'failed' ? t("执行失败") : t("未验收")}</span>{result.verifier_note && <span className="block text-fg-3">{result.verifier_note}</span>}</span>
+          {result.changed_files.length > 0 && <span className="shrink-0 text-[12px] text-fg-3" title={result.changed_files.join('\n')}>{t(`改了 ${result.changed_files.length} 个文件`)}</span>}
           {(result.summary || result.changed_files.length > 0) && <details className="basis-full pl-5 text-[12px] text-fg-3">
-            <summary className="cursor-pointer">查看 Worker 结果和改动</summary>
+            <summary className="cursor-pointer">{t(`查看 Worker 结果和改动`)}</summary>
             {result.summary && <p className="my-1 whitespace-pre-wrap text-fg-2">{result.summary}</p>}
             {result.changed_files.length > 0 && <ul className="my-1 list-disc pl-4">{result.changed_files.map((path) => <li key={path} className="[overflow-wrap:anywhere]">{path}</li>)}</ul>}
           </details>}
@@ -709,7 +737,7 @@ function WorkerGroup({ item }: { item: Extract<TimelineItem, { kind: 'group' }> 
   </div>;
 }
 
-const CHECK_KIND: Record<string, string> = { lint: '代码检查', typecheck: '类型检查', test: '测试', all: '全部检查' };
+const CHECK_KIND: Record<string, string> = localizeTable({ lint: '代码检查', typecheck: '类型检查', test: '测试', all: '全部检查' });
 
 /** Structured lint / type / test results: counts up top, the problems listed with their location. */
 function Checks({ item }: { item: Extract<TimelineItem, { kind: 'checks' }> }) {
@@ -720,22 +748,22 @@ function Checks({ item }: { item: Extract<TimelineItem, { kind: 'checks' }> }) {
   return <div className="my-4 overflow-hidden rounded-xl card-surface text-[13px]">
     <button onClick={() => setOpen((value) => !value)} disabled={!results.items.length} className="flex w-full items-center gap-2 px-4 py-3 text-left">
       {failed ? <X size={15} className="shrink-0 text-danger" /> : <Check size={15} className="shrink-0 text-ok" />}
-      <b className="shrink-0 font-semibold text-heading">{CHECK_KIND[results.kind] ?? '检查'}</b>
+      <b className="shrink-0 font-semibold text-heading">{CHECK_KIND[results.kind] ?? t("检查")}</b>
       <span className="min-w-0 truncate text-fg-3" title={results.tool}>{results.tool}</span>
       <span className="ml-auto flex items-center gap-2 tabular-nums text-[12.5px]">
-        <span className="text-ok">通过 {results.passed}</span>
-        {results.failed > 0 && <span className="text-danger">失败 {results.failed}</span>}
-        {results.skipped > 0 && <span className="text-fg-3">跳过 {results.skipped}</span>}
+        <span className="text-ok">{t(`通过 ${results.passed}`)}</span>
+        {results.failed > 0 && <span className="text-danger">{t(`失败 ${results.failed}`)}</span>}
+        {results.skipped > 0 && <span className="text-fg-3">{t(`跳过 ${results.skipped}`)}</span>}
         {results.items.length > 0 && <ChevronRight size={14} className={cn('text-fg-3 transition-transform duration-150 ease-[var(--ease-out)]', open && 'rotate-90')} />}
       </span>
     </button>
     {shown.length > 0 && <ul className="scroll-contain m-0 grid max-h-[320px] list-none gap-1 overflow-auto border-t border-line px-4 py-2.5 font-mono text-[12px]">
       {shown.map((entry, index) => <li key={index} className="flex gap-2">
-        <span className={cn('shrink-0', entry.severity === 'error' ? 'text-danger' : entry.severity === 'warning' ? 'text-brand' : 'text-fg-3')}>{entry.severity === 'error' ? '错误' : entry.severity === 'warning' ? '警告' : '提示'}</span>
+        <span className={cn('shrink-0', entry.severity === 'error' ? 'text-danger' : entry.severity === 'warning' ? 'text-brand' : 'text-fg-3')}>{entry.severity === 'error' ? t("错误") : entry.severity === 'warning' ? t("警告") : t("提示")}</span>
         {entry.file && <span className="shrink-0 text-fg-2">{entry.file}{entry.line ? `:${entry.line}` : ''}</span>}
         <span className="min-w-0 text-fg-3">{entry.test ? `${entry.test}：` : ''}{entry.message}</span>
       </li>)}
-      {results.items.length > shown.length && <li className="text-fg-3">还有 {results.items.length - shown.length} 条…</li>}
+      {results.items.length > shown.length && <li className="text-fg-3">{t(`还有 ${results.items.length - shown.length} 条…`)}</li>}
     </ul>}
   </div>;
 }
@@ -754,12 +782,12 @@ function LspNotice({ item }: { item: Extract<TimelineItem, { kind: 'lsp' }> }) {
     <button type="button" onClick={() => setOpen((value) => !value)} aria-expanded={open}
       className="pressable -mx-2 flex w-[calc(100%+1rem)] items-center gap-2 rounded-lg px-2 py-0.5 text-left hover:bg-hover">
       <FileWarning size={13} className="shrink-0 text-brand" />
-      <span className="min-w-0 flex-1 truncate tabular-nums" title={name}>发现 {item.count} 个新问题 · {name}</span>
+      <span className="min-w-0 flex-1 truncate tabular-nums" title={name}>{t(`发现 ${item.count} 个新问题 · ${name}`)}</span>
       <ChevronRight size={12} className={cn('shrink-0 text-fg-3 transition-transform duration-150 ease-[var(--ease-out)]', open && 'rotate-90')} />
     </button>
     {open && <div className="anim-fade mt-1.5 mb-1">
       <DiagnosticsList diagnostics={item.diagnostics} />
-      {truncated && <p className="m-0 mt-1 text-[11.5px] text-fg-3">仅显示前 20 条</p>}
+      {truncated && <p className="m-0 mt-1 text-[11.5px] text-fg-3">{t(`仅显示前 20 条`)}</p>}
     </div>}
   </div>;
 }
@@ -774,16 +802,16 @@ function Trust({ event, store }: { event: AgentEvent; store: Store }) {
     <div className="flex items-start gap-3.5 px-4 py-3.5">
       <FileCheck2 size={18} className="mt-0.5 shrink-0 text-brand" />
       <div className="min-w-0 flex-1">
-        <p className="m-0 text-[14px] font-semibold text-heading">要不要信任这个目录的规则文件？</p>
-        <p className="mt-1 mb-0 [overflow-wrap:anywhere] text-[13px] text-fg-2">信任后，下面这些文件会作为指令交给 Atlas。规则文件可以让 Atlas 做任何事，只信任你了解的项目。</p>
+        <p className="m-0 text-[14px] font-semibold text-heading">{t(`要不要信任这个目录的规则文件？`)}</p>
+        <p className="mt-1 mb-0 [overflow-wrap:anywhere] text-[13px] text-fg-2">{t(`信任后，下面这些文件会作为指令交给 Atlas。规则文件可以让 Atlas 做任何事，只信任你了解的项目。`)}</p>
         <p className="mt-1.5 mb-0 truncate font-mono text-[12px] text-fg-3" title={String(event.data.root ?? '')}>{String(event.data.root ?? '')}</p>
         <ul className="mt-1 mb-0 list-none p-0 font-mono text-[12px] tabular-nums text-fg-2">{files.map((file) => <li key={file.path} className="truncate" title={file.path}>{relativeTo(String(event.data.root ?? ''), file.path ?? '')}{file.bytes ? `（${Math.max(1, Math.round(file.bytes / 1024))} KB）` : ''}</li>)}</ul>
         {answer !== undefined
-          ? <p className="mt-2.5 mb-0 flex items-center gap-1.5 text-[13px] text-fg-2">{answer === 'trusted' ? <><Check size={14} className="text-ok" />已信任，以后不再询问</> : <><X size={14} className="text-fg-3" />这次不加载规则文件</>}</p>
+          ? <p className="mt-2.5 mb-0 flex items-center gap-1.5 text-[13px] text-fg-2">{answer === 'trusted' ? <><Check size={14} className="text-ok" />{t("已信任，以后不再询问")}</> : <><X size={14} className="text-fg-3" />{t("这次不加载规则文件")}</>}</p>
           : open ? <div className="mt-3 flex gap-2">
-            <Button variant="primary" onClick={() => store.trustRules(event.runId, eventId, true)}>信任并加载</Button>
-            <Button onClick={() => store.trustRules(event.runId, eventId, false)}>不加载，继续</Button>
-          </div> : <p className="mt-2 mb-0 text-[13px] text-fg-3">任务已经结束。</p>}
+            <Button variant="primary" onClick={() => store.trustRules(event.runId, eventId, true)}>{t(`信任并加载`)}</Button>
+            <Button onClick={() => store.trustRules(event.runId, eventId, false)}>{t(`不加载，继续`)}</Button>
+          </div> : <p className="mt-2 mb-0 text-[13px] text-fg-3">{t(`任务已经结束。`)}</p>}
       </div>
     </div>
   </div>;
@@ -801,7 +829,7 @@ function builtinRenderer<K extends BuiltinKind>(
   return [kind, Renderer];
 }
 
-const builtinConversationNodeRenderers: Array<readonly [BuiltinKind, ComponentType<ConversationNodeProps>]> = [
+const builtinConversationNodeRenderers: Array<readonly [BuiltinKind, ComponentType<ConversationNodeProps>]> = localizeTable([
   builtinRenderer('user', ({ item, context }) => <ConversationMessage key={item.id} id={item.id} role="user" content={item.content} username={context.username} note={item.steered ? '插话' : undefined} createdAt={item.timestamp} />),
   builtinRenderer('reply', ({ item, context, firstInTurn }) => <ConversationMessage key={item.id} role="assistant" content={item.content} username={context.username} continued={!firstInTurn} streaming={item.streaming} createdAt={item.timestamp}
     status={item.status ?? (item.streaming ? '正在回复' : undefined)} working={item.streaming && context.busy} />),
@@ -816,7 +844,7 @@ const builtinConversationNodeRenderers: Array<readonly [BuiltinKind, ComponentTy
   builtinRenderer('artifact', ({ item, context }) => <div key={item.id} className="my-3 flex items-center gap-3 rounded-xl card-surface px-3.5 py-2.5 text-[13px]">
     <FileText size={16} className="shrink-0 text-brand" />
     <div className="min-w-0 flex-1"><b className="font-medium text-fg">{item.name}</b>{item.summary && <p className="m-0 truncate text-fg-3">{item.summary}</p>}</div>
-    <Button size="sm" variant="ghost" onClick={() => context.setTab('artifacts')}>查看</Button>
+    <Button size="sm" variant="ghost" onClick={() => context.setTab('artifacts')}>{t(`查看`)}</Button>
   </div>),
   builtinRenderer('approval', ({ item, context }) => <Approval key={item.id} event={item.event} store={context.store} />),
   builtinRenderer('question', ({ item, context }) => item.event.data.proposal === true
@@ -847,23 +875,23 @@ const builtinConversationNodeRenderers: Array<readonly [BuiltinKind, ComponentTy
   builtinRenderer('lsp', ({ item }) => <LspNotice key={item.id} item={item} />),
   builtinRenderer('review', ({ item, context }) => <ReviewFindingsCard key={item.id} item={item} store={context.store} />),
   builtinRenderer('component', ({ item, context }) => <StructuredComponentCard key={item.component.id} item={item.component} store={context.store} />),
-  builtinRenderer('cancelled', ({ item }) => <div key={item.id} className="my-4 flex items-center gap-2 text-[12.5px] text-fg-3"><Square size={12} />{item.reason ? `会话已结束：${item.reason}` : '你停止了这次任务'}</div>),
+  builtinRenderer('cancelled', ({ item }) => <div key={item.id} className="my-4 flex items-center gap-2 text-[12.5px] text-fg-3"><Square size={12} />{item.reason ? t(`会话已结束：${item.reason}`) : t("你停止了这次任务")}</div>),
   builtinRenderer('done', ({ item, context }) => <DoneLine key={item.id} item={item} events={context.events} store={context.store} setTab={context.setTab} />),
   builtinRenderer('failed', ({ item, context }) => {
     const failedEvent = context.events.find((event) => event.id === item.id && event.type === 'run.failed');
     const runId = failedEvent?.runId ?? '';
     const canRetry = Boolean(runId && context.store.runPrompts[runId]);
     return <div key={item.id} role="alert" className="my-4 rounded-xl bg-card px-4 py-3 text-[13px] text-fg-2 ring-1 ring-danger/30 shadow-[inset_0_1px_0_var(--surface-edge)]">
-      {item.reason && <p className="m-0 mb-1 font-medium tabular-nums text-danger">{item.service ? `服务 ${item.service}：` : ''}{item.reason}{item.status ? `（HTTP ${item.status}）` : ''}</p>}
-      <p className="m-0 text-fg">没能完成：{item.detail}</p>
-      {item.reason && <p className="m-0 mt-2 text-[12px] tabular-nums text-fg-2">{item.retryAfterSeconds != null ? `约 ${Math.max(0, Math.ceil(item.retryAfterSeconds))} 秒后可以重试。` : '服务没有提供可用的重试时间，请稍后重试。'}{' '}发送补充说明可以续接这项任务。</p>}
+      {item.reason && <p className="m-0 mb-1 font-medium tabular-nums text-danger">{item.service ? t(`服务 ${item.service}：`) : ''}{item.reason}{item.status ? `（HTTP ${item.status}）` : ''}</p>}
+      <p className="m-0 text-fg">{t(`没能完成：${item.detail}`)}</p>
+      {item.reason && <p className="m-0 mt-2 text-[12px] tabular-nums text-fg-2">{t(`${item.retryAfterSeconds != null ? `约 ${Math.max(0, Math.ceil(item.retryAfterSeconds))} 秒后可以重试。` : '服务没有提供可用的重试时间，请稍后重试。'}${' '}发送补充说明可以续接这项任务。`)}</p>}
       {canRetry && <div className="mt-2">
-        <Button size="sm" variant="secondary" aria-label="重试这次任务" onClick={() => context.store.retryRun(runId)}>
-          <RotateCcw size={13} />重试这次任务
+        <Button size="sm" variant="secondary" aria-label={t("重试这次任务")} onClick={() => context.store.retryRun(runId)}>
+          <RotateCcw size={13} />{t("重试这次任务")}
         </Button>
       </div>}
     </div>;
   }),
-];
+]);
 
 for (const [kind, renderer] of builtinConversationNodeRenderers) conversationNodeRenderers.set(kind, renderer);

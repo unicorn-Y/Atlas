@@ -1,3 +1,4 @@
+import { t } from '../../../services/i18n';
 /**
  * Pure tab state for the terminal workspace.
  *
@@ -31,7 +32,7 @@ export function createPtyTab(index: number): TerminalTab {
 export function createJobTab(jobId: string, title: string): TerminalTab {
   return {
     id: `job-${jobId}`,
-    title: title || `作业 ${jobId}`,
+    title: title || t(`作业 ${jobId}`),
     kind: 'job',
     jobId,
   };

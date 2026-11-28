@@ -1,22 +1,23 @@
 /** 纯函数：automation 记录 → 人话（列表行、详情、Agent 侧 tab 共用）。 */
+import { t } from '../../services/i18n';
 import type { AutomationPayload, AutomationRecord, AutomationTrigger } from '../../services/persistentApi';
 
 export function describeTrigger(trigger?: AutomationTrigger): string {
-  if (!trigger) return '未设置触发';
+  if (!trigger) return t("未设置触发");
   if (trigger.kind === 'cron') return trigger.cron_expr ? `按计划 ${trigger.cron_expr}${trigger.tz ? `（${trigger.tz}）` : ''}` : '按计划';
   if (trigger.kind === 'interval') {
     const seconds = Number(trigger.every_seconds) || 0;
-    if (seconds % 86400 === 0) return `每 ${seconds / 86400} 天`;
-    if (seconds % 3600 === 0) return `每 ${seconds / 3600} 小时`;
-    if (seconds % 60 === 0) return `每 ${seconds / 60} 分钟`;
+    if (seconds % 86400 === 0) return t(`每 ${seconds / 86400} 天`);
+    if (seconds % 3600 === 0) return t(`每 ${seconds / 3600} 小时`);
+    if (seconds % 60 === 0) return t(`每 ${seconds / 60} 分钟`);
     return seconds ? `每 ${seconds} 秒` : '按固定间隔';
   }
   if (trigger.kind === 'date') return trigger.at ? `${new Date(trigger.at).toLocaleString()} 执行一次` : '定时执行一次';
   if (trigger.kind === 'event') {
     const path = trigger.event_path ? `（${trigger.event_path.split(/[\\/]/).pop()}${trigger.event_glob ? ` · ${trigger.event_glob}` : ''}）` : '';
-    return `文件变化时${path}`;
+    return t(`文件变化时${path}`);
   }
-  if (trigger.kind === 'webhook') return '收到 Webhook 时';
+  if (trigger.kind === 'webhook') return t("收到 Webhook 时");
   return trigger.kind;
 }
 

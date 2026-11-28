@@ -8,7 +8,7 @@
  * screen. Pure presentation: fixed, aria-hidden, pointer-events: none.
  */
 
-export type SkyTheme = 'light' | 'aurora' | 'dark';
+export type SkyTheme = 'light' | 'aurora' | 'dark' | 'zai';
 export type SkyDomain = 'dawn' | 'work' | 'warm';
 
 const DAWN_VIEWS = new Set(['home', 'memory']);

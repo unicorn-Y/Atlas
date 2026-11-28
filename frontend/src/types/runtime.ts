@@ -17,7 +17,7 @@ export type AgentEventType =
   | 'model.stream.degraded' | 'deliverable.presented' | 'team.updated'
   | 'session.title'
   | 'process.completed' | 'process.notification' | 'run.compaction.progress' | 'run.recovery.notice' | 'context.window.switched' | 'chapter.marked'
-  | 'run.completed' | 'run.failed' | 'run.cancelled'
+  | 'run.completed' | 'run.failed' | 'run.cancelled' | 'run.stalled'
   | 'lsp.diagnostics' | 'review.findings'
   | 'computer.foreground_required' | 'computer.foreground_resumed' | 'computer.foreground_denied' | 'computer.step' | 'computer.frame'
   | 'browser.handoff_required' | 'browser.handoff_resolved' | 'browser.panel.sync' | 'browser.step' | 'browser.artifact'

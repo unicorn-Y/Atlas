@@ -57,6 +57,10 @@ DESKTOP_EVENTS: Final[tuple[str, ...]] = (
     "run.verify_nudge",
     "run.compaction.progress",
     "run.recovery.notice",
+    # HPACK-56: the stall watchdog found outstanding inbound work with no
+    # progress for the configured timeout. Payload carries run_id,
+    # idle_seconds, message and hint; the renderer shows it as a yellow notice.
+    "run.stalled",
     # W9-1: the streaming layer fell back to a non-stream call or tripped its
     # circuit breaker. Payload carries reason/attempts/provider/model only.
     "model.stream.degraded",

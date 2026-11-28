@@ -1,3 +1,4 @@
+import { t } from '../../services/i18n';
 import type { ReactNode } from 'react';
 import { cn } from '../../ui/cn';
 
@@ -44,7 +45,7 @@ export function Field({
   return <div className={cn('grid gap-1.5', className)} data-field-invalid={invalid || undefined}>
     <label htmlFor={htmlFor} className={cn('text-[12px] font-medium text-fg-2', labelHidden && 'sr-only')}>
       {label}{required && <span aria-hidden className="ml-0.5 text-danger">*</span>}
-      {required && <span className="sr-only">（必填）</span>}
+      {required && <span className="sr-only">{t(`（必填）`)}</span>}
     </label>
     {children}
     {hint !== undefined && !invalid && <p id={fieldHintId(htmlFor)} className="m-0 text-[11.5px] leading-[1.45] text-fg-3">{hint}</p>}

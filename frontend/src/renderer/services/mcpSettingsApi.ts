@@ -1,3 +1,4 @@
+import { t } from './i18n';
 /**
  * Atlas MCP settings API adapter. UI interaction patterns are informed by
  * zai-org/ZCode@aac4755666d09fdcd70272fcf063c077a639015f (Apache-2.0) and
@@ -77,7 +78,7 @@ export async function loadMcpServers(baseUrl: string): Promise<McpServerRow[]> {
     request<DependencyCheckResponse>(baseUrl, '/api/runtime/dependency-check'),
   ]);
   if (liveResult.status === 'rejected' && runtimeResult.status === 'rejected') {
-    throw liveResult.reason instanceof Error ? liveResult.reason : new Error('无法读取 MCP 服务');
+    throw liveResult.reason instanceof Error ? liveResult.reason : new Error(t("无法读取 MCP 服务"));
   }
 
   const toolsByName = new Map<string, string[]>();

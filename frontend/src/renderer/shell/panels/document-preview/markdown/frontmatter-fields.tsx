@@ -1,4 +1,5 @@
 /** frontmatter 字段面板；解析失败时逐字展示原始 YAML。 */
+import { t } from '../../../../services/i18n';
 import { useMemo, type ReactNode } from 'react';
 import { cn } from '../../../../ui/cn';
 import { parseFrontmatter } from './frontmatter';
@@ -17,7 +18,7 @@ export function FrontmatterFields({ source }: FrontmatterFieldsProps): ReactNode
   const parsed = useMemo(() => parseFrontmatter(source), [source]);
   if (!parsed.ok) {
     return <div data-document-frontmatter-invalid className="grid gap-1.5">
-      <p className="m-0 text-[11px] text-warn">frontmatter 无法按 YAML 子集解析：{parsed.reason}；以下是原始内容。</p>
+      <p className="m-0 text-[11px] text-warn">{t(`frontmatter 无法按 YAML 子集解析：${parsed.reason}；以下是原始内容。`)}</p>
       <pre className="m-0 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-[1.6] text-fg-3">{source}</pre>
     </div>;
   }

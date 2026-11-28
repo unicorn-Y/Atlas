@@ -18,6 +18,7 @@
  * 保留原 trigger（`retainedTrigger`），只要用户不改时间就不会重写规则。
  */
 
+import { t } from '../../services/i18n';
 import {
   cronDescription, cronFullRangeStep, nextCronOccurrence, parseCronExpression,
 } from './cron.ts';
@@ -284,28 +285,28 @@ export function timingFromRecord(record: AtlasScheduleRecord, now = Date.now()):
 export function timingIssue(draft: TimingDraft): string | undefined {
   if (draft.frequency === 'minutely' || draft.frequency === 'hourly') {
     if (!/^[1-9]\d*$/.test(draft.interval) || !Number.isSafeInteger(Number(draft.interval))) {
-      return '间隔必须是大于 0 的整数';
+      return t("间隔必须是大于 0 的整数");
     }
   }
-  if (draft.frequency === 'weekly' && draft.weekdays.length === 0) return '每周至少选择一天';
+  if (draft.frequency === 'weekly' && draft.weekdays.length === 0) return t("每周至少选择一天");
   if (draft.frequency === 'monthly' && (!Number.isInteger(draft.monthDay) || draft.monthDay < 1 || draft.monthDay > 31)) {
-    return '每月日期必须在 1–31 之间';
+    return t("每月日期必须在 1–31 之间");
   }
   if ((draft.frequency === 'daily' || draft.frequency === 'weekly' || draft.frequency === 'monthly')
     && !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(draft.dailyTime)) {
-    return '时间必须是 HH:MM';
+    return t("时间必须是 HH:MM");
   }
   if (draft.frequency === 'once') {
     const wall = parseWallText(draft.start);
-    if (wall === undefined) return '请选择有效的执行日期与时间';
+    if (wall === undefined) return t("请选择有效的执行日期与时间");
     if (wallTimeToInstant(wall, draft.timeZone) === undefined) {
-      return '该墙钟时间在所选时区不存在（夏令时跳变），请换一个时间';
+      return t("该墙钟时间在所选时区不存在（夏令时跳变），请换一个时间");
     }
   }
   if (draft.frequency === 'advanced') {
     if (draft.cron.trim() === '' && draft.retainedTrigger !== undefined) return undefined;
     if (parseCronExpression(draft.cron) === undefined) {
-      return 'cron 表达式无效：需要 5 个字段（分 时 日 月 周）';
+      return t("cron 表达式无效：需要 5 个字段（分 时 日 月 周）");
     }
   }
   return undefined;

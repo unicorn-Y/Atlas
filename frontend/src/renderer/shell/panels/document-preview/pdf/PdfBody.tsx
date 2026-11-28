@@ -1,3 +1,4 @@
+import { localizeTable, t } from '../../../../services/i18n';
 /**
  * PDF 阅读器：逐页懒渲染、缩放、文本层、进度与取消。
  *
@@ -31,10 +32,10 @@ type LoadState =
   | { readonly kind: 'failed'; readonly data: Uint8Array; readonly error: unknown }
   | { readonly kind: 'loaded'; readonly data: Uint8Array; readonly document: PdfDocument };
 
-const ZOOM_LABELS = {
+const ZOOM_LABELS = localizeTable({
   controls: 'PDF 缩放', out: '缩小', into: '放大', fitWidth: '适应宽度', reset: '重置为 100%',
   value: (percent: number) => `${percent}%`,
-};
+});
 
 /**
  * PDF 预览主体。
@@ -98,10 +99,10 @@ export function PdfBody({ path, content, onCiteToChat }: DocumentBodyProps): Rea
   }, []);
 
   if (data === undefined) {
-    return <UnviewableBody path={path} reason="PDF 预览需要原始字节，而不是文本内容。" title="PDF" />;
+    return <UnviewableBody path={path} reason={t("PDF 预览需要原始字节，而不是文本内容。")} title="PDF" />;
   }
   if (state?.data !== data) {
-    return <LoadingIndicator label="正在准备 PDF…" />;
+    return <LoadingIndicator label={t("正在准备 PDF…")} />;
   }
   if (state.kind === 'failed') {
     const message = state.error instanceof PdfWorkerFailure
@@ -109,11 +110,11 @@ export function PdfBody({ path, content, onCiteToChat }: DocumentBodyProps): Rea
       : state.error instanceof Error ? state.error.message : String(state.error);
     return <div role="alert" className="grid min-h-0 flex-1 place-items-center p-6">
       <div className="flex max-w-md flex-col items-center gap-2 text-center text-[12.5px] text-fg-2">
-        <p className="m-0 font-medium text-fg">无法打开 PDF</p>
+        <p className="m-0 font-medium text-fg">{t(`无法打开 PDF`)}</p>
         <p className="m-0 break-words text-danger">{message}</p>
         <button type="button" onClick={() => { setState({ kind: 'loading', data }); setAttempt((value) => value + 1); }}
           className="mt-1 inline-flex items-center gap-1 rounded-md border border-line px-2.5 py-1 text-[12px] hover:bg-hover">
-          <RotateCcw size={12} />重试
+          <RotateCcw size={12} />{t("重试")}
         </button>
       </div>
     </div>;
@@ -122,8 +123,8 @@ export function PdfBody({ path, content, onCiteToChat }: DocumentBodyProps): Rea
     const total = state.progress?.total ?? 0;
     const loaded = state.progress?.loaded ?? 0;
     return <div className="flex min-h-0 flex-1 flex-col">
-      {total > 0 && <ProgressBar value={loaded / total} label={`载入 PDF ${Math.min(100, Math.round(loaded / total * 100))}%`} />}
-      <LoadingIndicator label="正在打开 PDF…" detail={total > 0 ? `${(loaded / 1_048_576).toFixed(1)} / ${(total / 1_048_576).toFixed(1)} MB` : undefined} />
+      {total > 0 && <ProgressBar value={loaded / total} label={t(`载入 PDF ${Math.min(100, Math.round(loaded / total * 100))}%`)} />}
+      <LoadingIndicator label={t("正在打开 PDF…")} detail={total > 0 ? `${(loaded / 1_048_576).toFixed(1)} / ${(total / 1_048_576).toFixed(1)} MB` : undefined} />
     </div>;
   }
 
@@ -134,19 +135,19 @@ export function PdfBody({ path, content, onCiteToChat }: DocumentBodyProps): Rea
   return <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-pdf-preview>
     <div className="flex shrink-0 items-center gap-1.5 border-b border-line px-2.5 py-1.5 text-[11.5px] text-fg-3">
       <span className="min-w-0 flex-1 truncate font-mono" title={path}>{path}</span>
-      <span className="shrink-0 tabular-nums">{currentPage} / {numPages} 页</span>
+      <span className="shrink-0 tabular-nums">{t(`${currentPage} / ${numPages} 页`)}</span>
       <CitationButton onClick={onCiteToChat === undefined ? undefined : () => { onCiteToChat({ kind: 'pdf-page', path, page: currentPage }); }}
-        title={`引用第 ${currentPage} 页到对话`} />
+        title={t(`引用第 ${currentPage} 页到对话`)} />
       {!complete && <button type="button" onClick={() => { setPaused((value) => !value); }}
         className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-1 text-[11px] text-fg-3 hover:bg-hover hover:text-fg">
-        {paused ? <><Play size={11} />继续渲染</> : <><CircleStop size={11} />停止渲染</>}
+        {paused ? <><Play size={11} />{t("继续渲染")}</> : <><CircleStop size={11} />{t("停止渲染")}</>}
       </button>}
     </div>
     <ProgressBar value={numPages === 0 ? 1 : renderedCount / numPages}
-      label={`已渲染 ${renderedCount} / ${numPages} 页${complete ? ' · 已完成' : paused ? ' · 已暂停' : ''}`} />
-    {clipped && <p role="note" className="m-0 shrink-0 border-b border-line bg-warn-soft px-3 py-1 text-[11px] text-fg-2">
-      这个 PDF 有 {state.document.numPages.toLocaleString()} 页，预览只展开前 {MAX_PDF_PAGES.toLocaleString()} 页；其余页面可用外部阅读器打开。
-    </p>}
+      label={t(`已渲染 ${renderedCount} / ${numPages} 页${complete ? ' · 已完成' : paused ? ' · 已暂停' : ''}`)} />
+    {clipped && <p role="note" className="m-0 shrink-0 border-b border-line bg-warn-soft px-3 py-1 text-[11px] text-fg-2">{t(`
+ 这个 PDF 有 ${state.document.numPages.toLocaleString()} 页，预览只展开前 ${MAX_PDF_PAGES.toLocaleString()} 页；其余页面可用外部阅读器打开。
+ `)}</p>}
     <ZoomViewport preference={preference} intrinsicWidth={pageWidth} horizontalInset={24} labels={ZOOM_LABELS}
       onPreference={setPreference} onRenderZoom={handleRenderZoom}>
       <div className={cn('flex flex-col gap-3 p-3', paused && 'opacity-90')}>

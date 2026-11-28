@@ -4,6 +4,7 @@
  * 页面占位保持 3:4 比例，滚动条不会因为“还没渲染”而跳动；渲染先写离屏
  * canvas，再一次性拷贝到可见 canvas，避免重渲染时整页闪白。
  */
+import { t } from '../../../../services/i18n';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { cn } from '../../../../ui/cn';
 import { renderPdfPage, type PdfPageSize } from './render';
@@ -97,7 +98,7 @@ export function PdfPage({ document, page, eager, zoom, signal, paused, attempt, 
           } : undefined);
         renderSignal.throwIfAborted();
         const context = node.getContext('2d');
-        if (context === null) throw new Error('PDF 画布没有 2D 上下文');
+        if (context === null) throw new Error(t("PDF 画布没有 2D 上下文"));
         node.width = buffer.width;
         node.height = buffer.height;
         node.style.setProperty('--pdf-page-width', `${size.width}px`);
@@ -129,16 +130,16 @@ export function PdfPage({ document, page, eager, zoom, signal, paused, attempt, 
 
   return <div ref={host} className="relative mx-auto w-full" data-pdf-page={page}>
     {state !== 'ready' && failure.length === 0 && <div className={cn('grid w-full place-items-center bg-sunken text-[11px] text-fg-3', state === 'rendering' && 'animate-pulse')}
-      style={{ aspectRatio: '3 / 4' }} role="status" aria-label={`正在渲染第 ${page} 页`}>
-      {state === 'rendering' ? `第 ${page} 页渲染中…` : `第 ${page} 页`}
+      style={{ aspectRatio: '3 / 4' }} role="status" aria-label={t(`正在渲染第 ${page} 页`)}>
+      {state === 'rendering' ? t(`第 ${page} 页渲染中…`) : t(`第 ${page} 页`)}
     </div>}
     {failure.length > 0 && <div role="alert" className="flex w-full flex-col items-center gap-2 bg-danger-soft p-4 text-[11.5px] text-danger" style={{ aspectRatio: '3 / 4' }}>
-      <span>第 {page} 页渲染失败：{failure}</span>
+      <span>{t(`第 ${page} 页渲染失败：${failure}`)}</span>
       <button type="button" className="rounded-md border border-line px-2 py-1 text-[11px] hover:bg-hover"
-        onClick={() => { setState('rendering'); setRetry((value) => value + 1); }}>重试这一页</button>
+        onClick={() => { setState('rendering'); setRetry((value) => value + 1); }}>{t("重试这一页")}</button>
     </div>}
     <div className="relative mx-auto shadow-md" hidden={state !== 'ready'} style={{ width: '100%' }}>
-      <canvas ref={canvas} className="block h-auto w-full" role="img" aria-label={`PDF 第 ${page} 页`} />
+      <canvas ref={canvas} className="block h-auto w-full" role="img" aria-label={t(`PDF 第 ${page} 页`)} />
       <div ref={text} className="absolute inset-0 overflow-clip" data-pdf-text />
     </div>
   </div>;

@@ -69,8 +69,8 @@ from atlas.safety.approval_service import (
 
 log = structlog.get_logger(__name__)
 
-MANIFEST_NAMES = (".claude-plugin/plugin.json", "plugin.json")
-MARKETPLACE_NAMES = (".claude-plugin/marketplace.json", "marketplace.json")
+MANIFEST_NAMES = (".zcode-plugin/plugin.json", ".claude-plugin/plugin.json", "plugin.json")
+MARKETPLACE_NAMES = (".zcode-plugin/marketplace.json", ".claude-plugin/marketplace.json", "marketplace.json")
 _GIT_RETRY_DELAYS = (0.25, 0.6)
 #: Windows hands out access-denied/sharing/lock violations while an editor,
 #: antivirus scan, or indexer still holds a handle. The old install must stay
@@ -214,13 +214,71 @@ def _is_under(path: Path, base: Path) -> bool:
         return False
 
 
-def _expand_root(value: Any, root: Path) -> Any:
+def _plugin_data_dir(root: Path, manifest: dict[str, Any] | None) -> Path:
+    """Persistent per-plugin data directory for ``${ZCODE_PLUGIN_DATA}``.
+
+    ZCode gives each plugin a writable directory across restarts; Atlas keeps
+    it under the same data root as the rest of its engine state. The name is
+    sanitized because manifests are untrusted text.
+    """
+    from atlas import config as atlas_config
+
+    raw = manifest.get("name") if isinstance(manifest, dict) else None
+    name = raw.strip() if isinstance(raw, str) and raw.strip() else root.name
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip(".-")[:120] or "plugin"
+    return Path(atlas_config.DATA_ROOT) / "engine" / "plugin-data" / safe
+
+
+def _user_config_defaults(manifest: dict[str, Any] | None) -> dict[str, str]:
+    raw = manifest.get("userConfig") if isinstance(manifest, dict) else None
+    if not isinstance(raw, dict):
+        return {}
+    defaults: dict[str, str] = {}
+    for key, spec in raw.items():
+        if not isinstance(key, str):
+            continue
+        value = spec.get("default") if isinstance(spec, dict) else spec
+        if isinstance(value, (str, int, float, bool)):
+            defaults[key] = str(value)
+    return defaults
+
+
+def _expand_root(value: Any, root: Path, manifest: dict[str, Any] | None = None) -> Any:
+    """Expand plugin-root, ZCode-compatible and user-config placeholders.
+
+    ZCode plugin manifests address files with ``${ZCODE_PLUGIN_ROOT}``, the
+    workspace with ``${ZCODE_PROJECT_DIR}``, persistent storage with
+    ``${ZCODE_PLUGIN_DATA}`` and declared defaults with
+    ``${user_config.<key>}``. Atlas accepts the same shapes so a ZCode UI plugin
+    manifest does not have to be rewritten just to start its MCP server. The
+    project directory is the backend process directory (Atlas has no session
+    scope at plugin-connect time); it is set explicitly in the environment when
+    the caller knows better.
+    """
     if isinstance(value, str):
-        return value.replace("${CLAUDE_PLUGIN_ROOT}", str(root))
+        expanded = value.replace("${CLAUDE_PLUGIN_ROOT}", str(root))
+        expanded = expanded.replace("${ZCODE_PLUGIN_ROOT}", str(root))
+        project = os.environ.get("ZCODE_PROJECT_DIR") or os.getcwd()
+        expanded = expanded.replace("${ZCODE_PROJECT_DIR}", project)
+        expanded = expanded.replace("${ZCODE_WORKSPACE_ROOT}", project)
+        if "${ZCODE_PLUGIN_DATA}" in expanded:
+            data_dir = _plugin_data_dir(root, manifest)
+            try:
+                data_dir.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                pass  # the server will report the unusable path instead
+            expanded = expanded.replace("${ZCODE_PLUGIN_DATA}", str(data_dir))
+        defaults = _user_config_defaults(manifest)
+        expanded = re.sub(
+            r"\$\{user_config\.([A-Za-z0-9_.-]+)\}",
+            lambda match: defaults.get(match.group(1), ""),
+            expanded,
+        )
+        return expanded
     if isinstance(value, list):
-        return [_expand_root(item, root) for item in value]
+        return [_expand_root(item, root, manifest) for item in value]
     if isinstance(value, dict):
-        return {key: _expand_root(item, root) for key, item in value.items()}
+        return {key: _expand_root(item, root, manifest) for key, item in value.items()}
     return value
 
 
@@ -2400,7 +2458,7 @@ class PluginRuntime:
         elif isinstance(declared_hooks, list):
             hook_source = next((item for item in declared_hooks if isinstance(item, str)), ".claude-plugin/plugin.json")
         elif isinstance(declared_hooks, dict):
-            hook_source = ".claude-plugin/plugin.json" if (root / ".claude-plugin/plugin.json").is_file() else "plugin.json"
+            hook_source = next((name for name in MANIFEST_NAMES if (root / name).is_file()), "plugin.json")
         hook_items = []
         loaded_hook_count = int(loaded_state.get("hooks", 0)) if isinstance(loaded_state, dict) else 0
         for index, (spec, claude_hook) in enumerate(hook_specs):
@@ -2413,7 +2471,7 @@ class PluginRuntime:
         groups.append({"kind": "hook", "label": "Hook", "count": len(hook_items), "items": hook_items})
 
         servers = self._mcp_configs(root, manifest)
-        manifest_source = ".claude-plugin/plugin.json" if (root / ".claude-plugin/plugin.json").is_file() else "plugin.json"
+        manifest_source = next((name for name in MANIFEST_NAMES if (root / name).is_file()), "plugin.json")
         mcp_source = ".mcp.json" if (root / ".mcp.json").is_file() else (
             manifest_source
         )
@@ -2492,12 +2550,17 @@ class PluginRuntime:
         allowed = {"name", "version", "description", "displayName", "author", "homepage", "repository",
                    "license", "keywords", "metadata", "defaultEnabled", "skills", "commands", "agents",
                    "hooks", "mcpServers", "tools", "permissions", "outputStyles", "lspServers",
-                   "peerDependencies", "providers", "provider"}
+                   "peerDependencies", "providers", "provider", "ui", "userConfig", "description_i18n"}
         for key in sorted(set(manifest) - allowed):
             add("warning", "unknown_field", f"字段 {key} 不在 Atlas 支持清单中，会被忽略。", key)
         for key in ("description", "displayName", "homepage", "repository", "license"):
             if key in manifest and not isinstance(manifest[key], str):
                 add("error", "invalid_field_type", f"{key} 必须是文本。", key)
+        for key in ("ui", "userConfig"):
+            if key in manifest and not isinstance(manifest[key], dict):
+                add("error", "invalid_field_type", f"{key} 必须是对象。", key)
+        if "description_i18n" in manifest and not isinstance(manifest["description_i18n"], dict):
+            add("error", "invalid_field_type", "description_i18n 必须是 locale 到文本的对象。", "description_i18n")
         for key in ("skills", "agents", "commands"):
             value = manifest.get(key)
             if value is not None and not isinstance(value, (str, list, dict)):
@@ -2953,7 +3016,7 @@ class PluginRuntime:
                 if isinstance(servers, dict):
                     result.update(servers)
         return {
-            str(name): _expand_root(spec, root)
+            str(name): _expand_root(spec, root, manifest)
             for name, spec in result.items() if isinstance(spec, dict)
         }
 

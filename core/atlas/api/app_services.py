@@ -104,6 +104,10 @@ class AppServices:
     # H8 S1/S2: per-component startup state (starting/ready/failed) reported by
     # /api/health and used by S3's bounded wait_ready gates on request paths.
     startup: Any = None
+    # Independent task metadata index (ZCode task-index): list/search/pin/archive
+    # without reading conversation bodies. Populated by the server lifespan when
+    # the conversation service is available.
+    task_index: Any = None
     cli_handoffs: Any = None
     office_pairing: Any = None
     office_sessions: Any = None

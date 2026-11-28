@@ -1,3 +1,4 @@
+import { t } from '../services/i18n';
 import { useEffect, useState, type FormEvent } from 'react';
 import { BookMarked, Play, Trash2 } from 'lucide-react';
 import type { Recipe } from '@atlas/backend-adapter';
@@ -29,12 +30,12 @@ export default function RecipesDialog({ open, onClose, recipes, onRun, onDelete 
     onClose();
   };
 
-  return <Dialog open={open} onOpenChange={(next) => { if (!next) onClose(); }} label="配方" className="grid h-[min(560px,calc(100vh-48px))] w-[min(820px,calc(100vw-32px))] grid-cols-[240px_minmax(0,1fr)]">
-    <nav className="overflow-auto bg-sunken p-2.5 shadow-[inset_-1px_0_0_var(--line)]" aria-label="配方列表">
-      <h2 className="m-0 px-2 pt-2 pb-3 text-[17px] font-semibold text-heading">配方</h2>
+  return <Dialog open={open} onOpenChange={(next) => { if (!next) onClose(); }} label={t("配方")} className="grid h-[min(560px,calc(100vh-48px))] w-[min(820px,calc(100vw-32px))] grid-cols-[240px_minmax(0,1fr)]">
+    <nav className="overflow-auto bg-sunken p-2.5 shadow-[inset_-1px_0_0_var(--line)]" aria-label={t("配方列表")}>
+      <h2 className="m-0 px-2 pt-2 pb-3 text-[17px] font-semibold text-heading">{t(`配方`)}</h2>
       {recipes.map((recipe) => <button key={recipe.id} onClick={() => setSelected(recipe.id)} aria-current={current?.id === recipe.id}
         className={cn('block w-full truncate rounded-lg px-2.5 py-2 text-left text-[13px]', current?.id === recipe.id ? 'bg-selected text-fg' : 'text-fg-2 hover:bg-hover hover:text-fg')}>{recipe.name}</button>)}
-      {!recipes.length && <p className="m-0 px-2 text-[12.5px] leading-[1.6] text-fg-3">还没有配方。任务做完后点完成行上的「存为配方」，下次就能一键复跑。</p>}
+      {!recipes.length && <p className="m-0 px-2 text-[12.5px] leading-[1.6] text-fg-3">{t(`还没有配方。任务做完后点完成行上的「存为配方」，下次就能一键复跑。`)}</p>}
     </nav>
     <div className="min-h-0 overflow-auto p-6">
       {current ? <form onSubmit={run} className="grid gap-4">
@@ -49,12 +50,12 @@ export default function RecipesDialog({ open, onClose, recipes, onRun, onDelete 
               className="h-9 rounded-[9px] bg-sunken px-3 text-[13.5px] text-fg outline-none shadow-[inset_0_0_0_1px_var(--line)] focus:shadow-[inset_0_0_0_1px_var(--brand)]" />
           </label>)}
         </div>}
-        <p className="m-0 text-[12px] text-fg-3">{[current.mode === 'plan' && '先出计划', current.profile_id && `角色：${current.profile_id}`, current.active_skills?.length && `技能：${current.active_skills.join('、')}`, current.workspace && `目录：${current.workspace}`].filter(Boolean).join(' · ') || '按默认设置运行'}</p>
+        <p className="m-0 text-[12px] text-fg-3">{[current.mode === 'plan' && '先出计划', current.profile_id && `角色：${current.profile_id}`, current.active_skills?.length && `技能：${current.active_skills.join('、')}`, current.workspace && `目录：${current.workspace}`].filter(Boolean).join(' · ') || t("按默认设置运行")}</p>
         <div className="flex gap-2">
-          <Button type="submit" variant="primary"><Play />在当前对话运行</Button>
-          <Button variant={confirmDelete ? 'danger' : 'ghost'} onClick={() => { if (confirmDelete) { onDelete(current.id); setConfirmDelete(false); } else setConfirmDelete(true); }}><Trash2 />{confirmDelete ? '确认删除' : '删除'}</Button>
+          <Button type="submit" variant="primary"><Play />{t("在当前对话运行")}</Button>
+          <Button variant={confirmDelete ? 'danger' : 'ghost'} onClick={() => { if (confirmDelete) { onDelete(current.id); setConfirmDelete(false); } else setConfirmDelete(true); }}><Trash2 />{confirmDelete ? t("确认删除") : t("删除")}</Button>
         </div>
-      </form> : <p className="text-[13px] text-fg-3">选一个配方。</p>}
+      </form> : <p className="text-[13px] text-fg-3">{t(`选一个配方。`)}</p>}
     </div>
   </Dialog>;
 }

@@ -1,3 +1,4 @@
+import { localizeTable, t } from '../services/i18n';
 import { isImeComposing, isSubmitEnter } from '../ui/inputModality';
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { Check, ChevronDown, GripVertical, ListChecks, LoaderCircle, Plus, RotateCcw, Send, Trash2, X } from 'lucide-react';
@@ -11,7 +12,7 @@ const writeCollapsed = (value: boolean) => { try { localStorage.setItem(COLLAPSE
 
 /** Click cycles a todo through 待做 → 进行中 → 完成 → 待做. */
 const NEXT_STATUS: Record<TodoStatus, TodoStatus> = { pending: 'in_progress', in_progress: 'completed', completed: 'pending', cancelled: 'pending' };
-const STATUS_LABEL: Record<TodoStatus, string> = { pending: '待做', in_progress: '进行中', completed: '已完成', cancelled: '已取消' };
+const STATUS_LABEL: Record<TodoStatus, string> = localizeTable({ pending: '待做', in_progress: '进行中', completed: '已完成', cancelled: '已取消' });
 
 function StatusDot({ status, live }: { status: TodoStatus; live: boolean }) {
   if (status === 'completed') return <span className="grid size-[17px] place-items-center rounded-full bg-ok text-white"><Check size={11} strokeWidth={3} /></span>;
@@ -96,22 +97,22 @@ export default function TodoPanel({ todos, revisionKey, running, onSubmit }: Tod
     if (event.key === 'Escape') { event.preventDefault(); setEditing(null); }
   };
 
-  return <section aria-label="待办清单" className="mb-2 overflow-hidden rounded-xl card-surface shadow-[inset_0_0_0_1px_var(--line)]">
+  return <section aria-label={t("待办清单")} className="mb-2 overflow-hidden rounded-xl card-surface shadow-[inset_0_0_0_1px_var(--line)]">
     <button type="button" onClick={toggleCollapsed} aria-expanded={!collapsed}
       className="flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left hover:bg-hover">
       <ListChecks size={15} className="shrink-0 text-brand" />
-      <span className="shrink-0 text-[13px] font-medium text-heading">待办</span>
+      <span className="shrink-0 text-[13px] font-medium text-heading">{t(`待办`)}</span>
       <span className="shrink-0 text-[12px] tabular-nums text-fg-3">{done}/{countable}</span>
       <span className="h-[3px] w-16 shrink-0 overflow-hidden rounded-full bg-line">
         <i className="block h-full rounded-full bg-ok transition-[width] duration-500" style={{ width: `${percent}%` }} />
       </span>
       {collapsed && current && <span className="min-w-0 flex-1 truncate text-[12.5px] text-fg-2">
-        {current.status === 'in_progress' ? (running ? '正在：' : '进行到：') : '下一项：'}{current.text}
+        {current.status === 'in_progress' ? (running ? t("正在：") : t("进行到：")) : t("下一项：")}{current.text}
       </span>}
-      {collapsed && !current && countable > 0 && <span className="min-w-0 flex-1 truncate text-[12.5px] text-ok">全部完成</span>}
+      {collapsed && !current && countable > 0 && <span className="min-w-0 flex-1 truncate text-[12.5px] text-ok">{t(`全部完成`)}</span>}
       {!collapsed && <span className="flex-1" />}
-      {dirty && <span className="shrink-0 rounded-full bg-brand-soft px-2 py-[1px] text-[11px] text-brand">未提交</span>}
-      {sent && !dirty && <span className="shrink-0 text-[11px] text-fg-3">已交给 Atlas</span>}
+      {dirty && <span className="shrink-0 rounded-full bg-brand-soft px-2 py-[1px] text-[11px] text-brand">{t(`未提交`)}</span>}
+      {sent && !dirty && <span className="shrink-0 text-[11px] text-fg-3">{t(`已交给 Atlas`)}</span>}
       <ChevronDown size={14} className={cn('shrink-0 text-fg-3 transition-transform', collapsed && '-rotate-90')} />
     </button>
 
@@ -132,23 +133,23 @@ export default function TodoPanel({ todos, revisionKey, running, onSubmit }: Tod
               overId === item.id && dragId !== item.id && 'shadow-[inset_0_2px_0_var(--brand)]',
               item.status === 'in_progress' && 'bg-brand-soft/60')}>
             <GripVertical size={13} className="shrink-0 cursor-grab text-fg-3 opacity-0 transition-opacity group-hover:opacity-60" aria-hidden />
-            <Tip label={`${STATUS_LABEL[item.status]}，点一下改为${STATUS_LABEL[NEXT_STATUS[item.status]]}`}>
-              <button type="button" aria-label={`切换状态：${item.text}`} onClick={() => patch(item.id, { status: NEXT_STATUS[item.status] })}
+            <Tip label={t(`${STATUS_LABEL[item.status]}，点一下改为${STATUS_LABEL[NEXT_STATUS[item.status]]}`)}>
+              <button type="button" aria-label={t(`切换状态：${item.text}`)} onClick={() => patch(item.id, { status: NEXT_STATUS[item.status] })}
                 className="group/dot shrink-0 rounded-full"><StatusDot status={item.status} live={running} /></button>
             </Tip>
             {editing === item.id
-              ? <input autoFocus value={editText} onChange={(event) => setEditText(event.target.value)} onBlur={commitEdit} onKeyDown={editKeys} aria-label="修改待办内容"
+              ? <input autoFocus value={editText} onChange={(event) => setEditText(event.target.value)} onBlur={commitEdit} onKeyDown={editKeys} aria-label={t("修改待办内容")}
                 className="min-w-0 flex-1 rounded-md bg-overlay px-2 py-0.5 text-[13px] text-fg outline-none shadow-[inset_0_0_0_1px_var(--brand)]" />
-              : <span onDoubleClick={() => { setEditing(item.id); setEditText(item.text); }} title="双击修改"
+              : <span onDoubleClick={() => { setEditing(item.id); setEditText(item.text); }} title={t("双击修改")}
                 className={cn('min-w-0 flex-1 cursor-text text-[13px] leading-[1.5] break-words',
                   finished ? 'text-fg-3 line-through decoration-line-strong' : item.status === 'in_progress' ? 'font-medium text-fg' : 'text-fg-2')}>
                 {item.text}
                 {item.status === 'in_progress' && running && <LoaderCircle size={12} className="ml-1.5 inline animate-spin align-[-1px] text-brand" />}
               </span>}
             {editing !== item.id && <span className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
-              {item.status !== 'cancelled' && !finished && <Tip label="不做这一项"><button type="button" aria-label={`取消：${item.text}`} onClick={() => patch(item.id, { status: 'cancelled' })}
+              {item.status !== 'cancelled' && !finished && <Tip label={t("不做这一项")}><button type="button" aria-label={t(`取消：${item.text}`)} onClick={() => patch(item.id, { status: 'cancelled' })}
                 className="grid size-6 place-items-center rounded-md text-fg-3 hover:bg-selected hover:text-fg"><X size={13} /></button></Tip>}
-              <Tip label="删除"><button type="button" aria-label={`删除：${item.text}`} onClick={() => remove(item.id)}
+              <Tip label={t("删除")}><button type="button" aria-label={t(`删除：${item.text}`)} onClick={() => remove(item.id)}
                 className="grid size-6 place-items-center rounded-md text-fg-3 hover:bg-selected hover:text-danger"><Trash2 size={13} /></button></Tip>
             </span>}
           </li>;
@@ -156,13 +157,13 @@ export default function TodoPanel({ todos, revisionKey, running, onSubmit }: Tod
       </ol>
       <form className="flex items-center gap-2 px-3.5 pb-2.5" onSubmit={(event) => { event.preventDefault(); add(); }}>
         <Plus size={14} className="shrink-0 text-fg-3" />
-        <input ref={addRef} value={adding} onChange={(event) => setAdding(event.target.value)} placeholder="添加一项，回车确认" aria-label="添加待办"
+        <input ref={addRef} value={adding} onChange={(event) => setAdding(event.target.value)} placeholder={t("添加一项，回车确认")} aria-label={t("添加待办")}
           className="min-w-0 flex-1 bg-transparent py-1 text-[13px] text-fg outline-none placeholder:text-fg-3" />
       </form>
       {dirty && <div className="anim-fade flex items-center gap-2 border-t border-line bg-sunken/70 px-3.5 py-2 text-[12px] text-fg-2">
-        <span className="min-w-0 flex-1">{running ? '改好后交给 Atlas，它会在这一步做完后按新清单继续' : '改好后交给 Atlas，按新清单把剩下的做完'}</span>
-        <button type="button" onClick={reset} className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-fg-3 hover:bg-hover hover:text-fg"><RotateCcw size={12} />撤销修改</button>
-        <button type="button" onClick={submit} className="primary-fill inline-flex h-7 items-center gap-1.5 rounded-lg px-3 font-medium"><Send size={12} />{running ? '交给 Atlas' : '按清单继续'}</button>
+        <span className="min-w-0 flex-1">{running ? t("改好后交给 Atlas，它会在这一步做完后按新清单继续") : t("改好后交给 Atlas，按新清单把剩下的做完")}</span>
+        <button type="button" onClick={reset} className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-fg-3 hover:bg-hover hover:text-fg"><RotateCcw size={12} />{t("撤销修改")}</button>
+        <button type="button" onClick={submit} className="primary-fill inline-flex h-7 items-center gap-1.5 rounded-lg px-3 font-medium"><Send size={12} />{running ? t("交给 Atlas") : t("按清单继续")}</button>
       </div>}
     </div>}
   </section>;

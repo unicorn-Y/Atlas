@@ -63,7 +63,8 @@ COMPUTER_TOOLS = [
         (
             "Capture the real Windows desktop or a monitor/window and return the image to your "
             "next visual reasoning step. Coordinates use virtual desktop pixels, including "
-            "negative monitor origins."
+            "negative monitor origins. Set include_ax_tree=true to also return the bounded "
+            "UIA control tree with stable element locators."
         ),
         {
             "target": {"type": "string", "enum": ["desktop", "monitor", "active_window", "window"]},
@@ -73,6 +74,10 @@ COMPUTER_TOOLS = [
             "snapshot_id": {"type": "string"},
             "element_index": {"type": "integer", "minimum": 0},
             "element_token": {"type": "string"},
+            "include_ax_tree": {"type": "boolean"},
+            "ax_max_depth": {"type": "integer", "minimum": 1, "maximum": 32},
+            "ax_max_nodes": {"type": "integer", "minimum": 1, "maximum": 10000},
+            "ax_timeout_seconds": {"type": "number", "minimum": 0.05, "maximum": 30},
         },
         [],
     ),
@@ -80,7 +85,9 @@ COMPUTER_TOOLS = [
         "computer_window",
         (
             "List and manage ordinary visible Windows application windows. Window ids are HWND "
-            "values returned by list/observe."
+            "values returned by list/observe. action='ax_tree' returns the bounded UIA tree; "
+            "action='locate_element' resolves a stable locator; action='open_app' launches an "
+            "allowlisted executable without a shell."
         ),
         {
             "action": {
@@ -94,6 +101,9 @@ COMPUTER_TOOLS = [
                     "move",
                     "resize",
                     "close",
+                    "ax_tree",
+                    "locate_element",
+                    "open_app",
                 ],
             },
             "window_id": {"type": "integer", "minimum": 1},
@@ -101,6 +111,23 @@ COMPUTER_TOOLS = [
             "y": {"type": "integer"},
             "width": {"type": "integer", "minimum": 1},
             "height": {"type": "integer", "minimum": 1},
+            "pid": {"type": "integer", "minimum": 1},
+            "include_children": {"type": "boolean"},
+            "max_depth": {"type": "integer", "minimum": 1, "maximum": 32},
+            "max_nodes": {"type": "integer", "minimum": 1, "maximum": 10000},
+            "timeout_seconds": {"type": "number", "minimum": 0.05, "maximum": 30},
+            "locator": {"type": "object"},
+            "automation_id": {"type": "string"},
+            "name": {"type": "string"},
+            "role": {"type": "string"},
+            "element_path": {"type": "array", "items": {"type": "integer", "minimum": 0}},
+            "application": {"type": "string"},
+            "executable": {"type": "string"},
+            "application_args": {
+                "type": "array",
+                "items": {"type": "string", "maxLength": 1024},
+                "maxItems": 16,
+            },
         },
         ["action"],
     ),

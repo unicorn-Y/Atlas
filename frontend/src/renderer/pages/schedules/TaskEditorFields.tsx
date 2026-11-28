@@ -1,3 +1,4 @@
+import { localizeTable, t } from '../../services/i18n';
 /** 计划任务编辑器字段：名称、指令、目标会话、频率、时区与时间。 */
 import { useId, type ReactNode } from 'react';
 import { AlertCircle, CalendarClock, CalendarDays, Clock3, Globe2, Repeat, Timer } from 'lucide-react';
@@ -40,22 +41,22 @@ const AREA = 'w-full resize-y rounded-lg bg-sunken px-3 py-2 text-[13px] leading
 const LABEL = 'grid gap-1 text-[11.5px] text-fg-3';
 const SECTION = 'grid gap-3 rounded-xl bg-sunken p-3 ring-1 ring-line';
 
-const WEEKDAYS: readonly { readonly iso: number; readonly label: string }[] = [
-  { iso: 1, label: '周一' }, { iso: 2, label: '周二' }, { iso: 3, label: '周三' },
-  { iso: 4, label: '周四' }, { iso: 5, label: '周五' }, { iso: 6, label: '周六' },
-  { iso: 7, label: '周日' },
-];
+const WEEKDAYS: readonly { readonly iso: number; readonly label: string }[] = localizeTable([
+  { iso: 1, label: t("周一") }, { iso: 2, label: t("周二") }, { iso: 3, label: t("周三") },
+  { iso: 4, label: t("周四") }, { iso: 5, label: t("周五") }, { iso: 6, label: t("周六") },
+  { iso: 7, label: t("周日") },
+]);
 
-const FREQUENCY_OPTIONS: readonly { readonly id: FrequencyPreset | 'weekdays'; readonly label: string }[] = [
-  { id: 'daily', label: '每天' },
-  { id: 'weekdays', label: '工作日（周一至周五）' },
-  { id: 'weekly', label: '每周' },
-  { id: 'monthly', label: '每月' },
-  { id: 'hourly', label: '每 N 小时' },
-  { id: 'minutely', label: '每 N 分钟' },
-  { id: 'once', label: '执行一次' },
-  { id: 'advanced', label: '高级 cron' },
-];
+const FREQUENCY_OPTIONS: readonly { readonly id: FrequencyPreset | 'weekdays'; readonly label: string }[] = localizeTable([
+  { id: 'daily', label: t("每天") },
+  { id: 'weekdays', label: t("工作日（周一至周五）") },
+  { id: 'weekly', label: t("每周") },
+  { id: 'monthly', label: t("每月") },
+  { id: 'hourly', label: t("每 N 小时") },
+  { id: 'minutely', label: t("每 N 分钟") },
+  { id: 'once', label: t("执行一次") },
+  { id: 'advanced', label: t("高级 cron") },
+]);
 
 export interface TaskEditorFieldsProps {
   readonly draft: TaskEditorDraft;
@@ -118,48 +119,48 @@ export function TaskEditorFields({
   };
 
   return (
-    <fieldset disabled={disabled} className="grid min-w-0 gap-3" aria-label="计划任务字段">
+    <fieldset disabled={disabled} className="grid min-w-0 gap-3" aria-label={t("计划任务字段")}>
       <label className={LABEL} htmlFor={rowId('name')}>
-        名称
+        {t("名称")}
         <input
           id={rowId('name')}
           className={FIELD}
           value={draft.name}
           maxLength={120}
           required
-          placeholder="例如：每日早报"
+          placeholder={t("例如：每日早报")}
           onChange={(event) => { change({ name: event.target.value }); }}
         />
       </label>
       <label className={LABEL} htmlFor={rowId('prompt')}>
-        指令
+        {t("指令")}
         <textarea
           id={rowId('prompt')}
           className={cn(AREA, 'min-h-20')}
           value={draft.prompt}
           required
-          placeholder="到点后要 Agent 做的事"
+          placeholder={t("到点后要 Agent 做的事")}
           onChange={(event) => { change({ prompt: event.target.value }); }}
         />
       </label>
       <label className={LABEL} htmlFor={rowId('conversation')}>
-        目标会话 ID（可选）
+        {t("目标会话 ID（可选）")}
         <input
           id={rowId('conversation')}
           className={FIELD}
           value={draft.conversationId}
-          placeholder="留空则每次执行新建会话"
+          placeholder={t("留空则每次执行新建会话")}
           onChange={(event) => { change({ conversationId: event.target.value.trim() }); }}
         />
-        <span className="text-[11px] text-fg-3">填写后复用该会话；留空则由自动化引擎新建会话。</span>
+        <span className="text-[11px] text-fg-3">{t(`填写后复用该会话；留空则由自动化引擎新建会话。`)}</span>
       </label>
 
-      <section className={SECTION} aria-label="时间规则">
+      <section className={SECTION} aria-label={t("时间规则")}>
         <div className="flex items-center gap-2 text-[12px] font-medium text-fg">
-          <Repeat size={14} className="text-fg-3" />时间规则
+          <Repeat size={14} className="text-fg-3" />{t("时间规则")}
         </div>
         <label className={LABEL} htmlFor={rowId('frequency')}>
-          重复
+          {t("重复")}
           <select
             id={rowId('frequency')}
             className={FIELD}
@@ -174,7 +175,7 @@ export function TaskEditorFields({
 
         {(draft.frequency === 'minutely' || draft.frequency === 'hourly') && (
           <label className={LABEL} htmlFor={rowId('interval')}>
-            间隔（{draft.frequency === 'hourly' ? '小时' : '分钟'}）
+            {t("间隔（")}{draft.frequency === 'hourly' ? t("小时") : t("分钟")}）
             <input
               id={rowId('interval')}
               className={FIELD}
@@ -188,8 +189,8 @@ export function TaskEditorFields({
         )}
 
         {draft.frequency === 'weekly' && (
-          <div className={LABEL} role="group" aria-label="每周执行日">
-            星期
+          <div className={LABEL} role="group" aria-label={t("每周执行日")}>
+            {t("星期")}
             <div className="flex flex-wrap gap-1.5">
               {WEEKDAYS.map(({ iso, label }) => {
                 const active = draft.weekdays.includes(iso);
@@ -220,7 +221,7 @@ export function TaskEditorFields({
 
         {draft.frequency === 'monthly' && (
           <label className={LABEL} htmlFor={rowId('month-day')}>
-            每月第几日
+            {t("每月第几日")}
             <input
               id={rowId('month-day')}
               className={FIELD}
@@ -230,14 +231,14 @@ export function TaskEditorFields({
               value={draft.monthDay}
               onChange={(event) => { change({ monthDay: Number(event.target.value) }); }}
             />
-            <span className="text-[11px] text-fg-3">短月没有该日时自然跳过。</span>
+            <span className="text-[11px] text-fg-3">{t(`短月没有该日时自然跳过。`)}</span>
           </label>
         )}
 
         {draft.frequency === 'once' && (
           <div className="grid gap-3 sm:grid-cols-2">
             <label className={LABEL} htmlFor={rowId('date')}>
-              日期
+              {t("日期")}
               <input
                 id={rowId('date')}
                 className={FIELD}
@@ -250,7 +251,7 @@ export function TaskEditorFields({
               />
             </label>
             <label className={LABEL} htmlFor={rowId('once-time')}>
-              时间
+              {t("时间")}
               <input
                 id={rowId('once-time')}
                 className={FIELD}
@@ -267,7 +268,7 @@ export function TaskEditorFields({
 
         {(draft.frequency === 'daily' || draft.frequency === 'weekly' || draft.frequency === 'monthly') && (
           <label className={LABEL} htmlFor={rowId('daily-time')}>
-            时间
+            {t("时间")}
             <input
               id={rowId('daily-time')}
               className={FIELD}
@@ -281,7 +282,7 @@ export function TaskEditorFields({
         )}
 
         <label className={LABEL} htmlFor={rowId('timezone')}>
-          <span className="inline-flex items-center gap-1"><Globe2 size={12} />时区</span>
+          <span className="inline-flex items-center gap-1"><Globe2 size={12} />{t("时区")}</span>
           <select
             id={rowId('timezone')}
             className={FIELD}
@@ -294,32 +295,32 @@ export function TaskEditorFields({
           >
             {zones.map((zone) => (
               <option key={zone} value={zone}>
-                {zone === systemZone ? `${zone}（本机）` : zone}
+                {zone === systemZone ? t(`${zone}（本机）`) : zone}
               </option>
             ))}
           </select>
           {draft.frequency === 'minutely' || draft.frequency === 'hourly' ? (
-            <span className="text-[11px] text-fg-3">固定间隔按绝对秒数运行，不使用时区。</span>
+            <span className="text-[11px] text-fg-3">{t(`固定间隔按绝对秒数运行，不使用时区。`)}</span>
           ) : (
-            <span className="text-[11px] text-fg-3">
-              {zoneLabel(draft.timeZone, now)}；cron 按此时区解释。
-            </span>
+            <span className="text-[11px] text-fg-3">{t(`
+ ${zoneLabel(draft.timeZone, now)}；cron 按此时区解释。
+ `)}</span>
           )}
         </label>
 
         {draft.frequency === 'advanced' && (
           <label className={LABEL} htmlFor={rowId('cron')}>
-            <span className="inline-flex items-center gap-1"><Clock3 size={12} />cron 表达式（5 字段：分 时 日 月 周）</span>
+            <span className="inline-flex items-center gap-1"><Clock3 size={12} />{t("cron 表达式（5 字段：分 时 日 月 周）")}</span>
             <textarea
               id={rowId('cron')}
               className={cn(AREA, 'min-h-16 font-mono text-[12.5px]')}
               value={draft.cron}
-              placeholder="例如：0 9 * * 1-5"
+              placeholder={t("例如：0 9 * * 1-5")}
               aria-invalid={timingError !== undefined}
               onChange={(event) => { change({ cron: event.target.value }); }}
             />
             {advancedRetained && (
-              <span className="text-[11px] text-fg-3">当前规则无法用引导控件表达，保存时会保留原规则，不做改写。</span>
+              <span className="text-[11px] text-fg-3">{t(`当前规则无法用引导控件表达，保存时会保留原规则，不做改写。`)}</span>
             )}
           </label>
         )}
@@ -330,13 +331,13 @@ export function TaskEditorFields({
           </p>
         )}
         {draft.frequency === 'advanced' && timingError === undefined && cronParsed === undefined && !advancedRetained && (
-          <p className="m-0 text-[12px] text-fg-3">输入 5 字段 cron 表达式。</p>
+          <p className="m-0 text-[12px] text-fg-3">{t(`输入 5 字段 cron 表达式。`)}</p>
         )}
       </section>
 
-      <section className="grid gap-1.5 rounded-xl bg-sunken p-3 text-[12px] text-fg-2 ring-1 ring-line" aria-label="触发预览">
+      <section className="grid gap-1.5 rounded-xl bg-sunken p-3 text-[12px] text-fg-2 ring-1 ring-line" aria-label={t("触发预览")}>
         <div className="flex items-center gap-1.5 text-[11.5px] text-fg-3">
-          <CalendarClock size={13} />触发预览
+          <CalendarClock size={13} />{t("触发预览")}
         </div>
         <p className="m-0 text-[13px] text-fg">{preview}</p>
         {occurrences.length > 0 ? (
@@ -348,12 +349,12 @@ export function TaskEditorFields({
               </time>
             ))}
             {(draft.frequency === 'minutely' || draft.frequency === 'hourly') && (
-              <span>（按现在起算）</span>
+              <span>{t(`（按现在起算）`)}</span>
             )}
           </p>
         ) : (
           <p className="m-0 flex items-center gap-1.5 text-[11.5px] text-fg-3">
-            <CalendarDays size={12} />未来 8 年内没有可计算的触发时间。
+            <CalendarDays size={12} />{t("未来 8 年内没有可计算的触发时间。")}
           </p>
         )}
       </section>

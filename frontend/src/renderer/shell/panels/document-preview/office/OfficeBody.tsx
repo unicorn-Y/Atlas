@@ -1,3 +1,4 @@
+import { localizeTable, t } from '../../../../services/i18n';
 /**
  * Office 阅读器：docx / pptx / odt / odp 的只读文本视图。
  *
@@ -25,11 +26,11 @@ import { missingOfficeFonts } from './font';
 export const officePreviewCache = new OfficePreviewCache<OfficePreview>({ maxEntries: 8, maxBytes: 32 * 1024 * 1024 },
   (preview) => preview.charCount * 2 + preview.fonts.length * 64);
 
-const FORMAT_LABEL: Record<OfficeFormat, string> = {
+const FORMAT_LABEL: Record<OfficeFormat, string> = localizeTable({
   docx: 'Word 文档', doc: 'Word 97-2003 文档', odt: 'OpenDocument 文本',
   pptx: 'PowerPoint 演示文稿', ppt: 'PowerPoint 97-2003 演示文稿', odp: 'OpenDocument 演示文稿',
   pages: 'Pages 文档', numbers: 'Numbers 表格',
-};
+});
 
 type State =
   | { readonly kind: 'parsing' }
@@ -70,7 +71,7 @@ export function OfficeBody({ path, content, onCiteToChat, onOpenExternal }: Docu
       (error: unknown) => {
         if (controller.current !== lifetime) return;
         if (lifetime.signal.aborted || (error instanceof OfficePreviewError && error.code === 'cancelled')) {
-          setState({ kind: 'failed', message: '已取消解析。' });
+          setState({ kind: 'failed', message: t("已取消解析。") });
           return;
         }
         setState({ kind: 'failed', message: error instanceof Error ? error.message : String(error) });
@@ -90,23 +91,23 @@ export function OfficeBody({ path, content, onCiteToChat, onOpenExternal }: Docu
   const missingFonts = useMemo(() => preview === undefined ? [] : missingOfficeFonts(preview.fonts), [preview]);
 
   if (data === undefined) {
-    return <UnviewableBody path={path} reason="Office 预览需要原始字节，而不是文本内容。" title="Office 文档" />;
+    return <UnviewableBody path={path} reason={t("Office 预览需要原始字节，而不是文本内容。")} title={t("Office 文档")} />;
   }
   if (format === undefined) {
-    return <UnviewableBody path={path} reason="这个后缀不在 Office 预览的支持范围内。" title="Office 文档" />;
+    return <UnviewableBody path={path} reason={t("这个后缀不在 Office 预览的支持范围内。")} title={t("Office 文档")} />;
   }
   if (legacy) {
     return <div role="status" data-office-legacy className="grid min-h-0 flex-1 place-items-center overflow-auto bg-sunken/40 p-6">
       <div className="flex max-w-md flex-col items-center gap-2 text-center">
         <FileWarning size={28} className="text-warn" aria-hidden />
-        <p className="m-0 text-[13.5px] font-medium text-fg">{FORMAT_LABEL[format]}使用旧二进制格式</p>
-        <p className="m-0 text-[12.5px] leading-relaxed text-fg-2">
-          前端不解析 .{format} 的二进制内容，也不会执行宏。可以用外部程序打开，或在文件面板里使用隔离预览作为降级。
-        </p>
+        <p className="m-0 text-[13.5px] font-medium text-fg">{t(`${FORMAT_LABEL[format]}使用旧二进制格式`)}</p>
+        <p className="m-0 text-[12.5px] leading-relaxed text-fg-2">{t(`
+ 前端不解析 .${format} 的二进制内容，也不会执行宏。可以用外部程序打开，或在文件面板里使用隔离预览作为降级。
+ `)}</p>
         <code className="max-w-full truncate rounded-md bg-code px-2 py-1 font-mono text-[11px] text-fg-3">{path}</code>
         {onOpenExternal !== undefined && <button type="button" onClick={() => { onOpenExternal(path); }}
           className="mt-1 inline-flex items-center gap-1 rounded-md border border-line px-2.5 py-1 text-[12px] text-fg-2 hover:bg-hover hover:text-fg">
-          <ExternalLink size={12} />用外部程序打开
+          <ExternalLink size={12} />{t("用外部程序打开")}
         </button>}
       </div>
     </div>;
@@ -119,34 +120,34 @@ export function OfficeBody({ path, content, onCiteToChat, onOpenExternal }: Docu
       {missingFonts.length > 0 && <FontNotice fonts={missingFonts} />}
       <CitationButton onClick={onCiteToChat === undefined || state?.kind !== 'ready' ? undefined : () => {
         onCiteToChat({ kind: 'file', path, label: FORMAT_LABEL[format] });
-      }} title="引用这个文档到对话" />
+      }} title={t("引用这个文档到对话")} />
       {state?.kind === 'parsing' && <button type="button" onClick={cancel}
-        className="shrink-0 rounded px-1.5 py-1 text-[11px] text-fg-3 hover:bg-hover hover:text-fg">取消解析</button>}
+        className="shrink-0 rounded px-1.5 py-1 text-[11px] text-fg-3 hover:bg-hover hover:text-fg">{t("取消解析")}</button>}
     </div>
-    {state?.kind === 'parsing' && <LoadingIndicator label="正在解析 Office 文档…" detail="解压容器并提取段落 / 表格 / 幻灯片文本" />}
+    {state?.kind === 'parsing' && <LoadingIndicator label={t("正在解析 Office 文档…")} detail={t("解压容器并提取段落 / 表格 / 幻灯片文本")} />}
     {state?.kind === 'failed' && <div role="alert" className="grid min-h-0 flex-1 place-items-center p-6">
       <div className="flex max-w-md flex-col items-center gap-2 text-center text-[12.5px]">
-        <p className="m-0 font-medium text-fg">无法解析 Office 文档</p>
+        <p className="m-0 font-medium text-fg">{t(`无法解析 Office 文档`)}</p>
         <p className="m-0 break-words text-danger">{state.message}</p>
         <button type="button" onClick={() => { setState({ kind: 'parsing' }); setAttempt((value) => value + 1); }}
           className="mt-1 inline-flex items-center gap-1 rounded-md border border-line px-2.5 py-1 text-[12px] hover:bg-hover">
-          <RotateCcw size={12} />重试
+          <RotateCcw size={12} />{t("重试")}
         </button>
         {onOpenExternal !== undefined && <button type="button" onClick={() => { onOpenExternal(path); }}
           className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[12px] text-brand hover:bg-hover">
-          <ExternalLink size={12} />用外部程序打开
+          <ExternalLink size={12} />{t("用外部程序打开")}
         </button>}
       </div>
     </div>}
-    {preview?.truncated === true && <p role="note" className="m-0 shrink-0 border-b border-line bg-warn-soft px-3 py-1 text-[11px] text-fg-2">
-      文档较大，预览只保留前 {preview.charCount.toLocaleString()} 个字符；其余内容请用外部程序查看。
-    </p>}
+    {preview?.truncated === true && <p role="note" className="m-0 shrink-0 border-b border-line bg-warn-soft px-3 py-1 text-[11px] text-fg-2">{t(`
+ 文档较大，预览只保留前 ${preview.charCount.toLocaleString()} 个字符；其余内容请用外部程序查看。
+ `)}</p>}
     {preview?.kind === 'document' && <div className="min-h-0 flex-1 overflow-auto px-5 py-4" data-office-document>
-      {preview.blocks.length === 0 && <p className="m-0 text-[12.5px] text-fg-3">这个文档没有可提取的正文文本。</p>}
+      {preview.blocks.length === 0 && <p className="m-0 text-[12.5px] text-fg-3">{t(`这个文档没有可提取的正文文本。`)}</p>}
       {preview.blocks.map((block, index) => <OfficeBlockView key={index} block={block} />)}
     </div>}
     {preview?.kind === 'presentation' && <div className="min-h-0 flex-1 overflow-auto p-3" data-office-presentation>
-      {preview.slides.length === 0 && <p className="m-0 p-3 text-[12.5px] text-fg-3">这个演示文稿没有可提取的文本。</p>}
+      {preview.slides.length === 0 && <p className="m-0 p-3 text-[12.5px] text-fg-3">{t(`这个演示文稿没有可提取的文本。`)}</p>}
       <div className="grid gap-3">{preview.slides.map((slide) => <OfficeSlideView key={slide.number} slide={slide} onCite={onCiteToChat === undefined ? undefined : (citation) => {
         onCiteToChat({ kind: 'office-slide', path, page: slide.number, fingerprint: citation.fingerprint, slideElementId: citation.slideElementId, selection: citation.selection });
       }} />)}</div>
@@ -179,16 +180,16 @@ function OfficeBlockView({ block }: { readonly block: OfficeBlock }): ReactNode 
 function OfficeSlideView({ slide, onCite }: { readonly slide: OfficeSlide; readonly onCite?: (citation: { slideElementId?: string; fingerprint: string; selection?: string }) => void }): ReactNode {
   return <section className="rounded-xl border border-line bg-white p-4 text-[#20242a] shadow-sm" data-office-slide={slide.number}>
     <div className="flex items-center gap-2 border-b border-[#ddd] pb-2">
-      <h3 className="m-0 min-w-0 flex-1 text-[15px]">第 {slide.number} 页 · {slide.title}</h3>
+      <h3 className="m-0 min-w-0 flex-1 text-[15px]">{t(`第 ${slide.number} 页 · ${slide.title}`)}</h3>
       {onCite !== undefined && <button type="button" onClick={() => { onCite({ fingerprint: slide.fingerprint }); }}
-        className="shrink-0 rounded-md bg-[#eeeaff] px-2 py-1 text-[11px] text-[#4937ac] hover:bg-[#e2dcff]">引用本页</button>}
+        className="shrink-0 rounded-md bg-[#eeeaff] px-2 py-1 text-[11px] text-[#4937ac] hover:bg-[#e2dcff]">{t("引用本页")}</button>}
     </div>
     <div className="mt-2 grid gap-1">
       {slide.lines.map((line, index) => <p key={index} className="m-0 whitespace-pre-wrap break-words text-[13px] leading-[1.6]"
         style={{ paddingLeft: `${line.level * 18}px` }}>{line.text}</p>)}
     </div>
-    {slide.elements.length > 0 && <div className="mt-3 border-t border-[#ddd] pt-2" aria-label="幻灯片元素引用">
-      <p className="m-0 mb-1 text-[10.5px] text-[#707780]">按元素引用</p>
+    {slide.elements.length > 0 && <div className="mt-3 border-t border-[#ddd] pt-2" aria-label={t("幻灯片元素引用")}>
+      <p className="m-0 mb-1 text-[10.5px] text-[#707780]">{t(`按元素引用`)}</p>
       <div className="flex flex-wrap gap-1">{slide.elements.map((element) => <button key={element.id} type="button"
         title={`${element.kind} · ${element.fingerprint}`} onClick={() => { onCite?.({ slideElementId: element.id, fingerprint: element.fingerprint, selection: element.text }); }}
         disabled={onCite === undefined} className="max-w-full truncate rounded border border-[#ddd] px-1.5 py-1 text-left text-[10.5px] hover:bg-[#f5f3ff] disabled:opacity-60">

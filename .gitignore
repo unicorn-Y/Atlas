@@ -254,3 +254,9 @@ data/*.lock.tmp
 .tmp-pytest*/
 
 .pytest-tmp/
+
+# Local agent skills and generated UI/test artifacts (not Atlas source)
+/.claude/
+frontend/ui-shots-*/
+frontend/_*.log
+frontend/i18n-extraction.json

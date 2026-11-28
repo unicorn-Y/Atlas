@@ -1,3 +1,4 @@
+import { t } from '../services/i18n';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CircleAlert, CircleCheck, Info, TriangleAlert, X } from 'lucide-react';
 import { cn } from '../ui/cn';
@@ -161,7 +162,7 @@ export function Toaster({ items, onDismiss, className }: ToasterProps) {
             ) : null}
             <button
               type="button"
-              aria-label="关闭提示"
+              aria-label={t("关闭提示")}
               onClick={() => onDismiss(item.id)}
               className="-mr-1 mt-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded text-fg-3 hover:bg-hover hover:text-fg"
             >

@@ -1,3 +1,4 @@
+import { localizeTable, t } from '../../services/i18n';
 /**
  * Statistics table for one conversation: per-turn aggregates, expandable step
  * rows, the time-composition bars, and the per-step tool-call detail.
@@ -37,7 +38,7 @@ type NumericColumn = typeof COLUMNS[number];
 const TOTAL_COLUMNS = COLUMNS.length + 4;
 
 /** Chinese headers for the numeric columns. */
-const COLUMN_LABELS: Readonly<Record<NumericColumn, string>> = {
+const COLUMN_LABELS: Readonly<Record<NumericColumn, string>> = localizeTable({
   context: '上下文',
   output: '输出',
   cache: '缓存命中',
@@ -45,10 +46,10 @@ const COLUMN_LABELS: Readonly<Record<NumericColumn, string>> = {
   model: '模型耗时',
   tps: '速度',
   tool: '工具',
-};
+});
 
 /** Header tooltips explaining each column's source. */
-const COLUMN_TITLES: Readonly<Record<NumericColumn, string>> = {
+const COLUMN_TITLES: Readonly<Record<NumericColumn, string>> = localizeTable({
   context: '本轮最后一次测得的提示词 token 数',
   output: '模型报告的生成 token 数',
   cache: '缓存读取 token 数 / 提示词 token 数',
@@ -56,7 +57,7 @@ const COLUMN_TITLES: Readonly<Record<NumericColumn, string>> = {
   model: '一次模型请求从开始到完成的墙钟时间',
   tps: '输出 token 数 / 生成耗时',
   tool: '工具调用从发起到拿到结果的耗时之和',
-};
+});
 
 /** Fixed palette indexes for tools that keep one tone across sessions. */
 const TOOL_TONES: Readonly<Record<string, number>> = {
@@ -268,7 +269,7 @@ function CodeBlock({ text, wrap = true }: { readonly text: string; readonly wrap
   return (
     <pre className={cn('m-0 max-h-64 overflow-auto rounded-lg bg-sunken p-2 font-mono text-[10.5px] leading-[1.5] text-fg-2', wrap && 'whitespace-pre-wrap break-words')}>
       {shown.join('\n')}
-      {shown.length < lines.length ? `\n… 只显示前 ${formatTokens(shown.length)} / ${formatTokens(lines.length)} 行` : ''}
+      {shown.length < lines.length ? t(`\n… 只显示前 ${formatTokens(shown.length)} / ${formatTokens(lines.length)} 行`) : ''}
     </pre>
   );
 }
@@ -279,7 +280,7 @@ function callBody(call: StatsCall): ReactNode {
     if (call.before !== null || call.after !== null) {
       return (
         <div className="mt-1 grid gap-1">
-          <span className="text-[10.5px] text-fg-3">改动</span>
+          <span className="text-[10.5px] text-fg-3">{t(`改动`)}</span>
           {call.before === null ? null : <CodeBlock text={call.before} />}
           {call.after === null ? null : <CodeBlock text={call.after} />}
         </div>
@@ -287,11 +288,11 @@ function callBody(call: StatsCall): ReactNode {
     }
   }
   if (call.text === null) {
-    return <div className="mt-1 text-[11px] text-fg-3">没有记录结果正文</div>;
+    return <div className="mt-1 text-[11px] text-fg-3">{t(`没有记录结果正文`)}</div>;
   }
   return (
     <div className="mt-1 grid gap-1">
-      {call.truncated ? <span className="text-[10.5px] text-fg-3">结果过长，只保留 {formatTokens(call.text.length)} 字符</span> : null}
+      {call.truncated ? <span className="text-[10.5px] text-fg-3">{t(`结果过长，只保留 ${formatTokens(call.text.length)} 字符`)}</span> : null}
       <CodeBlock text={call.text} />
     </div>
   );
@@ -309,10 +310,10 @@ function CallBlock({ call }: { readonly call: StatsCall }): ReactNode {
         <span className={cn('font-mono font-medium', toneClass(call.name))}>{call.name ?? '?'}</span>
         {call.hint === null ? null : <span className="min-w-0 truncate text-fg-3">{call.hint}</span>}
         {meta.length === 0 ? null : <span className="text-fg-3">{` · ${meta.join(' · ')}`}</span>}
-        {call.error ? <span className="rounded bg-danger-soft px-1.5 py-0.5 text-[10px] text-danger">失败</span> : null}
+        {call.error ? <span className="rounded bg-danger-soft px-1.5 py-0.5 text-[10px] text-danger">{t(`失败`)}</span> : null}
       </div>
       {call.args === null ? null : <details className="mt-1 text-[10.5px] text-fg-3">
-        <summary className="cursor-pointer select-none">原始参数</summary>
+        <summary className="cursor-pointer select-none">{t(`原始参数`)}</summary>
         <CodeBlock text={prettyArguments(call.args)} />
       </details>}
       {callBody(call)}
@@ -324,18 +325,18 @@ function CallBlock({ call }: { readonly call: StatsCall }): ReactNode {
 function scopeMarkers(value: ScopeState): ReactNode {
   return (
     <Fragment>
-      {value.running ? <span className="ml-1 rounded bg-brand-soft px-1 py-0.5 text-[10px] text-brand">进行中</span> : null}
+      {value.running ? <span className="ml-1 rounded bg-brand-soft px-1 py-0.5 text-[10px] text-brand">{t(`进行中`)}</span> : null}
       {!value.running && value.interrupted
-        ? <span className="ml-1 rounded bg-warn-soft px-1 py-0.5 text-[10px] text-warn">被中断</span>
+        ? <span className="ml-1 rounded bg-warn-soft px-1 py-0.5 text-[10px] text-warn">{t(`被中断`)}</span>
         : null}
       {!value.running && !value.interrupted && value.aborted
-        ? <span className="ml-1 rounded bg-sunken px-1 py-0.5 text-[10px] text-fg-3" title="这轮结束了，但没有收到最终回答">未结算</span>
+        ? <span className="ml-1 rounded bg-sunken px-1 py-0.5 text-[10px] text-fg-3" title={t("这轮结束了，但没有收到最终回答")}>{t(`未结算`)}</span>
         : null}
       {value.retries > 0
-        ? <span className="ml-1 rounded bg-warn-soft px-1 py-0.5 text-[10px] text-warn">重试 {value.retries} 次</span>
+        ? <span className="ml-1 rounded bg-warn-soft px-1 py-0.5 text-[10px] text-warn">{t(`重试 ${value.retries} 次`)}</span>
         : null}
       {isNumber(value.cacheHit) && value.cacheHit < 0.5
-        ? <span className="ml-1 rounded bg-warn-soft px-1 py-0.5 text-[10px] text-warn" title="缓存命中低于 50%，提示词大部分重新计费">缓存偏低</span>
+        ? <span className="ml-1 rounded bg-warn-soft px-1 py-0.5 text-[10px] text-warn" title={t("缓存命中低于 50%，提示词大部分重新计费")}>{t(`缓存偏低`)}</span>
         : null}
     </Fragment>
   );
@@ -344,7 +345,7 @@ function scopeMarkers(value: ScopeState): ReactNode {
 /** Tool pill with its tone dot and call count. */
 function ToolPill({ item }: { readonly item: StatsToolCount }): ReactNode {
   return (
-    <span className="inline-flex items-center gap-1 rounded-md bg-sunken px-1.5 py-0.5 text-[10.5px] text-fg-2" title={`${item.name} 调用 ${item.count} 次`}>
+    <span className="inline-flex items-center gap-1 rounded-md bg-sunken px-1.5 py-0.5 text-[10.5px] text-fg-2" title={t(`${item.name} 调用 ${item.count} 次`)}>
       <span className={cn('size-1.5 shrink-0 rounded-full bg-current', toneClass(item.name))} />
       {`${item.name} ×${item.count}`}
     </span>
@@ -371,7 +372,7 @@ function toolStat(name: string, calls: readonly StatsCall[]): ReactNode {
   if (name === 'read' || name === 'read_file') {
     const lines = calls.reduce((sum, call) => sum + (isNumber(call.lines) ? call.lines : 0), 0);
     if (lines <= 0) return null;
-    return <span className="text-fg-3">{` · ${formatTokens(lines)} 行`}</span>;
+    return <span className="text-fg-3">{t(` · ${formatTokens(lines)} 行`)}</span>;
   }
   if (name === 'edit' || name === 'write' || name === 'apply_patch' || name === 'patch' || name === 'write_file' || name === 'edit_file') {
     const added = calls.reduce((sum, call) => sum + (isNumber(call.added) ? call.added : 0), 0);
@@ -448,10 +449,10 @@ function metricCell(
   format: (input: number | null) => string,
   pending: number | undefined,
 ): CellText {
-  if (!isNumber(value)) return { text: DASH, title: '事件流没有记录这个值' };
+  if (!isNumber(value)) return { text: DASH, title: t("事件流没有记录这个值") };
   const text = format(value);
   if (pending === undefined || pending <= 0) return { text, title: '' };
-  return { text: `≥ ${text}`, title: `有 ${pending} 个步骤未结算，显示的是下限` };
+  return { text: `≥ ${text}`, title: t(`有 ${pending} 个步骤未结算，显示的是下限`) };
 }
 
 /** Reading of one numeric column; turn and step rows share it. */
@@ -488,7 +489,7 @@ const COLUMN_PARTIAL: Readonly<
 /** Source breakdown of a cell that has one, replacing the formula tooltip. */
 const COLUMN_DETAIL: Readonly<
   Partial<Record<NumericColumn, (value: MetricsValues) => string>>
-> = {
+> = localizeTable({
   cache: (value) => {
     if (!isNumber(value.cacheHit)) return '';
     // A row without a recorded breakdown keeps the column's formula explanation.
@@ -499,9 +500,9 @@ const COLUMN_DETAIL: Readonly<
       ? value.cacheContext
       : isNumber(value.context) ? value.context : read + write;
     const input = Math.max(0, context - read - write);
-    return `缓存读取 ${formatTokens(read)} · 未缓存输入 ${formatTokens(input)} · 缓存写入 ${formatTokens(write)}`;
+    return t(`缓存读取 ${formatTokens(read)} · 未缓存输入 ${formatTokens(input)} · 缓存写入 ${formatTokens(write)}`);
   },
-};
+});
 
 /** All numeric cells of one row, in table order. */
 function metricsCells(value: MetricsValues): readonly MetricCell[] {
@@ -553,7 +554,7 @@ function TimeCell({ value, scale, gap, now }: {
 }): ReactNode {
   const total = totalSpan(value, now);
   if (total === null || total <= 0) {
-    return <td className="border-b border-line px-1.5 py-1 text-right align-top" title="事件流没有记录这个值">{DASH}</td>;
+    return <td className="border-b border-line px-1.5 py-1 text-right align-top" title={t("事件流没有记录这个值")}>{DASH}</td>;
   }
   const running = isTimeRunning(value);
   const ttft = isNumber(value.ttft) ? Math.min(value.ttft, total) : 0;
@@ -615,8 +616,8 @@ export function TotalsRow({ totals, full, now }: TotalsRowProps): ReactNode {
   return (
     <tr className="bg-sunken/60 font-medium text-fg-2" title={full ? '整个会话的合计' : '当前窗口内已加载轮次的合计'}>
       <td colSpan={2} className="border-t border-line px-2 py-1.5">
-        <span className="text-fg">{full ? '会话合计' : '窗口合计'}</span>
-        <span className="text-fg-3">{` · ${totals.turnCount} 轮 / ${totals.stepCount} 步`}</span>
+        <span className="text-fg">{full ? t("会话合计") : t("窗口合计")}</span>
+        <span className="text-fg-3">{t(` · ${totals.turnCount} 轮 / ${totals.stepCount} 步`)}</span>
       </td>
       <td className="border-t border-line px-1.5 py-1.5" />
       <ContextCell value={totals.context} />
@@ -638,8 +639,8 @@ function stepDidCell(step: StatsStepMetrics): ReactNode {
   const nodes: ReactNode[] = [];
   if (step.toolErrors > 0) {
     nodes.push(
-      <span key="failed" className="rounded bg-danger-soft px-1 py-0.5 text-[10px] text-danger" title={`${step.toolErrors} 个工具调用失败`}>
-        {`失败 ${step.toolErrors}`}
+      <span key="failed" className="rounded bg-danger-soft px-1 py-0.5 text-[10px] text-danger" title={t(`${step.toolErrors} 个工具调用失败`)}>
+        {t(`失败 ${step.toolErrors}`)}
       </span>,
     );
   }
@@ -672,7 +673,7 @@ function stepDidCell(step: StatsStepMetrics): ReactNode {
   });
   const totalCalls = step.tools.reduce((sum, item) => sum + item.count, 0);
   if (totalCalls > shownCalls) {
-    nodes.push(<span key="more" className="text-fg-3">{` 还有 ${totalCalls - shownCalls} 个`}</span>);
+    nodes.push(<span key="more" className="text-fg-3">{t(` 还有 ${totalCalls - shownCalls} 个`)}</span>);
   }
   return <td className="max-w-[260px] border-b border-line px-1.5 py-1 align-top"><span className="line-clamp-2 break-words text-fg-2">{nodes}</span></td>;
 }
@@ -694,16 +695,16 @@ function turnDidCell(turn: StatsTurnMetrics): ReactNode {
     <td className="max-w-[260px] border-b border-line px-1.5 py-1 align-top" title={title}>
       <div className="flex flex-wrap gap-1">
         {turn.toolErrors > 0 ? (
-          <span className="rounded bg-danger-soft px-1 py-0.5 text-[10px] text-danger" title={`${turn.toolErrors} 个工具调用失败`}>
-            {`失败 ${turn.toolErrors}`}
+          <span className="rounded bg-danger-soft px-1 py-0.5 text-[10px] text-danger" title={t(`${turn.toolErrors} 个工具调用失败`)}>
+            {t(`失败 ${turn.toolErrors}`)}
           </span>
         ) : null}
         {shown.map(item => <ToolPill key={item.name} item={item} />)}
         {turn.tools.length > shown.length ? (
-          <span className="rounded-md bg-sunken px-1.5 py-0.5 text-[10.5px] text-fg-3">{`还有 ${turn.tools.length - shown.length} 种`}</span>
+          <span className="rounded-md bg-sunken px-1.5 py-0.5 text-[10.5px] text-fg-3">{t(`还有 ${turn.tools.length - shown.length} 种`)}</span>
         ) : null}
         {turn.toolOutput > 0 ? (
-          <span className="rounded-md bg-sunken px-1.5 py-0.5 text-[10.5px] text-fg-3" title={`工具输出合计 ${formatTokens(turn.toolOutput)} 字符`}>
+          <span className="rounded-md bg-sunken px-1.5 py-0.5 text-[10.5px] text-fg-3" title={t(`工具输出合计 ${formatTokens(turn.toolOutput)} 字符`)}>
             {formatChars(turn.toolOutput)}
           </span>
         ) : null}
@@ -729,25 +730,25 @@ function stepDetailRow(step: StatsStepMetrics): ReactNode {
         {answerBody === null ? null : (
           <section className="mb-2">
             <div className="mb-1 flex items-baseline justify-between gap-2 text-[11px]">
-              <span className="font-medium text-fg-2">回答正文</span>
-              <span className="text-fg-3">{`${formatTokens(answerBody.length)} 字符`}</span>
+              <span className="font-medium text-fg-2">{t(`回答正文`)}</span>
+              <span className="text-fg-3">{t(`${formatTokens(answerBody.length)} 字符`)}</span>
             </div>
             <div className="max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-canvas p-2 text-[11.5px] leading-[1.6] text-fg-2">
               {answerBody}
             </div>
-            {step.answerTruncated ? <div className="mt-1 text-[10.5px] text-fg-3">回答过长，只保留前 16,000 字符</div> : null}
+            {step.answerTruncated ? <div className="mt-1 text-[10.5px] text-fg-3">{t(`回答过长，只保留前 16,000 字符`)}</div> : null}
           </section>
         )}
         {hasCalls ? (
           <>
             <div className="mb-1 flex items-baseline justify-between gap-2 text-[11px]">
-              <span className="font-medium text-fg-2">{`工具调用 ${allCalls} 个`}</span>
-              {total > 0 ? <span className="text-fg-3">{`${formatTokens(total)} 字符`}</span> : null}
+              <span className="font-medium text-fg-2">{t(`工具调用 ${allCalls} 个`)}</span>
+              {total > 0 ? <span className="text-fg-3">{t(`${formatTokens(total)} 字符`)}</span> : null}
             </div>
             <div className="grid gap-1.5">
               {calls.map(call => <CallBlock key={call.callId} call={call} />)}
             </div>
-            {hidden > 0 ? <div className="mt-1 text-[10.5px] text-fg-3">{`还有 ${hidden} 个调用未列出（每步最多 ${CALL_LIMIT} 个）`}</div> : null}
+            {hidden > 0 ? <div className="mt-1 text-[10.5px] text-fg-3">{t(`还有 ${hidden} 个调用未列出（每步最多 ${CALL_LIMIT} 个）`)}</div> : null}
           </>
         ) : null}
       </td>
@@ -766,7 +767,7 @@ function moreRows(
   if (total <= STEP_LIMIT && filter === null) return null;
   const { pool, shown } = stepsOf(turn, state);
   const parts: ReactNode[] = [
-    <span key="total" className="text-fg-3">{`共 ${total} 步`}</span>,
+    <span key="total" className="text-fg-3">{t(`共 ${total} 步`)}</span>,
   ];
   turn.tools.forEach((item) => {
     parts.push(
@@ -774,7 +775,7 @@ function moreRows(
         key={`tool:${item.name}`}
         type="button"
         className={cn('inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px]', filter === item.name ? 'bg-brand-soft text-brand' : 'bg-sunken text-fg-3 hover:text-fg')}
-        title={`只看 ${item.name}`}
+        title={t(`只看 ${item.name}`)}
         aria-pressed={filter === item.name}
         onClick={() => { onControl({ filter: filter === item.name ? null : item.name }); }}
       >
@@ -784,13 +785,13 @@ function moreRows(
     );
   });
   if (filter !== null) {
-    parts.push(<span key="matched" className="text-fg-3">{`匹配 ${pool.length} 步`}</span>);
-    parts.push(<button key="clear" type="button" className="rounded-md px-1.5 py-0.5 text-[10.5px] text-fg-2 hover:bg-hover" onClick={() => { onControl({ filter: null }); }}>清除筛选</button>);
+    parts.push(<span key="matched" className="text-fg-3">{t(`匹配 ${pool.length} 步`)}</span>);
+    parts.push(<button key="clear" type="button" className="rounded-md px-1.5 py-0.5 text-[10.5px] text-fg-2 hover:bg-hover" onClick={() => { onControl({ filter: null }); }}>{t(`清除筛选`)}</button>);
   }
   if (state.mode === 'all' && pool.length > STEP_LIMIT) {
-    parts.push(<button key="tail" type="button" className="rounded-md px-1.5 py-0.5 text-[10.5px] text-fg-2 hover:bg-hover" onClick={() => { onControl({ mode: 'tail' }); }}>{`只看最近 ${STEP_LIMIT} 步`}</button>);
+    parts.push(<button key="tail" type="button" className="rounded-md px-1.5 py-0.5 text-[10.5px] text-fg-2 hover:bg-hover" onClick={() => { onControl({ mode: 'tail' }); }}>{t(`只看最近 ${STEP_LIMIT} 步`)}</button>);
   } else if (shown.length < pool.length) {
-    parts.push(<button key="all" type="button" className="rounded-md px-1.5 py-0.5 text-[10.5px] text-fg-2 hover:bg-hover" onClick={() => { onControl({ mode: 'all' }); }}>{`显示全部 ${pool.length} 步`}</button>);
+    parts.push(<button key="all" type="button" className="rounded-md px-1.5 py-0.5 text-[10.5px] text-fg-2 hover:bg-hover" onClick={() => { onControl({ mode: 'all' }); }}>{t(`显示全部 ${pool.length} 步`)}</button>);
   }
   return (
     <tr key={`more:${turn.turn}`}>
@@ -804,15 +805,15 @@ function moreRows(
 /** Chinese label of one non-step event kind. */
 function eventLabel(kind: StatsEventKind): string {
   switch (kind) {
-    case 'request-header': return '请求头';
-    case 'system-prompt': return '系统提示';
-    case 'tool-set': return '工具集';
-    case 'context-prune': return '上下文裁剪';
-    case 'request-context': return '请求上下文';
-    case 'model-retry': return '模型重试';
-    case 'model-attempt': return '模型尝试';
-    case 'context-refresh': return '上下文刷新';
-    case 'approval': return '审批';
+    case 'request-header': return t("请求头");
+    case 'system-prompt': return t("系统提示");
+    case 'tool-set': return t("工具集");
+    case 'context-prune': return t("上下文裁剪");
+    case 'request-context': return t("请求上下文");
+    case 'model-retry': return t("模型重试");
+    case 'model-attempt': return t("模型尝试");
+    case 'context-refresh': return t("上下文刷新");
+    case 'approval': return t("审批");
     default: return '';
   }
 }
@@ -820,10 +821,10 @@ function eventLabel(kind: StatsEventKind): string {
 /** Chinese label of a request-header reason. */
 function eventReason(reason: string | null): string {
   switch (reason) {
-    case 'initial': return '首次请求';
-    case 'resume': return '恢复';
-    case 'change': return '变更';
-    case 'series': return '新序列';
+    case 'initial': return t("首次请求");
+    case 'resume': return t("恢复");
+    case 'change': return t("变更");
+    case 'series': return t("新序列");
     default: return reason ?? '';
   }
 }
@@ -831,9 +832,9 @@ function eventReason(reason: string | null): string {
 /** Chinese label of a system-message operation. */
 function eventAction(action: StatsEventMetrics['surfaceOp']): string {
   switch (action) {
-    case 'append': return '追加';
-    case 'replace': return '替换';
-    case 'clear': return '清空';
+    case 'append': return t("追加");
+    case 'replace': return t("替换");
+    case 'clear': return t("清空");
     default: return '';
   }
 }
@@ -841,8 +842,8 @@ function eventAction(action: StatsEventMetrics['surfaceOp']): string {
 /** Chinese label of a Context refresh source. */
 function eventSource(source: string | null): string {
   switch (source) {
-    case 'runtime-context': return '运行时上下文';
-    case 'time-context': return '时间上下文';
+    case 'runtime-context': return t("运行时上下文");
+    case 'time-context': return t("时间上下文");
     default: return source ?? '';
   }
 }
@@ -850,11 +851,11 @@ function eventSource(source: string | null): string {
 /** Chinese label of an approval state or outcome. */
 function eventApproval(status: string | null): string {
   switch (status) {
-    case 'asked': return '已请求';
-    case 'allowed-once': return '允许一次';
-    case 'rejected': return '拒绝';
-    case 'cancelled': return '取消';
-    case 'unavailable': return '不可用';
+    case 'asked': return t("已请求");
+    case 'allowed-once': return t("允许一次");
+    case 'rejected': return t("拒绝");
+    case 'cancelled': return t("取消");
+    case 'unavailable': return t("不可用");
     default: return status ?? '';
   }
 }
@@ -875,13 +876,13 @@ function eventDetail(event: StatsEventMetrics): string {
       return parts.join(' · ');
     }
     case 'context-prune':
-      return `裁剪掉 ${formatTokens(event.shadowedTokens)} tokens`;
+      return t(`裁剪掉 ${formatTokens(event.shadowedTokens)} tokens`);
     case 'request-context':
       return `${event.provider ?? ''} / ${event.model ?? ''} · ${event.status ?? ''}`;
     case 'model-retry':
-      return `第 ${event.retry ?? 0} 次重试 · 等待 ${formatMs(event.delayMs)}`;
+      return t(`第 ${event.retry ?? 0} 次重试 · 等待 ${formatMs(event.delayMs)}`);
     case 'model-attempt':
-      return '开始一次模型请求';
+      return t("开始一次模型请求");
     case 'context-refresh':
       return `${eventSource(event.status)} · ${formatChars(event.chars)}`;
     case 'approval':
@@ -927,7 +928,7 @@ function eventRow(event: StatsEventMetrics): ReactNode {
       <td className="border-b border-line px-1.5 py-1 align-top">{detail}</td>
       <ContextCell value={null} />
       <MetricCells cells={metricsCells(metrics)} />
-      <td className="border-b border-line px-1.5 py-1 text-right align-top text-fg-3" title="非步骤事件">{DASH}</td>
+      <td className="border-b border-line px-1.5 py-1 text-right align-top text-fg-3" title={t("非步骤事件")}>{DASH}</td>
     </tr>
   );
 }
@@ -971,10 +972,10 @@ function compactionRow(compaction: StatsCompactionMetrics, now: number, scale: n
     ? `${compaction.provider} / ${compaction.model}`
     : compaction.running ? '进行中' : '已完成';
   return (
-    <tr className="bg-brand-soft/20" title="上下文压缩事务（不计入轮次步骤合计）">
+    <tr className="bg-brand-soft/20" title={t("上下文压缩事务（不计入轮次步骤合计）")}>
       <td className="border-b border-line px-2 py-1 align-top">
         <span className="inline-flex items-center gap-1.5">
-          <span className="rounded bg-brand-soft px-1 py-0.5 text-[10px] text-brand">上下文压缩</span>
+          <span className="rounded bg-brand-soft px-1 py-0.5 text-[10px] text-brand">{t(`上下文压缩`)}</span>
           <span className="tabular-nums text-[10.5px] text-fg-3">{range}</span>
         </span>
       </td>
@@ -1041,18 +1042,18 @@ function stepRows(options: StepRowsOptions): ReactNode[] {
               type="button"
               className="inline-flex items-center gap-0.5 rounded px-0.5 text-[11px] text-fg-2 hover:text-fg"
               aria-expanded={expanded}
-              aria-label={`第 ${step.step} 步详情`}
+              aria-label={t(`第 ${step.step} 步详情`)}
               onClick={(event) => {
                 event.stopPropagation();
                 onToggleDetail(step.step);
               }}
             >
               {expanded ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
-              {`第 ${step.step} 步`}
+              {t(`第 ${step.step} 步`)}
             </button>
-          ) : <span className="text-[11px] text-fg-2">{`第 ${step.step} 步`}</span>}
+          ) : <span className="text-[11px] text-fg-2">{t(`第 ${step.step} 步`)}</span>}
           {scopeMarkers(step)}
-          {isNumber(step.startTime) ? null : <span className="ml-1 text-[10px] text-fg-3" title="窗口丢失了这一步的开始事件">部分数据</span>}
+          {isNumber(step.startTime) ? null : <span className="ml-1 text-[10px] text-fg-3" title={t("窗口丢失了这一步的开始事件")}>{t(`部分数据`)}</span>}
         </td>
         <td
           className="border-b border-line px-1.5 py-1 align-top text-[10.5px] text-fg-3"
@@ -1066,7 +1067,7 @@ function stepRows(options: StepRowsOptions): ReactNode[] {
           {isNumber(step.startTime) ? (
             <span className="inline-flex flex-col">
               <span className="tabular-nums">{formatStepClock(step.startTime)}</span>
-              {visibleGap === undefined ? null : <span className="text-[10px]">间隔 {formatMs(visibleGap)}</span>}
+              {visibleGap === undefined ? null : <span className="text-[10px]">{t(`间隔 ${formatMs(visibleGap)}`)}</span>}
             </span>
           ) : null}
         </td>
@@ -1096,24 +1097,24 @@ export function turnRows(options: TurnRowsOptions): ReactNode[] {
       data-turn={turn.turn}
       className="cursor-pointer bg-sunken/30 hover:bg-hover/40"
       onClick={onToggle}
-      title="点击展开或收起这一轮的步骤"
+      title={t("点击展开或收起这一轮的步骤")}
     >
       <td className="border-b border-line px-2 py-1.5 align-top">
         <button
           type="button"
           className="inline-flex items-center gap-0.5 rounded px-0.5 text-[11.5px] font-medium text-fg hover:opacity-80"
           aria-expanded={open}
-          aria-label={`第 ${turn.turn} 轮步骤`}
+          aria-label={t(`第 ${turn.turn} 轮步骤`)}
           onClick={(event) => {
             event.stopPropagation();
             onToggle();
           }}
         >
           {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-          {`第 ${turn.turn} 轮`}
+          {t(`第 ${turn.turn} 轮`)}
         </button>
         {isNumber(turn.startTime) ? (
-          <span className="ml-1 text-[10px] text-fg-3" title={`开始于 ${formatDateTime(turn.startTime)}`}>
+          <span className="ml-1 text-[10px] text-fg-3" title={t(`开始于 ${formatDateTime(turn.startTime)}`)}>
             {formatDateTimeShort(turn.startTime)}
           </span>
         ) : null}
@@ -1138,7 +1139,7 @@ function PromptCell({ turn }: { readonly turn: StatsTurnMetrics }): ReactNode {
   const images = turn.promptImages;
   const pill = images.length === 0
     ? null
-    : <span className="ml-1 rounded bg-sunken px-1 py-0.5 text-[10px] text-fg-3" title={images.map((image, index) => image.name ?? `图片 ${index + 1}`).join('、')}>{`图片 ×${images.length}`}</span>;
+    : <span className="ml-1 rounded bg-sunken px-1 py-0.5 text-[10px] text-fg-3" title={images.map((image, index) => image.name ?? `图片 ${index + 1}`).join('、')}>{t(`图片 ×${images.length}`)}</span>;
   const source = turn.promptSource;
   if (source !== null && source !== 'user') {
     const raw = turn.prompt ?? '';
@@ -1169,17 +1170,17 @@ function PromptCell({ turn }: { readonly turn: StatsTurnMetrics }): ReactNode {
 /** Chinese label for one automated turn trigger. */
 function triggerLabel(source: string): string {
   switch (source) {
-    case 'agent-message': return 'Agent 消息';
-    case 'team-message': return '团队消息';
-    case 'subagent-settled': return '子任务完成';
-    case 'schedule': return '定时任务';
+    case 'agent-message': return t("Agent 消息");
+    case 'team-message': return t("团队消息");
+    case 'subagent-settled': return t("子任务完成");
+    case 'schedule': return t("定时任务");
     case 'webhook': return 'Webhook';
-    case 'tool-jobs': return '后台任务';
-    case 'cordis-host-runner': return '宿主任务';
-    case 'goal': return '目标续跑';
+    case 'tool-jobs': return t("后台任务");
+    case 'cordis-host-runner': return t("宿主任务");
+    case 'goal': return t("目标续跑");
     case 'runtime-context':
-    case 'time-context': return '上下文刷新';
-    default: return '自动触发';
+    case 'time-context': return t("上下文刷新");
+    default: return t("自动触发");
   }
 }
 
@@ -1220,7 +1221,7 @@ export function StatsTable(props: StatsTableProps): ReactNode {
     }
   }
   return (
-    <table className="w-full border-separate border-spacing-0 text-left text-[11px] tabular-nums" aria-label="会话统计">
+    <table className="w-full border-separate border-spacing-0 text-left text-[11px] tabular-nums" aria-label={t("会话统计")}>
       <colgroup>
         <col className="w-[104px]" />
         <col className="w-[220px]" />
@@ -1230,15 +1231,15 @@ export function StatsTable(props: StatsTableProps): ReactNode {
       </colgroup>
       <thead>
         <tr>
-          <th className="sticky top-0 z-10 border-b border-line bg-canvas px-2 py-1.5 text-left font-medium text-fg-3" title="轮次与步骤编号">范围</th>
-          <th className="sticky top-0 z-10 border-b border-line bg-canvas px-1.5 py-1.5 text-left font-medium text-fg-3" title="触发这一轮的用户消息">提问</th>
-          <th className="sticky top-0 z-10 border-b border-line bg-canvas px-1.5 py-1.5 text-left font-medium text-fg-3" title="这一步/这一轮实际调用的工具和输出">做了什么</th>
+          <th className="sticky top-0 z-10 border-b border-line bg-canvas px-2 py-1.5 text-left font-medium text-fg-3" title={t("轮次与步骤编号")}>{t(`范围`)}</th>
+          <th className="sticky top-0 z-10 border-b border-line bg-canvas px-1.5 py-1.5 text-left font-medium text-fg-3" title={t("触发这一轮的用户消息")}>{t(`提问`)}</th>
+          <th className="sticky top-0 z-10 border-b border-line bg-canvas px-1.5 py-1.5 text-left font-medium text-fg-3" title={t("这一步/这一轮实际调用的工具和输出")}>{t(`做了什么`)}</th>
           {COLUMNS.map(name => (
             <th key={name} className="sticky top-0 z-10 border-b border-line bg-canvas px-1.5 py-1.5 text-right font-medium text-fg-3" title={COLUMN_TITLES[name]}>
               {COLUMN_LABELS[name]}
             </th>
           ))}
-          <th className="sticky top-0 z-10 border-b border-line bg-canvas px-1.5 py-1.5 text-right font-medium text-fg-3" title="墙钟时间构成：首字、生成、工具、其余">时间</th>
+          <th className="sticky top-0 z-10 border-b border-line bg-canvas px-1.5 py-1.5 text-right font-medium text-fg-3" title={t("墙钟时间构成：首字、生成、工具、其余")}>{t(`时间`)}</th>
         </tr>
       </thead>
       <tbody>

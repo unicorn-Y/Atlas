@@ -331,16 +331,26 @@ def test_http_preview_rejects_an_unsafe_zip_member(
 
 
 @pytest.mark.parametrize("name", ["legacy.doc", "legacy.ppt"])
-def test_http_preview_keeps_legacy_formats_at_415(tmp_path, preview_client, name):
+def test_http_preview_legacy_formats_report_missing_converter(
+    tmp_path, preview_client, name, monkeypatch,
+):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     (workspace / name).write_bytes(b"\x00")
+    monkeypatch.setattr(
+        "atlas.office.convert",
+        lambda *_args, **_kwargs: {
+            "status": "error",
+            "error": "LibreOffice is not installed; conversion needs soffice.",
+        },
+    )
 
     response = preview_client.get(
         "/api/workspace/preview", params={"root": str(workspace), "path": name},
     )
 
-    assert response.status_code == 415
+    assert response.status_code == 422
+    assert "LibreOffice" in response.json()["detail"]
 
 
 def test_http_preview_rejects_oversized_office_file(tmp_path, preview_client):
@@ -377,3 +387,58 @@ def test_http_xlsx_preview_still_uses_the_existing_path(tmp_path, preview_client
     assert response.headers["x-atlas-preview-mode"] == "office-html"
     assert "<h2>Totals</h2>" in response.text
     assert "<td>42</td>" in response.text
+
+
+# --------------------------------------------------------------------------- #
+# Legacy .doc/.ppt: convert through the Office kit, then use the same preview
+# --------------------------------------------------------------------------- #
+
+
+def test_http_doc_preview_converts_through_office_kit(
+    tmp_path, preview_client, monkeypatch,
+):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "legacy.doc").write_bytes(b"legacy binary")
+    converted = _zip_bytes(_docx_files())
+    calls: list[tuple[Path, str]] = []
+
+    def fake_convert(source, *, target, out_dir, **_kwargs):
+        calls.append((Path(source), target))
+        output = Path(out_dir) / f"legacy.{target}"
+        output.write_bytes(converted)
+        return {"status": "ok", "output_path": str(output), "format": target}
+
+    monkeypatch.setattr("atlas.office.convert", fake_convert)
+    _block_office_dependencies(monkeypatch, tmp_path)
+
+    response = preview_client.get(
+        "/api/workspace/preview", params={"root": str(workspace), "path": "legacy.doc"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert calls and calls[0][1] == "docx"
+    assert "Quarterly Report" in response.text
+
+
+def test_http_doc_preview_reports_missing_converter(
+    tmp_path, preview_client, monkeypatch,
+):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "legacy.doc").write_bytes(b"legacy binary")
+
+    monkeypatch.setattr(
+        "atlas.office.convert",
+        lambda *_args, **_kwargs: {
+            "status": "error",
+            "error": "LibreOffice is not installed; conversion needs soffice.",
+        },
+    )
+
+    response = preview_client.get(
+        "/api/workspace/preview", params={"root": str(workspace), "path": "legacy.doc"},
+    )
+
+    assert response.status_code == 422
+    assert "LibreOffice" in response.json()["detail"]

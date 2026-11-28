@@ -1,9 +1,12 @@
 import { defineConfig, type Plugin } from 'vite';
 import { resolve, join, dirname } from 'node:path';
 import { createRequire } from 'node:module';
-import { createReadStream, cpSync, existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync, createReadStream, cpSync, existsSync, readFileSync, rmSync, statSync, writeFileSync,
+} from 'node:fs';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
+import { build as esbuildBuild } from 'esbuild';
 import { createTrustedBootManifest, type TrustedBootWire } from './src/renderer/boot/trustedManifest';
 
 /**
@@ -125,9 +128,51 @@ function atlasBootManifestPlugin(): Plugin {
   };
 }
 
+/**
+ * `atlas web` ships a PWA shell. The manifest lives in `public/` and Vite
+ * copies it verbatim, but the service worker is TypeScript and must land at
+ * the root of the build to get root scope without a Service-Worker-Allowed
+ * header. Compile it with esbuild after `emptyOutDir`, and copy the 512px app
+ * icon next to it (the manifest references a root-level URL so the browser can
+ * install the app from any entry).
+ */
+function atlasWebPwaAssets(): Plugin {
+  let projectRoot = '.';
+  let outDir = 'dist';
+  return {
+    name: 'atlas-web-pwa-assets',
+    apply: 'build',
+    configResolved(config) {
+      projectRoot = config.root;
+      outDir = config.build.outDir;
+    },
+    async closeBundle() {
+      const version = JSON.parse(
+        readFileSync(new URL('./package.json', import.meta.url), 'utf8'),
+      ).version as string;
+      await esbuildBuild({
+        entryPoints: [resolve(projectRoot, 'src/web/service-worker.ts')],
+        outfile: resolve(projectRoot, outDir, 'service-worker.js'),
+        bundle: true,
+        format: 'iife',
+        target: ['es2022'],
+        minify: true,
+        sourcemap: false,
+        define: { __ATLAS_WEB_VERSION__: JSON.stringify(version) },
+        logLevel: 'silent',
+      });
+      const iconSource = resolve(projectRoot, 'assets/icon/icon.png');
+      if (existsSync(iconSource)) {
+        copyFileSync(iconSource, resolve(projectRoot, outDir, 'web-icon-512.png'));
+      }
+      console.log(`[atlas-web-pwa] version=${version} emitted service-worker.js + web-icon-512.png`);
+    },
+  };
+}
+
 export default defineConfig({
   define: { __APP_VERSION__: JSON.stringify(JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version) },
-  plugins: [react(), tailwindcss(), pdfjsStaticAssets(), atlasBootManifestPlugin()],
+  plugins: [react(), tailwindcss(), pdfjsStaticAssets(), atlasWebPwaAssets(), atlasBootManifestPlugin()],
   root: '.',
   base: './',
   resolve: {
@@ -143,6 +188,9 @@ export default defineConfig({
     rollupOptions: {
       input: {
         app: resolve(import.meta.dirname, 'index.html'),
+        // `atlas web` serves this entry from an HTTP origin; it mounts the same
+        // renderer with the browser bridge instead of the Electron preload.
+        web: resolve(import.meta.dirname, 'web.html'),
         'voice-hud': resolve(import.meta.dirname, 'voice-hud.html'),
         'task-hud': resolve(import.meta.dirname, 'task-hud.html'),
         'floating-composer': resolve(import.meta.dirname, 'floating-composer.html'),

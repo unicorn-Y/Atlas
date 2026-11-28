@@ -1,3 +1,4 @@
+import { localizeTable, t } from '../../services/i18n';
 import { useEffect, useState, type FormEvent } from 'react';
 import { MessageSquareText, Save } from 'lucide-react';
 import { api } from '../../services/api';
@@ -14,12 +15,12 @@ type OutputStyleSettings = {
   applies_to: 'new_runs';
 };
 
-const PRESETS: Array<{ id: OutputStylePreset; label: string; description: string }> = [
-  { id: 'concise', label: '简洁', description: '先给结果，压缩非必要解释。' },
-  { id: 'balanced', label: '均衡', description: '根据任务需要提供适量背景和步骤。' },
-  { id: 'detailed', label: '详细', description: '在复杂任务中说明依据、步骤和取舍。' },
-  { id: 'custom', label: '自定义 persona', description: '补充你偏好的表达语气和呈现方式。' },
-];
+const PRESETS: Array<{ id: OutputStylePreset; label: string; description: string }> = localizeTable([
+  { id: 'concise', label: t("简洁"), description: t("先给结果，压缩非必要解释。") },
+  { id: 'balanced', label: t("均衡"), description: t("根据任务需要提供适量背景和步骤。") },
+  { id: 'detailed', label: t("详细"), description: t("在复杂任务中说明依据、步骤和取舍。") },
+  { id: 'custom', label: t("自定义 persona"), description: t("补充你偏好的表达语气和呈现方式。") },
+]);
 
 export default function OutputStyleSettingsPanel({ apiBaseUrl }: { apiBaseUrl: string }) {
   const alive = usePanelAlive();
@@ -53,7 +54,7 @@ export default function OutputStyleSettingsPanel({ apiBaseUrl }: { apiBaseUrl: s
     event.preventDefault();
     if (!settings || saving) return;
     if (preset === 'custom' && !customPersona.trim()) {
-      setError('请填写自定义 persona 描述。');
+      setError(t("请填写自定义 persona 描述。"));
       setMessage(null);
       return;
     }
@@ -69,7 +70,7 @@ export default function OutputStyleSettingsPanel({ apiBaseUrl }: { apiBaseUrl: s
       setSettings(updated);
       setPreset(updated.preset);
       setCustomPersona(updated.custom_persona);
-      setMessage('已保存，新启动的运行会采用此表达偏好。');
+      setMessage(t("已保存，新启动的运行会采用此表达偏好。"));
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
@@ -81,19 +82,19 @@ export default function OutputStyleSettingsPanel({ apiBaseUrl }: { apiBaseUrl: s
 
   return <section className="grid max-w-[760px] gap-4 text-[12.5px] text-fg-2" aria-labelledby="output-style-title">
     <header className="grid gap-1">
-      <h2 id="output-style-title" className="m-0 flex items-center gap-2 text-[15px] font-semibold text-fg"><MessageSquareText size={17} /> 输出风格</h2>
-      <p className="m-0 text-[12px] text-fg-3">此用户级偏好用于新运行的表达方式；当前请求、工作区规则和 profile 指令仍然生效。</p>
+      <h2 id="output-style-title" className="m-0 flex items-center gap-2 text-[15px] font-semibold text-fg"><MessageSquareText size={17} /> {t("输出风格")}</h2>
+      <p className="m-0 text-[12px] text-fg-3">{t(`此用户级偏好用于新运行的表达方式；当前请求、工作区规则和 profile 指令仍然生效。`)}</p>
     </header>
 
-    {loading && <p role="status" className="m-0 text-fg-3">正在读取输出风格设置…</p>}
+    {loading && <p role="status" className="m-0 text-fg-3">{t(`正在读取输出风格设置…`)}</p>}
     {!loading && error && !settings && <div className="grid gap-2 rounded-xl bg-danger-soft p-3 text-danger" role="alert">
-      <p className="m-0">无法读取输出风格设置：{error}</p>
-      <div><Button type="button" size="sm" onClick={() => void load()}>重试</Button></div>
+      <p className="m-0">{t(`无法读取输出风格设置：${error}`)}</p>
+      <div><Button type="button" size="sm" onClick={() => void load()}>{t(`重试`)}</Button></div>
     </div>}
 
     {settings && <form onSubmit={(event) => void save(event)} className="grid gap-4">
       <fieldset className="grid gap-2 border-0 p-0 m-0" disabled={loading || saving}>
-        <legend className="mb-2 font-medium text-fg">选择风格</legend>
+        <legend className="mb-2 font-medium text-fg">{t(`选择风格`)}</legend>
         <div className="grid gap-2 sm:grid-cols-2">
           {PRESETS.map((option) => <label key={option.id} className={cn(
             'grid cursor-pointer gap-1 rounded-xl p-3 shadow-[inset_0_0_0_1px_var(--line)] transition-colors',
@@ -109,13 +110,13 @@ export default function OutputStyleSettingsPanel({ apiBaseUrl }: { apiBaseUrl: s
       </fieldset>
 
       {preset === 'custom' && <label className="grid gap-1.5">
-        <span className="font-medium text-fg">Persona 描述</span>
+        <span className="font-medium text-fg">{t(`Persona 描述`)}</span>
         <textarea
           value={customPersona}
           onChange={(event) => { setCustomPersona(event.target.value); setError(null); setMessage(null); }}
           maxLength={maxChars}
           rows={5}
-          placeholder="例如：语气自然友好，先概述结论，再用短段落解释关键点。"
+          placeholder={t("例如：语气自然友好，先概述结论，再用短段落解释关键点。")}
           className="min-h-28 resize-y rounded-[9px] bg-sunken px-3 py-2 text-[13px] leading-relaxed text-fg outline-none shadow-[inset_0_0_0_1px_var(--line)] focus:shadow-[inset_0_0_0_1px_var(--brand)] disabled:opacity-60"
           disabled={saving}
         />
@@ -124,7 +125,7 @@ export default function OutputStyleSettingsPanel({ apiBaseUrl }: { apiBaseUrl: s
 
       <div className="flex flex-wrap items-center gap-3">
         <Button type="submit" variant="primary" disabled={loading || saving}>
-          <Save />{saving ? '保存中…' : '保存输出风格'}
+          <Save />{saving ? t("保存中…") : t("保存输出风格")}
         </Button>
         {message && <span role="status" className="text-[12px] text-brand">{message}</span>}
       </div>

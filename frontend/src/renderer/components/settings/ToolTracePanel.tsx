@@ -1,3 +1,4 @@
+import { t } from '../../services/i18n';
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../../services/api';
 import { usePanelAlive } from './panelLifecycle';
@@ -52,50 +53,49 @@ export default function ToolTracePanel({ apiBaseUrl }: { apiBaseUrl: string }) {
   return (
     <div className="grid gap-3">
       <p className="m-0 text-[11.5px] text-fg-3">
-        每次工具调用都会留下一条记录：工具名、家族、档位、耗时、是否报错、参数与结果的长度。
-        只记录这些可观测事实，不保存参数和结果的正文，所以这里看不到内容本身。
+        {t("每次工具调用都会留下一条记录：工具名、家族、档位、耗时、是否报错、参数与结果的长度。\n        只记录这些可观测事实，不保存参数和结果的正文，所以这里看不到内容本身。")}
       </p>
 
       <div className="flex flex-wrap items-end gap-2">
         <label className="grid gap-1 text-[11px] text-fg-3">
-          搜索
+          {t("搜索")}
           <input
-            aria-label="搜索工具调用"
+            aria-label={t("搜索工具调用")}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="工具名 / 家族 / 错误信息"
+            placeholder={t("工具名 / 家族 / 错误信息")}
             className="w-56 rounded border border-line bg-surface px-2 py-1.5 text-[12px] text-fg"
           />
         </label>
         <label className="grid gap-1 text-[11px] text-fg-3">
-          只属于某个运行
+          {t("只属于某个运行")}
           <input
-            aria-label="按运行 ID 过滤"
+            aria-label={t("按运行 ID 过滤")}
             value={runId}
             onChange={(event) => setRunId(event.target.value)}
-            placeholder="run_id（可留空）"
+            placeholder={t("run_id（可留空）")}
             className="w-64 rounded border border-line bg-surface px-2 py-1.5 font-mono text-[11px] text-fg"
           />
         </label>
         <label className="flex items-center gap-1.5 text-[11.5px] text-fg-2">
           <input type="checkbox" checked={onlyErrors} onChange={(event) => setOnlyErrors(event.target.checked)} />
-          只看报错的
+          {t("只看报错的")}
         </label>
         <button type="button" onClick={() => void load()} className="rounded border border-line px-2.5 py-1 text-[11px] text-fg">
-          {loading ? '读取中…' : '刷新'}
+          {loading ? t("读取中…") : t("刷新")}
         </button>
       </div>
 
-      {error && <p role="alert" className="m-0 text-danger">读取工具调用记录失败：{error}</p>}
+      {error && <p role="alert" className="m-0 text-danger">{t(`读取工具调用记录失败：${error}`)}</p>}
 
-      <p className="m-0 text-[11.5px] text-fg-3">
-        共 {traces.length} 条{onlyErrors ? `，其中报错 ${rows.length} 条` : `，其中报错 ${errorCount} 条`}
-        {rows.length > 0 && ` · 累计耗时 ${totalMs} ms`}
-      </p>
+      <p className="m-0 text-[11.5px] text-fg-3">{t(`
+ 共 ${traces.length} 条${onlyErrors ? t(`，其中报错 ${rows.length} 条`) : t(`，其中报错 ${errorCount} 条`)}
+ ${rows.length > 0 && t(` · 累计耗时 ${totalMs} ms`)}
+ `)}</p>
 
       {!rows.length && !error && (
         <p className="m-0 text-[12px] text-fg-3">
-          {traces.length ? '没有符合筛选条件的记录。' : '还没有工具调用记录。跑一次会用到工具的对话就会出现。'}
+          {traces.length ? t("没有符合筛选条件的记录。") : t("还没有工具调用记录。跑一次会用到工具的对话就会出现。")}
         </p>
       )}
 
@@ -104,14 +104,14 @@ export default function ToolTracePanel({ apiBaseUrl }: { apiBaseUrl: string }) {
           <table className="w-full border-collapse text-[11.5px]">
             <thead className="sticky top-0 bg-sunken text-left text-fg-3">
               <tr>
-                <th className="px-2 py-1.5 font-medium">时间</th>
-                <th className="px-2 py-1.5 font-medium">工具</th>
-                <th className="px-2 py-1.5 font-medium">家族</th>
-                <th className="px-2 py-1.5 font-medium">档位</th>
-                <th className="px-2 py-1.5 text-right font-medium">耗时</th>
-                <th className="px-2 py-1.5 text-right font-medium">参数</th>
-                <th className="px-2 py-1.5 text-right font-medium">结果</th>
-                <th className="px-2 py-1.5 font-medium">状态</th>
+                <th className="px-2 py-1.5 font-medium">{t(`时间`)}</th>
+                <th className="px-2 py-1.5 font-medium">{t(`工具`)}</th>
+                <th className="px-2 py-1.5 font-medium">{t(`家族`)}</th>
+                <th className="px-2 py-1.5 font-medium">{t(`档位`)}</th>
+                <th className="px-2 py-1.5 text-right font-medium">{t(`耗时`)}</th>
+                <th className="px-2 py-1.5 text-right font-medium">{t(`参数`)}</th>
+                <th className="px-2 py-1.5 text-right font-medium">{t(`结果`)}</th>
+                <th className="px-2 py-1.5 font-medium">{t(`状态`)}</th>
               </tr>
             </thead>
             <tbody>
@@ -125,9 +125,9 @@ export default function ToolTracePanel({ apiBaseUrl }: { apiBaseUrl: string }) {
                     <td className="px-2 py-1.5 font-mono text-fg">
                       {row.tool_name}
                       {row.run_id && (
-                        <div className="font-sans text-[10px] text-fg-3" title={row.run_id}>
-                          运行 {row.run_id.slice(0, 8)}
-                        </div>
+                        <div className="font-sans text-[10px] text-fg-3" title={row.run_id}>{t(`
+ 运行 ${row.run_id.slice(0, 8)}
+ `)}</div>
                       )}
                     </td>
                     <td className="px-2 py-1.5 text-fg-2">{row.family || '—'}</td>

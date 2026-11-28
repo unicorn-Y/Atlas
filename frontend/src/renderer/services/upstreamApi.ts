@@ -1,3 +1,4 @@
+import { t } from './i18n';
 /** Typed client for 组件追新 (core/atlas/api/upstream_router.py → /api/upstream). */
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
@@ -88,7 +89,7 @@ async function request<T>(apiBaseUrl: string, path: string, init?: RequestInit &
       body: json === undefined ? rest.body : JSON.stringify(json),
     });
   } catch {
-    throw new Error('连接不上追新服务，请确认 Atlas 后端已启动后重试。');
+    throw new Error(t("连接不上追新服务，请确认 Atlas 后端已启动后重试。"));
   }
   if (!response.ok) {
     let detail = '';
@@ -96,7 +97,7 @@ async function request<T>(apiBaseUrl: string, path: string, init?: RequestInit &
       const body = await response.json() as { detail?: unknown };
       detail = typeof body.detail === 'string' ? body.detail : JSON.stringify(body.detail ?? body);
     } catch { /* 非 JSON 错误体 */ }
-    throw new Error(detail || `追新服务返回了 HTTP ${response.status}，请稍后重试。`);
+    throw new Error(detail || t(`追新服务返回了 HTTP ${response.status}，请稍后重试。`));
   }
   return response.json() as Promise<T>;
 }

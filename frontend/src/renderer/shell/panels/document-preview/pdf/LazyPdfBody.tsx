@@ -1,4 +1,5 @@
 /** 只在真正打开 PDF 时加载 pdfjs 与阅读器 chunk。 */
+import { t } from '../../../../services/i18n';
 import { lazy, Suspense, type ReactNode } from 'react';
 import type { DocumentBodyProps } from '../document/contract';
 import { LoadingIndicator } from '../components/LoadingIndicator';
@@ -11,7 +12,7 @@ const LoadedPdfBody = lazy(async () => ({ default: (await import('./PdfBody')).P
  * @returns Suspense 包裹的阅读器。
  */
 export function LazyPdfBody(props: DocumentBodyProps): ReactNode {
-  return <Suspense fallback={<LoadingIndicator label="正在加载 PDF 阅读器…" />}>
+  return <Suspense fallback={<LoadingIndicator label={t("正在加载 PDF 阅读器…")} />}>
     <LoadedPdfBody {...props} />
   </Suspense>;
 }

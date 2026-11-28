@@ -1,3 +1,4 @@
+import { t } from '../../../../services/i18n';
 /**
  * 纯文本预览：分页渲染、行号、行高亮、二进制/大文件守卫、截断提示。
  *
@@ -97,20 +98,20 @@ export function TextPreview({ path, definition, content, highlightLine, lineRang
   return <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-textpreview>
     <div className="flex shrink-0 items-center gap-1.5 border-b border-line px-2.5 py-1.5 text-[11.5px] text-fg-3">
       <span className="min-w-0 flex-1 truncate font-mono">{path}</span>
-      <CitationButton onClick={cite} title="引用选中文本或当前页到对话" />
-      {notice !== undefined && <span className="shrink-0 rounded bg-warn-soft px-1.5 py-0.5 text-[10.5px] text-fg-2" title={notice}>已截断</span>}
-      <span className="shrink-0 tabular-nums">{totalLines === 0 ? '空文件' : `行 ${window.offset}–${window.offset + Math.max(0, window.lines - 1)} / ${totalLines}`}</span>
-      <button type="button" aria-label="上一页" title="上一页" disabled={safePage <= 0} onClick={() => setPageIndex((value) => Math.max(0, value - 1))}
+      <CitationButton onClick={cite} title={t("引用选中文本或当前页到对话")} />
+      {notice !== undefined && <span className="shrink-0 rounded bg-warn-soft px-1.5 py-0.5 text-[10.5px] text-fg-2" title={notice}>{t(`已截断`)}</span>}
+      <span className="shrink-0 tabular-nums">{totalLines === 0 ? t("空文件") : t(`行 ${window.offset}–${window.offset + Math.max(0, window.lines - 1)} / ${totalLines}`)}</span>
+      <button type="button" aria-label={t("上一页")} title={t("上一页")} disabled={safePage <= 0} onClick={() => setPageIndex((value) => Math.max(0, value - 1))}
         className="grid size-6 place-items-center rounded text-fg-3 hover:bg-hover hover:text-fg disabled:opacity-40"><ChevronLeft size={12} /></button>
       <span className="shrink-0 tabular-nums">{safePage + 1} / {pageCount}</span>
-      <button type="button" aria-label="下一页" title="下一页" disabled={safePage >= pageCount - 1} onClick={() => setPageIndex((value) => Math.min(pageCount - 1, value + 1))}
+      <button type="button" aria-label={t("下一页")} title={t("下一页")} disabled={safePage >= pageCount - 1} onClick={() => setPageIndex((value) => Math.min(pageCount - 1, value + 1))}
         className="grid size-6 place-items-center rounded text-fg-3 hover:bg-hover hover:text-fg disabled:opacity-40"><ChevronRight size={12} /></button>
-      <button type="button" aria-label="切换自动换行" aria-pressed={wrap} title="切换自动换行" onClick={() => setWrap((value) => !value)}
+      <button type="button" aria-label={t("切换自动换行")} aria-pressed={wrap} title={t("切换自动换行")} onClick={() => setWrap((value) => !value)}
         className={cn('grid size-6 place-items-center rounded hover:bg-hover', wrap ? 'bg-selected text-fg' : 'text-fg-3 hover:text-fg')}><WrapText size={12} /></button>
     </div>
     {(notice !== undefined || large !== undefined) && <p className="m-0 shrink-0 border-b border-line bg-sunken px-3 py-1 text-[11px] text-fg-3">{notice ?? large}</p>}
     {page === undefined
-      ? <p className="m-0 p-4 text-[12.5px] text-fg-3">文件是空的。</p>
+      ? <p className="m-0 p-4 text-[12.5px] text-fg-3">{t(`文件是空的。`)}</p>
       : <pre ref={bodyRef} className="m-0 min-h-0 flex-1 overflow-auto bg-code py-2 font-mono text-[12px] leading-[1.6] text-fg-2">
         {page.text.split('\n').map((text, index) => {
           const number = page.offset + index;

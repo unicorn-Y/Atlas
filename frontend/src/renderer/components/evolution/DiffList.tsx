@@ -1,3 +1,4 @@
+import { t } from '../../services/i18n';
 import { useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { DIFF_CLASS_LABEL, type DiffClass, type EvolutionDiff } from '../../services/evolutionApi';
@@ -31,7 +32,7 @@ export default function DiffList({ diffs, counts }: { diffs: EvolutionDiff[]; co
     .join(' · ');
 
   return <div>
-    {summary && <p className="m-0 mb-2 text-[12px] tabular-nums text-fg-3">本轮分类：{summary}</p>}
+    {summary && <p className="m-0 mb-2 text-[12px] tabular-nums text-fg-3">{t(`本轮分类：${summary}`)}</p>}
     <ul className="m-0 list-none rounded-xl p-0">
       {shown.map((diff, index) => <li key={`${diff.entry_id}-${index}`} className="rounded-lg px-2 py-2 transition-[background-color] duration-150 ease-[var(--ease-out)] hover:bg-hover [&+&]:shadow-[inset_0_1px_0_var(--line)]">
         <div className="flex min-w-0 items-center gap-2">
@@ -45,12 +46,12 @@ export default function DiffList({ diffs, counts }: { diffs: EvolutionDiff[]; co
         </p>}
       </li>)}
       {!diffs.length && <li className="px-2 py-2 text-[12.5px] text-fg-3">
-        还没有分类结果。先在上面添加上游来源，再点「立即检查」。
+        {t("还没有分类结果。先在上面添加上游来源，再点「立即检查」。")}
       </li>}
     </ul>
     {rest > 0 && <Button variant="ghost" size="sm" className="mt-2 w-full justify-center text-[12.5px]"
       onClick={() => setLimit((value) => value + PAGE_SIZE)}>
-      <ChevronDown size={14} />显示更多（还有 {rest} 条）
+      <ChevronDown size={14} />{t("显示更多（还有")} {rest} {t("条）")}
     </Button>}
   </div>;
 }

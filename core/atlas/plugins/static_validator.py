@@ -36,7 +36,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-MANIFEST_NAMES = (".claude-plugin/plugin.json", "plugin.json")
+MANIFEST_NAMES = (".zcode-plugin/plugin.json", ".claude-plugin/plugin.json", "plugin.json")
 COMPONENT_MARKERS = ("skills", "commands", "agents", "hooks", ".mcp.json")
 
 #: VCS/cache trees never belong to a reviewable plugin surface.

@@ -29,7 +29,10 @@ const mocks = vi.hoisted(() => ({
   dialog: { showMessageBox: vi.fn(async () => ({ response: 0 })), showErrorBox: vi.fn() },
   shell: { openExternal: vi.fn(async () => undefined) },
   globalShortcut: { register: vi.fn(() => true), unregister: vi.fn(), unregisterAll: vi.fn() },
-  session: { defaultSession: { webRequest: { onBeforeSendHeaders: vi.fn(), onBeforeRequest: vi.fn() } } },
+  session: {
+    defaultSession: { webRequest: { onBeforeSendHeaders: vi.fn(), onBeforeRequest: vi.fn() } },
+    fromPartition: vi.fn(() => ({ webRequest: { onBeforeSendHeaders: vi.fn(), onBeforeRequest: vi.fn() } })),
+  },
   powerSaveBlocker: { isStarted: vi.fn(() => false), start: vi.fn(() => 1), stop: vi.fn() },
   screen: { getAllDisplays: vi.fn(() => []), getPrimaryDisplay: vi.fn(() => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } })), on: vi.fn() },
   backend: {

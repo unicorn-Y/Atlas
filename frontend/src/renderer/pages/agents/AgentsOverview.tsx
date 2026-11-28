@@ -1,3 +1,4 @@
+import { localizeTable, t } from '../../services/i18n';
 import { ESCAPE_PRIORITY, registerEscapeHandler } from '../../ui/escapeLayers';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { SearchX, X } from 'lucide-react';
@@ -17,7 +18,7 @@ const elapsed = (start: string, end = new Date().toISOString()) => {
 };
 const str = (value: unknown) => typeof value === 'string' ? value : '';
 
-const RUN_STATUS_LABELS: Record<string, string> = { idle: '空闲', planning: '规划中', running: '运行中', waiting: '等待确认', paused: '已暂停', completed: '已完成', failed: '出错', cancelled: '已停止' };
+const RUN_STATUS_LABELS: Record<string, string> = localizeTable({ idle: '空闲', planning: '规划中', running: '运行中', waiting: '等待确认', paused: '已暂停', completed: '已完成', failed: '出错', cancelled: '已停止' });
 
 export default function AgentsOverview({ runs, conversations, apiBaseUrl, onOpen, onStop, roster }: {
   runs: AgentRun[]; conversations: ConversationSummary[]; apiBaseUrl: string;
@@ -67,12 +68,12 @@ export default function AgentsOverview({ runs, conversations, apiBaseUrl, onOpen
   }, []);
   const refreshSubtasks = async (runId: string) => { const result = await api<{ items: PersistedSubtask[] }>(apiBaseUrl, `/api/runs/${encodeURIComponent(runId)}/subtasks`); setSubtasks((current) => Object.assign({}, current, { [runId]: result.items })); };
   const resumeChild = async (runId: string, childId: string) => {
-    try { await api(apiBaseUrl, `/api/runs/${encodeURIComponent(runId)}/subtasks/${encodeURIComponent(childId)}/resume`, { method: 'POST' }); await refreshSubtasks(runId); setNotice('已从原生子会话恢复任务'); }
-    catch (error) { setNotice(error instanceof Error ? error.message : '恢复失败'); }
+    try { await api(apiBaseUrl, `/api/runs/${encodeURIComponent(runId)}/subtasks/${encodeURIComponent(childId)}/resume`, { method: 'POST' }); await refreshSubtasks(runId); setNotice(t("已从原生子会话恢复任务")); }
+    catch (error) { setNotice(error instanceof Error ? error.message : t("恢复失败")); }
   };
   const closeChild = async (runId: string, childId: string) => {
-    try { await api(apiBaseUrl, `/api/runs/${encodeURIComponent(runId)}/subtasks/${encodeURIComponent(childId)}/close`, { method: 'POST' }); await refreshSubtasks(runId); setNotice('原生子 Agent 已关闭；会话记录已保留'); }
-    catch (error) { setNotice(error instanceof Error ? error.message : '关闭失败'); }
+    try { await api(apiBaseUrl, `/api/runs/${encodeURIComponent(runId)}/subtasks/${encodeURIComponent(childId)}/close`, { method: 'POST' }); await refreshSubtasks(runId); setNotice(t("原生子 Agent 已关闭；会话记录已保留")); }
+    catch (error) { setNotice(error instanceof Error ? error.message : t("关闭失败")); }
   };
   const ordered = useMemo(() => conversations.slice().sort((a, b) => Date.parse(b.updated_at ?? '') - Date.parse(a.updated_at ?? '')), [conversations]);
   const matching = ordered.filter((conversation) => {
@@ -91,10 +92,10 @@ export default function AgentsOverview({ runs, conversations, apiBaseUrl, onOpen
   const pageCount = Math.max(1, Math.ceil(matching.length / pageSize));
   const visible = matching.slice(page * pageSize, (page + 1) * pageSize);
   const pickerItems = useMemo(() => {
-    const sessions = conversations.map((conversation) => ({ conversation, label: conversation.title || '新对话', detail: conversation.workspace || conversation.id }));
+    const sessions = conversations.map((conversation) => ({ conversation, label: conversation.title || t("新对话"), detail: conversation.workspace || conversation.id }));
     const children = onlineSubtasks.filter((child) => child.session_id).map((child) => ({
-      conversation: conversations.find((item) => item.id === child.session_id) ?? { id: child.session_id!, title: child.goal || `子 Agent ${child.subtask_id.slice(0, 8)}`, workspace: child.workspace },
-      label: `子 Agent · ${child.goal || child.subtask_id}`, detail: `${child.status} · ${child.parent_run_id}`,
+      conversation: conversations.find((item) => item.id === child.session_id) ?? { id: child.session_id!, title: child.goal || t(`子 Agent ${child.subtask_id.slice(0, 8)}`), workspace: child.workspace },
+      label: t(`子 Agent · ${child.goal || child.subtask_id}`), detail: `${child.status} · ${child.parent_run_id}`,
     }));
     const byId = new Map(sessions.concat(children).map((item) => [item.conversation.id, item] as const));
     const needle = pickerQuery.trim().toLocaleLowerCase();
@@ -132,34 +133,34 @@ export default function AgentsOverview({ runs, conversations, apiBaseUrl, onOpen
       <div className="page-inner w-full">
         <header className="page-head">
           <div className="min-w-0 flex-1">
-            <h1>会话与 Agent 总览</h1>
-            <p title={`全部 ${conversations.length} 个会话 · ${onlineSubtasks.length} 个在线子 Agent；用 Ctrl+Shift+A 打开快捷导航。`}>全部 <span className="tabular-nums">{conversations.length}</span> 个会话 · <span className="tabular-nums">{onlineSubtasks.length}</span> 个在线子 Agent；用 Ctrl+Shift+A 打开快捷导航。</p>
+            <h1>{t(`会话与 Agent 总览`)}</h1>
+            <p title={t(`全部 ${conversations.length} 个会话 · ${onlineSubtasks.length} 个在线子 Agent；用 Ctrl+Shift+A 打开快捷导航。`)}>{t("全部")} <span className="tabular-nums">{conversations.length}</span> {t("个会话 ·")} <span className="tabular-nums">{onlineSubtasks.length}</span> {t("个在线子 Agent；用 Ctrl+Shift+A 打开快捷导航。")}</p>
           </div>
-          <div className="btns"><Button variant="ghost" onClick={openPicker}>Agent 快捷导航</Button></div>
+          <div className="btns"><Button variant="ghost" onClick={openPicker}>{t(`Agent 快捷导航`)}</Button></div>
         </header>
         {notice && <p role="status" className="mb-3 mt-0 rounded-lg bg-sunken px-3 py-2 text-[12px] text-fg-2 [overflow-wrap:anywhere]">{notice}</p>}
 
         <div className="filterbar">
           <div className={cn(field, 'flex min-w-[min(220px,100%)] flex-1 items-center gap-2 focus-within:shadow-[inset_0_0_0_1px_var(--brand)]')}>
-            <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索标题、会话 ID、工作区或子 Agent" aria-label="搜索会话总览"
+            <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t("搜索标题、会话 ID、工作区或子 Agent")} aria-label={t("搜索会话总览")}
               className="h-full min-w-0 flex-1 bg-transparent px-0 text-[13px] outline-none placeholder:text-fg-2" />
           </div>
-          <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as typeof statusFilter)} aria-label="按运行状态筛选会话" className={cn(field, 'w-[180px] shrink-0 text-fg')}>
-            <option value="all">全部状态</option><option value="active">活动中</option><option value="waiting">等待确认</option><option value="ended">已结束</option>
+          <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as typeof statusFilter)} aria-label={t("按运行状态筛选会话")} className={cn(field, 'w-[180px] shrink-0 text-fg')}>
+            <option value="all">{t(`全部状态`)}</option><option value="active">{t(`活动中`)}</option><option value="waiting">{t(`等待确认`)}</option><option value="ended">{t(`已结束`)}</option>
           </select>
           <span className="shrink-0 text-[12px] text-fg-3">共 <span className="tabular-nums">{matching.length}</span> 个</span>
         </div>
 
-        {onlineSubtasks.length > 0 && <section aria-label="全部在线子 Agent" className="mb-3 rounded-2xl bg-card p-3.5 ring-1 ring-line shadow-[inset_0_1px_0_var(--surface-edge)]">
-          <h2 className="m-0 flex items-baseline gap-2 text-[12px] font-medium text-heading">在线子 Agent <span className="tabular-nums text-[11.5px] font-normal text-fg-3">{onlineSubtasks.length}</span></h2>
+        {onlineSubtasks.length > 0 && <section aria-label={t("全部在线子 Agent")} className="mb-3 rounded-2xl bg-card p-3.5 ring-1 ring-line shadow-[inset_0_1px_0_var(--surface-edge)]">
+          <h2 className="m-0 flex items-baseline gap-2 text-[12px] font-medium text-heading">{t("在线子 Agent")} <span className="tabular-nums text-[11.5px] font-normal text-fg-3">{onlineSubtasks.length}</span></h2>
           <div className="mt-2 grid gap-1 sm:grid-cols-2">
             {onlineSubtasks.map((child) => {
-              const childSession = child.session_id ? conversations.find((item) => item.id === child.session_id) ?? { id: child.session_id, title: child.goal || `子 Agent ${child.subtask_id.slice(0, 8)}`, workspace: child.workspace } : null;
+              const childSession = child.session_id ? conversations.find((item) => item.id === child.session_id) ?? { id: child.session_id, title: child.goal || t(`子 Agent ${child.subtask_id.slice(0, 8)}`), workspace: child.workspace } : null;
               return <div key={`${child.parent_run_id}:${child.subtask_id}`} className="flex min-w-0 items-center gap-2 rounded-lg bg-sunken px-2.5 py-2 text-[11.5px]">
                 <span className="size-2 shrink-0 animate-pulse rounded-full bg-brand" />
                 <span className="min-w-0 flex-1 truncate text-fg" title={child.goal || child.subtask_id}>{child.goal || child.subtask_id}</span>
-                <span className="shrink-0 tabular-nums text-fg-3">{child.status === 'closing' ? '正在关闭' : '运行中'}</span>
-                {childSession && <button type="button" onClick={() => onOpen(childSession)} className="shrink-0 rounded-lg px-2 py-1 text-brand pressable hover:bg-hover">打开</button>}
+                <span className="shrink-0 tabular-nums text-fg-3">{child.status === 'closing' ? t("正在关闭") : t("运行中")}</span>
+                {childSession && <button type="button" onClick={() => onOpen(childSession)} className="shrink-0 rounded-lg px-2 py-1 text-brand pressable hover:bg-hover">{t(`打开`)}</button>}
               </div>;
             })}
           </div>
@@ -174,54 +175,54 @@ export default function AgentsOverview({ runs, conversations, apiBaseUrl, onOpen
             return <article key={conversation.id} className="border-t border-line px-4 py-3 first:border-t-0">
               <div className="flex min-w-0 items-center gap-2">
                 <span className={`size-2 shrink-0 rounded-full ${active ? 'bg-brand' : run?.status === 'failed' ? 'bg-danger' : 'bg-ok'}`} />
-                <button type="button" onClick={() => onOpen(conversation)} className="min-w-0 flex-1 truncate text-left text-[13px] font-medium text-fg hover:underline" title={conversation.title || '新对话'}>{conversation.title || '新对话'}</button>
-                <span className="shrink-0 tabular-nums text-[11px] text-fg-3">{run ? (RUN_STATUS_LABELS[run.status] ?? run.status) : '最近会话'}{run && active ? ` · ${elapsed(run.startedAt)}` : ''}</span>
-                {run && active && <button type="button" onClick={() => onStop(run.id)} className="shrink-0 rounded-lg px-2 py-1 text-[11px] text-danger pressable hover:bg-danger-soft">中断</button>}
+                <button type="button" onClick={() => onOpen(conversation)} className="min-w-0 flex-1 truncate text-left text-[13px] font-medium text-fg hover:underline" title={conversation.title || '新对话'}>{conversation.title || t("新对话")}</button>
+                <span className="shrink-0 tabular-nums text-[11px] text-fg-3">{run ? (RUN_STATUS_LABELS[run.status] ?? run.status) : t("最近会话")}{run && active ? ` · ${elapsed(run.startedAt)}` : ''}</span>
+                {run && active && <button type="button" onClick={() => onStop(run.id)} className="shrink-0 rounded-lg px-2 py-1 text-[11px] text-danger pressable hover:bg-danger-soft">{t(`中断`)}</button>}
               </div>
-              {usage && <p className="mb-0 mt-1 text-[11px] tabular-nums text-fg-3">Token：输入 {usage.input.toLocaleString()} · 输出 {usage.output.toLocaleString()}</p>}
+              {usage && <p className="mb-0 mt-1 text-[11px] tabular-nums text-fg-3">{t(`Token：输入 ${usage.input.toLocaleString()} · 输出 ${usage.output.toLocaleString()}`)}</p>}
               {children.length > 0 && <div className="mt-2 grid gap-1 border-t border-line pt-2">{children.map((child) => <div key={`${run!.id}:${child.id}`} className="flex min-w-0 items-center gap-2 rounded-lg bg-sunken px-2.5 py-2 text-[11.5px]">
                 <span className="min-w-0 flex-1 truncate text-fg" title={child.name}>{child.name}</span>
                 <span className="max-w-[35%] shrink-0 truncate text-fg-3" title={child.progress}>{child.progress}</span>
                 <span className="shrink-0 tabular-nums text-fg-3">{child.duration}</span>
                 {child.tokens > 0 && <span className="shrink-0 tabular-nums text-fg-3">{child.tokens.toLocaleString()} tokens</span>}
-                {child.status === 'completed' && <span title="已完成的终态不能重新运行；保留的子会话可打开查看。" className="shrink-0 text-fg-3">已完成 · 不支持恢复</span>}
+                {child.status === 'completed' && <span title={t("已完成的终态不能重新运行；保留的子会话可打开查看。")} className="shrink-0 text-fg-3">{t(`已完成 · 不支持恢复`)}</span>}
                 {child.backend === 'atlas' && child.sessionId && (child.status === 'closed' || child.status === 'cancelled' || child.status === 'failed')
-                  ? <button type="button" onClick={() => void resumeChild(run!.id, child.id)} className="shrink-0 rounded-lg px-2 py-1 text-brand pressable hover:bg-hover">恢复</button>
-                  : child.backend === 'atlas' && (child.status === 'running' || child.status === 'closing') && <button type="button" onClick={() => void closeChild(run!.id, child.id)} className="shrink-0 rounded-lg px-2 py-1 text-fg-3 pressable hover:bg-hover">关闭子 Agent</button>}
-                {child.backend === 'atlas' && ['closed', 'cancelled', 'failed'].includes(child.status) && !child.sessionId && <span title="子会话恢复点尚未记录。" className="shrink-0 text-fg-3">无可用恢复点</span>}
-                {child.backend !== 'atlas' && <span title="当前执行后端未提供原生子会话生命周期接口。" className="shrink-0 text-fg-3">此后端不支持关闭/恢复</span>}
+                  ? <button type="button" onClick={() => void resumeChild(run!.id, child.id)} className="shrink-0 rounded-lg px-2 py-1 text-brand pressable hover:bg-hover">{t(`恢复`)}</button>
+                  : child.backend === 'atlas' && (child.status === 'running' || child.status === 'closing') && <button type="button" onClick={() => void closeChild(run!.id, child.id)} className="shrink-0 rounded-lg px-2 py-1 text-fg-3 pressable hover:bg-hover">{t(`关闭子 Agent`)}</button>}
+                {child.backend === 'atlas' && ['closed', 'cancelled', 'failed'].includes(child.status) && !child.sessionId && <span title={t("子会话恢复点尚未记录。")} className="shrink-0 text-fg-3">{t(`无可用恢复点`)}</span>}
+                {child.backend !== 'atlas' && <span title={t("当前执行后端未提供原生子会话生命周期接口。")} className="shrink-0 text-fg-3">{t(`此后端不支持关闭/恢复`)}</span>}
               </div>)}</div>}
             </article>;
           })}
           {!visible.length && <EmptyState icon={<SearchX size={20} />} title={conversations.length ? '没有符合条件的会话' : '还没有会话活动'} className="py-8">
-            <p className="mx-auto mt-1 max-w-[46ch] text-[12.5px] leading-[1.6] text-fg-3">{conversations.length ? '试试其他关键词或运行状态。' : '在对话中开始一个任务后，这里会显示会话进度和运行中的子 Agent。'}</p>
-            {conversations.length > 0 && <Button className="mt-3" variant="secondary" onClick={() => { setQuery(''); setStatusFilter('all'); }}>清除筛选</Button>}
+            <p className="mx-auto mt-1 max-w-[46ch] text-[12.5px] leading-[1.6] text-fg-3">{conversations.length ? t("试试其他关键词或运行状态。") : t("在对话中开始一个任务后，这里会显示会话进度和运行中的子 Agent。")}</p>
+            {conversations.length > 0 && <Button className="mt-3" variant="secondary" onClick={() => { setQuery(''); setStatusFilter('all'); }}>{t(`清除筛选`)}</Button>}
           </EmptyState>}
         </div>
 
         <div className="mt-3 flex items-center justify-center gap-3 text-[12px] text-fg-3">
-          <Button variant="ghost" disabled={page === 0} onClick={() => setPage((value) => Math.max(0, value - 1))}>上一页</Button>
-          <span className="tabular-nums">第 {page + 1} / {pageCount} 页 · {matching.length} 个会话</span>
-          <Button variant="ghost" disabled={page + 1 >= pageCount} onClick={() => setPage((value) => Math.min(pageCount - 1, value + 1))}>下一页</Button>
+          <Button variant="ghost" disabled={page === 0} onClick={() => setPage((value) => Math.max(0, value - 1))}>{t(`上一页`)}</Button>
+          <span className="tabular-nums">{t(`第 ${page + 1} / ${pageCount} 页 · ${matching.length} 个会话`)}</span>
+          <Button variant="ghost" disabled={page + 1 >= pageCount} onClick={() => setPage((value) => Math.min(pageCount - 1, value + 1))}>{t(`下一页`)}</Button>
         </div>
       </div>
     </div>
 
-    {pickerOpen && <div role="dialog" aria-modal="true" aria-label="Agent 快捷导航" className="fixed inset-0 z-[70] grid place-items-start justify-center bg-bg/80 p-4 pt-[12vh] backdrop-blur-[2px]" onMouseDown={(event) => { if (event.target === event.currentTarget) setPickerOpen(false); }}>
+    {pickerOpen && <div role="dialog" aria-modal="true" aria-label={t("Agent 快捷导航")} className="fixed inset-0 z-[70] grid place-items-start justify-center bg-bg/80 p-4 pt-[12vh] backdrop-blur-[2px]" onMouseDown={(event) => { if (event.target === event.currentTarget) setPickerOpen(false); }}>
       <section className="pop anim-pop flex max-h-[72vh] w-full max-w-xl flex-col gap-2 rounded-2xl p-4">
         <header className="flex items-center gap-2">
-          <h2 className="m-0 flex-1 text-[15px] font-semibold text-heading">Agent 快捷导航</h2>
-          <span className="hidden text-[11px] text-fg-3 sm:inline">↑ ↓ 选择 · Enter 打开 · Esc 关闭</span>
-          <Button size="icon-sm" variant="ghost" aria-label="关闭快捷导航" onClick={() => setPickerOpen(false)}><X /></Button>
+          <h2 className="m-0 flex-1 text-[15px] font-semibold text-heading">{t(`Agent 快捷导航`)}</h2>
+          <span className="hidden text-[11px] text-fg-3 sm:inline">{t(`↑ ↓ 选择 · Enter 打开 · Esc 关闭`)}</span>
+          <Button size="icon-sm" variant="ghost" aria-label={t("关闭快捷导航")} onClick={() => setPickerOpen(false)}><X /></Button>
         </header>
-        <input autoFocus value={pickerQuery} onChange={(event) => { setPickerQuery(event.target.value); setPickerIndex(0); }} placeholder="搜索会话或在线子 Agent" aria-label="搜索 Agent 导航项" className={field} />
+        <input autoFocus value={pickerQuery} onChange={(event) => { setPickerQuery(event.target.value); setPickerIndex(0); }} placeholder={t("搜索会话或在线子 Agent")} aria-label={t("搜索 Agent 导航项")} className={field} />
         <div role="listbox" className="min-h-0 overflow-auto scroll-contain rounded-lg bg-sunken p-1">
           {pickerItems.map((item, index) => <button key={item.conversation.id} type="button" role="option" aria-selected={index === pickerIndex} onMouseEnter={() => setPickerIndex(index)} onClick={() => selectPickerItem(index)}
             className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left ${index === pickerIndex ? 'bg-selected text-fg' : 'text-fg hover:bg-hover'}`}>
             <span className="min-w-0 flex-1 truncate text-[12.5px]" title={item.label}>{item.label}</span>
             <span className="max-w-[45%] shrink-0 truncate text-[10.5px] text-fg-3" title={item.detail}>{item.detail}</span>
           </button>)}
-          {!pickerItems.length && <p role="status" className="m-0 p-4 text-center text-[12px] text-fg-3">没有匹配项目。</p>}
+          {!pickerItems.length && <p role="status" className="m-0 p-4 text-center text-[12px] text-fg-3">{t(`没有匹配项目。`)}</p>}
         </div>
       </section>
     </div>}
@@ -229,9 +230,9 @@ export default function AgentsOverview({ runs, conversations, apiBaseUrl, onOpen
 }
 
 function ViewTabs({ tab, setTab }: { tab: 'overview' | 'roster'; setTab: (tab: 'overview' | 'roster') => void }) {
-  return <div className="flex shrink-0 items-center gap-1 px-8 pt-3" role="group" aria-label="Agents 视图">
-    <button type="button" aria-pressed={tab === 'overview'} onClick={() => setTab('overview')} className={cn('h-8 whitespace-nowrap rounded-lg px-3 text-[12.5px]', tab === 'overview' ? 'bg-raised text-heading shadow-sm' : 'text-fg-3 hover:bg-hover hover:text-fg')}>总览</button>
-    <button type="button" aria-pressed={tab === 'roster'} onClick={() => setTab('roster')} className={cn('h-8 whitespace-nowrap rounded-lg px-3 text-[12.5px]', tab === 'roster' ? 'bg-raised text-heading shadow-sm' : 'text-fg-3 hover:bg-hover hover:text-fg')}>常驻 Agent</button>
+  return <div className="flex shrink-0 items-center gap-1 px-8 pt-3" role="group" aria-label={t("Agents 视图")}>
+    <button type="button" aria-pressed={tab === 'overview'} onClick={() => setTab('overview')} className={cn('h-8 whitespace-nowrap rounded-lg px-3 text-[12.5px]', tab === 'overview' ? 'bg-raised text-heading shadow-sm' : 'text-fg-3 hover:bg-hover hover:text-fg')}>{t(`总览`)}</button>
+    <button type="button" aria-pressed={tab === 'roster'} onClick={() => setTab('roster')} className={cn('h-8 whitespace-nowrap rounded-lg px-3 text-[12.5px]', tab === 'roster' ? 'bg-raised text-heading shadow-sm' : 'text-fg-3 hover:bg-hover hover:text-fg')}>{t(`常驻 Agent`)}</button>
   </div>;
 }
 

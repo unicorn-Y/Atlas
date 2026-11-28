@@ -1,7 +1,8 @@
+import { localizeTable } from '../services/i18n';
 import { Puzzle } from 'lucide-react';
 
 /** 侧栏「技能」入口的导航常量，供集成负责人接入外壳时使用。 */
-export const SKILLS_NAV = {
+export const SKILLS_NAV = localizeTable({
   /** 侧栏视图 id：shell/Sidebar.tsx 的 `View` 联合类型里已经包含 'skills'。 */
   view: 'skills' as const,
   label: '技能',
@@ -13,7 +14,7 @@ export const SKILLS_NAV = {
     { id: 'installed', label: '已安装' },
     { id: 'updates', label: '更新' },
   ] as const,
-};
+});
 
 /*
  * 接线说明（集成负责人）：

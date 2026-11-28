@@ -1,3 +1,4 @@
+import { t } from '../../services/i18n';
 import { isImeComposing, isSubmitEnter } from '../../ui/inputModality';
 /**
  * Adapted from anomalyco/opencode at 7b3d4ce3a7dbd2a6d3637722a0d5f22a7d086937 (MIT):
@@ -146,7 +147,7 @@ export function ConversationSearch({
   onPrevious: () => void; onNext: () => void; onClose: () => void; onRetry: () => void;
 }) {
   const hasQuery = Boolean(query.trim());
-  return <div id="thread-search" className="grid min-w-0 gap-1.5" role="search" aria-label="在当前对话中查找"
+  return <div id="thread-search" className="grid min-w-0 gap-1.5" role="search" aria-label={t("在当前对话中查找")}
     onKeyDown={(event) => {
       if (event.defaultPrevented || isImeComposing(event)) return;
       if (event.key === 'Escape') {
@@ -159,7 +160,7 @@ export function ConversationSearch({
     <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-xl border border-line bg-surface px-2 py-1.5 shadow-[inset_0_1px_0_var(--surface-edge)]">
       <label className="flex min-w-0 flex-1 basis-28 items-center gap-1.5">
         <Search size={15} className="ml-1 shrink-0 text-fg-2" aria-hidden="true" />
-        <input ref={inputRef} type="search" value={query} aria-label="查找对话内容" placeholder="查找对话内容…"
+        <input ref={inputRef} type="search" value={query} aria-label={t("查找对话内容")} placeholder={t("查找对话内容…")}
           onChange={(event) => onQueryChange(event.target.value)}
           onKeyDown={(event) => {
             if (!isSubmitEnter(event)) return;
@@ -170,16 +171,16 @@ export function ConversationSearch({
       </label>
       <div className="ml-auto flex min-w-0 flex-wrap items-center gap-0.5">
         <span className="px-1.5 text-[11.5px] tabular-nums text-fg-2" role="status">
-          {historyLoading ? '查找更早的消息…' : total ? `${active} / ${total}${historyIncomplete ? '+' : ''}` : hasQuery && !historyIncomplete ? '无匹配' : ''}
+          {historyLoading ? t("查找更早的消息…") : total ? `${active} / ${total}${historyIncomplete ? '+' : ''}` : hasQuery && !historyIncomplete ? t("无匹配") : ''}
         </span>
-        <Button size="icon-sm" variant="ghost" onClick={onPrevious} disabled={!total} aria-label="上一个匹配项" title="上一个匹配项（Shift + Enter）"><ChevronUp aria-hidden="true" /></Button>
-        <Button size="icon-sm" variant="ghost" onClick={onNext} disabled={!total} aria-label="下一个匹配项" title="下一个匹配项（Enter）"><ChevronDown aria-hidden="true" /></Button>
-        <Button size="icon-sm" variant="ghost" onClick={onClose} aria-label="关闭查找" title="关闭查找（Esc）"><X aria-hidden="true" /></Button>
+        <Button size="icon-sm" variant="ghost" onClick={onPrevious} disabled={!total} aria-label={t("上一个匹配项")} title={t("上一个匹配项（Shift + Enter）")}><ChevronUp aria-hidden="true" /></Button>
+        <Button size="icon-sm" variant="ghost" onClick={onNext} disabled={!total} aria-label={t("下一个匹配项")} title={t("下一个匹配项（Enter）")}><ChevronDown aria-hidden="true" /></Button>
+        <Button size="icon-sm" variant="ghost" onClick={onClose} aria-label={t("关闭查找")} title={t("关闭查找（Esc）")}><X aria-hidden="true" /></Button>
       </div>
     </div>
     {historyIncomplete && <div role="status" className="flex min-w-0 flex-wrap items-center gap-1.5 px-2 text-[12px] text-fg-2">
-      部分早期消息未载入
-      <Button size="sm" variant="ghost" onClick={onRetry}>重试</Button>
+      {t("部分早期消息未载入")}
+      <Button size="sm" variant="ghost" onClick={onRetry}>{t(`重试`)}</Button>
     </div>}
   </div>;
 }

@@ -1,3 +1,4 @@
+import { localizeTable, t } from '../../services/i18n';
 /**
  * 计划任务的中文展示格式。
  *
@@ -19,15 +20,15 @@ import { isValidTimeZone, systemTimeZone, zoneOffsetLabel, zoneOffsetMs } from '
 export { recordTimeZone, taskName } from './task-record.ts';
 
 const SECOND_MS = 1_000;
-const WEEKDAY_LABELS: readonly string[] = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+const WEEKDAY_LABELS: readonly string[] = localizeTable(['周一', '周二', '周三', '周四', '周五', '周六', '周日']);
 const FALLBACK_ZONES: readonly string[] = ['UTC'];
 
-const UNIT_SECONDS: readonly { unit: string; seconds: number }[] = [
+const UNIT_SECONDS: readonly { unit: string; seconds: number }[] = localizeTable([
   { unit: '天', seconds: 86_400 },
   { unit: '小时', seconds: 3_600 },
   { unit: '分钟', seconds: 60 },
   { unit: '秒', seconds: 1 },
-];
+]);
 
 function twoDigits(value: number): string {
   return String(value).padStart(2, '0');
@@ -42,14 +43,14 @@ export function formatWeekdays(weekdays: readonly number[]): string {
 }
 
 function formatInterval(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds <= 0) return '固定间隔';
+  if (!Number.isFinite(seconds) || seconds <= 0) return t("固定间隔");
   for (const candidate of UNIT_SECONDS) {
     if (seconds % candidate.seconds !== 0) continue;
     const value = seconds / candidate.seconds;
-    if (value === 1) return `每${candidate.unit}`;
-    return `每 ${value} ${candidate.unit}`;
+    if (value === 1) return t(`每${candidate.unit}`);
+    return t(`每 ${value} ${candidate.unit}`);
   }
-  return `每 ${seconds} 秒`;
+  return t(`每 ${seconds} 秒`);
 }
 
 /**
@@ -67,13 +68,13 @@ export function formatScheduleFrequency(
   hostZone = systemTimeZone(),
 ): string {
   const trigger = record.trigger;
-  if (trigger.kind === 'date') return '执行一次';
+  if (trigger.kind === 'date') return t("执行一次");
   if (trigger.kind === 'interval') {
     return formatInterval(Number(trigger.every_seconds ?? 0));
   }
   if (trigger.kind === 'event') return trigger.event_path ? `事件触发：${trigger.event_path}` : '事件触发';
-  if (trigger.kind === 'webhook') return 'Webhook 触发';
-  if (trigger.kind !== 'cron') return '自定义规则';
+  if (trigger.kind === 'webhook') return t("Webhook 触发");
+  if (trigger.kind !== 'cron') return t("自定义规则");
   const expression = trigger.cron_expr ?? '';
   const parsed = parseCronExpression(expression);
   const rule = parsed === undefined ? `自定义 cron：${expression}` : cronDescription(parsed);
@@ -121,7 +122,7 @@ export function formatScheduleRelative(scheduledAt: string, now: number): string
   const target = Date.parse(scheduledAt);
   if (Number.isNaN(target)) return '';
   const difference = target - now;
-  if (difference === 0) return '现在';
+  if (difference === 0) return t("现在");
   const absoluteSeconds = Math.abs(difference) / SECOND_MS;
   const selected = UNIT_SECONDS.find((candidate) => absoluteSeconds >= candidate.seconds)
     ?? UNIT_SECONDS[UNIT_SECONDS.length - 1];

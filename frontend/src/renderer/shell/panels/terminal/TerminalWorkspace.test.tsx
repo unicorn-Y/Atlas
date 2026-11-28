@@ -57,7 +57,7 @@ vi.mock('./terminalClient', () => ({
   },
 }));
 
-import TerminalWorkspace from './TerminalWorkspace';
+import TerminalWorkspace, { sshWorkspaceTarget } from './TerminalWorkspace';
 
 class FakeResizeObserver {
   static instances: FakeResizeObserver[] = [];
@@ -213,6 +213,52 @@ describe('TerminalWorkspace multi-tab behaviour', () => {
     await act(async () => { await flush(); });
     const note = view!.root.find((node) => node.props['aria-label'] === '后台作业列表');
     expect(textOf(note)).toContain('JobEngine is not wired');
+    act(() => view?.unmount());
+  });
+});
+
+describe('TerminalWorkspace remote SSH cwd', () => {
+  it('parses only ssh:// workspaces', () => {
+    expect(sshWorkspaceTarget('C:/ws')).toBeNull();
+    expect(sshWorkspaceTarget('/srv/app')).toBeNull();
+    expect(sshWorkspaceTarget('ssh://build-host/srv/app')).toEqual({ host: 'build-host', path: '/srv/app' });
+    expect(sshWorkspaceTarget('ssh://build-host/srv/my%20app')).toEqual({ host: 'build-host', path: '/srv/my app' });
+    expect(sshWorkspaceTarget('ssh:///srv/app')?.host).toBe('');
+  });
+
+  it('requests a PTY with the remote cwd and labels the tab and banner', async () => {
+    mockClient.createSession.mockImplementation(async (input: { cwd: string }) => ({
+      id: 'term-remote', cwd: input.cwd, shell: 'ssh', argv: ['ssh', '-tt', 'build-host'], pid: 2000,
+      state: 'running', exit_code: null, mode: 'pty', pty_backend: 'winpty', is_pty: true,
+      limitation: 'SSH terminal limitation', cols: 80, rows: 24, started_at: 0, uptime_seconds: 0,
+      output_offset: 0, earliest_offset: 0, dropped_chars: 0, job_attached: false,
+      remote: true, host: 'build-host', remote_cwd: '/srv/app', local_cwd: 'C:/Users/me',
+    }));
+    let view: ReactTestRenderer | null = null;
+    await act(async () => {
+      view = create(<TerminalWorkspace cwd="ssh://build-host/srv/app" active bufferScope="draft" onSendToAtlas={() => undefined} />, { createNodeMock: nodeMock });
+    });
+    await act(async () => { await flush(); });
+
+    expect(mockClient.createSession).toHaveBeenCalledWith(expect.objectContaining({ cwd: 'ssh://build-host/srv/app' }));
+    const banner = view!.root.find((node) => node.props['data-terminal-remote'] !== undefined);
+    expect(textOf(banner)).toContain('build-host');
+    expect(textOf(banner)).toContain('/srv/app');
+    const tab = tabs(view!)[0];
+    expect(tab.props.title).toContain('build-host');
+    expect(textOf(tab)).toContain('build-host');
+    act(() => view?.unmount());
+  });
+
+  it('shows a clear error for an invalid SSH workspace instead of silently using a local cwd', async () => {
+    let view: ReactTestRenderer | null = null;
+    await act(async () => {
+      view = create(<TerminalWorkspace cwd="ssh:///srv/app" active bufferScope="draft" onSendToAtlas={() => undefined} />, { createNodeMock: nodeMock });
+    });
+    await act(async () => { await flush(); });
+    const alert = view!.root.find((node) => node.props['data-terminal-remote-error'] !== undefined);
+    expect(textOf(alert)).toContain('SSH 工作区地址无效');
+    expect(mockClient.createSession).toHaveBeenCalledWith(expect.objectContaining({ cwd: 'ssh:///srv/app' }));
     act(() => view?.unmount());
   });
 });

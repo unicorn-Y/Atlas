@@ -1,3 +1,4 @@
+import { localizeTable, t } from '../../services/i18n';
 /** 计划任务管理页：列表、创建、编辑、暂停/恢复、立即运行与删除。 */
 import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import {
@@ -27,11 +28,11 @@ interface AutomationsResponse {
 
 type StatusFilter = 'active' | 'paused' | 'all';
 
-const STATUS_TEXT: Record<TaskStatus, string> = {
+const STATUS_TEXT: Record<TaskStatus, string> = localizeTable({
   active: '启用中',
   paused: '已暂停',
   disabled: '已禁用',
-};
+});
 
 const STATUS_TONE: Record<TaskStatus, string> = {
   active: 'bg-brand-soft text-fg',
@@ -51,7 +52,7 @@ function editorDisabledReason(record: AtlasScheduleRecord): string | undefined {
       : '脚本自动化没有指令与时间编辑器，请在自动化页编辑。';
   }
   if (!isSchedulableTrigger(record.trigger)) {
-    return '事件/Webhook 触发没有时间规则，请在自动化页编辑。';
+    return t("事件/Webhook 触发没有时间规则，请在自动化页编辑。");
   }
   return undefined;
 }
@@ -177,7 +178,7 @@ export default function TaskManagerPage({
     try {
       if (editingId !== '') {
         const original = records.find((record) => record.id === editingId);
-        if (original === undefined) throw new Error('任务已不存在，请刷新后重试。');
+        if (original === undefined) throw new Error(t("任务已不存在，请刷新后重试。"));
         const seeded = taskDraft(original, now);
         const patch: Record<string, unknown> = {};
         if (name !== taskName(original)) patch.name = name;
@@ -191,7 +192,7 @@ export default function TaskManagerPage({
         }
         if (!sameTrigger(trigger, triggerFromDraft(seeded))) patch.trigger = trigger;
         if (Object.keys(patch).length === 0) {
-          onToast('没有改动');
+          onToast(t("没有改动"));
           setEditorDraft(null);
           setEditingId('');
           return;
@@ -199,7 +200,7 @@ export default function TaskManagerPage({
         const body = await api<{ automation: AtlasScheduleRecord }>(
           apiBaseUrl, `/api/automations/${encodeURIComponent(editingId)}`, { method: 'PATCH', json: patch },
         );
-        onToast('已保存计划任务');
+        onToast(t("已保存计划任务"));
         setEditorDraft(null);
         setEditingId('');
         setSelectedId(body.automation?.id ?? editingId);
@@ -219,7 +220,7 @@ export default function TaskManagerPage({
             policy: { missed_run: 'skip' },
           },
         });
-        onToast('已创建计划任务');
+        onToast(t("已创建计划任务"));
         setEditorDraft(null);
         setSelectedId(body.automation?.id ?? '');
       }
@@ -237,7 +238,7 @@ export default function TaskManagerPage({
       await api<Record<string, unknown>>(
         apiBaseUrl, `/api/automations/${encodeURIComponent(record.id)}/run-now`, { method: 'POST' },
       );
-      onToast('已触发一次运行');
+      onToast(t("已触发一次运行"));
       setError('');
     } catch (exc) {
       setError(errorText(exc));
@@ -255,10 +256,10 @@ export default function TaskManagerPage({
         await api(apiBaseUrl, `/api/automations/${encodeURIComponent(record.id)}`, {
           method: 'PATCH', json: { enabled: true },
         });
-        onToast('已启用');
+        onToast(t("已启用"));
       } else {
         await api(apiBaseUrl, `/api/automations/${encodeURIComponent(record.id)}/${status === 'paused' ? 'resume' : 'pause'}`, { method: 'POST' });
-        onToast(status === 'paused' ? '已恢复' : '已暂停');
+        onToast(status === 'paused' ? t("已恢复") : t("已暂停"));
       }
       setError('');
     } catch (exc) {
@@ -277,7 +278,7 @@ export default function TaskManagerPage({
       await api(apiBaseUrl, `/api/automations/${encodeURIComponent(record.id)}`, {
         method: 'DELETE', json: { conversation_policy: 'keep' },
       });
-      onToast('已删除计划任务');
+      onToast(t("已删除计划任务"));
       setConfirmId('');
       setSelectedId('');
       setError('');
@@ -297,15 +298,15 @@ export default function TaskManagerPage({
       <div className="page-inner">
         <header className="page-head">
           <div>
-            <h1>计划任务</h1>
-            <p className="tabular-nums">
-              按时间安排 Agent 执行任务，查看最近的运行结果。
-              {maxAutomations !== undefined && ` 当前 ${records.length} / ${maxAutomations}。`}
-            </p>
+            <h1>{t(`计划任务`)}</h1>
+            <p className="tabular-nums">{t(`
+ 按时间安排 Agent 执行任务，查看最近的运行结果。
+ ${maxAutomations !== undefined && t(` 当前 ${records.length} / ${maxAutomations}。`)}
+ `)}</p>
           </div>
           <div className="btns">
-            <Button variant="ghost" aria-label="刷新计划任务" disabled={!connected || loading} onClick={() => { void refresh(); }}>
-              {loading ? <LoaderCircle className="spin" /> : <RefreshCw />}刷新
+            <Button variant="ghost" aria-label={t("刷新计划任务")} disabled={!connected || loading} onClick={() => { void refresh(); }}>
+              {loading ? <LoaderCircle className="spin" /> : <RefreshCw />}{t("刷新")}
             </Button>
             <Button
               variant={editorDraft !== null ? 'secondary' : 'primary'}
@@ -313,25 +314,25 @@ export default function TaskManagerPage({
               title={atLimit ? `已达到自动化上限 ${maxAutomations}` : undefined}
               onClick={startCreate}
             >
-              <Plus />新建任务
+              <Plus />{t("新建任务")}
             </Button>
           </div>
         </header>
 
-        {!connected && <div className="note" role="status">后端未连接：计划任务列表与操作暂不可用。</div>}
+        {!connected && <div className="note" role="status">{t(`后端未连接：计划任务列表与操作暂不可用。`)}</div>}
         {connected && engineStarted === false && (
-          <div className="note" role="status">自动化引擎未启动：可以创建和编辑任务，但“立即运行”会返回 503。</div>
+          <div className="note" role="status">{t(`自动化引擎未启动：可以创建和编辑任务，但“立即运行”会返回 503。`)}</div>
         )}
         {error !== '' && (
           <div className="error-note" role="alert">
             <span className="min-w-0 break-words">{error}</span>
-            <Button variant="ghost" onClick={() => { setError(''); }}><X />关闭</Button>
+            <Button variant="ghost" onClick={() => { setError(''); }}><X />{t("关闭")}</Button>
           </div>
         )}
 
         {editorDraft && <EditorDialog
           title={editingId ? '编辑计划任务' : '新建计划任务'}
-          description="填写要执行的指令，并设定首次运行及重复规则。"
+          description={t("填写要执行的指令，并设定首次运行及重复规则。")}
           onClose={closeEditor} onSubmit={(event) => void save(event)}
           submitLabel={editingId ? '保存更改' : '创建任务'}
           busy={saving} disabled={!connected} error={formError}
@@ -340,8 +341,8 @@ export default function TaskManagerPage({
         </EditorDialog>}
 
         <div className="page-split schedule-split">
-          <section className="grid content-start overflow-hidden rounded-2xl bg-card ring-1 ring-line" aria-label="计划任务列表">
-            <div className="flex flex-wrap items-center gap-1.5 border-b border-line px-3 py-2.5" role="group" aria-label="状态筛选">
+          <section className="grid content-start overflow-hidden rounded-2xl bg-card ring-1 ring-line" aria-label={t("计划任务列表")}>
+            <div className="flex flex-wrap items-center gap-1.5 border-b border-line px-3 py-2.5" role="group" aria-label={t("状态筛选")}>
               {(['active', 'paused', 'all'] as const).map((value) => (
                 <button
                   key={value}
@@ -353,7 +354,7 @@ export default function TaskManagerPage({
                   )}
                   onClick={() => { setStatusFilter(value); }}
                 >
-                  {value === 'active' ? '启用中' : value === 'paused' ? '已暂停' : '全部'} {counts[value]}
+                  {value === 'active' ? t("启用中") : value === 'paused' ? t("已暂停") : t("全部")} {counts[value]}
                 </button>
               ))}
               <span className="flex-1" />
@@ -361,9 +362,9 @@ export default function TaskManagerPage({
                 <Search size={12} className="shrink-0 text-fg-3" />
                 <input
                   type="search"
-                  aria-label="搜索计划任务"
+                  aria-label={t("搜索计划任务")}
                   className="min-w-0 flex-1 bg-transparent text-[12px] text-fg outline-none placeholder:text-fg-3"
-                  placeholder="搜索名称或指令"
+                  placeholder={t("搜索名称或指令")}
                   value={search}
                   onChange={(event) => { setSearch(event.target.value); }}
                 />
@@ -373,10 +374,10 @@ export default function TaskManagerPage({
             {rows.length === 0 ? (
               <div className="empty" role="status">
                 <CalendarClock size={22} />
-                <b>{search.trim() === '' ? '还没有计划任务' : '没有匹配的任务'}</b>
-                {search.trim() === '' ? '新建一个，让 Agent 到点自己动手。' : '换个关键词或切换状态筛选。'}
+                <b>{search.trim() === '' ? t("还没有计划任务") : t("没有匹配的任务")}</b>
+                {search.trim() === '' ? t("新建一个，让 Agent 到点自己动手。") : t("换个关键词或切换状态筛选。")}
                 {search.trim() === '' && connected && (
-                  <div className="mt-3"><Button variant="secondary" onClick={startCreate}><Plus />新建任务</Button></div>
+                  <div className="mt-3"><Button variant="secondary" onClick={startCreate}><Plus />{t("新建任务")}</Button></div>
                 )}
               </div>
             ) : (
@@ -408,10 +409,10 @@ export default function TaskManagerPage({
                         <span className="pl-6 text-[11.5px] tabular-nums text-fg-3">{formatScheduleFrequency(record, now)}</span>
                         {status === 'active' && nextRun !== undefined && (
                           <span className="pl-6 text-[11.5px] tabular-nums text-fg-3">
-                            下次 <time dateTime={nextRunAt}>{nextRun.absolute}</time> <span>{nextRun.relative}</span>
+                            {t("下次")} <time dateTime={nextRunAt}>{nextRun.absolute}</time> <span>{nextRun.relative}</span>
                           </span>
                         )}
-                        {reason !== undefined && <span className="pl-6 text-[10.5px] text-fg-3">只读：{reason}</span>}
+                        {reason !== undefined && <span className="pl-6 text-[10.5px] text-fg-3">{t(`只读：${reason}`)}</span>}
                       </button>
                     </li>
                   );
@@ -425,60 +426,60 @@ export default function TaskManagerPage({
                   disabled
                   title={CLEAR_ENDED_DISABLED_REASON}
                 >
-                  <Trash2 />清理已结束任务（不可用）
+                  <Trash2 />{t("清理已结束任务（不可用）")}
                 </Button>
                 <p className="m-0 mt-1 text-[11px] text-fg-3">{CLEAR_ENDED_DISABLED_REASON}</p>
               </div>
             )}
           </section>
 
-          <aside className="min-w-0 rounded-2xl bg-card p-4 ring-1 ring-line" aria-label="计划任务详情或编辑器">
+          <aside className="min-w-0 rounded-2xl bg-card p-4 ring-1 ring-line" aria-label={t("计划任务详情或编辑器")}>
             {selected !== undefined ? (
               <div className="grid gap-3">
                 <header className="flex items-start gap-2">
                   <div className="min-w-0 flex-1">
                     <h2 className="m-0 truncate text-[16px] font-semibold text-heading">{taskName(selected)}</h2>
                     <p className="m-0 mt-1 text-[11.5px] text-fg-3">
-                      <span className="tabular-nums">{formatScheduleFrequency(selected, now)}</span> · 任务 <span className="font-mono">{selected.id}</span>
+                      <span className="tabular-nums">{formatScheduleFrequency(selected, now)}</span> {t("· 任务")} <span className="font-mono">{selected.id}</span>
                     </p>
                   </div>
                   <span className={cn('mt-0.5 shrink-0 rounded-full px-2 py-0.5 text-[10.5px]', STATUS_TONE[taskStatus(selected)])}>
                     {STATUS_TEXT[taskStatus(selected)]}
                   </span>
-                  <Button variant="ghost" size="icon" aria-label="关闭详情" onClick={() => { setSelectedId(''); }}><X /></Button>
+                  <Button variant="ghost" size="icon" aria-label={t("关闭详情")} onClick={() => { setSelectedId(''); }}><X /></Button>
                 </header>
 
                 <dl className="m-0 grid gap-1.5 text-[12px]">
                   <div className="flex flex-wrap gap-x-2">
-                    <dt className="text-fg-3">下次运行</dt>
+                    <dt className="text-fg-3">{t(`下次运行`)}</dt>
                     <dd className="m-0 tabular-nums text-fg-2">
                       {taskStatus(selected) === 'active' && taskNextRunAt(selected) !== ''
                         ? nextRunParts(taskNextRunAt(selected), now).absolute
-                        : taskStatus(selected) === 'paused' ? '已暂停' : taskStatus(selected) === 'disabled' ? '已禁用' : '未排期'}
+                        : taskStatus(selected) === 'paused' ? t("已暂停") : taskStatus(selected) === 'disabled' ? t("已禁用") : t("未排期")}
                     </dd>
                   </div>
                   <div className="flex flex-wrap gap-x-2">
-                    <dt className="text-fg-3">上次运行</dt>
+                    <dt className="text-fg-3">{t(`上次运行`)}</dt>
                     <dd className="m-0 tabular-nums text-fg-2">
                       {taskLastRunAt(selected) === ''
-                        ? '尚未运行'
-                        : `${formatScheduleRelative(taskLastRunAt(selected), now)}（${selected.last_status ?? selected.state?.last_status ?? '未知'}）`}
+                        ? t("尚未运行")
+                        : `${formatScheduleRelative(taskLastRunAt(selected), now)}（${selected.last_status ?? selected.state?.last_status ?? t("未知")}）`}
                     </dd>
                   </div>
                   <div className="flex flex-wrap gap-x-2">
-                    <dt className="text-fg-3">目标会话</dt>
-                    <dd className="m-0 [overflow-wrap:anywhere] font-mono text-[11.5px] text-fg-2">{selected.payload.conversation_id || '每次执行新建会话'}</dd>
+                    <dt className="text-fg-3">{t(`目标会话`)}</dt>
+                    <dd className="m-0 [overflow-wrap:anywhere] font-mono text-[11.5px] text-fg-2">{selected.payload.conversation_id || t("每次执行新建会话")}</dd>
                   </div>
                   {selectedLastError !== '' && (
                     <div className="flex flex-wrap gap-x-2">
-                      <dt className="text-fg-3">最近错误</dt>
+                      <dt className="text-fg-3">{t(`最近错误`)}</dt>
                       <dd className="m-0 break-words text-danger">{selectedLastError}</dd>
                     </div>
                   )}
                 </dl>
 
-                <section className="grid gap-1" aria-label="任务指令">
-                  <h3 className="m-0 text-[12px] font-medium text-fg">指令</h3>
+                <section className="grid gap-1" aria-label={t("任务指令")}>
+                  <h3 className="m-0 text-[12px] font-medium text-fg">{t(`指令`)}</h3>
                   <pre className="m-0 max-h-40 overflow-auto scroll-contain whitespace-pre-wrap break-words rounded-lg bg-sunken p-2.5 text-[12px] leading-relaxed text-fg-2 [overflow-wrap:anywhere]">{taskPrompt(selected)}</pre>
                 </section>
 
@@ -491,7 +492,7 @@ export default function TaskManagerPage({
                     title={engineStarted === false ? '自动化引擎未启动，立即运行会返回 503' : undefined}
                     onClick={() => { void runNow(selected); }}
                   >
-                    {busyAction === `run:${selected.id}` ? <LoaderCircle className="spin" /> : <Play />}立即运行
+                    {busyAction === `run:${selected.id}` ? <LoaderCircle className="spin" /> : <Play />}{t("立即运行")}
                   </Button>
                   <Button
                     variant="secondary"
@@ -499,7 +500,7 @@ export default function TaskManagerPage({
                     onClick={() => { void togglePause(selected); }}
                   >
                     {busyAction === `pause:${selected.id}` ? <LoaderCircle className="spin" /> : taskStatus(selected) === 'active' ? <Pause /> : <Power />}
-                    {taskStatus(selected) === 'active' ? '暂停' : taskStatus(selected) === 'paused' ? '恢复' : '启用'}
+                    {taskStatus(selected) === 'active' ? t("暂停") : taskStatus(selected) === 'paused' ? t("恢复") : t("启用")}
                   </Button>
                   <Button
                     variant="secondary"
@@ -507,27 +508,27 @@ export default function TaskManagerPage({
                     title={editorDisabledReason(selected)}
                     onClick={() => { startEdit(selected); }}
                   >
-                    <Pencil />编辑
+                    <Pencil />{t("编辑")}
                   </Button>
                   <Button
                     variant="danger"
                     disabled={busy || !connected}
                     onClick={() => { setConfirmId(selected.id); }}
                   >
-                    <Trash2 />删除
+                    <Trash2 />{t("删除")}
                   </Button>
                 </div>
                 {editorDisabledReason(selected) !== undefined && (
-                  <p className="m-0 text-[11.5px] text-fg-3">只读：{editorDisabledReason(selected)}</p>
+                  <p className="m-0 text-[11.5px] text-fg-3">{t(`只读：${editorDisabledReason(selected)}`)}</p>
                 )}
                 {confirmId === selected.id && (
-                  <div className="grid gap-2 rounded-xl bg-danger-soft p-3 text-[12px] text-danger" role="alertdialog" aria-label="确认删除计划任务">
-                    <p className="m-0">删除这个计划任务？历史会话会保留，任务本身不再执行。</p>
+                  <div className="grid gap-2 rounded-xl bg-danger-soft p-3 text-[12px] text-danger" role="alertdialog" aria-label={t("确认删除计划任务")}>
+                    <p className="m-0">{t(`删除这个计划任务？历史会话会保留，任务本身不再执行。`)}</p>
                     <div className="btns">
                       <Button variant="danger" disabled={busy} onClick={() => { void remove(selected); }}>
-                        {busyAction === `delete:${selected.id}` ? <LoaderCircle className="spin" /> : <Trash2 />}确认删除
+                        {busyAction === `delete:${selected.id}` ? <LoaderCircle className="spin" /> : <Trash2 />}{t("确认删除")}
                       </Button>
-                      <Button variant="ghost" disabled={busy} onClick={() => { setConfirmId(''); }}>取消</Button>
+                      <Button variant="ghost" disabled={busy} onClick={() => { setConfirmId(''); }}>{t(`取消`)}</Button>
                     </div>
                   </div>
                 )}
@@ -535,9 +536,9 @@ export default function TaskManagerPage({
             ) : (
               <div className="empty" role="status">
                 <CalendarClock size={22} />
-                <b>选择一条计划任务</b>
-                左侧列表点开可查看规则、运行历史摘要，或直接新建。
-                <div className="mt-3"><Button variant="secondary" disabled={!connected} onClick={startCreate}><Plus />新建任务</Button></div>
+                <b>{t(`选择一条计划任务`)}</b>
+                {t("左侧列表点开可查看规则、运行历史摘要，或直接新建。")}
+                <div className="mt-3"><Button variant="secondary" disabled={!connected} onClick={startCreate}><Plus />{t("新建任务")}</Button></div>
               </div>
             )}
           </aside>

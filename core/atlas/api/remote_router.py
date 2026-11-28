@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import socket
 import threading
@@ -20,6 +21,7 @@ from starlette.websockets import WebSocketDisconnect
 from atlas import remote_access
 from atlas.api.app_services import AppServices
 from atlas.api.dependencies import get_app_services
+from atlas.relay import router as relay_router
 from atlas.remote_access import (
     Principal,
     create_remote_session,
@@ -31,6 +33,9 @@ from atlas.remote_access import (
 log = logging.getLogger("atlas.api.remote")
 
 router = APIRouter()
+# The relay is self-contained and pairing-gated. Mounting it through this
+# router keeps application.py unchanged (it already includes ``remote_router``).
+router.include_router(relay_router)
 
 
 # ---------------------------------------------------------------------------
@@ -330,6 +335,61 @@ async def remote_conversation_messages(
     )
 
 
+async def _session_snapshot_messages(
+    services: AppServices, conversation_id: str, limit: int = 100,
+) -> list[dict[str, Any]] | None:
+    """Stored transcript for a snapshot response, or ``None`` when unavailable."""
+
+    memory = services.memory
+    if memory is None:
+        return None
+    try:
+        conversation = await memory.get_conversation(conversation_id)
+        if not conversation:
+            return None
+        from atlas.config import DATA_ROOT
+        from atlas.engine.session_sync import read_session_messages
+
+        return await asyncio.to_thread(
+            read_session_messages,
+            DATA_ROOT / "engine",
+            conversation_id,
+            limit=limit,
+            before_id=None,
+        )
+    except (OSError, ValueError, TypeError, RuntimeError, KeyError):
+        return None
+
+
+@router.get("/api/remote/conversations/{conversation_id}/events")
+async def remote_conversation_events(
+    request: Request,
+    conversation_id: str,
+    after_sequence: int = Query(0, ge=0),
+    watermark: int | None = Query(None, ge=0),
+    limit: int = Query(200, ge=1, le=500),
+) -> dict[str, Any]:
+    """Bounded gap read for the mobile replay stream.
+
+    ``after_sequence`` is the last sequence the page applied, ``watermark``
+    the last one it has stored for dedupe. The answer is either ``replay``
+    with the missed events or ``snapshot`` when the tail can no longer cover
+    the gap; the page then reloads its stored transcript.
+    """
+
+    _authorize(
+        request,
+        "conversations/read",
+        [{"kind": "session", "id": conversation_id}],
+    )
+    return remote_access.replay_resume(
+        conversation_id,
+        after_sequence=after_sequence,
+        watermark=watermark,
+        limit=limit,
+    )
+
+
 @router.get("/api/remote/access/snapshot")
 async def remote_access_snapshot(request: Request) -> dict[str, Any]:
     principal = _principal_or_401(request, "remoteAccess/follow")
@@ -452,11 +512,29 @@ def publish_remote_event(
     # recursively before the frame is queued for any of them.
     from atlas.security.redaction import redact_structured
 
-    frame = {
+    redacted = redact_structured(dict(data or {}))
+    target_event = str(event)
+    frame: dict[str, Any] = {
         "type": "event",
-        "event": str(event),
-        "data": redact_structured(dict(data or {})),
+        "event": target_event,
+        "data": redacted,
     }
+    # Mobile replay keeps its own bounded, sequence-numbered tail per
+    # conversation. Desktop's continuous /ws/chat stream never waits for this
+    # buffer; it is additive only.
+    replay_frames: dict[str, dict[str, Any]] = {}
+    for resource in resource_list:
+        if resource.get("kind") != "session":
+            continue
+        conversation_id = str(resource.get("id") or "")
+        if not conversation_id:
+            continue
+        try:
+            replay_frames[conversation_id] = remote_access.replay_append(
+                conversation_id, target_event, redacted,
+            )
+        except (ValueError, TypeError, OSError, RuntimeError):
+            log.debug("remote replay buffer append failed", event=target_event)
     with _EVENT_LOCK:
         subscribers = tuple(_EVENT_SUBSCRIBERS)
     delivered = dropped = revoked = 0
@@ -481,8 +559,16 @@ def publish_remote_event(
         if decision.kind != "allow":
             dropped += 1
             continue
+        outgoing = frame
+        for resource in resource_list:
+            if resource.get("kind") != "session":
+                continue
+            candidate = replay_frames.get(str(resource.get("id") or ""))
+            if candidate is not None:
+                outgoing = candidate
+                break
         try:
-            subscriber.loop.call_soon_threadsafe(_queue_frame, subscriber, frame)
+            subscriber.loop.call_soon_threadsafe(_queue_frame, subscriber, outgoing)
         except RuntimeError:  # subscriber loop closed
             continue
         delivered += 1
@@ -491,6 +577,7 @@ def publish_remote_event(
         "delivered": delivered,
         "dropped": dropped,
         "revoked": revoked,
+        "buffered": len(replay_frames),
     }
 
 
@@ -537,6 +624,246 @@ async def ws_remote_events(websocket: WebSocket) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Replayable mobile event stream (distinct from desktop continuous /ws/chat)
+# ---------------------------------------------------------------------------
+
+
+@router.websocket("/ws/remote/replay")
+async def ws_remote_replay(
+    websocket: WebSocket,
+    services: Annotated[AppServices, Depends(get_app_services)],
+) -> None:
+    """One-conversation replayable stream for the mobile page.
+
+    The client sends ``{"type": "resume", "conversation_id": "...",
+    "after_sequence": N, "watermark": W}`` and receives either a ``replay``
+    page of missed sequence-numbered events or a ``snapshot`` (with the stored
+    transcript when available) when the gap is older than the bounded tail.
+    Live events follow with monotonically increasing ``sequence`` values; the
+    client drops anything at or below its watermark.
+    """
+
+    principal = _principal_for(websocket)
+    if principal is None:
+        await websocket.close(code=1008, reason="untrusted remote credential")
+        return
+    await websocket.accept(subprotocol=_accepted_subprotocol(websocket))
+
+    outbox: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(512)
+    send_lock = asyncio.Lock()
+    state: dict[str, Any] = {
+        "follower": None,
+        "conversation_id": None,
+        "watermark": 0,
+        "wake": asyncio.Event(),
+    }
+    disconnected = asyncio.Event()
+
+    async def send(frame: dict[str, Any]) -> None:
+        try:
+            outbox.put_nowait(frame)
+        except asyncio.QueueFull:
+            log.debug("remote replay outbox full; frame dropped")
+
+    async def send_direct(frame: dict[str, Any]) -> None:
+        async with send_lock:
+            with suppress(WebSocketDisconnect, OSError, RuntimeError, ConnectionError):
+                await websocket.send_json(frame)
+
+    async def writer() -> None:
+        while True:
+            frame = await outbox.get()
+            if frame is None:
+                return
+            async with send_lock:
+                try:
+                    await websocket.send_json(frame)
+                except (WebSocketDisconnect, OSError, RuntimeError, ConnectionError):
+                    return
+
+    async def resume(data: Mapping[str, Any], *, force_snapshot: bool = False) -> bool:
+        conversation_id = str(data.get("conversation_id") or "").strip()
+        if not conversation_id or len(conversation_id) > 256:
+            await send({"type": "protocol.error", "error": "resume needs a conversation_id"})
+            return True
+        if (
+            principal.kind == remote_access.REMOTE_KIND
+            and remote_access.session_principal(principal.id) is None
+        ):
+            await send_direct({
+                "type": "deny",
+                "code": "remote-access/denied",
+                "action": "remote/replay",
+                "reason": "revoked",
+                "conversation_id": conversation_id,
+            })
+            await websocket.close(code=4403, reason="remote token revoked")
+            return False
+        decision = remote_access.decide(
+            principal=principal,
+            action="conversations/read",
+            resources=[{"kind": "session", "id": conversation_id}],
+        )
+        if decision.kind != "allow":
+            await send_direct({
+                "type": "deny",
+                "code": "remote-access/denied",
+                "action": "remote/replay",
+                "reason": decision.reason or "no-allow",
+                "conversation_id": conversation_id,
+            })
+            await websocket.close(code=4403, reason="remote replay denied")
+            return False
+        try:
+            after = max(0, int(data.get("after_sequence", 0) or 0))
+        except (TypeError, ValueError):
+            after = 0
+        raw_watermark = data.get("watermark")
+        try:
+            watermark = None if raw_watermark is None else max(0, int(raw_watermark))
+        except (TypeError, ValueError):
+            watermark = None
+        # Subscribe before reading the tail: an event appended during the
+        # snapshot is then either in the answer or in the follower queue, and
+        # the sequence/watermark check removes the duplicate. The response is
+        # queued before the new follower is made current, so a live frame can
+        # never overtake the snapshot/replay on the wire.
+        follower = remote_access.subscribe_replay(conversation_id)
+        if force_snapshot:
+            result = remote_access.replay_snapshot(conversation_id, limit=200)
+        else:
+            result = remote_access.replay_resume(
+                conversation_id,
+                after_sequence=after,
+                watermark=watermark,
+                limit=200,
+            )
+        if result.get("type") == "snapshot":
+            messages = await _session_snapshot_messages(services, conversation_id)
+            if messages is not None:
+                result["messages"] = messages
+        result["principal"] = principal.as_dict()
+        await send(result)
+        previous = state.get("follower")
+        state["follower"] = follower
+        state["conversation_id"] = conversation_id
+        state["watermark"] = int(result.get("watermark") or 0)
+        state["wake"].set()
+        if previous is not None:
+            previous.close()
+        return True
+
+    async def reader() -> None:
+        try:
+            while True:
+                raw = await websocket.receive_text()
+                if len(raw.encode("utf-8", "replace")) > 64 * 1024:
+                    await send({"type": "protocol.error", "error": "frame too large"})
+                    continue
+                try:
+                    data = json.loads(raw)
+                except json.JSONDecodeError:
+                    await send({"type": "protocol.error", "error": "frame is not valid JSON"})
+                    continue
+                if not isinstance(data, Mapping):
+                    await send({"type": "protocol.error", "error": "frame must be an object"})
+                    continue
+                kind = str(data.get("type") or "")
+                if kind in {"resume", "subscribe", "gap"}:
+                    if not await resume(data):
+                        return
+                elif kind == "snapshot":
+                    if not await resume(data, force_snapshot=True):
+                        return
+                elif kind == "ping":
+                    await send({"type": "pong", "t": data.get("t")})
+                elif kind == "unsubscribe":
+                    follower = state.get("follower")
+                    if follower is not None:
+                        follower.close()
+                    state["follower"] = None
+                    state["conversation_id"] = None
+                    state["watermark"] = 0
+                else:
+                    await send({
+                        "type": "protocol.error",
+                        "error": f"unsupported replay frame {kind!r}",
+                    })
+        except (WebSocketDisconnect, OSError, RuntimeError, ConnectionError):
+            log.debug("remote replay reader closed")
+        finally:
+            disconnected.set()
+            wake = state.get("wake")
+            if isinstance(wake, asyncio.Event):
+                wake.set()
+
+    async def next_live(timeout: float) -> tuple[str, dict[str, Any] | None]:
+        follower = state.get("follower")
+        if follower is None:
+            try:
+                await asyncio.wait_for(state["wake"].wait(), timeout)
+            except TimeoutError:
+                return ("timeout", None)
+            state["wake"].clear()
+            return ("wake", None)
+        get_task = asyncio.create_task(follower.get())
+        wake_task = asyncio.create_task(state["wake"].wait())
+        stop_task = asyncio.create_task(disconnected.wait())
+        try:
+            done, _ = await asyncio.wait(
+                (get_task, wake_task, stop_task),
+                timeout=timeout,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+        finally:
+            for task in (get_task, wake_task, stop_task):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(get_task, wake_task, stop_task, return_exceptions=True)
+        if stop_task in done:
+            return ("stop", None)
+        if wake_task in done:
+            state["wake"].clear()
+            return ("wake", None)
+        if get_task in done:
+            return ("frame", get_task.result())
+        return ("timeout", None)
+
+    writer_task = asyncio.create_task(writer())
+    reader_task = asyncio.create_task(reader())
+    try:
+        while not disconnected.is_set():
+            kind, frame = await next_live(15.0)
+            if kind == "stop":
+                break
+            if kind == "wake":
+                continue
+            if kind == "timeout":
+                await send({"type": "heartbeat", "ts": int(time.time() * 1000)})
+                continue
+            if frame is None:
+                continue
+            sequence = int(frame.get("sequence") or 0)
+            if sequence and sequence <= int(state.get("watermark") or 0):
+                continue
+            if sequence:
+                state["watermark"] = max(int(state.get("watermark") or 0), sequence)
+            await send(frame)
+    except (WebSocketDisconnect, OSError, RuntimeError, ConnectionError):
+        log.debug("remote replay stream closed")
+    finally:
+        disconnected.set()
+        follower = state.get("follower")
+        if follower is not None:
+            follower.close()
+        with suppress(asyncio.QueueFull):
+            outbox.put_nowait(None)
+        reader_task.cancel()
+        writer_task.cancel()
+        await asyncio.gather(reader_task, writer_task, return_exceptions=True)
+
+
+# ---------------------------------------------------------------------------
 # Limited-token surface guard
 # ---------------------------------------------------------------------------
 
@@ -545,8 +872,11 @@ def _limited_surface_allowed(path: str) -> bool:
     """The only paths a non-owner bearer may reach.
 
     Everything a limited mobile peer needs is under the remote routes, whose
-    handlers decide per action/resource. All other backend APIs and the chat
-    WebSocket stay closed: a limited token must not be a full API bearer.
+    handlers decide per action/resource. The relay is reachable because it
+    performs its own PairingStore credential/challenge check before accepting a
+    socket; a limited token alone can never join a relay channel. All other
+    backend APIs and the chat WebSocket stay closed: a limited token must not
+    be a full API bearer.
     """
 
     return (
@@ -554,6 +884,7 @@ def _limited_surface_allowed(path: str) -> bool:
         or path == "/api/remote"
         or path.startswith("/api/remote/")
         or path.startswith("/ws/remote/")
+        or path.startswith("/ws/relay/")
     )
 
 
@@ -642,5 +973,5 @@ class RemoteAccessSurfaceGuard:
 _MOBILE_HTML = r'''<!doctype html><html lang="zh-CN"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#111827"><title>Atlas Remote</title><style>
 *{box-sizing:border-box}body{margin:0;background:#10141c;color:#e5e7eb;font:16px system-ui,-apple-system,sans-serif}main{max-width:680px;margin:auto;padding:18px 14px 36px}.top{display:flex;align-items:center;justify-content:space-between}h1{font-size:22px;margin:5px 0}button,input,textarea{font:inherit;border-radius:10px;border:1px solid #374151;background:#1d2430;color:#f9fafb;padding:11px}button{cursor:pointer;background:#315fe8;border:0;margin:3px}button.secondary{background:#293241}button.danger{background:#8b3040}.muted{color:#9ca3af;font-size:13px}.card{background:#181e28;border:1px solid #293241;border-radius:14px;padding:14px;margin:12px 0}.row{display:flex;gap:8px;align-items:center}.row input{flex:1;min-width:0}.items{display:grid;gap:8px}.task{display:flex;justify-content:space-between;gap:10px;text-align:left;width:100%;background:#1d2430;border:1px solid #293241}.task small{display:block;color:#9ca3af}.detail{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5}.message{padding:9px 0;border-bottom:1px solid #293241}.message b{color:#8fb0ff}.approval{border:1px solid #a06a27;background:#312719}.err{color:#ff9b9b}.hidden{display:none}textarea{width:100%;min-height:80px}.foot{padding-bottom:env(safe-area-inset-bottom)}
 </style><main><header class="top"><h1>Atlas · Remote</h1><button id="reload" class="secondary">刷新</button></header><div id="status" class="muted">正在连接本机 Atlas…</div><div id="error" class="err"></div><section id="listView"><div class="card"><div class="items" id="tasks"></div></div><div class="card" id="createCard"><h3>新建任务</h3><input id="title" placeholder="任务名称" style="width:100%"><textarea id="prompt" placeholder="要继续处理的内容"></textarea><button id="create">开始任务</button></div></section><section id="detailView" class="hidden"><button id="back" class="secondary">← 所有任务</button><div class="card"><h2 id="taskTitle"></h2><div id="controls"></div><div id="transcript"></div></div><div id="approval"></div><div class="card" id="replyCard"><textarea id="reply" placeholder="继续对话"></textarea><button id="send">发送到此会话</button></div></section></main><script>
-const token=location.hash.slice(1)||sessionStorage.getItem('atlas.remote.token')||'';if(token)sessionStorage.setItem('atlas.remote.token',token);history.replaceState(null,'',location.pathname);const auth={'X-Atlas-Api-Token':token};let ws=null,current=null,items=[],access={type:'baseline',owner:false,grants:[]},accessWs=null;const $=id=>document.getElementById(id);function err(e){$('error').textContent=String(e.message||e);$('status').textContent='连接失败 · 可点“刷新”重试'}async function api(path,opt={}){const r=await fetch(path,{...opt,headers:{...auth,'Content-Type':'application/json',...(opt.headers||{})}});if(!r.ok)throw Error((await r.json().catch(()=>({}))).detail||`HTTP ${r.status}`);return r.json()}function esc(s){return String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}function allowed(kind,id,action){if(access.owner)return true;return (access.grants||[]).some(g=>(g.resource||{}).kind===kind&&((g.resource||{}).id===id||((g.resource||{}).id===undefined&&id===undefined))&&(g.actions||[]).indexOf(action)>=0)}function whenAccess(kind,id,action,mount,unmount){const ok=allowed(kind,id,action);if(ok)mount();else if(unmount)unmount();return ok}function applyAccess(){const create=$('createCard');whenAccess('global',undefined,'conversations/create',()=>create.classList.remove('hidden'),()=>create.classList.add('hidden'));const reply=$('replyCard');whenAccess('session',current&&current.id,'runs/start',()=>reply.classList.remove('hidden'),()=>reply.classList.add('hidden'));if(current)controls()}function connectAccess(){if(!token)return;if(accessWs)accessWs.close();const proto=location.protocol==='https:'?'wss:':'ws:';accessWs=new WebSocket(`${proto}//${location.host}/ws/remote/access`,['atlas',token]);accessWs.onmessage=e=>{let f;try{f=JSON.parse(e.data)}catch{return}if(f.type==='baseline'){access=f}else if(f.type==='upsert'){access.grants=(access.grants||[]).filter(g=>!((g.resource||{}).kind===f.grant.resource.kind&&(g.resource||{}).id===f.grant.resource.id));access.grants.push(f.grant)}else if(f.type==='remove'){access.grants=(access.grants||[]).filter(g=>!((g.resource||{}).kind===f.resource.kind&&(g.resource||{}).id===f.resource.id))}else if(f.type==='deny'){err(Error('远程访问凭据已被撤销'));applyAccess();if(ws)ws.close();return}applyAccess()};accessWs.onerror=()=>{err(Error('访问快照连接中断'))}}async function loadAccess(){if(!token)return;try{access=await api('/api/remote/access/snapshot');applyAccess();connectAccess();if(current)connect()}catch(e){err(e)}}async function refresh(){try{items=await api('/api/remote/tasks');$('tasks').innerHTML=items.map(x=>`<button class="task" data-id="${esc(x.id)}"><span>${esc(x.title)}<small>${esc(x.workspace)} · ${esc(x.preview)}</small></span><small>${esc(x.status)}${x.waiting_for?' · 等待'+esc(x.waiting_for):''}</small></button>`).join('')||'<p class="muted">还没有会话任务。可在下方创建。</p>';document.querySelectorAll('.task').forEach(b=>b.onclick=()=>open(b.dataset.id));$('status').textContent='已连接 · '+items.length+' 个会话';$('error').textContent=''}catch(e){err(e)}}async function open(id){current=items.find(x=>x.id===id)||{id,title:id};$('listView').classList.add('hidden');$('detailView').classList.remove('hidden');$('taskTitle').textContent=current.title;await messages();applyAccess();controls();connect()}async function messages(){try{const ms=await api(`/api/remote/conversations/${encodeURIComponent(current.id)}/messages?limit=100`);$('transcript').innerHTML=ms.map(m=>`<div class="message"><b>${esc(m.role)}</b><div class="detail">${esc(m.content)}</div></div>`).join('');$('transcript').scrollTop=$('transcript').scrollHeight}catch(e){err(e)}}function controls(){if(current&&!(access.owner||allowed('session',current.id,'runs/control'))){$('controls').innerHTML='';return}const run=items.find(x=>x.id===current.id);$('controls').innerHTML=run&&run.run_id?`<span class="muted">状态：${esc(run.status)}</span> <button class="secondary" id="pause">暂停 / 继续</button> <button class="danger" id="cancel">停止</button>`:'';if($('pause'))$('pause').onclick=()=>wsSend({type:run.status==='paused'?'run.resume':'run.pause',run_id:run.run_id});if($('cancel'))$('cancel').onclick=()=>wsSend({type:'run.cancel',run_id:run.run_id})}function connect(){if(!(access.owner||(current&&allowed('session',current.id,'runs/start'))))return;if(ws)ws.close();const proto=location.protocol==='https:'?'wss:':'ws:';ws=new WebSocket(`${proto}//${location.host}/ws/chat`,['atlas',token]);ws.onopen=()=>{if(current.run_id)wsSend({type:'resume',run_id:current.run_id,after_sequence:0})};ws.onmessage=e=>{let x;try{x=JSON.parse(e.data)}catch{return}if(x.event==='approval.required')approval(x);if(x.event==='approval.responded')$('approval').innerHTML='';if(x.event==='message.delta')$('transcript').insertAdjacentHTML('beforeend',`<div class="message"><b>assistant</b><div>${esc(x.data?.content||'')}</div></div>`);if(['run.completed','run.failed','run.cancelled','run.paused','run.resumed','run.started'].includes(x.event)){void refresh();void messages()}};ws.onerror=()=>{$('status').textContent='实时连接中断 · 刷新重试'}}function wsSend(x){if(ws&&ws.readyState===1)ws.send(JSON.stringify(x));else err(Error('实时连接尚未建立'))}function approval(x){const d=x.data||{};$('approval').innerHTML=`<div class="card approval"><b>等待操作审批</b><p>${esc(d.description||d.tool||'此操作需要确认')}</p><button id="allow">允许一次</button><button class="danger" id="deny">拒绝</button></div>`;$('allow').onclick=()=>wsSend({type:'approval.response',event_id:d.approval_id||d.event_id,choice:'allow_once'});$('deny').onclick=()=>wsSend({type:'approval.response',event_id:d.approval_id||d.event_id,choice:'deny'})}$('reload').onclick=()=>void refresh();$('back').onclick=()=>{$('detailView').classList.add('hidden');$('listView').classList.remove('hidden');if(ws)ws.close();void refresh()};$('create').onclick=async()=>{try{const title=$('title').value.trim()||'手机任务',content=$('prompt').value.trim();if(!content)throw Error('请输入任务内容');const c=await api('/api/remote/conversations',{method:'POST',body:JSON.stringify({title})});current={id:c.id,title:c.title};await refresh();open(c.id);ws.addEventListener('open',()=>wsSend({type:'run.start',run_id:crypto.randomUUID(),conversation_id:c.id,content}),{once:true})}catch(e){err(e)}};$('send').onclick=()=>{const content=$('reply').value.trim();if(!content||!current)return;const run=items.find(x=>x.id===current.id);if(run&&run.status==='running')wsSend({type:'run.steer',run_id:run.run_id,content});else wsSend({type:'run.start',run_id:crypto.randomUUID(),conversation_id:current.id,content});$('reply').value=''};if(!token){$('status').textContent='缺少临时会话凭据';$('error').textContent='请从桌面或 atlas remote start 重新打开二维码链接'}else{void loadAccess();void refresh();}
+const token=location.hash.slice(1)||sessionStorage.getItem('atlas.remote.token')||'';if(token)sessionStorage.setItem('atlas.remote.token',token);history.replaceState(null,'',location.pathname);const auth={'X-Atlas-Api-Token':token};let ws=null,current=null,items=[],access={type:'baseline',owner:false,grants:[]},accessWs=null,replayWs=null,replayCid=null,replayRetry=0,replayTimer=0,gapPending=false;const $=id=>document.getElementById(id);function wmKey(id){return'atlas.remote.watermark.'+id}function getWm(id){return Number(sessionStorage.getItem(wmKey(id))||0)}function setWm(id,seq,force){seq=Number(seq||0);if(force||seq>getWm(id))sessionStorage.setItem(wmKey(id),String(seq))}function err(e){$('error').textContent=String(e.message||e);$('status').textContent='连接失败 · 可点“刷新”重试'}async function api(path,opt={}){const r=await fetch(path,{...opt,headers:{...auth,'Content-Type':'application/json',...(opt.headers||{})}});if(!r.ok)throw Error((await r.json().catch(()=>({}))).detail||`HTTP ${r.status}`);return r.json()}function esc(s){return String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}function allowed(kind,id,action){if(access.owner)return true;return (access.grants||[]).some(g=>(g.resource||{}).kind===kind&&((g.resource||{}).id===id||((g.resource||{}).id===undefined&&id===undefined))&&(g.actions||[]).indexOf(action)>=0)}function whenAccess(kind,id,action,mount,unmount){const ok=allowed(kind,id,action);if(ok)mount();else if(unmount)unmount();return ok}function applyAccess(){const create=$('createCard');whenAccess('global',undefined,'conversations/create',()=>create.classList.remove('hidden'),()=>create.classList.add('hidden'));const reply=$('replyCard');whenAccess('session',current&&current.id,'runs/start',()=>reply.classList.remove('hidden'),()=>reply.classList.add('hidden'));if(current)controls()}function connectAccess(){if(!token)return;if(accessWs)accessWs.close();const proto=location.protocol==='https:'?'wss:':'ws:';accessWs=new WebSocket(`${proto}//${location.host}/ws/remote/access`,['atlas',token]);accessWs.onmessage=e=>{let f;try{f=JSON.parse(e.data)}catch{return}if(f.type==='baseline'){access=f}else if(f.type==='upsert'){access.grants=(access.grants||[]).filter(g=>!((g.resource||{}).kind===f.grant.resource.kind&&(g.resource||{}).id===f.grant.resource.id));access.grants.push(f.grant)}else if(f.type==='remove'){access.grants=(access.grants||[]).filter(g=>!((g.resource||{}).kind===f.resource.kind&&(g.resource||{}).id===f.resource.id))}else if(f.type==='deny'){err(Error('远程访问凭据已被撤销'));applyAccess();if(ws)ws.close();replayCid=null;if(replayWs){replayWs.onclose=null;replayWs.close();replayWs=null}return}applyAccess()};accessWs.onerror=()=>{err(Error('访问快照连接中断'))}}async function loadAccess(){if(!token)return;try{access=await api('/api/remote/access/snapshot');applyAccess();connectAccess();if(current)connect()}catch(e){err(e)}}async function refresh(){try{items=await api('/api/remote/tasks');$('tasks').innerHTML=items.map(x=>`<button class="task" data-id="${esc(x.id)}"><span>${esc(x.title)}<small>${esc(x.workspace)} · ${esc(x.preview)}</small></span><small>${esc(x.status)}${x.waiting_for?' · 等待'+esc(x.waiting_for):''}</small></button>`).join('')||'<p class="muted">还没有会话任务。可在下方创建。</p>';document.querySelectorAll('.task').forEach(b=>b.onclick=()=>open(b.dataset.id));$('status').textContent='已连接 · '+items.length+' 个会话';$('error').textContent=''}catch(e){err(e)}}async function open(id){current=items.find(x=>x.id===id)||{id,title:id};$('listView').classList.add('hidden');$('detailView').classList.remove('hidden');$('taskTitle').textContent=current.title;await messages();applyAccess();controls();connectReplay(true);connect()}function renderMessages(ms){$('transcript').innerHTML=(ms||[]).map(m=>`<div class="message"><b>${esc(m.role)}</b><div class="detail">${esc(m.content)}</div></div>`).join('');$('transcript').scrollTop=$('transcript').scrollHeight}async function messages(){try{renderMessages(await api(`/api/remote/conversations/${encodeURIComponent(current.id)}/messages?limit=100`))}catch(e){err(e)}}function controls(){if(current&&!(access.owner||allowed('session',current.id,'runs/control'))){$('controls').innerHTML='';return}const run=items.find(x=>x.id===current.id);$('controls').innerHTML=run&&run.run_id?`<span class="muted">状态：${esc(run.status)}</span> <button class="secondary" id="pause">暂停 / 继续</button> <button class="danger" id="cancel">停止</button>`:'';if($('pause'))$('pause').onclick=()=>wsSend({type:run.status==='paused'?'run.resume':'run.pause',run_id:run.run_id});if($('cancel'))$('cancel').onclick=()=>wsSend({type:'run.cancel',run_id:run.run_id})}function replayApply(x,replaying){if(!current)return;const cid=x.conversation_id||current.id;if(cid!==current.id)return;const seq=Number(x.sequence||0);if(seq&&seq<=getWm(cid))return;if(seq&&!replaying&&seq>getWm(cid)+1){requestGap();return}if(x.event==='approval.required')approval(x);if(x.event==='approval.responded')$('approval').innerHTML='';if(x.event==='message.delta')$('transcript').insertAdjacentHTML('beforeend',`<div class="message"><b>assistant</b><div class="detail">${esc(x.data?.content||'')}</div></div>`);if(['run.completed','run.failed','run.cancelled','run.paused','run.resumed','run.started'].includes(x.event)){void refresh();void messages()}if(seq)setWm(cid,seq)}function requestGap(){if(gapPending)return;gapPending=true;replayResume()}function replayResume(){if(!replayWs||replayWs.readyState!==1||!current)return;replayWs.send(JSON.stringify({type:'resume',conversation_id:current.id,after_sequence:getWm(current.id),watermark:getWm(current.id)}))}function connectReplay(initial){if(!token||!current)return;replayCid=current.id;if(replayTimer){clearTimeout(replayTimer);replayTimer=0}if(replayWs){replayWs.onclose=null;replayWs.close();replayWs=null}const proto=location.protocol==='https:'?'wss:':'ws:';replayWs=new WebSocket(`${proto}//${location.host}/ws/remote/replay`,['atlas',token]);replayWs.onopen=()=>{replayRetry=0;gapPending=false;if(initial)replayWs.send(JSON.stringify({type:'snapshot',conversation_id:current.id}));else replayResume()};replayWs.onmessage=e=>{let f;try{f=JSON.parse(e.data)}catch{return}const cid=f.conversation_id||replayCid;if(!current||cid!==current.id)return;if(f.type==='snapshot'){setWm(cid,f.watermark||0,true);gapPending=false;if(Array.isArray(f.messages))renderMessages(f.messages);else void messages()}else if(f.type==='replay'){const evs=f.events||[];for(const ev of evs)replayApply(ev,true);const last=evs.length?Number(evs[evs.length-1].sequence):Number(f.next_sequence||getWm(cid));if(last>getWm(cid))setWm(cid,last);gapPending=false;if(f.has_more)requestGap()}else if(f.type==='event'){replayApply(f,false)}else if(f.type==='deny'){err(Error('远程事件流凭据已被撤销'));replayCid=null;if(replayWs){replayWs.onclose=null;replayWs.close();replayWs=null}}else if(f.type==='protocol.error'){err(Error(f.error||'远程事件流协议错误'))}};replayWs.onclose=()=>{if(replayCid&&current&&current.id===replayCid&&token){const wait=Math.min(15000,1000*Math.pow(2,Math.min(replayRetry++,4)));replayTimer=setTimeout(()=>{if(current&&current.id===replayCid)connectReplay()},wait)}};replayWs.onerror=()=>{}}function connect(){if(!(access.owner||(current&&allowed('session',current.id,'runs/start'))))return;if(ws)ws.close();const proto=location.protocol==='https:'?'wss:':'ws:';ws=new WebSocket(`${proto}//${location.host}/ws/chat`,['atlas',token]);ws.onopen=()=>{if(current.run_id)wsSend({type:'resume',run_id:current.run_id,after_sequence:0})};ws.onmessage=e=>{let x;try{x=JSON.parse(e.data)}catch{return}if(x.event==='approval.required')approval(x);if(x.event==='approval.responded')$('approval').innerHTML='';if(['run.completed','run.failed','run.cancelled','run.paused','run.resumed','run.started'].includes(x.event)){void refresh();void messages()}};ws.onerror=()=>{$('status').textContent='实时连接中断 · 刷新重试'}}function wsSend(x){if(ws&&ws.readyState===1)ws.send(JSON.stringify(x));else err(Error('实时连接尚未建立'))}function approval(x){const d=x.data||{};$('approval').innerHTML=`<div class="card approval"><b>等待操作审批</b><p>${esc(d.description||d.tool||'此操作需要确认')}</p><button id="allow">允许一次</button><button class="danger" id="deny">拒绝</button></div>`;$('allow').onclick=()=>wsSend({type:'approval.response',event_id:d.approval_id||d.event_id,choice:'allow_once'});$('deny').onclick=()=>wsSend({type:'approval.response',event_id:d.approval_id||d.event_id,choice:'deny'})}$('reload').onclick=()=>void refresh();$('back').onclick=()=>{$('detailView').classList.add('hidden');$('listView').classList.remove('hidden');if(ws)ws.close();replayCid=null;if(replayTimer){clearTimeout(replayTimer);replayTimer=0}if(replayWs){replayWs.onclose=null;replayWs.close();replayWs=null}void refresh()};$('create').onclick=async()=>{try{const title=$('title').value.trim()||'手机任务',content=$('prompt').value.trim();if(!content)throw Error('请输入任务内容');const c=await api('/api/remote/conversations',{method:'POST',body:JSON.stringify({title})});current={id:c.id,title:c.title};await refresh();open(c.id);ws.addEventListener('open',()=>wsSend({type:'run.start',run_id:crypto.randomUUID(),conversation_id:c.id,content}),{once:true})}catch(e){err(e)}};$('send').onclick=()=>{const content=$('reply').value.trim();if(!content||!current)return;const run=items.find(x=>x.id===current.id);if(run&&run.status==='running')wsSend({type:'run.steer',run_id:run.run_id,content});else wsSend({type:'run.start',run_id:crypto.randomUUID(),conversation_id:current.id,content});$('reply').value=''};if(!token){$('status').textContent='缺少临时会话凭据';$('error').textContent='请从桌面或 atlas remote start 重新打开二维码链接'}else{void loadAccess();void refresh();}
 </script></html>'''

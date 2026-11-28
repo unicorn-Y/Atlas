@@ -1,3 +1,5 @@
+import { t } from './i18n';
+import { localizeTable } from './i18n';
 /** Typed client for the 自动追新 backend (GET/POST/DELETE /api/evolution/*).
  * Follows the same fetch style as services/skillsMarketApi.ts: tolerant
  * normalization (backend may wrap lists or omit optional fields), Chinese
@@ -149,7 +151,7 @@ async function request<T>(apiBaseUrl: string, path: string, init?: RequestInit &
     });
   } catch (cause) {
     // 断网或后端没启动时 fetch 抛英文 TypeError；换成用户能读懂的一句话。
-    const error = new Error('连接不上自动追新服务，请确认 Atlas 后端已启动后重试。');
+    const error = new Error(t("连接不上自动追新服务，请确认 Atlas 后端已启动后重试。"));
     (error as Error & { cause?: unknown }).cause = cause;
     throw error;
   }
@@ -161,7 +163,7 @@ async function request<T>(apiBaseUrl: string, path: string, init?: RequestInit &
         : typeof body.error === 'string' ? body.error
         : JSON.stringify(body.detail ?? body.error ?? body);
     } catch { /* 非 JSON 错误体，忽略 */ }
-    throw new EvolutionApiError(response.status, detail ? `HTTP ${response.status}：${detail}` : `自动追新服务返回了 HTTP ${response.status}，请稍后重试。`);
+    throw new EvolutionApiError(response.status, detail ? `HTTP ${response.status}：${detail}` : t(`自动追新服务返回了 HTTP ${response.status}，请稍后重试。`));
   }
   if (response.status === 204) return undefined as T;
   return response.json() as Promise<T>;
@@ -219,7 +221,7 @@ function normalizeCheck(raw: unknown): EvolutionCheckResult {
     new_diffs: numOrZero(item.new_diffs),
     errors: Array.isArray(item.errors)
       ? item.errors.filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0)
-      : failed.map((entry) => str(entry.error, '其中一个来源读取失败')),
+      : failed.map((entry) => str(entry.error, t("其中一个来源读取失败"))),
     checked_at: firstStr(item, ['checked_at']) || null,
   };
 }
@@ -234,7 +236,7 @@ function normalizeDiff(raw: unknown): EvolutionDiff {
     repo: typeof item.repo === 'string' ? item.repo : null,
     entry_id: typeof item.entry_id === 'string' ? item.entry_id : null,
     kind: typeof item.kind === 'string' ? item.kind : null,
-    title: firstStr(item, ['title', 'subject']) || '（无标题更新）',
+    title: firstStr(item, ['title', 'subject']) || t("（无标题更新）"),
     published_at: typeof item.published_at === 'string' ? item.published_at : null,
     capabilities,
     cls: classes.includes(cls) ? cls : 'IRRELEVANT',
@@ -264,7 +266,7 @@ function normalizeDraft(raw: unknown, fallbackIndex: number): EvolutionDraft {
   const item = isRecord(raw) ? raw : {};
   return {
     id: str(item.id, `draft-${fallbackIndex}`),
-    title: firstStr(item, ['title']) || str(item.capability, str(item.id, `任务书-${fallbackIndex}`)),
+    title: firstStr(item, ['title']) || str(item.capability, str(item.id, t(`任务书-${fallbackIndex}`))),
     created: firstStr(item, ['created', 'created_at']) || null,
     path: firstStr(item, ['path', 'file']),
     source_repo: firstStr(item, ['source_repo', 'repo']) || str(item.source, '未知来源'),
@@ -326,7 +328,7 @@ function normalizeCandidate(raw: unknown, fallbackIndex: number): SkillCandidate
   const lastReason = [...history].reverse().find((entry) => typeof entry.reason === 'string')?.reason ?? '';
   return {
     id: str(item.id, `candidate-${fallbackIndex}`),
-    title: firstStr(item, ['title', 'display_title']) || str(item.name, str(item.id, `候选技能-${fallbackIndex}`)),
+    title: firstStr(item, ['title', 'display_title']) || str(item.name, str(item.id, t(`候选技能-${fallbackIndex}`))),
     origin: str(item.origin, 'user_request'),
     preview_md: preview || buildCandidatePreview(item),
     status: str(item.status, 'candidate'),
@@ -465,27 +467,27 @@ export async function rejectCandidate(apiBaseUrl: string, candidateId: string, r
 // ---------------------------------------------------------------------------
 
 /** 差异分类 → 中文徽标。 */
-export const DIFF_CLASS_LABEL: Record<DiffClass, string> = {
+export const DIFF_CLASS_LABEL: Record<DiffClass, string> = localizeTable({
   NEW: '新能力',
   BETTER_THAN_ATLAS: '上游更强',
   ALREADY_HAVE: '已具备',
   REGRESSION_REMOVED: '上游移除',
   IRRELEVANT: '无关',
-};
+});
 
 /** 建议动作 → 中文徽标。 */
-export const SUGGESTION_LABEL: Record<ParitySuggestion, string> = {
+export const SUGGESTION_LABEL: Record<ParitySuggestion, string> = localizeTable({
   KEEP: '保持现状',
   UPGRADE: '建议升级',
   REPLACE: '建议替换',
-};
+});
 
 /** 来源类型 → 中文。 */
-export const EVOLUTION_KIND_LABEL: Record<EvolutionSourceKind, string> = {
+export const EVOLUTION_KIND_LABEL: Record<EvolutionSourceKind, string> = localizeTable({
   commit: '提交',
   tag: '标签',
   release: '版本发布',
-};
+});
 
 /** 候选来源 → 中文（未知值原样展示）。 */
 export function candidateOriginLabel(origin: string): string {

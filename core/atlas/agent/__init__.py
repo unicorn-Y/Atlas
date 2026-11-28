@@ -831,6 +831,8 @@ class AgentOrchestrator:
                         tool_deny=list(options.get("tool_deny") or []) + delegate_denials + [
                             "subtask_message", "subtask_status",
                         ], permission_mode=options.get("permission_mode", "full_access"),
+                        mcp_server_allow=options.get("mcp_server_allow"),
+                        active_skill_instructions=options.get("active_skill_instructions"),
                         read_only=options.get("permission_mode") == "read_only",
                         allowed_paths=options.get("allowed_paths") or [],
                         steer_queue=options.get("steer_queue"),
@@ -1032,6 +1034,8 @@ class AgentOrchestrator:
         evaluate_goal: bool = False,
         source_run_id: str | None = None,
         image_attachments: list[str] | None = None,
+        video_attachments: list[str] | None = None,
+        file_attachments: list[str] | None = None,
         active_skill_instructions: list[dict[str, str]] | None = None,
         run_id: str | None = None,
         steer_queue: asyncio.Queue[dict[str, str]] | None = None,
@@ -1056,6 +1060,7 @@ class AgentOrchestrator:
         tool_mode: str = "native",
         tool_allow: list[str] | None = None,
         tool_deny: list[str] | None = None,
+        mcp_server_allow: list[str] | None = None,
         read_only: bool = False,
         permission_mode: str = "full_access",
         allowed_paths: list[str] | None = None,
@@ -1107,6 +1112,7 @@ class AgentOrchestrator:
             source=source,
             plan_state=plan_state, force_plan=force_plan, evaluate_goal=evaluate_goal,
             source_run_id=source_run_id, image_attachments=image_attachments,
+            video_attachments=video_attachments, file_attachments=file_attachments,
             active_skill_instructions=active_skill_instructions, run_id=run_id,
             workspace=workspace, working_directory=working_directory,
             working_directory_callback=working_directory_callback,
@@ -1119,7 +1125,8 @@ class AgentOrchestrator:
             ignore_workspace_rules=ignore_workspace_rules, mode=mode,
             mode_explicit=(mode != "act" if mode_explicit is None else mode_explicit),
             tool_mode=tool_mode,
-            tool_allow=tool_allow, tool_deny=tool_deny, read_only=read_only,
+            tool_allow=tool_allow, tool_deny=tool_deny,
+            mcp_server_allow=mcp_server_allow, read_only=read_only,
             permission_mode=permission_mode, allowed_paths=allowed_paths,
             sandbox_enabled=sandbox_enabled, project_id=project_id,
             task_id=task_id, reasoning_effort=reasoning_effort, worker=worker,
@@ -1184,15 +1191,43 @@ class AgentOrchestrator:
     # -- helpers -------------------------------------------------------------
 
     @staticmethod
-    def _multimodal_content(message: str, image_attachments: list[str]) -> list[dict[str, Any]]:
-        """Build the LiteLLM-compatible user content for a transient image turn."""
-        return [
-            {"type": "text", "text": message or "Please describe these images."},
-            *[
-                {"type": "image_url", "image_url": {"url": image}}
-                for image in image_attachments
-            ],
+    def _multimodal_content(
+        message: str,
+        image_attachments: list[str],
+        video_attachments: list[str] | None = None,
+        file_attachments: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Build the LiteLLM-compatible user content for a transient media turn.
+
+        Image blocks stay exactly as before. Validated video and PDF/file data
+        URLs become typed content blocks so the kernel's
+        ``persist_session_attachments`` pass can replace them with durable
+        ``atlas-attachment://`` refs in the stored user message.
+        """
+        media_attachments = [*(video_attachments or []), *(file_attachments or [])]
+        default_text = (
+            "Please review the attached media." if media_attachments
+            else "Please describe these images."
+        )
+        blocks: list[dict[str, Any]] = [
+            {"type": "text", "text": message or default_text},
         ]
+        blocks.extend(
+            {"type": "image_url", "image_url": {"url": image}}
+            for image in image_attachments
+        )
+        blocks.extend(
+            {"type": "video_url", "video_url": {"url": video}}
+            for video in video_attachments or []
+        )
+        for index, document in enumerate(file_attachments or []):
+            suffix = "pdf" if document.startswith("data:application/pdf;") else "bin"
+            blocks.append({
+                "type": "input_file",
+                "file_data": document,
+                "filename": f"attachment-{index + 1}.{suffix}",
+            })
+        return blocks
 
     @classmethod
     def _json_object(cls, raw: str, stage: str = "Model") -> dict[str, Any]:

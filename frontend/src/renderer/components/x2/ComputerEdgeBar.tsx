@@ -1,3 +1,4 @@
+import { t } from '../../services/i18n';
 import { useEffect, useState } from 'react';
 import { Check, LoaderCircle, PauseCircle, ShieldAlert, Square, X } from 'lucide-react';
 import {
@@ -76,24 +77,24 @@ export default function ComputerEdgeBar({ apiBaseUrl, runId, canPause = false, c
     <span aria-hidden className={cn('size-1.5 shrink-0 rounded-full', paused || stopped ? 'bg-fg-3' : 'animate-pulse bg-brand')} />
     {request ? <>
       <ShieldAlert size={13} aria-hidden="true" className="shrink-0" />
-      <span className="truncate">请求电脑操控权限：{request.reason}（{request.scope === 'window' ? `窗口 ${request.window_id}` : '整个桌面'}）</span>
+      <span className="truncate">{t(`请求电脑操控权限：${request.reason}（${request.scope === 'window' ? `窗口 ${request.window_id}` : '整个桌面'}）`)}</span>
       <button type="button" disabled={busy} onClick={() => decide(true)}
         className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] text-ok hover:bg-hover disabled:opacity-45">
-        {busy ? <LoaderCircle size={12} className="spin" /> : <Check size={12} />}允许
+        {busy ? <LoaderCircle size={12} className="spin" /> : <Check size={12} />}{t("允许")}
       </button>
       <button type="button" disabled={busy} onClick={() => decide(false)}
         className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] text-danger hover:bg-hover disabled:opacity-45">
-        <X size={12} />拒绝
+        <X size={12} />{t("拒绝")}
       </button>
-    </> : <span className="truncate">{stopped ? stopMessage : paused ? '已暂停 — Atlas 收到 computer.foreground_resumed 后继续' : '电脑操控进行中 — Windows 使用当前前台桌面'}</span>}
+    </> : <span className="truncate">{stopped ? stopMessage : paused ? t("已暂停 — Atlas 收到 computer.foreground_resumed 后继续") : t("电脑操控进行中 — Windows 使用当前前台桌面")}</span>}
     {canPause && !paused && !stopped && <button type="button" disabled={busy} onClick={pause}
       className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] text-fg-2 hover:bg-hover hover:text-fg disabled:opacity-45">
-      {busy ? <LoaderCircle size={12} className="spin" /> : <PauseCircle size={12} />}暂停操作
+      {busy ? <LoaderCircle size={12} className="spin" /> : <PauseCircle size={12} />}{t("暂停操作")}
     </button>}
     {!stopped && <button type="button" disabled={busy} onClick={stop}
       className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] text-danger hover:bg-hover disabled:opacity-45">
-      {busy && !request ? <LoaderCircle size={12} className="spin" /> : <Square size={11} />}停止
+      {busy && !request ? <LoaderCircle size={12} className="spin" /> : <Square size={11} />}{t("停止")}
     </button>}
-    {error && <span role="alert" className="shrink-0 truncate text-[11.5px] text-danger">操作失败：{error}</span>}
+    {error && <span role="alert" className="shrink-0 truncate text-[11.5px] text-danger">{t(`操作失败：${error}`)}</span>}
   </div>;
 }

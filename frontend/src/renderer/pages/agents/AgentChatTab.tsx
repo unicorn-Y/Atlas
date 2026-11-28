@@ -1,3 +1,4 @@
+import { t } from '../../services/i18n';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useAtlasStore } from '../../store/useAtlasStore';
 import MessageThread from '../../components/MessageThread';
@@ -70,15 +71,15 @@ export default function AgentChatTab({ agent, username }: { agent: PersistentAge
   };
 
   const status = AGENT_STATUS_META[agent.status ?? 'offline'];
-  if (preparing && !activeConversationId) return <div className="grid min-h-[280px] place-items-center text-[13px] text-fg-3">正在打开 {agent.name} 的会话…</div>;
+  if (preparing && !activeConversationId) return <div className="grid min-h-[280px] place-items-center text-[13px] text-fg-3">{t(`正在打开 ${agent.name} 的会话…`)}</div>;
 
   return <div className="flex h-[min(640px,calc(100vh-260px))] min-h-[420px] min-w-0 flex-col">
     <div className="mb-1 flex min-w-0 items-center gap-2.5 px-1 pt-1 text-[12.5px] text-fg-3">
       <Mark className="size-[16px] shrink-0" working={runLive && busy} />
       <span className="min-w-0 truncate text-fg-2" title={agent.name}>{agent.name}</span>
       <span className={`shrink-0 whitespace-nowrap ${status.className}`}>· {status.label}</span>
-      {agent.agent?.enabled === false && <span className="min-w-0 truncate text-danger" title="已停用：消息会照发，但后端可能不接">· 已停用：消息会照发，但后端可能不接</span>}
-      {runLive && <span className="min-w-0 truncate text-brand" title="上一轮还在跑">· 上一轮还在跑</span>}
+      {agent.agent?.enabled === false && <span className="min-w-0 truncate text-danger" title={t("已停用：消息会照发，但后端可能不接")}>{t(`· 已停用：消息会照发，但后端可能不接`)}</span>}
+      {runLive && <span className="min-w-0 truncate text-brand" title={t("上一轮还在跑")}>{t(`· 上一轮还在跑`)}</span>}
     </div>
     <MessageThread
       history={history}
@@ -86,8 +87,8 @@ export default function AgentChatTab({ agent, username }: { agent: PersistentAge
       historyActions={noop}
       emptyState={<div className="px-4 pt-[10vh] text-center">
         <Mark className="mx-auto mb-4 size-11" />
-        <h2 className="m-0 text-[18px] font-semibold text-heading text-balance">和 {agent.name} 说什么？</h2>
-        <p className="mx-auto mt-2 max-w-[46ch] text-[13px] leading-[1.6] text-fg-3 [overflow-wrap:anywhere]">这条会话由 {agent.name} 负责：模型、技能和指令都按它的配置来。</p>
+        <h2 className="m-0 text-[18px] font-semibold text-heading text-balance">{t(`和 ${agent.name} 说什么？`)}</h2>
+        <p className="mx-auto mt-2 max-w-[46ch] text-[13px] leading-[1.6] text-fg-3 [overflow-wrap:anywhere]">{t(`这条会话由 ${agent.name} 负责：模型、技能和指令都按它的配置来。`)}</p>
       </div>}
       footerNote={null}
       threadRef={threadRef}
@@ -97,7 +98,7 @@ export default function AgentChatTab({ agent, username }: { agent: PersistentAge
       <div className="mx-auto w-[min(720px,100%)]">
         <Composer
           value={input} onChange={setInput} onSubmit={submit}
-          placeholder={`给 ${agent.name} 布置一件事…`}
+          placeholder={t(`给 ${agent.name} 布置一件事…`)}
           attachments={[]} onRemoveAttachment={noop} onPickImages={noop}
           listening={false} onToggleMic={noop}
           models={[]} model="" onSelectModel={noop} onManageModels={noop}

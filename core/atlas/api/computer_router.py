@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -140,7 +141,13 @@ async def teach_export(req: dict[str, Any], request: Request) -> dict[str, Any]:
 
 @router.get("/status")
 async def computer_status(request: Request) -> dict[str, Any]:
-    """Desktop-control readiness: engine doctor report + unified CUA surface."""
+    """Desktop-control readiness: engine doctor report + unified CUA surface.
+
+    The same payload advertises the first-party AX tree/locator, allowlisted
+    application launcher and broker capability gates so a client can render
+    "unavailable (fail closed)" without guessing from a missing tool.
+    """
+    from atlas.cua.capabilities import cua_capabilities
     from atlas.tools.x2.computer import status_snapshot
 
     snapshot = await asyncio.to_thread(status_snapshot)
@@ -153,6 +160,17 @@ async def computer_status(request: Request) -> dict[str, Any]:
                 **snapshot,
                 "cua": {"ok": False, "error": f"查询统一 CUA 状态失败：{exc}"},
             }
+    lifecycle = getattr(request.app.state, "cua_helper_lifecycle", None)
+    try:
+        snapshot["capabilities"] = cua_capabilities(
+            service=service, helper_lifecycle=lifecycle
+        )
+    except Exception as exc:  # noqa: BLE001 - capability advertisement must render
+        snapshot["capabilities"] = {
+            "ok": False,
+            "error": f"Failed to read CUA capabilities: {exc}",
+            "official_helper": False,
+        }
     return snapshot
 
 
@@ -255,6 +273,126 @@ async def stop_computer_run(run_id: str, request: Request) -> dict[str, Any]:
         stopped = await service.stop(run_id, latched=True, reason="router_stop")
         return {"status": "stopped", **stopped}
     raise HTTPException(status_code=503, detail="Computer Use runtime is unavailable")
+
+
+# ---------------------------------------------------------------------------
+# Sidecar helper lifecycle (versioned install / ensure / stop / status)
+# ---------------------------------------------------------------------------
+
+
+def _helper_lifecycle(request: Request) -> Any:
+    """One lifecycle object per app (it owns the live process handle)."""
+    lifecycle = getattr(request.app.state, "cua_helper_lifecycle", None)
+    if lifecycle is None:
+        from atlas.config import DATA_ROOT
+        from atlas.cua.helper_lifecycle import HelperLifecycle
+
+        lifecycle = HelperLifecycle(archive_root=DATA_ROOT)
+        request.app.state.cua_helper_lifecycle = lifecycle
+    return lifecycle
+
+
+def _data_root_path(raw: str, field: str) -> Path:
+    """Resolve an operator-supplied path and confine it to DATA_ROOT."""
+    from atlas.config import DATA_ROOT
+
+    root = Path(DATA_ROOT).expanduser().resolve()
+    candidate = Path(raw).expanduser()
+    if not candidate.is_absolute():
+        candidate = root / candidate
+    resolved = candidate.resolve()
+    if not resolved.is_relative_to(root):
+        raise HTTPException(
+            status_code=403,
+            detail=f"{field} must be inside DATA_ROOT ({root})",
+        )
+    return resolved
+
+
+class HelperInstallRequest(BaseModel):
+    archive_path: str
+    manifest_path: str | None = None
+    require_verified: bool = False
+
+
+@router.get("/helper/status")
+async def helper_status(request: Request) -> dict[str, Any]:
+    """Installed/current/healthy/failure_kind/version for the sidecar helper.
+
+    Returns 200 with ``installed: false`` and ``failure_kind: not_installed``
+    when no helper exists -- this endpoint never pretends the helper is usable.
+    """
+    lifecycle = _helper_lifecycle(request)
+    try:
+        return await asyncio.to_thread(lifecycle.status)
+    except Exception as exc:  # noqa: BLE001 - status must render as degraded
+        return {
+            "ok": False,
+            "installed": False,
+            "current": None,
+            "version": None,
+            "healthy": False,
+            "failure_kind": "status_failed",
+            "detail": f"Failed to read the CUA helper status: {exc}",
+        }
+
+
+@router.post("/helper/install", dependencies=[Depends(_require_trusted_origin)])
+async def helper_install(req: HelperInstallRequest, request: Request) -> dict[str, Any]:
+    """Install an archive that already exists inside DATA_ROOT.
+
+    Multipart upload is intentionally not exposed here: callers place the
+    archive under ``DATA_ROOT`` first, then pass its path.  The manifest (or a
+    sidecar ``<archive>.manifest.json``) supplies the expected SHA-256.
+    """
+    from atlas.cua.helper_lifecycle import HELPER_UNVERIFIED, HelperLifecycleError
+
+    lifecycle = _helper_lifecycle(request)
+    archive = _data_root_path(req.archive_path, "archive_path")
+    if not archive.is_file():
+        raise HTTPException(status_code=404, detail="Helper archive was not found")
+    manifest = (
+        _data_root_path(req.manifest_path, "manifest_path")
+        if req.manifest_path
+        else None
+    )
+    try:
+        return await asyncio.to_thread(
+            lifecycle.install,
+            archive,
+            manifest_path=manifest,
+            require_verified=req.require_verified,
+        )
+    except HelperLifecycleError as exc:
+        status_code = 409 if exc.failure_kind == HELPER_UNVERIFIED else 400
+        raise HTTPException(status_code=status_code, detail=exc.as_dict()) from exc
+
+
+@router.post("/helper/ensure", dependencies=[Depends(_require_trusted_origin)])
+async def helper_ensure(request: Request) -> dict[str, Any]:
+    """Start the verified current helper and run its health probe."""
+    lifecycle = _helper_lifecycle(request)
+    result = await asyncio.to_thread(lifecycle.ensure)
+    if not result.get("healthy"):
+        raise HTTPException(status_code=409, detail=result)
+    return result
+
+
+@router.post("/helper/stop", dependencies=[Depends(_require_trusted_origin)])
+async def helper_stop(request: Request) -> dict[str, Any]:
+    """Stop the helper; 409 when nothing is installed."""
+    lifecycle = _helper_lifecycle(request)
+    status = await asyncio.to_thread(lifecycle.status)
+    if not status.get("installed"):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "ok": False,
+                "failure_kind": status.get("failure_kind") or "not_installed",
+                "detail": status.get("detail") or "No CUA helper is installed",
+            },
+        )
+    return await asyncio.to_thread(lifecycle.stop)
 
 
 __all__ = ["router"]

@@ -1,3 +1,4 @@
+import { localizeTable, t } from '../services/i18n';
 import { useState } from 'react';
 import { CheckSquare, ClipboardList, LoaderCircle, Square } from 'lucide-react';
 import type { ExternalImportItem } from '@atlas/backend-adapter';
@@ -8,13 +9,13 @@ import styles from '../App.module.css';
 
 type ImportSource = 'claude' | 'codex' | 'openclaw';
 
-const SOURCE_META: Record<ImportSource, { label: string; hint: string }> = {
-  claude: { label: '从 Claude Code 导入', hint: '读取 Claude Code 的配置：MCP 服务、Hooks、CLAUDE.md 等规则文件、技能、子 Agent 定义、自定义命令和模型偏好；历史会话可在下方逐条预览后选择导入。不会改动 Claude Code 的文件。' },
-  codex: { label: '从 Codex 导入', hint: '读取 Codex 的配置；历史会话可在下方逐条预览后选择导入。不会改动 Codex 的文件。' },
-  openclaw: { label: '从 OpenClaw 导入', hint: '扫描 OpenClaw 的 MCP、工作区说明、技能和子 Agent；历史会话会逐条预览后选择导入。只读源文件，不导入源凭据。' },
-};
+const SOURCE_META: Record<ImportSource, { label: string; hint: string }> = localizeTable({
+  claude: { label: t("从 Claude Code 导入"), hint: t("读取 Claude Code 的配置：MCP 服务、Hooks、CLAUDE.md 等规则文件、技能、子 Agent 定义、自定义命令和模型偏好；历史会话可在下方逐条预览后选择导入。不会改动 Claude Code 的文件。") },
+  codex: { label: t("从 Codex 导入"), hint: t("读取 Codex 的配置；历史会话可在下方逐条预览后选择导入。不会改动 Codex 的文件。") },
+  openclaw: { label: t("从 OpenClaw 导入"), hint: t("扫描 OpenClaw 的 MCP、工作区说明、技能和子 Agent；历史会话会逐条预览后选择导入。只读源文件，不导入源凭据。") },
+});
 
-const KIND_LABEL: Record<string, string> = {
+const KIND_LABEL: Record<string, string> = localizeTable({
   mcp: 'MCP 服务',
   hooks: 'Hooks',
   rules: '规则文件',
@@ -24,7 +25,7 @@ const KIND_LABEL: Record<string, string> = {
   prompts: '提示词命令',
   model_preferences: '模型偏好',
   history: '最近对话',
-};
+});
 const kindLabel = (kind: string) => KIND_LABEL[kind] ?? kind;
 
 type HistorySession = {
@@ -146,7 +147,7 @@ export default function ImportPanel({ workspace }: { workspace?: string }) {
         json: { source, session_keys: [...historyChecked] },
       });
       const failures = result.results.filter((item) => item.status === 'failed');
-      setHistoryNotice(`已导入 ${result.imported} 段会话、${result.messages_imported} 条消息；跳过 ${result.skipped} 段。${failures.length ? `失败：${failures.map((item) => item.error || '未知错误').join('；')}` : ''}`);
+      setHistoryNotice(`已导入 ${result.imported} 段会话、${result.messages_imported} 条消息；跳过 ${result.skipped} 段。${failures.length ? `失败：${failures.map((item) => item.error || t('未知错误')).join('；')}` : ''}`);
       setHistoryChecked(new Set());
       await refreshConversations();
       await scanHistory();
@@ -188,13 +189,13 @@ export default function ImportPanel({ workspace }: { workspace?: string }) {
   const runImport = async () => {
     if (!source) return;
     const picked = items.filter((item) => checked.has(keyOf(item)));
-    if (!picked.length) { setNotice('先勾选要导入的内容'); return; }
+    if (!picked.length) { setNotice(t("先勾选要导入的内容")); return; }
     setImporting(true);
     setError(null);
     try {
       const result = await backend.importExternal(source, picked, workspace || undefined);
       const report = typeof result.report === 'string' && result.report.trim() ? `\n${result.report.trim()}` : '';
-      setNotice(`导入完成：${result.imported} 项成功，${result.skipped} 项跳过。${report}`.trim());
+      setNotice(t(`导入完成：${result.imported} 项成功，${result.skipped} 项跳过。${report}`).trim());
       setItems([]);
       setChecked(new Set());
     } catch (exc) {
@@ -204,9 +205,9 @@ export default function ImportPanel({ workspace }: { workspace?: string }) {
     }
   };
 
-  return <section className={styles.settingsCard} aria-label="从其他工具导入">
-    <h2>导入其他工具的配置</h2>
-    <p style={{ marginBottom: 12 }}>把 Claude Code、Codex 或 OpenClaw 里已有的内容搬进 Atlas。导入前先扫描列出清单，勾选之后才会真正导入。</p>
+  return <section className={styles.settingsCard} aria-label={t("从其他工具导入")}>
+    <h2>{t(`导入其他工具的配置`)}</h2>
+    <p style={{ marginBottom: 12 }}>{t(`把 Claude Code、Codex 或 OpenClaw 里已有的内容搬进 Atlas。导入前先扫描列出清单，勾选之后才会真正导入。`)}</p>
     <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
       {(Object.keys(SOURCE_META) as ImportSource[]).map((key) => (
         <button key={key} className={source === key ? styles.settingsAction : styles.settingsActionSecondary} disabled={scanning || importing}
@@ -217,16 +218,16 @@ export default function ImportPanel({ workspace }: { workspace?: string }) {
       ))}
     </div>
     {source && <p style={{ margin: '10px 0 0', fontSize: 12.5, color: 'var(--fg-3)' }}>{SOURCE_META[source].hint}</p>}
-    {sources && sources.length > 0 && <p style={{ margin: '6px 0 0', fontSize: 12.5, color: 'var(--fg-3)' }}>找到来源：{sources.join('、')}</p>}
+    {sources && sources.length > 0 && <p style={{ margin: '6px 0 0', fontSize: 12.5, color: 'var(--fg-3)' }}>{t(`找到来源：${sources.join('、')}`)}</p>}
     {error && <p className={styles.settingsError} role="alert">{error}</p>}
     {notice && <p role="status" style={{ margin: '10px 0 0', fontSize: 13, color: 'var(--fg-2)', whiteSpace: 'pre-wrap' }}>{notice}</p>}
 
     {source && items.length > 0 && <div style={{ marginTop: 12 }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', marginBottom: 8 }}>
-        <span style={{ fontSize: 13, color: 'var(--fg-2)' }}>找到 {items.length} 项，已勾选 {checked.size} 项。标了「已存在」的不勾，想要才勾。</span>
+        <span style={{ fontSize: 13, color: 'var(--fg-2)' }}>{t(`找到 ${items.length} 项，已勾选 ${checked.size} 项。标了「已存在」的不勾，想要才勾。`)}</span>
         <button className={styles.settingsAction} disabled={importing || !checked.size} onClick={() => void runImport()}>
           {importing ? <LoaderCircle size={14} className={styles.settingsSpinner} /> : <CheckSquare size={14} />}
-          导入所选
+          {t("导入所选")}
         </button>
       </div>
       <ul className={styles.integrationList}>
@@ -246,8 +247,8 @@ export default function ImportPanel({ workspace }: { workspace?: string }) {
                 {on ? <CheckSquare size={13} className="text-brand" /> : <Square size={13} className="text-fg-3" />}
                 <strong style={{ color: 'var(--fg)' }}>{item.name}</strong>
                 <span style={{ fontSize: 11.5, color: 'var(--fg-3)' }}>{kindLabel(item.kind)}</span>
-                {item.conflict && <span style={{ fontSize: 11, padding: '1px 6px', borderRadius: 6, background: 'var(--danger-soft)', color: 'var(--danger)' }}>已存在，默认跳过</span>}
-                {item.action && <span style={{ fontSize: 11.5, color: 'var(--fg-3)' }}>动作：{item.action}</span>}
+                {item.conflict && <span style={{ fontSize: 11, padding: '1px 6px', borderRadius: 6, background: 'var(--danger-soft)', color: 'var(--danger)' }}>{t(`已存在，默认跳过`)}</span>}
+                {item.action && <span style={{ fontSize: 11.5, color: 'var(--fg-3)' }}>{t(`动作：${item.action}`)}</span>}
               </span>
               <span className={cn('block truncate')} style={{ fontSize: 12, color: 'var(--fg-3)' }} title={item.path}>{item.path}</span>
               {item.detail && <span className="block" style={{ fontSize: 12, color: 'var(--fg-3)' }}>{item.detail}</span>}
@@ -256,17 +257,17 @@ export default function ImportPanel({ workspace }: { workspace?: string }) {
         })}
       </ul>
     </div>}
-    {source && !scanning && items.length === 0 && !error && <p style={{ margin: '10px 0 0', fontSize: 13, color: 'var(--fg-3)' }}>没有扫描到可以导入的内容。</p>}
+    {source && !scanning && items.length === 0 && !error && <p style={{ margin: '10px 0 0', fontSize: 13, color: 'var(--fg-3)' }}>{t(`没有扫描到可以导入的内容。`)}</p>}
 
     {source && <div style={{ marginTop: 20, paddingTop: 16, borderTop: '1px solid var(--line)' }}>
       <div style={{ display: 'flex', gap: 10, alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
         <div>
-          <h3 style={{ margin: 0, fontSize: 14 }}>导入历史会话</h3>
-          <p style={{ margin: '4px 0 0', fontSize: 12, color: 'var(--fg-3)' }}>只扫描本机识别的 Claude Code / Codex 会话目录；每段会话先展示截断预览，选择后追加到新的 Atlas 会话。</p>
+          <h3 style={{ margin: 0, fontSize: 14 }}>{t(`导入历史会话`)}</h3>
+          <p style={{ margin: '4px 0 0', fontSize: 12, color: 'var(--fg-3)' }}>{t(`只扫描本机识别的 Claude Code / Codex 会话目录；每段会话先展示截断预览，选择后追加到新的 Atlas 会话。`)}</p>
         </div>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-          <label style={{ fontSize: 12, color: 'var(--fg-3)' }}>扫描时间
-            <select aria-label="会话历史时间范围" value={historyDays ?? 'all'} disabled={historyScanning || historyImporting}
+          <label style={{ fontSize: 12, color: 'var(--fg-3)' }}>{t("扫描时间")}
+            <select aria-label={t("会话历史时间范围")} value={historyDays ?? 'all'} disabled={historyScanning || historyImporting}
               onChange={(event) => {
                 const raw = event.target.value;
                 const days = raw === 'all' ? null : Number(raw) as 7 | 30 | 90;
@@ -274,13 +275,13 @@ export default function ImportPanel({ workspace }: { workspace?: string }) {
                 void scanHistory(days);
               }}
               style={{ marginLeft: 6, padding: '5px 8px', borderRadius: 8, border: '1px solid var(--line)', background: 'var(--surface)', color: 'var(--fg)' }}>
-              <option value="7">最近 7 天</option><option value="30">最近 30 天</option>
-              <option value="90">最近 90 天</option><option value="all">全部时间</option>
+              <option value="7">{t(`最近 7 天`)}</option><option value="30">{t(`最近 30 天`)}</option>
+              <option value="90">{t(`最近 90 天`)}</option><option value="all">{t(`全部时间`)}</option>
             </select>
           </label>
           <button className={styles.settingsActionSecondary} disabled={historyScanning || historyImporting} onClick={() => void scanHistory()}>
             {historyScanning ? <LoaderCircle size={14} className={styles.settingsSpinner} /> : <ClipboardList size={14} />}
-            扫描会话
+            {t("扫描会话")}
           </button>
         </div>
       </div>
@@ -288,16 +289,16 @@ export default function ImportPanel({ workspace }: { workspace?: string }) {
       {historyNotice && <p className={styles.settingsSuccess} role="status">{historyNotice}</p>}
       {history && <>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap', margin: '10px 0 8px' }}>
-          <span style={{ fontSize: 12.5, color: 'var(--fg-2)' }}>
-            列出 {history.sessions.length} 段会话{history.total_files > 0 ? `（共发现 ${history.total_files} 个历史文件）` : ''}，已选 {historyChecked.size} 段。
-            {history.omitted_files > 0 || history.truncated ? ` 已省略 ${history.omitted_files} 个无法安全读取或超出扫描上限的文件。` : ''}
-          </span>
+          <span style={{ fontSize: 12.5, color: 'var(--fg-2)' }}>{t(`
+ 列出 ${history.sessions.length} 段会话${history.total_files > 0 ? t(`（共发现 ${history.total_files} 个历史文件）`) : ''}，已选 ${historyChecked.size} 段。
+ ${history.omitted_files > 0 || history.truncated ? t(` 已省略 ${history.omitted_files} 个无法安全读取或超出扫描上限的文件。`) : ''}
+ `)}</span>
           <button className={styles.settingsAction} disabled={historyImporting || !historyChecked.size} onClick={() => void importHistory()}>
             {historyImporting ? <LoaderCircle size={14} className={styles.settingsSpinner} /> : <CheckSquare size={14} />}
-            导入选中会话
+            {t("导入选中会话")}
           </button>
         </div>
-        {history.sessions.length === 0 ? <p style={{ margin: '8px 0', fontSize: 13, color: 'var(--fg-3)' }}>没有找到包含可显示文本的历史会话。</p> :
+        {history.sessions.length === 0 ? <p style={{ margin: '8px 0', fontSize: 13, color: 'var(--fg-3)' }}>{t(`没有找到包含可显示文本的历史会话。`)}</p> :
           <ul className={styles.integrationList}>
             {history.sessions.map((session) => {
               const checkedOn = historyChecked.has(session.key);
@@ -314,9 +315,9 @@ export default function ImportPanel({ workspace }: { workspace?: string }) {
                     <span style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 13.5 }}>
                       {checkedOn ? <CheckSquare size={13} className="text-brand" /> : <Square size={13} className="text-fg-3" />}
                       <strong style={{ color: 'var(--fg)' }}>{session.title}</strong>
-                      <span style={{ fontSize: 11.5, color: 'var(--fg-3)' }}>{session.message_count} 条文本消息</span>
+                      <span style={{ fontSize: 11.5, color: 'var(--fg-3)' }}>{t(`${session.message_count} 条文本消息`)}</span>
                       {formatHistoryTime(session.modified_at) && <span style={{ fontSize: 11.5, color: 'var(--fg-3)' }}>{formatHistoryTime(session.modified_at)}</span>}
-                      {session.imported && <span style={{ fontSize: 11, padding: '1px 6px', borderRadius: 6, background: 'var(--ok-soft)', color: 'var(--ok)' }}>已导入</span>}
+                      {session.imported && <span style={{ fontSize: 11, padding: '1px 6px', borderRadius: 6, background: 'var(--ok-soft)', color: 'var(--ok)' }}>{t(`已导入`)}</span>}
                     </span>
                     <span className="block whitespace-pre-wrap" style={{ marginTop: 5, fontSize: 12, color: 'var(--fg-2)' }}>{session.preview}</span>
                   </span>
@@ -327,44 +328,44 @@ export default function ImportPanel({ workspace }: { workspace?: string }) {
       </>}
     </div>}
     <div style={{ marginTop: 20, paddingTop: 16, borderTop: '1px solid var(--line)' }}>
-      <h3 style={{ margin: 0, fontSize: 14 }}>导入 JSONL 会话</h3>
-      <p style={{ margin: '4px 0 9px', fontSize: 12, color: 'var(--fg-3)' }}>选择 Pi、Hermes 或 Atlas CLI（atlas --print --output-format jsonl）导出的 JSONL 文件。Atlas 只在内存中读取所选文件，不改动源文件；导入前会预览并允许调整字段映射。使用同一数据目录的 `atlas chat` 会话已经在 Atlas 会话列表中，无需重复迁移。</p>
+      <h3 style={{ margin: 0, fontSize: 14 }}>{t(`导入 JSONL 会话`)}</h3>
+      <p style={{ margin: '4px 0 9px', fontSize: 12, color: 'var(--fg-3)' }}>{t(`选择 Pi、Hermes 或 Atlas CLI（atlas --print --output-format jsonl）导出的 JSONL 文件。Atlas 只在内存中读取所选文件，不改动源文件；导入前会预览并允许调整字段映射。使用同一数据目录的 \`atlas chat\` 会话已经在 Atlas 会话列表中，无需重复迁移。`)}</p>
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-        <input aria-label="选择 JSONL 会话文件" type="file" accept=".jsonl,.json,.ndjson,text/plain,application/json" disabled={jsonlBusy}
+        <input aria-label={t("选择 JSONL 会话文件")} type="file" accept=".jsonl,.json,.ndjson,text/plain,application/json" disabled={jsonlBusy}
           onChange={(event) => {
             const file = event.target.files?.[0];
             if (!file) return;
             if (file.size > 32 * 1024 * 1024) { setJsonlError('文件超过 32 MiB 上限'); setJsonlPreview(null); return; }
             void file.text().then((content) => previewJsonl({ name: file.name, content })).catch((exc) => setJsonlError(String(exc)));
           }} />
-        <label style={{ fontSize: 12, color: 'var(--fg-3)' }}>格式
-          <select aria-label="JSONL 格式" value={jsonlFormat} disabled={jsonlBusy} onChange={(event) => {
+        <label style={{ fontSize: 12, color: 'var(--fg-3)' }}>{t("格式")}
+          <select aria-label={t("JSONL 格式")} value={jsonlFormat} disabled={jsonlBusy} onChange={(event) => {
             const format = event.target.value as typeof jsonlFormat; setJsonlFormat(format);
             if (jsonlFile) void previewJsonl(jsonlFile, format);
           }} style={{ marginLeft: 6, padding: '5px 8px', borderRadius: 8, border: '1px solid var(--line)', background: 'var(--surface)', color: 'var(--fg)' }}>
-            <option value="auto">自动检测</option><option value="pi">Pi</option><option value="hermes">Hermes</option><option value="atlas-cli">Atlas CLI JSONL</option>
+            <option value="auto">{t(`自动检测`)}</option><option value="pi">Pi</option><option value="hermes">Hermes</option><option value="atlas-cli">Atlas CLI JSONL</option>
           </select>
         </label>
         {jsonlPreview && <button className={styles.settingsAction} disabled={jsonlBusy || !jsonlPreview.message_count} onClick={() => void importJsonl()}>
-          {jsonlBusy ? <LoaderCircle size={14} className={styles.settingsSpinner} /> : <CheckSquare size={14} />}导入为新会话
+          {jsonlBusy ? <LoaderCircle size={14} className={styles.settingsSpinner} /> : <CheckSquare size={14} />}{t("导入为新会话")}
         </button>}
       </div>
       {jsonlError && <p className={styles.settingsError} role="alert">{jsonlError}</p>}
       {jsonlNotice && <p className={styles.settingsSuccess} role="status">{jsonlNotice}</p>}
       {jsonlPreview && <div style={{ marginTop: 10 }}>
-        <p style={{ margin: '0 0 8px', fontSize: 12.5, color: 'var(--fg-2)' }}>识别为 {jsonlPreview.format}；{jsonlPreview.message_count} 条文本消息可导入，{jsonlPreview.invalid_lines} 行格式无效。源摘要键 {jsonlPreview.file_key.slice(0, 12)}…（用于重复导入识别）。</p>
+        <p style={{ margin: '0 0 8px', fontSize: 12.5, color: 'var(--fg-2)' }}>{t(`识别为 ${jsonlPreview.format}；${jsonlPreview.message_count} 条文本消息可导入，${jsonlPreview.invalid_lines} 行格式无效。源摘要键 ${jsonlPreview.file_key.slice(0, 12)}…（用于重复导入识别）。`)}</p>
         {jsonlPreview.format !== 'atlas-cli' && <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
           {(['role', 'content', 'timestamp', 'id'] as const).map((field) => <label key={field} style={{ fontSize: 11.5, color: 'var(--fg-3)' }}>{({ role: '角色字段', content: '内容字段', timestamp: '时间字段', id: '消息 ID' })[field]}
-            <select aria-label={`JSONL ${field} 字段映射`} value={jsonlMapping[field] ?? ''} disabled={jsonlBusy} onChange={(event) => {
+            <select aria-label={t(`JSONL ${field} 字段映射`)} value={jsonlMapping[field] ?? ''} disabled={jsonlBusy} onChange={(event) => {
               const next = { ...jsonlMapping, [field]: event.target.value }; setJsonlMapping(next);
               if (jsonlFile) void previewJsonl(jsonlFile, jsonlPreview.format, next);
             }} style={{ display: 'block', marginTop: 3, maxWidth: 220, padding: '4px 7px', borderRadius: 7, border: '1px solid var(--line)', background: 'var(--surface)', color: 'var(--fg)' }}>
-              {field !== 'role' && <option value="">不映射</option>}{jsonlPreview.available_fields.map((path) => <option key={path} value={path}>{path}</option>)}
+              {field !== 'role' && <option value="">{t(`不映射`)}</option>}{jsonlPreview.available_fields.map((path) => <option key={path} value={path}>{path}</option>)}
             </select>
           </label>)}
         </div>}
         <ul className={styles.integrationList}>{jsonlPreview.preview.map((item, index) => <li key={`${item.role}-${index}`} style={{ listStyle: 'none', padding: '8px 12px', borderRadius: 9, background: 'var(--sunken)' }}>
-          <strong style={{ fontSize: 12 }}>{item.role === 'user' ? '用户' : '助手'}</strong>{item.timestamp && <span style={{ marginLeft: 8, fontSize: 11, color: 'var(--fg-3)' }}>{item.timestamp}</span>}
+          <strong style={{ fontSize: 12 }}>{item.role === 'user' ? t("用户") : t("助手")}</strong>{item.timestamp && <span style={{ marginLeft: 8, fontSize: 11, color: 'var(--fg-3)' }}>{item.timestamp}</span>}
           <p style={{ margin: '4px 0 0', whiteSpace: 'pre-wrap', fontSize: 12, color: 'var(--fg-2)' }}>{item.content}</p>
         </li>)}</ul>
       </div>}

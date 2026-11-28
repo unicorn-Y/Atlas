@@ -1,3 +1,4 @@
+import { t } from '../../services/i18n';
 import { FileText, GitBranch, GitMerge } from 'lucide-react';
 import type { EvolutionBranch } from '../../services/evolutionApi';
 
@@ -27,7 +28,7 @@ export default function BranchStatus({ branches, note }: { branches: EvolutionBr
         </div>
         <p className="m-0 mt-0.5 truncate pl-1 text-[11.5px] text-fg-3" title={`${branch.worktree ? `worktree：${branch.worktree}` : ''}${branch.base ? ` · 基线 ${branch.base}` : ''}${branch.created_at ? ` · ${branch.created_at.replace('T', ' ')}` : ''}`}>
           {branch.worktree ? `worktree：${branch.worktree}` : ''}
-          {branch.base ? ` · 基线 ${branch.base}` : ''}
+          {branch.base ? t(` · 基线 ${branch.base}`) : ''}
           {branch.created_at ? ` · ${branch.created_at.replace('T', ' ')}` : ''}
         </p>
         {branch.proposal_path && <p className="m-0 mt-0.5 flex items-center gap-1 truncate pl-1 text-[11.5px] text-fg-3" title={branch.proposal_path}>
@@ -35,7 +36,7 @@ export default function BranchStatus({ branches, note }: { branches: EvolutionBr
         </p>}
       </li>)}
       {!branches.length && <li className="px-2 py-2 text-[12.5px] text-fg-3">
-        还没有隔离分支。批准一条任务书草稿后，这里会出现分支和合并提案的位置。
+        {t("还没有隔离分支。批准一条任务书草稿后，这里会出现分支和合并提案的位置。")}
       </li>}
     </ul>
   </div>;

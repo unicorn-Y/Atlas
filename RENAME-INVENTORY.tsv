@@ -1,0 +1,798 @@
+path	category	action	reason
+.gitignore	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+LUNA_WORKER.md	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+README.md	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+THIRD_PARTY_NOTICES.md	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+_shots/atlas-whole-audit-20261012.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h0-baseline/backend-full.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h0-baseline/backend-full.xml	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h10-collection-final/integration.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h10-collection-final/unit.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h10-collection/integration.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h10-collection/unit.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h10-lanes-takeover/collect-all-from-root.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h10-lanes-takeover/collect-default-from-core.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h10-lanes-takeover/collect-integration-from-core.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h10-lanes-takeover/collect-integration-from-root.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h10-lanes-takeover/collect-unit-from-core.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h10-lanes-takeover/collect-unit-from-root.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h10-lanes-takeover/final-collect-all-from-root.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h10-lanes-takeover/final-collect-integration-from-core.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h10-lanes-takeover/final-collect-integration-from-root.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h10-lanes-takeover/final-collect-unit-from-core.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h10-lanes-takeover/final-collect-unit-from-root.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h10-lanes-takeover/integration-failures-round1.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h10-lanes-takeover/integration-failures-round2.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h10-lanes-takeover/lane-timing.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h10-lanes-takeover/run-integration-failures-isolated.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h10-lanes-takeover/run-integration-xdist.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h10-lanes-takeover/run-unit-failures-isolated.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h10-lanes-takeover/run-unit-xdist.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h10-live-smoke/RUN-EVIDENCE.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h10-live-smoke/build_live_root.py	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h10-live-smoke/fix-proof/RUN-EVIDENCE.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h10-live-smoke/fix-proof/runs/00-doctor/stream.jsonl	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h10-live-smoke/fix-proof/runs/01-write-file/stderr.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h10-live-smoke/fix-proof/runs/02-read-answer/stderr.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h10-live-smoke/fix-proof/runs/03-approval-deny/stderr.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h10-live-smoke/fix-proof/runs/04-d2-live-failed-turn/stderr.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h10-live-smoke/runs/00-doctor.json	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h10-live-smoke/runs/00-probe-defect1-2-stderr.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h10-live-smoke/runs/00-probe-defect1-2-stream.jsonl	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h10-live-smoke/runs/00-wire-model-probe.json	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h10-live-smoke/runs/01-probe-defect3-record.json	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h10-live-smoke/runs/01-probe-defect3-stderr.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h10-live-smoke/runs/suite-1/00-doctor/stream.jsonl	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h10-live-smoke/runs/suite-1/01-write-file/stderr.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h10-live-smoke/runs/suite-1/02-read-answer/stderr.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h10-live-smoke/runs/suite-1/03-approval-deny/stderr.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h8-startup/README.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h8-startup/after.json	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h8-startup/before.json	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h8-startup/importtime-agent-after.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h8-startup/importtime-agent-before.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h8-startup/logs-after/importtime.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h8-startup/logs-before/importtime.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h8-startup/logs-o1-after/importtime.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h8-startup/logs-o1-before/importtime.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h8-startup/o1-after.json	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h8-startup/o1-before.json	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h8-startup/o1-orig-backup/agent__init__.lazy.py	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+artifacts/h8-startup/o1-orig-backup/agent__init__.py	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+backend-adapter/tests/backend_websocket_cancellation.integration.test.ts	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+backend-adapter/tests/client.test.ts	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+config/atlas.example.toml	product-config	改默认并保留兼容 alias	Atlas 产品配置；新默认 Atlas，旧值/键保持 deprecated 兼容。
+core/atlas/__init__.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/agent/__init__.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/agent/delegation_output_schema.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/agent/enrichment.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/agent/error_classifier.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/agent/prompt_cache_boundary.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/agent/prompt_caching.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/agent/results.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/agent/retry_utils.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/agent/subagent_worktree.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/agent/todo_state.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/agent/tool_node.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/agent/verification_stop.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/agents/backends/__init__.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/agents/backends/hermes.py	external-agent	保留：External Agents	第三方 Agent 后端、导入格式或集成开关；归为 External Agents 并保留。
+core/atlas/api/browser_router.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/api/conversations_router.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/api/external_history_router.py	external-agent	保留：External Agents	第三方 Agent 后端、导入格式或集成开关；归为 External Agents 并保留。
+core/atlas/api/run_drive.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/api/skills_market_router.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/api/tools_router.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/asr.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/channels/adapters/_vendor/__init__.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/channels/adapters/_vendor/dingtalk_inbound.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/channels/adapters/_vendor/slack_block_kit.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/channels/adapters/_vendor/wecom_crypto.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/channels/adapters/_vendor/wecom_send_queue.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/channels/adapters/dingtalk.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/channels/adapters/feishu.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/channels/adapters/wecom.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/channels/contract.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/cli.py	product-ui-cli	改名并保留兼容 alias	用户可见 UI/CLI；Atlas 自有能力改用 Atlas 命名，外部标签/旧输出键保留。
+core/atlas/commands/init.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/config.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/PORTED.md	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/agent/agent_hooks.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/agent/browser_provider.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/agent/browser_registry.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/agent/compaction_display.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/agent/context_breakdown.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/agent/conversation_compression_archive.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/agent/deadline.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/agent/delegation_context.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/agent/display.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/agent/message_content.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/agent/message_metadata.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/agent/provider_base.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/agent/proxy_sources/iron_proxy.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/agent/secret_scope.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/agent/ssl_verify.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/agent/terminal_env_registry.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/agent/transcript_repair.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/agent/vault_store.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/atlas_constants.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/atlas_policy.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/atlas_runtime.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/branch_summaries.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/config.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/kernel/loop.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/kernel/toolkit/title_generator.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/session_sync.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/session_titles.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/state/__init__.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/state/atlas_state.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/state/atlas_state_common.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/state/atlas_state_compression.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/state/atlas_state_coverage.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/state/atlas_state_dbfile.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/state/atlas_state_errors.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/state/atlas_state_fts.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/state/atlas_state_gateway.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/state/atlas_state_guard.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/state/atlas_state_health.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/state/atlas_state_holders.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/state/atlas_state_identity.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/state/atlas_state_ids.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/state/atlas_state_lockguard.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/state/atlas_state_lockowners.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/state/atlas_state_maintenance.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/state/atlas_state_messages.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/state/atlas_state_pidns.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/state/atlas_state_portability.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/state/atlas_state_profile_repair.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/state/atlas_state_readpool.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/state/atlas_state_registry.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/state/atlas_state_repair.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/state/atlas_state_rewind.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/state/atlas_state_schema.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/state/atlas_state_search.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/state/atlas_state_sessions.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/state/atlas_state_telegram.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/state/atlas_state_timeline.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/state/atlas_state_titles.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/state/atlas_state_tool_retries.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/state/atlas_state_usage.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/state/atlas_state_user_copy.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/state/atlas_state_wal.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/state/message_timestamps.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/state/sqlite_safe_read.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/state/startup_watchdog.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/state/timefmt.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/steer_dispatch.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/tool_registry.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/tools/arg_coercion.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/tools/bot_desktop/runtime.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/tools/browser_camofox.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/tools/browser_camofox_state.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/tools/browser_lightpanda.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/tools/browser_supervisor.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/tools/browser_supervisor_capture.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/tools/browser_supervisor_dialogs.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/tools/browser_supervisor_frames.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/tools/browser_tool.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/tools/browser_tool_cdp.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/tools/browser_tool_cloud.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/tools/browser_tool_eval_policy.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/tools/browser_tool_install.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/tools/browser_tool_lifecycle.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/tools/browser_tool_lightpanda_fallback.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/tools/browser_tool_origin.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/tools/browser_tool_session.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/tools/browser_tool_snapshot.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/tools/browser_tool_vision.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/tools/browser_use_cli.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/tools/budget_config.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/tools/credential_files.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/tools/env_passthrough.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/tools/environments/__init__.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/tools/environments/base.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/tools/environments/base_output.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/tools/environments/base_session_env.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/tools/environments/base_wait.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/tools/environments/daytona.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/tools/environments/docker.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/tools/environments/docker_egress.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/tools/environments/file_sync.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/tools/environments/local.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/tools/environments/local_env_policy.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/tools/environments/local_pythonpath.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/tools/environments/managed_modal.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/tools/environments/modal.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/tools/environments/remote_common.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/tools/environments/singularity.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/tools/environments/ssh.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/tools/environments/vercel_sandbox.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/tools/file_tools.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/tools/interrupt.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/tools/managed_tool_gateway.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/tools/metrics.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/tools/registry.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/tools/schema_sanitizer.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/engine/tools/spill_safety.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/tools/terminal_tool_config.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/tools/terminal_tool_macos_open.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/tools/terminal_tool_sudo.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/tools/tool_backend_helpers.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/tools/tool_search_catalog.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/tools/url_safety.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/tools/vision_tools_history_budget.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/engine/tools/website_policy.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/evolution/__init__.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/evolution/capability_diff.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/evolution/skill_curator.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/evolution/watcher.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/expert_harness.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/groups/__init__.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/groups/store.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/kanban.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/library/taxonomy.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/lsp/__init__.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/lsp/_proc.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/lsp/client.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/lsp/eventlog.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/lsp/manager.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/lsp/protocol.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/lsp/range_shift.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/lsp/reporter.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/lsp/servers.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/lsp/workspace.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/mcp/legacy_client.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/memory/__init__.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/memory/library/__init__.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/models/__init__.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/models/catalog.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/models/credential_pool/auth_recovery.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/models/credential_pool/custom_entries.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/models/credential_pool/selection.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/models/credentials.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/models/models_dev.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/models/providers/profile.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/models/providers/profiles_data.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/models/reasoning_effort.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/models/routes.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/plugins/runtime.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/review/engine.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/runtime/capability_bus.py	external-agent	保留：External Agents	第三方 Agent 后端、导入格式或集成开关；归为 External Agents 并保留。
+core/atlas/runtime/external_agents.py	external-agent	保留：External Agents	第三方 Agent 后端、导入格式或集成开关；归为 External Agents 并保留。
+core/atlas/runtime/history_adapters.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/safety/atlas_detection.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/safety/detection.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/safety/floors.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/safety/smart.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/safety/threat_patterns.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/safety/threats.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/scheduler/__init__.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/security/redaction/engine.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/server.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/skills/__init__.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/skills/activation.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/skills/market.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/skills/security_audit.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/tools/browser_use_compat.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/tools/local_execution.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/tools/media_generation_search.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/tools/output_limits.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/tools/output_truncate.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/tools/ssrf_transport.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/tools/terminal_scope.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/tools/x2/__init__.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/tools/x2/atlas_config_sync.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/tools/x2/browser.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/tools/x2/computer.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/tools/x2/fake_computer.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/tools/x2/registration.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/upstream/__init__.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/upstream/provenance.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/upstream/staging.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/upstream/watch.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/usage.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/usage_pricing.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/websearch/__init__.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/websearch/cache.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/websearch/common.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/websearch/keyless.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/websearch/providers/__init__.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/websearch/providers/_ddgs_worker.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/websearch/providers/base.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/websearch/providers/ddgs.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/websearch/providers/keyed.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/websearch/router.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/websearch/service.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/atlas/websearch/settings.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/workbench/__init__.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/atlas/workbench/store.py	internal-name	选择性改名/保留兼容 alias	Atlas 自有代码；选定内部标识改名，外部/兼容/来源引用保留。
+core/scripts/baseline_metrics.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/scripts/build_live_root.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/scripts/dsh_attempt_rollback_ui_probe.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/scripts/dsh_electron_attempt_backend.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/scripts/run_h1r_final_repeats.ps1	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/scripts/run_h1r_r6_gates.ps1	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/scripts/startup_probe.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/scripts/u35_check.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/scripts/w2_model_route_probe.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/conftest.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/fakes/__init__.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/fakes/fake_llm_provider.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/fakes/fake_mcp_server.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/fakes/k1_harness.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/storage/test_hpack13_14_admin.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/storage/test_hpack13_14_backup.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/storage/test_hpack13_14_recovery.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_agent.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_agent_run_phases.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_app_server_acp.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_app_server_sdk_subprocess_attempts.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_app_server_user_question_cancel.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_atlas_detection_windows.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/tests/test_atlas_execution_flags.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/tests/test_atlas_runtime.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_atlas_runtime_e2e.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_atlas_session_sync.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_atlas_threat_patterns.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/tests/test_autonomous_observability.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_backend_parity_wave2.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_backend_parity_wave4.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_backend_parity_wave7.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/tests/test_c1_inline_tools.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_c1_kanban_locking.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_c1_lifecycle_notifications.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_c1_lifecycle_runtime.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_c1_lifecycle_subtask.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_c1_lifecycle_titles.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_c1_recovery.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_c1_review_e2e.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_c1_tool_compat.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_c1_tool_notifications.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_c1_tool_policy.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_c1_websocket_acceptance.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_c4_wiring.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_c4r_lifecycle.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_c6_lsp_e2e.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_c6_lsp_wiring.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_c6_review.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_channels_dingtalk.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_channels_wecom.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_cli_headless.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_concurrency_isolation.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_conversation_timeline_route.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_desktop_entry.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_dsh_a_session_event_contract.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_engine_idle_maintenance_producer.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_engine_model_wiring.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_error_recovery.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/tests/test_evolution.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_gateway_integration.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_gateway_write_approval_e2e.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_goal_scheduler.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_k1_daily_paths.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_kernel_session_query_dispatch.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_kernel_volatile_context_projection.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_live_model_smoke.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_local_models_adapter.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_local_models_router.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_m1_offline_model_rows.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_mcp_server_atlas_sync.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_model_credentials.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_model_router.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_model_tokens.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_models.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_office_cli_convert.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_p18x_integrations.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_pack20_llm_retry_meter.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_pack44_cli_headless.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_projects.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_prompt_cache_boundary.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/tests/test_prompt_caching.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/tests/test_retry_decision_persistence.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_retry_recovery_state.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_run_replay_router.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_run_usage_aggregation_e2e.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_runtime_resources.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_safety_foundation.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/tests/test_safety_review_fixes.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_send_now_and_branch_summaries.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_session_migration.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_skill_sources_dsh.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_skills.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_skills_market.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_ssh_execution_world.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_subagent_settings.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_subagent_worktree.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_terminal_tool_dispatch.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_test_isolation.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_upstream.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/tests/test_verification_stop.py	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+core/tests/test_w5_s28_title_refresh.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_w6_skills_parity.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_web_tools.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_x2_browser.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/test_x2_computer.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+core/tests/tools/test_hpack54_credential_files.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+data/plugins/w4z5-evidence/.mcp.json	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+docs/ATLAS_BULK_UPSTREAM_INTEGRATION_CHECKLIST_WAVE1.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/CHANGES-AIPLAN-2026-09-26.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/UPSTREAM.md	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+docs/glm-hammer/plans/2026-11-13-atlas-dsh-foundations.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/parity/DSH-GAP-LEDGER.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/parity/F1-A.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/parity/F1-B.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/parity/F1-C.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/parity/F1-D.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/parity/F1-unassigned.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/parity/LEDGER-index.csv	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/parity/LEDGER.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/parity/OMNI-PLAN.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/parity/cards/A-TC-01.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/parity/cards/A-TC-01.task.md	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+docs/parity/cards/B-TC-01.task.md	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+docs/parity/cards/B-TC-02.task.md	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+docs/parity/cards/B-TC-03.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/parity/cards/B-TC-03.task.md	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+docs/parity/cards/B-TC-04.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/parity/cards/B-TC-04.task.md	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+docs/parity/cards/B-TC-05.task.md	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+docs/parity/cards/B-TC-06.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/parity/cards/B-TC-06.task.md	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+docs/parity/cards/B-TC-07.task.md	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+docs/parity/cards/B-TC-08.task.md	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+docs/parity/cards/B-TC-09.task.md	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+docs/parity/cards/B-TC-10.task.md	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+docs/parity/cards/C-TC-01.task.md	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+docs/parity/cards/C-TC-02.task.md	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+docs/parity/cards/C-TC-03.task.md	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+docs/parity/cards/C-TC-04.task.md	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+docs/parity/cards/C-TC-05.task.md	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+docs/parity/cards/C-TC-06.task.md	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+docs/parity/cards/D-TC-01.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/parity/cards/D-TC-01.task.md	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+docs/parity/cards/D-TC-02.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/parity/cards/D-TC-02.task.md	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+docs/parity/cards/D-TC-03.task.md	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+docs/parity/cards/D-TC-04.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/parity/cards/D-TC-04.task.md	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+docs/parity/cards/D-TC-05.task.md	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+docs/parity/cards/D-TC-06.task.md	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+docs/parity/cards/D-TC-07.task.md	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+docs/research/2026-09-30-landscape/00-roster.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/2026-09-30-landscape/03-deliverables.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/2026-09-30-landscape/04-memory-and-self-learning.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/2026-09-30-landscape/05-orchestration-and-models.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/2026-09-30-landscape/08-interaction-and-surfaces.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/2026-09-30-landscape/10-tracking-sources.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/2026-09-30-landscape/README.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/2026-09-agent-harness-landscape.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/2026-10-03-mega-latest/01-hermes.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/2026-10-03-mega-latest/06-skills-hubs.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/2026-10-03-mega-latest/core-refresh-map.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/2026-10-03-mega-latest/source-freeze.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/2026-10-03-persistent-atlas/00-source-selection.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/2026-10-03-persistent-atlas/integration-map.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/2026-10-03-persistent-atlas/lanes/r2-openclaw-heartbeat-cron.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/2026-10-03-persistent-atlas/lanes/r3-openclaw-node-computer.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/2026-10-03-persistent-atlas/lanes/r4-hermes-bots.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/2026-10-03-persistent-atlas/lanes/r5-hermes-channels.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/2026-10-03-persistent-atlas/lanes/r6-hermes-local-runtime.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/2026-10-03-persistent-atlas/lanes/r7-dbos-atlas-durable.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/2026-10-03-persistent-atlas/lanes/r8-skills-workshop.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/2026-10-03-persistent-atlas/lanes/r9-atlas-architecture.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/2026-10-03-persistent-atlas/p11-acceptance-map.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/2026-10-03-persistent-atlas/source-freeze.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/archive/PARITY.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/archive/PLAN.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/archive/audit/ATLAS-FULL-AUDIT-2026-10-15.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/archive/audit/ATLAS-GEMINI-RUNTIME-AUDIT-2026-10-15.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/archive/audit/BACKEND-AUDIT-2026-10-14.md	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+docs/research/archive/engine/GAPS.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/archive/memory/HANDOFF-2026-10-14.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/archive/memory/PURGE-TASKBOOK.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/archive/memory/QUESTIONS.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/archive/plan/00-MASTER-PLAN.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/archive/plan/CORE-PARITY.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/archive/plan/DATA-OWNERS.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/archive/plan/ENGINE-V1.md	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+docs/research/archive/plan/EXECUTION-GUIDE.md	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+docs/research/archive/plan/FEATURE-F1.md	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+docs/research/archive/plan/FEEL-1.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/archive/plan/FINAL-REVIEW.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/archive/plan/ROADMAP-TO-PRODUCT.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/archive/plan/SOURCE-MAP.md	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+docs/research/archive/plan/UNIFIED-MEMORY/00_master_task.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/archive/plan/UNIFIED-MEMORY/02_wave_tasks.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/archive/plan/UNIFIED-MEMORY/03_source_porting.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/archive/plan/UNIFIED-MEMORY/04_source_locks.json	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/archive/plan/UNIFIED-MEMORY/06_handoff.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/archive/plan/UNIFIED-MEMORY/07_taskbook_audit.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/archive/plan/UNIFIED-MEMORY/audit-verdicts.json	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/archive/plan/UNIFIED-MEMORY/authority-map.json	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/archive/plan/UPGRADE-W1/P1-baseline.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/archive/plan/UPGRADE-W1/P1-mcp-stateless.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/archive/plan/UPGRADE-W1/phase1-p0-2-stateless-mcp.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/archive/plan/USAGE-FEEDBACK.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/archive/plan/VENDORED.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/archive/superpowers-plans/2026-10-12-session-runtime-root-fix.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+docs/research/archive/ui/REDESIGN-2026-10.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+frontend/e2e/deliverables-pack10.mjs	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+frontend/e2e/desktop-ipc.mjs	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+frontend/e2e/t6-16-renderer-boot.mjs	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+frontend/e2e/w7-gui-smoke.mjs	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+frontend/e2e/w8-gui-final.mjs	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+frontend/e2e/w8-gui-smoke.mjs	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+frontend/scripts/build-backend.mjs	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+frontend/scripts/shots/c6.mjs	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+frontend/scripts/shots/seed_shots.py	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+frontend/src/renderer/components/ImportPanel.tsx	external-agent	保留：External Agents	第三方 Agent 后端、导入格式或集成开关；归为 External Agents 并保留。
+frontend/src/renderer/components/RunSetupMenu.tsx	external-agent	保留：External Agents	第三方 Agent 后端、导入格式或集成开关；归为 External Agents 并保留。
+frontend/src/renderer/pages/IntegrationPanel.tsx	external-agent	保留：External Agents	第三方 Agent 后端、导入格式或集成开关；归为 External Agents 并保留。
+frontend/src/renderer/services/locales/en-US.ts	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+scripts/atlas-update.mjs	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+skills/SKILL-FORMAT.md	docs-task-history	归档/保留历史	历史或辅助资料，按用途归档并保留。
+tasks/C5-CONTRACT.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/CURRENT.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/HANDOFF.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/ZCODE-CURRENT.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/archive/hermes-history/ATLAS-C1-HERMES-CORE.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/archive/hermes-history/ATLAS-C1-HERMES-CORE.result.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/archive/hermes-history/ATLAS-C1-HERMES-CORE.review.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/archive/hermes-history/ATLAS-O1-HERMES-PARITY.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/archive/hermes-history/ATLAS-U0-HERMES-UPSTREAM-SYNC.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/archive/hermes-history/ATLAS-U0-HERMES-UPSTREAM-SYNC.result.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/BEYOND-DSH-VERIFICATION-01.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/BEYOND-DSH-VERIFICATION-02.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/BEYOND-DSH-VERIFICATION-03.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/BEYOND-DSH-VERIFICATION-04.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/BEYOND-DSH-VERIFICATION-08.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/atomic/batches/T2-SDK-APPSERVER-FALLBACK-REPLAY-035.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/atomic/batches/T2-SDK-CLI-ATTEMPT-REPLAY-011.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/final-20261120/Atlas-DSH-双向全量-行为视图-20261120.tsv	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/final-20261120/Atlas-DSH-双向全量对照表-20261120.tsv	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/final-20261120/Atlas-DSH-完整对照表-20261120.tsv	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/final-20261120/Atlas-DSH-施工单-20261120.tsv	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/final-20261120/Atlas-DSH-施工单-P2.tsv	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/final-20261120/_atlas_py_decls.jsonl	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+tasks/dsh-parity/final-20261120/w8-ctl/compare_failures.py	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/final-20261120/w8-ctl/final-pytest-g1.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/final-20261120/w8-ctl/final-pytest-g2.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/final-20261120/w8-ctl/final-pytest-g3.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/final-20261120/w8-ctl/final-pytest-g4.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/final-20261120/w8-ctl/first-run-raw/final-pytest-g1.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/final-20261120/w8-ctl/first-run-raw/final-pytest-g2.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/final-20261120/w8-ctl/first-run-raw/final-pytest-g3.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/final-20261120/w8-ctl/first-run-raw/final-pytest-g4.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/final-20261120/zcode-20261124/Atlas-DSH-功能表-ZCode-20261124.tsv	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/final-20261120/zcode-20261124/evidence/D/RT-SDK-CANCEL-E2E-01.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/final-20261120/zcode-20261124/工位A-结果.tsv	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/final-20261120/zcode-20261124/工位B-施工清单-20261124.tsv	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/final-20261120/zcode-20261124/工位D-施工清单-20261124.tsv	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/final-20261120/zcode-20261124/工位D-结果.tsv	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/integration-20261123/BASELINE-20261123.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/waves/RESULT-W5.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/waves/RESULT3-X2.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/waves/logs/V1.log	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+tasks/dsh-parity/waves/logs/V10.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/waves/logs/V2.log	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+tasks/dsh-parity/waves/logs/V3.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/waves/logs/V4.log	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+tasks/dsh-parity/waves/logs/V5.log	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+tasks/dsh-parity/waves/logs/V6.log	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+tasks/dsh-parity/waves/logs/V7.log	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+tasks/dsh-parity/waves/logs/V8.log	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+tasks/dsh-parity/waves/logs/V9.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/waves/logs/W1.log	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+tasks/dsh-parity/waves/logs/W10.log	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+tasks/dsh-parity/waves/logs/W11.log	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+tasks/dsh-parity/waves/logs/W12.log	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+tasks/dsh-parity/waves/logs/W13.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/waves/logs/W14.log	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+tasks/dsh-parity/waves/logs/W15.log	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+tasks/dsh-parity/waves/logs/W16.log	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+tasks/dsh-parity/waves/logs/W2.log	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+tasks/dsh-parity/waves/logs/W3.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/waves/logs/W4.log	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+tasks/dsh-parity/waves/logs/W5.log	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+tasks/dsh-parity/waves/logs/W6.log	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+tasks/dsh-parity/waves/logs/W7.log	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+tasks/dsh-parity/waves/logs/W8.log	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+tasks/dsh-parity/waves/logs/W9.log	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+tasks/dsh-parity/waves/logs3-X4.log	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+tasks/dsh-parity/waves/logs3-X5.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/waves/logs3-X6.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/waves/logs3-X7.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/waves/logs4-Z1/pytest-c1-baseline.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/waves/logs4-Z1/pytest-z1-final.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/waves/logs4-Z1/pytest-z1-round1.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/waves/logs4-Z1/pytest-z1-round4.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/ATLAS-MAP.tsv	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/PROGRESS.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/exec06-17fail-baseline-curtests.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/exec06-17fail-baseline-productcode-6fails.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/exec06-f09-skill-sources-20261118.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/exec06-worktree-api-snapshot-regen.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/pair-inflight-mcp-ssh.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/pair-mcp-failures-sanitized.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/pair2-clean-f0567.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/pair2-inflight-f0567.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par07-c.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par07-d.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par08-c-baseline-fail.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par08-c-lsp-baseline.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par08-c-regression.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par08-c.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par08-d-baseline.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par08-d-live-openapi.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par08-d-runs.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par08-d-snapshot-delta.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par08-d-snapshot-match.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par08-d-snapshot-regen.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par08-e-baseline.diff	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par08-e-py311.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par08-e-wire311.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par08-e-wire314.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par09-d2-baseline.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par09-d2-final.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par09-d2-snapshot-match.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par09-f09-pytest-existing.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par09-mcp-bad-initialize.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par09-mcp-disabled.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par09-mcp-f09b-replay.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par09-mcp-immediate-exit.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par09-mcp-lifecycle.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par09-mcp-missing-command.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par09-mcp-node-bundled.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par09-mcp-partial-failure.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par09-mcp-stop-during-start.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par09-mcp.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par10-t1-pytest.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par10-t1-regression-detail.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par10-t1-regression-pristine.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par10-t1-regression.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par10-t1.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par10-t2-installer-payload.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par10-t3.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par10-t5-baseline-kill.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par10-t5-concurrent-restart.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par10-t5-concurrent-stop-restart.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par10-t5-disabled-no-spawn.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par10-t5-exhaustion.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par10-t5-node-bundled.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par10-t5-recovery.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par10-t5-stop-during-recovery.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par10-t5.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par10-t6-1.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par10-t6-13.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par10-t6-15.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par10-t6-18.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par10-t6-2.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par10-t6-22-probe.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par10-t6-22.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par10-t6-23-rc5-residual.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par10-t6-3-driver-concurrent-restart.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par10-t6-3-driver-concurrent-stop-restart.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par10-t6-3-driver-disabled-no-spawn.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par10-t6-3-driver-exhaustion.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par10-t6-3-driver-node-bundled-v22.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par10-t6-3-driver-node-bundled-v24.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par10-t6-3-driver-recovery.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par10-t6-3-driver-stop-during-recovery.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par10-t6-3-lifecycle-baseline060071ab.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par10-t6-3-lifecycle-fixed.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par10-t6-3-lifecycle-repeats.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par10-t6-3-lifecycle-t5code-prefix.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par10-t6-3-source-hashes.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par10-t6-3.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par10-t6-4.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par10-t6-5-backend-blocker.txt	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par10-t6-5-dist-win.txt	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par10-t6-6.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par10-t6-7.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par10-t6-8.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/par10-t6-9.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/zcode-exec06-skill-sources.diff	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/zcode-par07-c-skill-wiring.diff	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/dsh-parity/zcode-glm-20261118/evidence/zcode-par07-e-sdk-cancel.diff	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/remediation/R1-REPORT-20261122.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/remediation/R2-REPORT-20261122.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/remediation/R2-TASKBOOK-20261122.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/remediation/R3-REPORT-20261122.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/remediation/R3-RETIRED-TESTS.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/remediation/R3-TASKBOOK-20261122.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/remediation/gate/w9-g2-first.log	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/results/ATLAS-C1R-FINISH.result.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/results/ATLAS-C2-TOOLS-CONTEXT.result.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/results/ATLAS-C3-SESSION-INTERACTION.result.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/results/ATLAS-C3R-FINISH.result.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/results/ATLAS-C4-EXTENSIONS.result.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/results/ATLAS-C5-C6A-INTEGRATION.result.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/results/ATLAS-C5-ZCODE-PARALLEL.result.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/results/ATLAS-C6-CODING-POLISH.result.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/results/ATLAS-C6A-LSP-CORE-PARALLEL.result.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/results/ATLAS-ENGINE-V1.result.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/results/ATLAS-ENGINE-V2-B.result.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/results/ATLAS-ENGINE-V3.result.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/results/ATLAS-H1-CORE-HARDENING.progress.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/results/ATLAS-H1-CORE-HARDENING.result.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/results/ATLAS-H1-H8-lifespan-spec.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/results/ATLAS-H1-baseline.json	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/results/ATLAS-H1-host-wip.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/results/ATLAS-H1R-R6-TEST-INVENTORY.json	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/results/ATLAS-H1R-R6-TEST-PLAN.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/results/ATLAS-MEGA-LATEST-DAILY-READY.result.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/results/ATLAS-MEGA-PERSISTENT-ALWAYS-ON.result.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/results/ATLAS-W06-FOUNDATION-SAFETY.result.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/results/ATLAS-W07-ORCHESTRATION.result.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/results/CODEX-ATLAS-BACKEND-PARITY-WAVE4.result.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/results/CODEX-ATLAS-CAPABILITY-ENRICHMENT-WAVE1.result.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/results/CODEX-ATLAS-INTEGRATION-DEBUG-WAVE1.result.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/results/CODEX-ATLAS-P18X-BULK-UPSTREAM-INTEGRATION-WAVE1.result.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/results/CODEX-ATLAS-PRODUCT-GAPS-CLOSEOUT-WAVE1.result.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/results/CODEX-ATLAS-REAL-WORLD-AGENT-E2E-WAVE1.result.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/results/FEATURE-F1-B.result.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/results/FEATURE-F1-D.result.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/reviews/ATLAS-C1R-FINISH.review.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/reviews/ATLAS-C2-TOOLS-CONTEXT.review.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/reviews/ATLAS-C3-SESSION-INTERACTION.review.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/reviews/ATLAS-C3R-FINISH.review.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/reviews/ATLAS-C4-EXTENSIONS.review.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/reviews/ATLAS-C5-ZCODE-PARALLEL.review.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/reviews/ATLAS-C6-CODING-POLISH.review.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/reviews/ATLAS-C6A-LSP-CORE-PARALLEL.review.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/reviews/ATLAS-MEGA-LATEST-DAILY-READY.review.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/reviews/ATLAS-W06-FOUNDATION-SAFETY.review.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/reviews/BOOT-1-core.result.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/reviews/BOOT-1.review.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/reviews/CODEX-ATLAS-BACKEND-PARITY-WAVE4.review.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/reviews/CODEX-ATLAS-CAPABILITY-ENRICHMENT-WAVE1.review.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/reviews/CODEX-ATLAS-INTEGRATION-DEBUG-WAVE1.review.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/reviews/CODEX-ATLAS-P18X-BULK-UPSTREAM-INTEGRATION-WAVE1.review.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/reviews/CODEX-ATLAS-REAL-WORLD-AGENT-E2E-WAVE1.review.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/taskbooks/ATLAS-BOOT-1-OWN-ENGINE-FAST-START.md	provenance	保留：来源归属	上游来源或许可证记录；保留仓库、提交 SHA 和归属。
+tasks/taskbooks/ATLAS-C1R-FINISH.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/taskbooks/ATLAS-C2-TOOLS-CONTEXT.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/taskbooks/ATLAS-C3-SESSION-INTERACTION.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/taskbooks/ATLAS-C3R-FINISH.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/taskbooks/ATLAS-C4-EXTENSIONS.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/taskbooks/ATLAS-C5-C6A-INTEGRATION.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/taskbooks/ATLAS-C5-MODELS.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/taskbooks/ATLAS-C5-ZCODE-PARALLEL.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/taskbooks/ATLAS-C5R-ZCODE-FINISH.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/taskbooks/ATLAS-C6-CODING-POLISH.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/taskbooks/ATLAS-C6A-LSP-CORE-PARALLEL.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/taskbooks/ATLAS-C6R-FINISH.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/taskbooks/ATLAS-H1-CORE-HARDENING.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/taskbooks/ATLAS-H1R-FINISH.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/taskbooks/ATLAS-H1R2-ZCODE-FINISH.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/taskbooks/ATLAS-H1R3-CODEX-FINISH.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/taskbooks/ATLAS-H1R4-ZCODE-FINISH.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/taskbooks/ATLAS-K1-PRELAUNCH-CHECK.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/taskbooks/ATLAS-MEGA-LATEST-DAILY-READY.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/taskbooks/ATLAS-MEGA-PERSISTENT-ALWAYS-ON.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/taskbooks/ATLAS-MEGA-PERSISTENT-CLOSEOUT.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/taskbooks/ATLAS-MEGA-R.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/taskbooks/ATLAS-R1-RELEASE.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/taskbooks/ATLAS-T1-HEAD-TO-HEAD.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/taskbooks/ATLAS-U1-LATEST-BEST-REFRESH.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/taskbooks/ATLAS-W06-FOUNDATION-SAFETY.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/taskbooks/ATLAS-W07-ORCHESTRATION.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/taskbooks/ATLAS-W07B-ORCHESTRATION-COMPLETION.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/taskbooks/ATLAS-W08-CONNECT-WORLD.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/taskbooks/ATLAS-W09-COMPUTER-BROWSER.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/taskbooks/ATLAS-W10-DEVICES-DELIVERABLES.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/taskbooks/ATLAS-W11-EFFICIENCY-SKILLS-CODING.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/taskbooks/ATLAS-W12-SELF-EVOLUTION.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/taskbooks/ATLAS-W13-COMPLETION.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/taskbooks/ATLAS-X-EXTERNAL-PHASE.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/taskbooks/ATLAS-X2-COMPUTER-BROWSER.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/taskbooks/ATLAS-X4-SKILL-MARKET.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/taskbooks/CODEX-ATLAS-BACKEND-PARITY-WAVE4.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/taskbooks/CODEX-ATLAS-BACKEND-PARITY-WAVE6.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/taskbooks/CODEX-ATLAS-CAPABILITY-ENRICHMENT-WAVE1.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/taskbooks/CODEX-ATLAS-INTEGRATION-DEBUG-WAVE1.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/taskbooks/CODEX-ATLAS-P18B-FIX1-REAL-MOUSE-INJECTION-AND-E2E-CLOSEOUT.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/taskbooks/CODEX-ATLAS-PRODUCT-GAPS-CLOSEOUT-WAVE1.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/taskbooks/CODEX-ATLAS-REAL-WORLD-AGENT-E2E-WAVE1.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/taskbooks/LIBRARY-WEBGPT-COLLECT.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。
+tasks/taskbooks/RESEARCH-1-deep-research.md	docs-task-history	归档/保留历史	历史研究、计划、任务或运行记录；保留历史并移出产品文档入口。

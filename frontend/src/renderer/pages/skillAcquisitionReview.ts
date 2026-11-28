@@ -1,3 +1,4 @@
+import { t } from '../services/i18n';
 export type SecurityGate = 'PASS' | 'WARN' | 'BLOCK';
 export type CanonicalDependency = { kind: string; name: string; requested?: string | null };
 
@@ -23,12 +24,12 @@ export function formatCanonicalDependencies(dependencies: CanonicalDependency[])
 
 export function localPackageReviewState(state: 'new_skill' | 'exact_version_conflict' | 'update_candidate') {
   if (state === 'exact_version_conflict') {
-    return { message: '同名同版本已存在；不会覆盖 Registry 或文件。', action: '已存在同版本', canProceed: false };
+    return { message: t("同名同版本已存在；不会覆盖 Registry 或文件。"), action: '已存在同版本', canProceed: false };
   }
   if (state === 'update_candidate') {
-    return { message: '这是更新/降级候选，将进入现有 lifecycle 更新/降级审批。', action: '经现有 lifecycle 审批更新/降级', canProceed: true };
+    return { message: t("这是更新/降级候选，将进入现有 lifecycle 更新/降级审批。"), action: '经现有 lifecycle 审批更新/降级', canProceed: true };
   }
-  return { message: '新 Skill 导入候选。', action: '经 lifecycle 审批导入', canProceed: true };
+  return { message: t("新 Skill 导入候选。"), action: '经 lifecycle 审批导入', canProceed: true };
 }
 
 export function lifecycleUpdateAction(currentVersion: string, incomingVersion: string): 'update' | 'downgrade' {
@@ -55,7 +56,7 @@ export async function approveSkillInstallation(
   });
   const approval = await approvalResponse.json() as ApprovalResponse;
   if (!approvalResponse.ok || !approval.install_authorization) {
-    throw new Error(approval.detail ?? '无法记录明确批准');
+    throw new Error(approval.detail ?? t("无法记录明确批准"));
   }
   return fetcher(`${apiBaseUrl}/api/skill-catalog/install`, {
     method: 'POST',

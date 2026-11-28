@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import re
 import shlex
@@ -66,6 +67,38 @@ _MATCH_FIELDS = {
 }
 _EXACT_MATCHER = re.compile(r"^[A-Za-z0-9_\- ,|]*$")
 _ASYNC_HOOK_TASKS: set[asyncio.Task[Any]] = set()
+logger = logging.getLogger(__name__)
+
+
+async def _persist_hook_run(
+    payload: Mapping[str, Any], log_entry: Mapping[str, Any], *,
+    home: str | Path | None = None,
+) -> None:
+    """Journal one executed hook next to its live ``hook.ran`` event.
+
+    Live events only exist for the streaming run; the session journal is what a
+    reopened conversation reads.  Recording must never fail or delay a turn
+    beyond the append itself, so every failure is swallowed here and inside
+    :func:`atlas.runtime.hook_history.record_hook_run`.
+    """
+    conversation_id = str(
+        payload.get("conversation_id") or payload.get("session_id") or ""
+    ).strip()
+    if not conversation_id:
+        return
+    run_id = str(payload.get("run_id") or log_entry.get("run_id") or "").strip()
+    try:
+        from atlas.runtime.hook_history import record_hook_run
+
+        await asyncio.to_thread(
+            record_hook_run, home, conversation_id, run_id, dict(log_entry),
+        )
+    except Exception:  # noqa: BLE001 - history must never fail a hook turn
+        logger.warning(
+            "hook_history.record_failed",
+            extra={"conversation_id": conversation_id, "run_id": run_id},
+            exc_info=True,
+        )
 
 
 def _track_async_hook(task: asyncio.Task[Any]) -> None:
@@ -513,9 +546,15 @@ def _substitute(value: str, replacements: Mapping[str, str]) -> str:
 
 async def execute_claude_hooks(
     hooks: Iterable[Mapping[str, Any]], event: str, payload: Mapping[str, Any], *,
-    cwd: str | None = None, emit: Any = None,
+    cwd: str | None = None, emit: Any = None, home: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Execute normalized Claude command hooks and combine event decisions."""
+    """Execute normalized Claude command hooks and combine event decisions.
+
+    ``home`` is the Atlas data root the durable hook history is written under
+    (defaults to :data:`atlas.config.DATA_ROOT`).  Recording happens only when
+    a live ``emit`` sink and a conversation identity are present, so a
+    configuration test cannot create journal rows for a fake session.
+    """
     result: dict[str, Any] = {
         "blocked": False, "reason": "", "updated_input": None,
         "additional_context": "", "continue": None, "logs": [],
@@ -526,7 +565,7 @@ async def execute_claude_hooks(
     for group in hooks:
         if group.get("event") != event or not _matches(group.get("matcher"), event, event_payload):
             continue
-        for spec in group.get("hooks", []):
+        for spec_index, spec in enumerate(group.get("hooks", [])):
             if not isinstance(spec, Mapping) or spec.get("type", "command") != "command":
                 continue
             if not _matches_if(spec.get("if"), event, event_payload):
@@ -639,6 +678,19 @@ async def execute_claude_hooks(
             }
             result["logs"].append(log)
             if emit:
+                # History first: a client that reloads right after seeing the
+                # live event must find the same execution in the journal. The
+                # journal payload is a whitelisted copy; the live log keeps its
+                # existing shape and event order.
+                await _persist_hook_run(
+                    event_payload,
+                    {
+                        **log,
+                        "hook_id": group.get("id") or "",
+                        "attempt": spec_index + 1,
+                    },
+                    home=home,
+                )
                 maybe_awaitable = emit("hook.ran", log)
                 if asyncio.iscoroutine(maybe_awaitable):
                     await maybe_awaitable
@@ -965,7 +1017,13 @@ class HookStore:
         claude_hooks: Iterable[Mapping[str, Any]] = (),
         bridge_event_alias: bool = True,
         workspace_hook_trust: Any = None,
+        home: str | Path | None = None,
     ) -> dict[str, Any]:
+        """Run every matching hook for one lifecycle event.
+
+        ``home`` is forwarded to the durable hook history writer (defaults to
+        :data:`atlas.config.DATA_ROOT`); it never changes which hooks run.
+        """
         blocked = {"blocked": False, "reason": "", "updated_input": None,
                    "additional_context": "", "continue": None, "logs": [],
                    "updated_tool_output": None, "feedback": "", "permission_decision": None,
@@ -1033,6 +1091,7 @@ class HookStore:
             self._record(log)
             blocked["logs"].append(log)
             if emit:
+                await _persist_hook_run(payload, log, home=home)
                 maybe_awaitable = emit("hook.ran", log)
                 if asyncio.iscoroutine(maybe_awaitable):
                     await maybe_awaitable
@@ -1044,7 +1103,7 @@ class HookStore:
             return blocked
         if claude_event:
             result = await execute_claude_hooks(
-                claude_hooks_to_run, claude_event, payload, cwd=cwd, emit=emit,
+                claude_hooks_to_run, claude_event, payload, cwd=cwd, emit=emit, home=home,
             )
             for log in result["logs"]:
                 self._record(log)

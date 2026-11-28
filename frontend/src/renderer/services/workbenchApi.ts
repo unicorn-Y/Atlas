@@ -1,3 +1,4 @@
+import { t } from './i18n';
 /** 工作台（挂件）后端接口：/api/workbench/*、/ws/workbench/*。 */
 
 export type WorkbenchMode = 'acp' | 'terminal' | 'command';
@@ -36,11 +37,11 @@ async function call<T>(base: string, path: string, init?: RequestInit): Promise<
   try {
     response = await fetch(`${base}${path}`, { ...init, headers: { 'Content-Type': 'application/json', ...init?.headers } });
   } catch {
-    throw new Error('连不上 Atlas 后端');
+    throw new Error(t("连不上 Atlas 后端"));
   }
   if (!response.ok) {
     const body = await response.json().catch(() => ({})) as { detail?: unknown };
-    throw new Error(typeof body.detail === 'string' ? body.detail : `请求失败（HTTP ${response.status}）`);
+    throw new Error(typeof body.detail === 'string' ? body.detail : t(`请求失败（HTTP ${response.status}）`));
   }
   return response.json() as Promise<T>;
 }

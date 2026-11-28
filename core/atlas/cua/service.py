@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from .audit import AuditLog
+from .broker import BrokerPeer, HelperBroker
 from .drivers import sdk_manifest
 from .drivers.base import CuaDriver
 from .drivers.fake import FakeCuaDriver
@@ -31,6 +32,7 @@ from .drivers.sdk_manifest import SdkManifest
 from .drivers.windows import WindowsCuaDriver
 from .errors import (
     CUA_ACTION_BUSY,
+    CUA_BROKER_UNAVAILABLE,
     CUA_CANCELLED,
     CUA_DRIVER_UNSUPPORTED,
     CUA_PERMISSION_DENIED,
@@ -41,6 +43,7 @@ from .errors import (
     CuaError,
     CuaPermissionError,
 )
+from .helper_lifecycle import DEFAULT_HELPER_ID
 from .leases import DriverFactory, DriverLease, LeaseManager
 from .permissions import Grant, PermissionStateMachine
 
@@ -62,9 +65,18 @@ WRITE_ACTIONS = frozenset(
         "focus_window",
         "window_action",
         "write_clipboard",
+        "open_application",
     }
 )
-READ_ACTIONS = frozenset({"screenshot", "window_list", "read_clipboard"})
+READ_ACTIONS = frozenset(
+    {
+        "screenshot",
+        "window_list",
+        "read_clipboard",
+        "ax_tree",
+        "locate_element",
+    }
+)
 DRIVER_METHODS = WRITE_ACTIONS | READ_ACTIONS
 
 #: Drivers whose transport is asynchronous (MCP/SDK). ``execute`` dispatches
@@ -158,6 +170,8 @@ class CuaService:
         audit_max_events: int = 1024,
         stop_grace_seconds: float = 2.0,
         async_drivers: set[str] | None = None,
+        helper_broker: HelperBroker | None = None,
+        helper_id: str = DEFAULT_HELPER_ID,
     ) -> None:
         self.permissions = PermissionStateMachine(
             mode=permission_mode,
@@ -186,6 +200,8 @@ class CuaService:
         self._manifests: dict[str, dict[str, Any]] = {}
         self._manifest_lock = threading.RLock()
         self._closed = False
+        self.helper_broker = helper_broker
+        self.helper_id = str(helper_id or DEFAULT_HELPER_ID)
 
     # ------------------------------------------------------------------
     # Permission surface
@@ -295,6 +311,127 @@ class CuaService:
             permit.generation,
             cancel_event=permit.cancel_event,
             require_approved=permit.write or permit.grant is not None,
+        )
+
+    # ------------------------------------------------------------------
+    # Helper broker authentication
+    # ------------------------------------------------------------------
+    def attach_helper_broker(self, broker: HelperBroker | None) -> None:
+        """Install/replace the broker used for sidecar helper routing."""
+        self.helper_broker = broker
+
+    def authorize_helper_route(
+        self,
+        session_id: str,
+        grant_id: str | None,
+        *,
+        token: str,
+        peer: BrokerPeer | dict[str, Any] | None,
+        write: bool = True,
+        window_id: int | None = None,
+        scope: str = "helper",
+        consume: bool = True,
+    ) -> ActionPermit:
+        """Authorize a helper route: permission grant + one-time broker token.
+
+        Both gates are mandatory and fail closed:
+
+        * the existing permission state machine decides whether this session
+          may perform the action at all (generation-fenced);
+        * the broker token binds the helper id, launcher identity/pid, scope and
+          session, and is consumed exactly once.  Missing peer/launcher proof
+          is refused before a permit is returned.
+
+        The returned permit is checkpointed immediately so a revoke that raced
+        this call aborts it before dispatch.
+        """
+        broker = self.helper_broker
+        if broker is None:
+            raise CuaPermissionError(
+                CUA_BROKER_UNAVAILABLE,
+                "No CUA helper broker is configured; helper routing is unavailable.",
+            )
+        permit = self.authorize(
+            session_id, grant_id, write=write, window_id=window_id
+        )
+        broker.verify(
+            token,
+            helper_id=self.helper_id,
+            peer=peer,
+            session_id=session_id,
+            scope=scope,
+            generation=permit.generation,
+            consume=consume,
+        )
+        permit.checkpoint()
+        return permit
+
+    def mint_helper_token(
+        self,
+        session_id: str,
+        grant_id: str | None,
+        *,
+        launcher_pid: int,
+        launcher_identity: str,
+        helper_id: str | None = None,
+        write: bool = True,
+        window_id: int | None = None,
+        scope: str = "helper",
+        ttl_seconds: float | None = None,
+    ) -> dict[str, Any]:
+        """Mint a one-time route token bound to the current grant generation.
+
+        The permission state machine is checked *before* minting, so an
+        unapproved or revoked session never receives a token.  The token also
+        carries ``permit.generation``; a later revoke bumps the generation and
+        both gates reject it.
+        """
+        broker = self.helper_broker
+        if broker is None:
+            raise CuaPermissionError(
+                CUA_BROKER_UNAVAILABLE,
+                "No CUA helper broker is configured; helper routing is unavailable.",
+            )
+        permit = self.authorize(
+            session_id, grant_id, write=write, window_id=window_id
+        )
+        token = broker.mint(
+            helper_id=str(helper_id or self.helper_id),
+            launcher_pid=launcher_pid,
+            launcher_identity=launcher_identity,
+            session_id=session_id,
+            scope=scope,
+            generation=permit.generation,
+            ttl_seconds=ttl_seconds,
+        )
+        return {
+            **token.as_dict(include_token=True),
+            "grant_id": permit.grant.grant_id if permit.grant else None,
+            "write": permit.write,
+        }
+
+    def verify_helper_token(
+        self,
+        token: str,
+        *,
+        peer: BrokerPeer | dict[str, Any] | None,
+        session_id: str | None = None,
+        consume: bool = False,
+    ) -> Any:
+        """Verify a token without granting permission (diagnostics only)."""
+        broker = self.helper_broker
+        if broker is None:
+            raise CuaError(
+                CUA_BROKER_UNAVAILABLE,
+                "No CUA helper broker is configured.",
+            )
+        return broker.verify(
+            token,
+            helper_id=self.helper_id,
+            peer=peer,
+            session_id=session_id,
+            scope="helper",
+            consume=consume,
         )
 
     # ------------------------------------------------------------------
@@ -538,6 +675,80 @@ class CuaService:
             driver_name=driver_name,
         )
 
+    async def run_helper_guarded(
+        self,
+        session_id: str,
+        grant_id: str | None,
+        action_fn: ActionCallable,
+        *,
+        token: str,
+        peer: BrokerPeer | dict[str, Any] | None,
+        action: str = "helper_action",
+        write: bool = True,
+        window_id: int | None = None,
+        driver_name: str = "helper",
+        consume: bool = True,
+    ) -> Any:
+        """Run one broker-routed helper action under grant + token + lease.
+
+        The token is verified and consumed before the driver lease is acquired;
+        no helper driver is registered until an officially signed helper is
+        installed, so this currently fails closed with
+        ``CUA_DRIVER_UNAVAILABLE`` after the authentication checks.
+        """
+        if self._closed:
+            raise CuaError(CUA_CANCELLED, "Computer Use runtime is shutting down.")
+        write = write or action in WRITE_ACTIONS
+        permit = self.authorize_helper_route(
+            session_id,
+            grant_id,
+            token=token,
+            peer=peer,
+            write=write,
+            window_id=window_id,
+            consume=consume,
+        )
+        self._assert_idle(session_id)
+        lease = self._action_lease(session_id, driver_name)
+        if not lease.action_lock.acquire(blocking=False):
+            self._release_busy_lease(lease)
+            raise CuaDriverError(CUA_ACTION_BUSY, _BUSY_MESSAGE)
+        active: ActiveAction | None = None
+        previous_guard = lease.driver.guard
+
+        def guard() -> None:
+            permit.checkpoint()
+            if previous_guard is not None:
+                previous_guard()
+
+        lease.driver.guard = guard
+        failed = True
+        try:
+            active = self._enter_action(session_id, action, permit, lease)
+            result = await asyncio.to_thread(action_fn, guard, lease.driver)
+            permit.checkpoint()
+            failed = False
+            return result
+        except asyncio.CancelledError:
+            permit.cancel()
+            raise
+        except CuaAbortError:
+            permit.cancel()
+            raise
+        finally:
+            lease.driver.guard = previous_guard
+            try:
+                lease.driver.release_input()
+            except (OSError, RuntimeError, ValueError, CuaError):
+                pass
+            if active is not None:
+                self._leave_action(active)
+            lease.action_lock.release()
+            if failed:
+                self._abort_lease(session_id, driver_name)
+            else:
+                self._release_action_reference(lease)
+
     # ------------------------------------------------------------------
     # Stop / kill switch
     # ------------------------------------------------------------------
@@ -581,6 +792,11 @@ class CuaService:
         with self._lock:
             for key in [key for key in self._baseline if key[0] == session_id]:
                 self._baseline.discard(key)
+        broker_revoked = (
+            self.helper_broker.revoke_session(session_id)
+            if self.helper_broker is not None
+            else 0
+        )
         return {
             **revoked,
             "stopped": True,
@@ -588,6 +804,7 @@ class CuaService:
             "inflight_settled": settled,
             "driver_stop_supported": interrupted,
             "leases_closed": closed,
+            "broker_tokens_revoked": broker_revoked,
         }
 
     async def revoke(self, session_id: str, *, reason: str = "revoke") -> dict[str, Any]:
@@ -731,6 +948,8 @@ class CuaService:
         with self._lock:
             active = [item.as_dict() for item in self._active.values()]
             baseline = sorted(self._baseline)
+        from .capabilities import cua_capabilities
+
         return {
             "mode": self.permissions.mode,
             "manual_approval": bool(self.permissions.manual_approval),
@@ -741,6 +960,12 @@ class CuaService:
             "active_actions": active,
             "permissions": self.permissions.status(),
             "audit": self.permissions.audit_events(limit=25),
+            "helper_broker": (
+                self.helper_broker.status()
+                if self.helper_broker is not None
+                else {"enabled": False, "available": False}
+            ),
+            "capabilities": cua_capabilities(service=self),
             "closed": self._closed,
         }
 

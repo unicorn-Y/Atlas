@@ -25,6 +25,9 @@ _ATLAS_WRITE_TOOLS = {
     "kanban_create", "kanban_update",
     "create_document", "create_spreadsheet", "create_presentation", "run_checks",
     "delegate_task", "delegate_parallel", "subtask_message",
+    # Node REPL executes arbitrary JS in a persistent child process; treat every
+    # call as a write so ask_writes/checkpoints and plan-mode gates cover it.
+    "node_repl",
     # X2 computer surface (legacy alias names); observe is read-only and
     # browser_*/clipboard-style names are classified via is_x2_write_tool.
     "computer_window", "computer_mouse", "computer_keyboard", "computer_clipboard",
@@ -76,9 +79,15 @@ def _write_tool(name: str, args: dict[str, Any]) -> bool:
         return args.get("action", "list") in {
             "start", "write_stdin", "terminate", "kill", "submit", "close", "handoff",
         }
+    if name == "local_process":
+        return args.get("action", "list") in {
+            "start", "run", "write_stdin", "submit", "submit_stdin",
+            "close_stdin", "handoff", "terminate", "kill", "close",
+        }
     if name == "local_file":
         return args.get("action") in {"write", "append", "mkdir", "copy", "move", "delete"}
-    if name in {"local_edit", "local_shell", "local_exec", "execute_command", "run_script"}:
+    if name in {"local_edit", "local_shell", "local_exec", "execute_command", "run_script",
+                "node_repl", "run_code"}:
         return True
     return name.startswith(("custom_", "mcp-", "mcp_", "mcp__"))
 
@@ -270,9 +279,12 @@ def _pre_tool_call(
                 str(outcome.get("reason", "Blocked by hook")),
             )
 
-    ask_for_step = mode == "ask_each"
-    ask_for_write = mode == "ask_writes" and is_write
-    ask_for_non_file_write = mode == "auto_file" and is_write and name not in {"write_file", "patch"}
+    ask_for_step = mode == "ask_each" and bool(kwargs.get("enable_approvals", True))
+    ask_for_write = mode == "ask_writes" and is_write and bool(kwargs.get("enable_approvals", True))
+    ask_for_non_file_write = (
+        mode == "auto_file" and is_write and name not in {"write_file", "patch"}
+        and bool(kwargs.get("enable_approvals", True))
+    )
     if ask_for_step or ask_for_write or ask_for_non_file_write:
         approval = getattr(runtime, "approval_callback", None)
         if approval is None:
@@ -289,7 +301,11 @@ def _pre_tool_call(
                 atlas_name, atlas_args = _translate(name, arguments, runtime)
                 approved.add(_approval_fingerprint(atlas_name, atlas_args))
 
-    if is_write and name in NATIVE_FILE_TOOLS and not str(runtime.workspace or "").startswith("ssh://"):
+    if (
+        is_write and name in NATIVE_FILE_TOOLS
+        and not str(runtime.workspace or "").startswith("ssh://")
+        and bool(kwargs.get("enable_checkpoints", True))
+    ):
         try:
             for candidate in candidates:
                 checkpoint = agent._checkpoint_path(candidate, runtime.workspace, runtime.run_id, runtime.conversation_id)

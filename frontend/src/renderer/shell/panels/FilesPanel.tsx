@@ -1,3 +1,4 @@
+import { t } from '../../services/i18n';
 import { ESCAPE_PRIORITY, registerEscapeHandler } from '../../ui/escapeLayers';
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { ChevronLeft, ChevronRight, Code2, Copy, Download, Eye, ExternalLink, File, Folder, FolderOpen, History, LoaderCircle, Quote, RefreshCw, RotateCcw, Search, X, ZoomIn, ZoomOut } from 'lucide-react';
@@ -18,6 +19,10 @@ import { registerFilesPanelDocumentPreviews } from './document-preview/filesPane
 const GIT: Record<string, { label: string; tone: string }> = {
   M: { label: 'M', tone: 'text-brand' }, A: { label: 'A', tone: 'text-ok' }, D: { label: 'D', tone: 'text-danger' }, '?': { label: 'U', tone: 'text-ok' },
 };
+
+/** SSE endpoint that reports workspace file changes to this panel. */
+export const workspaceWatchUrl = (apiBaseUrl: string, workspace: string): string =>
+  `${apiBaseUrl.replace(/\/+$/, '')}/api/workspace/watch?${new URLSearchParams({ root: workspace })}`;
 
 /** Browse the conversation's working directory and read files without leaving Atlas. */
 const PREVIEWABLE = /\.(html?|pdf|svg|png|jpe?g|gif|webp)$/i;
@@ -70,7 +75,7 @@ function presentationSlides(html: string): PresentationSlide[] {
       const id = element.getAttribute('data-shape-id') ?? '';
       const name = element.getAttribute('data-shape-name') ?? `元素 ${id}`;
       const text = Array.from(element.querySelectorAll('p')).map((paragraph) => paragraph.textContent?.trim() ?? '').filter(Boolean).join('\n');
-      shapes.push({ id, name, text: text || (element.querySelector('img') ? '图片' : name) });
+      shapes.push({ id, name, text: text || (element.querySelector('img') ? t("图片") : name) });
     });
     return { number: index + 1, title, shapes };
   });
@@ -139,6 +144,9 @@ export default function FilesPanel({ workspace, onChooseWorkspace, refreshKey, o
   const workspaceRef = useRef(workspace);
   workspaceRef.current = workspace;
   const [expanded, setExpanded] = useState<string[]>([]);
+  const [watchState, setWatchState] = useState<'off' | 'connecting' | 'live' | 'reconnecting' | 'polling'>('off');
+  const expandedRef = useRef(expanded);
+  expandedRef.current = expanded;
   const [loading, setLoading] = useState<string[]>([]);
   const [fileQuery, setFileQuery] = useState('');
   const [showRunFiles, setShowRunFiles] = useState(false);
@@ -146,9 +154,13 @@ export default function FilesPanel({ workspace, onChooseWorkspace, refreshKey, o
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState('');
   const [selected, setSelected] = useState('');
+  const selectedRef = useRef('');
+  selectedRef.current = selected;
   const [file, setFile] = useState<WorkspaceFile | null>(null);
   const [draft, setDraft] = useState('');
   const [editing, setEditing] = useState(false);
+  const editingRef = useRef(false);
+  editingRef.current = editing;
   const [saving, setSaving] = useState(false);
   const [saveConflict, setSaveConflict] = useState(false);
   const [wrapCode, setWrapCode] = useState(true);
@@ -207,6 +219,67 @@ export default function FilesPanel({ workspace, onChooseWorkspace, refreshKey, o
     void load('');
     expanded.forEach((path) => void load(path));
   }, [workspace, refreshKey, load]);
+  // Live tree refresh: the backend polls the workspace and streams debounced
+  // create/modify/delete/rename events. Bursts are coalesced once more here,
+  // and a removed/renamed file cannot keep showing stale content in a tab.
+  useEffect(() => {
+    setWatchState('off');
+    if (!workspace) return;
+    let disposed = false;
+    let timer = 0;
+    let interval = 0;
+    let source: EventSource | null = null;
+    const refresh = (payload?: { type?: string; path?: string; old_path?: string }) => {
+      if (disposed || workspaceRef.current !== workspace) return;
+      const type = payload?.type ?? '';
+      const path = payload?.path ?? '';
+      const oldPath = payload?.old_path ?? '';
+      const selectedPath = selectedRef.current;
+      if (type === 'delete' && path && selectedPath === path) {
+        setSelected('');
+        setFile(null);
+        setTabs((current) => current.filter((item) => item !== path));
+      } else if (type === 'rename' && oldPath && path && selectedPath === oldPath) {
+        setSelected(path);
+        setFile(null);
+        setTabs((current) => current.map((item) => (item === oldPath ? path : item)));
+      }
+      if (timer) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = 0;
+        if (disposed || workspaceRef.current !== workspace) return;
+        if (!previewOnly) {
+          void load('');
+          expandedRef.current.forEach((dir) => void load(dir));
+        }
+        if (!editingRef.current) setReloads((value) => value + 1);
+      }, 180);
+    };
+    const onMessage = (event: Event) => {
+      let payload: { type?: string; path?: string; old_path?: string } | undefined;
+      try { payload = JSON.parse((event as MessageEvent).data) as typeof payload; } catch { /* refresh without a path */ }
+      refresh(payload);
+    };
+    if (typeof EventSource === 'undefined') {
+      // Old webviews without EventSource still get periodic refreshes.
+      setWatchState('polling');
+      interval = window.setInterval(() => refresh(), 5000);
+    } else {
+      setWatchState('connecting');
+      source = new EventSource(workspaceWatchUrl(backend.apiBaseUrl, workspace));
+      source.onopen = () => { if (!disposed) setWatchState('live'); };
+      source.onerror = () => { if (!disposed) setWatchState('reconnecting'); };
+      for (const type of ['create', 'modify', 'delete', 'rename', 'overflow'] as const) {
+        source.addEventListener(type, onMessage);
+      }
+    }
+    return () => {
+      disposed = true;
+      if (timer) window.clearTimeout(timer);
+      if (interval) window.clearInterval(interval);
+      source?.close();
+    };
+  }, [workspace, load, previewOnly]);
   useEffect(() => {
     setExpanded([]); setSelected(''); setFile(null); setDraft(''); setEditing(false); setSaveConflict(false); setTabs([]); setRecentlyClosed([]); setShowClosedTabs(false); setPreviewHistory([]); setPreviewHistoryIndex(-1);
     setLoading([]);
@@ -265,13 +338,13 @@ export default function FilesPanel({ workspace, onChooseWorkspace, refreshKey, o
   const openExternal = async (path: string) => {
     const full = workspace ? absoluteWorkspacePath(workspace, path) : null;
     if (!window.atlasDesktop?.openPath || !full) {
-      setError('当前环境不能安全地把这个工作区文件交给本机程序打开。');
+      setError(t("当前环境不能安全地把这个工作区文件交给本机程序打开。"));
       return;
     }
     try {
       const result = await window.atlasDesktop.openPath(full);
       if (result !== 'opened' && result !== 'revealed') {
-        setError(`打不开：${result}`);
+        setError(t(`打不开：${result}`));
         onToast?.(`打不开 ${path}：${result}`);
       } else {
         setError('');
@@ -299,16 +372,16 @@ export default function FilesPanel({ workspace, onChooseWorkspace, refreshKey, o
   const copyPath = async (path: string, absolute = false) => {
     const value = absolute && workspace ? absoluteWorkspacePath(workspace, path) ?? path : path;
     try { await navigator.clipboard.writeText(value); setError(''); }
-    catch (exc) { setError(`复制路径失败：${exc instanceof Error ? exc.message : String(exc)}`); }
+    catch (exc) { setError(t(`复制路径失败：${exc instanceof Error ? exc.message : String(exc)}`)); }
   };
   const copyFileContent = async (path: string) => {
     if (!workspace || contextMenu?.directory) return;
     try {
       const result = await backend.getWorkspaceFile(workspace, path);
-      if (result.binary) throw new Error('二进制文件没有可复制的文本内容');
+      if (result.binary) throw new Error(t("二进制文件没有可复制的文本内容"));
       await navigator.clipboard.writeText(result.content);
-      setError('已复制文件内容');
-    } catch (exc) { setError(`复制文件内容失败：${exc instanceof Error ? exc.message : String(exc)}`); }
+      setError(t("已复制文件内容"));
+    } catch (exc) { setError(t(`复制文件内容失败：${exc instanceof Error ? exc.message : String(exc)}`)); }
   };
   const revealInFolder = async (path: string, directory = false) => {
     if (!window.atlasDesktop?.openPath || !workspace) return;
@@ -317,7 +390,7 @@ export default function FilesPanel({ workspace, onChooseWorkspace, refreshKey, o
     if (!full) return;
     try {
       const result = await window.atlasDesktop.openPath(full);
-      if (result !== 'opened' && result !== 'revealed') setError(`打不开文件夹：${result}`);
+      if (result !== 'opened' && result !== 'revealed') setError(t(`打不开文件夹：${result}`));
       else setError('');
     } catch (exc) { setError(exc instanceof Error ? exc.message : String(exc)); }
   };
@@ -332,7 +405,7 @@ export default function FilesPanel({ workspace, onChooseWorkspace, refreshKey, o
       anchor.download = basename(path);
       anchor.click();
       window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
-    } catch (exc) { setError(`下载失败：${exc instanceof Error ? exc.message : String(exc)}`); }
+    } catch (exc) { setError(t(`下载失败：${exc instanceof Error ? exc.message : String(exc)}`)); }
   };
   const saveDraft = async () => {
     if (!workspace || !file?.sha256 || !editing || saving) return;
@@ -344,7 +417,7 @@ export default function FilesPanel({ workspace, onChooseWorkspace, refreshKey, o
     } catch (exc) {
       const message = exc instanceof Error ? exc.message : String(exc);
       if (/changed on disk|磁盘上更改/i.test(message)) setSaveConflict(true);
-      else setError(`保存失败：${message}`);
+      else setError(t(`保存失败：${message}`));
     } finally { setSaving(false); }
   };
   const reloadAfterConflict = async () => {
@@ -439,16 +512,16 @@ export default function FilesPanel({ workspace, onChooseWorkspace, refreshKey, o
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ root: workspace, path: file.path }),
       });
       const job = await started.json() as { id?: string; detail?: string };
-      if (!started.ok || !job.id) throw new Error(job.detail ?? '无法启动 Windows Sandbox。');
+      if (!started.ok || !job.id) throw new Error(job.detail ?? t("无法启动 Windows Sandbox。"));
       const deadline = Date.now() + 180_000;
       while (Date.now() < deadline) {
         await new Promise((resolve) => window.setTimeout(resolve, 1000));
         const response = await fetch(`${backend.apiBaseUrl}/api/workspace/sandbox/preview/${encodeURIComponent(job.id)}`);
         const result = await response.json() as { status?: string; html?: string; detail?: string };
-        if (!response.ok) throw new Error(result.detail ?? 'Windows Sandbox 渲染失败。');
+        if (!response.ok) throw new Error(result.detail ?? t("Windows Sandbox 渲染失败。"));
         if (result.status === 'complete' && result.html) { setSandboxResult(result.html); return; }
       }
-      throw new Error('Windows Sandbox 渲染超时；可继续使用独立子进程预览。');
+      throw new Error(t("Windows Sandbox 渲染超时；可继续使用独立子进程预览。"));
     } catch (exc) { setError(exc instanceof Error ? exc.message : String(exc)); }
     finally { setSandboxBusy(false); }
   };
@@ -466,10 +539,10 @@ export default function FilesPanel({ workspace, onChooseWorkspace, refreshKey, o
         const tooLarge = response.status === 413;
         let detail = '';
         try { detail = ((await response.json()) as { detail?: string }).detail ?? ''; } catch { /* non-JSON error body */ }
-        throw new Error(tooLarge ? '这个工作簿超过 10 MB 的预览上限。' : detail || `工作簿预览失败（HTTP ${response.status}）。`);
+        throw new Error(tooLarge ? t("这个工作簿超过 10 MB 的预览上限。") : detail || t(`工作簿预览失败（HTTP ${response.status}）。`));
       }
       const parsed = workbookSheets(await response.text());
-      if (!parsed.length) throw new Error('预览里没有可读取的工作表。');
+      if (!parsed.length) throw new Error(t("预览里没有可读取的工作表。"));
       if (!stale) setSheets(parsed);
     }).catch((exc) => {
       if (!stale && !(exc instanceof DOMException && exc.name === 'AbortError')) setWorkbookError(exc instanceof Error ? exc.message : String(exc));
@@ -485,9 +558,9 @@ export default function FilesPanel({ workspace, onChooseWorkspace, refreshKey, o
     const controller = new AbortController();
     setSlides([]); setPresentationError(''); setPresentationLoading(true);
     fetch(backend.officePreviewUrl(workspace, selected), { signal: controller.signal }).then(async (response) => {
-      if (!response.ok) throw new Error(response.status === 413 ? '这个演示文稿超过 10 MB 的预览上限。' : `PPT 预览失败（HTTP ${response.status}）。`);
+      if (!response.ok) throw new Error(response.status === 413 ? t("这个演示文稿超过 10 MB 的预览上限。") : t(`PPT 预览失败（HTTP ${response.status}）。`));
       const parsed = presentationSlides(await response.text());
-      if (!parsed.length) throw new Error('演示文稿里没有可读取的幻灯片。');
+      if (!parsed.length) throw new Error(t("演示文稿里没有可读取的幻灯片。"));
       if (!stale) setSlides(parsed);
     }).catch((exc) => {
       if (!stale && !(exc instanceof DOMException && exc.name === 'AbortError')) setPresentationError(exc instanceof Error ? exc.message : String(exc));
@@ -514,8 +587,8 @@ export default function FilesPanel({ workspace, onChooseWorkspace, refreshKey, o
     return registerEscapeHandler('files-lightbox', ESCAPE_PRIORITY.overlay, () => setLightbox(false));
   }, [lightbox]);
 
-  if (!workspace) return <Empty title="还没有选工作目录" body="选一个文件夹，Atlas 的命令和文件操作都会在里面进行，这里也能直接浏览。"
-    icon={<FolderOpen size={22} />} action={<Button variant="primary" onClick={onChooseWorkspace}><FolderOpen />选择文件夹</Button>} />;
+  if (!workspace) return <Empty title={t("还没有选工作目录")} body={t("选一个文件夹，Atlas 的命令和文件操作都会在里面进行，这里也能直接浏览。")}
+    icon={<FolderOpen size={22} />} action={<Button variant="primary" onClick={onChooseWorkspace}><FolderOpen />{t("选择文件夹")}</Button>} />;
 
   const toggle = (entry: WorkspaceEntry, chain = [entry]) => {
     if (entry.type === 'file') { selectFile(entry.path); return; }
@@ -555,25 +628,25 @@ export default function FilesPanel({ workspace, onChooseWorkspace, refreshKey, o
   };
   const restoreHistoryVersion = async (versionId: string) => {
     if (!workspace || !file) return;
-    try { await backend.restoreVersion(workspace, file.path, versionId); setVersion(null); setReloads((value) => value + 1); setError('已还原；当前内容的快照已保存，可在历史版本中撤销'); }
-    catch (exc) { setError(`还原失败：${exc instanceof Error ? exc.message : String(exc)}`); }
+    try { await backend.restoreVersion(workspace, file.path, versionId); setVersion(null); setReloads((value) => value + 1); setError(t("已还原；当前内容的快照已保存，可在历史版本中撤销")); }
+    catch (exc) { setError(t(`还原失败：${exc instanceof Error ? exc.message : String(exc)}`)); }
   };
   const openTreeHistory = async (path: string) => {
     setHistoryDialogPath(path); setHistoryVersions(null); setContextMenu(null);
     try { setHistoryVersions(await backend.getFileHistory(workspace, path)); }
-    catch (exc) { setHistoryVersions([]); setError(`读取 ${path} 的历史版本失败：${exc instanceof Error ? exc.message : String(exc)}`); }
+    catch (exc) { setHistoryVersions([]); setError(t(`读取 ${path} 的历史版本失败：${exc instanceof Error ? exc.message : String(exc)}`)); }
   };
   const viewTreeVersion = async (path: string, item: WorkspaceVersion) => {
     try {
       const [oldFile, currentFile] = await Promise.all([backend.getVersionContent(workspace, path, item.id), backend.getWorkspaceFile(workspace, path)]);
       setSelected(path); setFile(currentFile); setDraft(currentFile.content); setEditing(false); setMode('code');
-      setVersion({ id: item.id, label: `${new Date(item.created_at).toLocaleString('zh-CN')} ${item.source === 'git' ? '的提交' : '改动前'}`, file: oldFile });
+      setVersion({ id: item.id, label: `${new Date(item.created_at).toLocaleString('zh-CN')} ${item.source === 'git' ? t("的提交") : t("改动前")}`, file: oldFile });
       setShowVersionDiff(true); setHistoryDialogPath(null); setError('');
-    } catch (exc) { setError(`读取历史版本失败：${exc instanceof Error ? exc.message : String(exc)}`); }
+    } catch (exc) { setError(t(`读取历史版本失败：${exc instanceof Error ? exc.message : String(exc)}`)); }
   };
   const restoreTreeVersion = async (path: string, item: WorkspaceVersion) => {
-    try { await backend.restoreVersion(workspace, path, item.id); setHistoryDialogPath(null); setVersion(null); setReloads((value) => value + 1); setError('已还原；恢复前内容已另存为历史版本'); }
-    catch (exc) { setError(`恢复文件失败：${exc instanceof Error ? exc.message : String(exc)}`); }
+    try { await backend.restoreVersion(workspace, path, item.id); setHistoryDialogPath(null); setVersion(null); setReloads((value) => value + 1); setError(t("已还原；恢复前内容已另存为历史版本")); }
+    catch (exc) { setError(t(`恢复文件失败：${exc instanceof Error ? exc.message : String(exc)}`)); }
   };
   // An earlier version only has its text; previews that load the file by URL would show the current one.
   const shown = version?.file ?? file;
@@ -595,43 +668,43 @@ export default function FilesPanel({ workspace, onChooseWorkspace, refreshKey, o
     return [...found].sort((a, b) => a.localeCompare(b));
   }, [runEvents]);
 
-  return <div className="flex h-full min-h-0 flex-col gap-3">
+  return <div className="flex h-full min-h-0 flex-col gap-3" data-workspace-watch={watchState}>
     {!previewOnly && <div className="flex items-center gap-2">
-      <button onClick={onChooseWorkspace} title={`${workspace}（点击更换）`} className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1 text-left text-[12.5px] text-fg-2 hover:bg-hover">
+      <button onClick={onChooseWorkspace} title={t(`${workspace}（点击更换）`)} className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1 text-left text-[12.5px] text-fg-2 hover:bg-hover">
         <FolderOpen size={14} className="shrink-0 text-brand" /><span className="truncate">{workspace}</span>
       </button>
-      <button aria-label="刷新文件" onClick={() => { void load(''); expanded.forEach((path) => void load(path)); }} className="grid size-7 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg"><RefreshCw size={13} /></button>
+      <button aria-label={t("刷新文件")} onClick={() => { void load(''); expanded.forEach((path) => void load(path)); }} className="grid size-7 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg"><RefreshCw size={13} /></button>
     </div>}
     {!previewOnly && <div className="flex items-center gap-2 rounded-lg border border-line bg-sunken px-2">
       <Search size={13} className="shrink-0 text-fg-3" />
-      <input type="search" value={fileQuery} onChange={(event) => setFileQuery(event.target.value)} aria-label="搜索工作区文件名" placeholder="搜索文件名…"
+      <input type="search" value={fileQuery} onChange={(event) => setFileQuery(event.target.value)} aria-label={t("搜索工作区文件名")} placeholder={t("搜索文件名…")}
         className="min-w-0 flex-1 bg-transparent py-1.5 text-[12px] text-fg outline-none placeholder:text-fg-3" />
-      {searching && <LoaderCircle size={13} aria-label="正在搜索" className="spin shrink-0 text-fg-3" />}
-      {fileQuery && <button type="button" aria-label="清除文件搜索" onClick={() => setFileQuery('')} className="grid size-6 place-items-center rounded text-fg-3 hover:bg-hover hover:text-fg"><X size={12} /></button>}
+      {searching && <LoaderCircle size={13} aria-label={t("正在搜索")} className="spin shrink-0 text-fg-3" />}
+      {fileQuery && <button type="button" aria-label={t("清除文件搜索")} onClick={() => setFileQuery('')} className="grid size-6 place-items-center rounded text-fg-3 hover:bg-hover hover:text-fg"><X size={12} /></button>}
     </div>}
     {!previewOnly && runEvents.length > 0 && <div className="rounded-lg border border-line bg-surface">
-      <button type="button" aria-expanded={showRunFiles} onClick={() => setShowRunFiles((value) => !value)} className="flex w-full items-center gap-2 px-2.5 py-2 text-left text-[12px] text-fg-2 hover:bg-hover"><span className="flex-1">本会话访问的文件</span><span className="text-fg-3">{runFiles.length}</span><ChevronRight size={13} className={cn('transition-transform', showRunFiles && 'rotate-90')} /></button>
-      {showRunFiles && <div className="max-h-36 overflow-auto border-t border-line p-1">{runFiles.length ? runFiles.map((path) => <div key={path} className="flex items-center gap-1"><button type="button" title={path} onClick={() => selectFile(path)} className="min-w-0 flex-1 truncate rounded px-2 py-1 text-left text-[11.5px] text-fg-2 hover:bg-hover">{path}</button><button type="button" onClick={onShowChanges} className="shrink-0 rounded px-2 py-1 text-[10.5px] text-brand hover:bg-hover">查看 diff</button></div>) : <p className="m-0 px-2 py-2 text-[11px] text-fg-3">当前运行记录里没有文件访问事件。</p>}</div>}
+      <button type="button" aria-expanded={showRunFiles} onClick={() => setShowRunFiles((value) => !value)} className="flex w-full items-center gap-2 px-2.5 py-2 text-left text-[12px] text-fg-2 hover:bg-hover"><span className="flex-1">{t(`本会话访问的文件`)}</span><span className="text-fg-3">{runFiles.length}</span><ChevronRight size={13} className={cn('transition-transform', showRunFiles && 'rotate-90')} /></button>
+      {showRunFiles && <div className="max-h-36 overflow-auto border-t border-line p-1">{runFiles.length ? runFiles.map((path) => <div key={path} className="flex items-center gap-1"><button type="button" title={path} onClick={() => selectFile(path)} className="min-w-0 flex-1 truncate rounded px-2 py-1 text-left text-[11.5px] text-fg-2 hover:bg-hover">{path}</button><button type="button" onClick={onShowChanges} className="shrink-0 rounded px-2 py-1 text-[10.5px] text-brand hover:bg-hover">{t(`查看 diff`)}</button></div>) : <p className="m-0 px-2 py-2 text-[11px] text-fg-3">{t(`当前运行记录里没有文件访问事件。`)}</p>}</div>}
     </div>}
     {error && <p role="alert" className="m-0 rounded-lg bg-danger-soft px-3 py-2 text-[12.5px] text-danger">{error}</p>}
-    {searchError && <p role="alert" className="m-0 rounded-lg bg-danger-soft px-3 py-2 text-[12px] text-danger">文件搜索失败：{searchError}</p>}
+    {searchError && <p role="alert" className="m-0 rounded-lg bg-danger-soft px-3 py-2 text-[12px] text-danger">{t(`文件搜索失败：${searchError}`)}</p>}
     {!previewOnly && <div className={cn('min-h-0 overflow-auto', file ? 'max-h-[42%] shrink-0' : 'flex-1')} role={fileQuery.trim() ? 'listbox' : 'tree'} aria-label={fileQuery.trim() ? '文件搜索结果' : '工作目录文件'}>
       {fileQuery.trim() ? <>
-        {searching && !searchResults.length ? <p role="status" className="py-5 text-center text-[12px] text-fg-3">正在搜索工作区…</p>
+        {searching && !searchResults.length ? <p role="status" className="py-5 text-center text-[12px] text-fg-3">{t(`正在搜索工作区…`)}</p>
           : searchResults.length ? searchResults.map((item) => <button key={item.path} type="button" role="option" aria-selected={selected === item.path} title={item.path}
             onContextMenu={(event) => openContextMenu(event, item.path)}
             onClick={() => selectFile(item.path)} className={cn('flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12px] hover:bg-hover', selected === item.path ? 'bg-selected text-fg' : 'text-fg-2')}>
             <File size={13} className="shrink-0 text-fg-3" /><span className="min-w-0 flex-1 truncate">{item.path}</span>
           </button>)
-            : <p className="py-5 text-center text-[12px] text-fg-3">没有匹配的文件名。</p>}
-        {searchResults.length >= 100 && <p className="m-0 px-2 py-1 text-[10.5px] text-fg-3">只显示前 100 个结果，请加长搜索词缩小范围。</p>}
+            : <p className="py-5 text-center text-[12px] text-fg-3">{t(`没有匹配的文件名。`)}</p>}
+        {searchResults.length >= 100 && <p className="m-0 px-2 py-1 text-[10.5px] text-fg-3">{t(`只显示前 100 个结果，请加长搜索词缩小范围。`)}</p>}
       </> : <>
-        {dirs[''] ? rows('', 0) : <p className="py-6 text-center text-[13px] text-fg-3">正在读取目录…</p>}
-        {dirs[''] && !dirs[''].length && <p className="py-6 text-center text-[13px] text-fg-3">这个文件夹是空的。</p>}
+        {dirs[''] ? rows('', 0) : <p className="py-6 text-center text-[13px] text-fg-3">{t(`正在读取目录…`)}</p>}
+        {dirs[''] && !dirs[''].length && <p className="py-6 text-center text-[13px] text-fg-3">{t(`这个文件夹是空的。`)}</p>}
       </>}
     </div>}
     {!previewOnly && (tabs.length > 0 || recentlyClosed.length > 0) && <div className="relative flex min-h-8 items-center gap-1 border-b border-line">
-      <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto" role="tablist" aria-label="已打开文件">
+      <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto" role="tablist" aria-label={t("已打开文件")}>
         {tabs.map((path) => <div key={path} draggable onDragStart={(event) => { event.dataTransfer.setData('text/atlas-file-tab', path); event.dataTransfer.effectAllowed = 'move'; }}
           onDragOver={(event) => { if (event.dataTransfer.types.includes('text/atlas-file-tab')) { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; } }}
           onDrop={(event) => { const source = event.dataTransfer.getData('text/atlas-file-tab'); if (source) { event.preventDefault(); reorderTab(source, path); } }}
@@ -649,67 +722,67 @@ export default function FilesPanel({ workspace, onChooseWorkspace, refreshKey, o
               if (path) selectFile(path);
             }}
             className="max-w-36 truncate px-2 py-1 text-[11.5px]">{basename(path)}</button>
-          <button type="button" aria-label={`关闭 ${basename(path)}`} title={`关闭 ${basename(path)}`} onClick={() => closeFileTab(path)}
+          <button type="button" aria-label={t(`关闭 ${basename(path)}`)} title={t(`关闭 ${basename(path)}`)} onClick={() => closeFileTab(path)}
             className="mr-1 grid size-5 shrink-0 place-items-center rounded text-fg-3 hover:bg-hover hover:text-fg"><X size={12} /></button>
         </div>)}
       </div>
       {recentlyClosed.length > 0 && <div className="relative ml-auto shrink-0">
-        <button type="button" aria-label="恢复最近关闭的文件" aria-expanded={showClosedTabs} title="恢复最近关闭的文件" onClick={() => setShowClosedTabs((value) => !value)}
+        <button type="button" aria-label={t("恢复最近关闭的文件")} aria-expanded={showClosedTabs} title={t("恢复最近关闭的文件")} onClick={() => setShowClosedTabs((value) => !value)}
           className="grid size-7 place-items-center rounded-md text-fg-3 hover:bg-hover hover:text-fg"><History size={13} /></button>
-        {showClosedTabs && <div role="menu" aria-label="最近关闭的文件" className="absolute right-0 top-full z-40 mt-1 max-h-52 w-60 overflow-auto rounded-lg border border-line bg-overlay p-1 shadow-xl">
+        {showClosedTabs && <div role="menu" aria-label={t("最近关闭的文件")} className="absolute right-0 top-full z-40 mt-1 max-h-52 w-60 overflow-auto rounded-lg border border-line bg-overlay p-1 shadow-xl">
           {recentlyClosed.map((path) => <button key={path} role="menuitem" title={path} onClick={() => {
             setRecentlyClosed((current) => current.filter((item) => item !== path)); setShowClosedTabs(false); selectFile(path);
           }} className="block w-full truncate rounded-md px-2 py-1.5 text-left text-[12px] text-fg-2 hover:bg-hover hover:text-fg">{path}</button>)}
         </div>}
       </div>}
     </div>}
-    {previewOnly && !file && <Empty title="选择要预览的文件" body="从文件标签选择“独立预览”，文件会在这里打开；支持 Markdown、图片、PDF 和 Office 文档。" />}
+    {previewOnly && !file && <Empty title={t("选择要预览的文件")} body={t("从文件标签选择“独立预览”，文件会在这里打开；支持 Markdown、图片、PDF 和 Office 文档。")} />}
     {file && <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl card-surface">
       <div className="flex items-center gap-2 px-3 py-2 text-[12px] text-fg-2 shadow-[inset_0_-1px_0_var(--line)]">
-        {previewOnly && <><button type="button" aria-label="返回上一个预览文件" title="上一个文件" disabled={previewHistoryIndex <= 0} onClick={() => movePreviewHistory(-1)} className="rounded px-1.5 py-1 text-fg-3 hover:bg-hover disabled:opacity-40"><ChevronLeft size={14} /></button><button type="button" aria-label="前进到下一个预览文件" title="下一个文件" disabled={previewHistoryIndex >= previewHistory.length - 1} onClick={() => movePreviewHistory(1)} className="rounded px-1.5 py-1 text-fg-3 hover:bg-hover disabled:opacity-40"><ChevronRight size={14} /></button></>}
+        {previewOnly && <><button type="button" aria-label={t("返回上一个预览文件")} title={t("上一个文件")} disabled={previewHistoryIndex <= 0} onClick={() => movePreviewHistory(-1)} className="rounded px-1.5 py-1 text-fg-3 hover:bg-hover disabled:opacity-40"><ChevronLeft size={14} /></button><button type="button" aria-label={t("前进到下一个预览文件")} title={t("下一个文件")} disabled={previewHistoryIndex >= previewHistory.length - 1} onClick={() => movePreviewHistory(1)} className="rounded px-1.5 py-1 text-fg-3 hover:bg-hover disabled:opacity-40"><ChevronRight size={14} /></button></>}
         <File size={13} className="shrink-0 text-fg-3" /><code className="min-w-0 flex-1 truncate font-mono">{file.path}</code>
-        {onCiteToChat !== undefined && mode === 'preview' && <button type="button" title="引用当前文件到对话" aria-label="引用当前文件到对话"
+        {onCiteToChat !== undefined && mode === 'preview' && <button type="button" title={t("引用当前文件到对话")} aria-label={t("引用当前文件到对话")}
           onClick={() => { onCiteToChat({ kind: 'file', path: file.path }); }}
           className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-1 text-[11px] text-fg-3 hover:bg-hover hover:text-fg">
-          <Quote size={12} />引用</button>}
-        {previewOnly && <button type="button" onClick={() => window.dispatchEvent(new CustomEvent('atlas:reveal-file-in-tree', { detail: { path: file.path } }))} className="shrink-0 text-[11.5px] text-brand hover:underline">在文件树中定位</button>}
-        {sandboxEnabled && OFFICE.test(file.path) || (sandboxEnabled && PDF.test(file.path)) ? <button type="button" disabled={sandboxBusy} onClick={() => void runSandboxPreview()} className="shrink-0 text-[11.5px] text-brand hover:underline disabled:opacity-50">{sandboxBusy ? 'Windows Sandbox 渲染中…' : '虚拟机隔离预览'}</button> : null}
+          <Quote size={12} />{t("引用")}</button>}
+        {previewOnly && <button type="button" onClick={() => window.dispatchEvent(new CustomEvent('atlas:reveal-file-in-tree', { detail: { path: file.path } }))} className="shrink-0 text-[11.5px] text-brand hover:underline">{t(`在文件树中定位`)}</button>}
+        {sandboxEnabled && OFFICE.test(file.path) || (sandboxEnabled && PDF.test(file.path)) ? <button type="button" disabled={sandboxBusy} onClick={() => void runSandboxPreview()} className="shrink-0 text-[11.5px] text-brand hover:underline disabled:opacity-50">{sandboxBusy ? t("Windows Sandbox 渲染中…") : t("虚拟机隔离预览")}</button> : null}
         <FileHistoryMenu workspace={workspace} path={file.path} onView={setVersion} onRestore={(item) => void restoreHistoryVersion(item.id)} onError={setError} />
-        {canPreview(file.path) && <div className="flex shrink-0 rounded-md bg-sunken p-0.5" role="group" aria-label="显示方式">
+        {canPreview(file.path) && <div className="flex shrink-0 rounded-md bg-sunken p-0.5" role="group" aria-label={t("显示方式")}>
           {(['preview', 'code'] as const).map((value) => <button key={value} onClick={() => setMode(value)} aria-pressed={mode === value} title={value === 'preview' ? '预览' : '源码'}
             className={cn('grid h-5 w-6 place-items-center rounded', mode === value ? 'bg-overlay text-fg shadow-sm' : 'text-fg-3 hover:text-fg')}>{value === 'preview' ? <Eye size={12} /> : <Code2 size={12} />}</button>)}
         </div>}
-        {!previewOnly && canPreview(file.path) && <button type="button" onClick={() => window.dispatchEvent(new CustomEvent('atlas:open-file-preview', { detail: { path: file.path } }))} className="shrink-0 text-[11.5px] text-brand hover:underline">独立预览</button>}
-        {mode === 'code' && !version && !file.binary && !file.truncated && !workspace.startsWith('ssh://') && (editing
+        {!previewOnly && canPreview(file.path) && <button type="button" onClick={() => window.dispatchEvent(new CustomEvent('atlas:open-file-preview', { detail: { path: file.path } }))} className="shrink-0 text-[11.5px] text-brand hover:underline">{t(`独立预览`)}</button>}
+        {mode === 'code' && !version && !file.binary && !file.truncated && (editing
           ? <>
-            <button type="button" disabled={!file.sha256 || saving || draft === file.content} onClick={() => void saveDraft()} className="shrink-0 rounded px-2 py-1 text-[11.5px] text-brand hover:bg-hover disabled:opacity-40">{saving ? '保存中…' : '保存'}</button>
-            <button type="button" onClick={() => { setDraft(file.content); setEditing(false); setSaveConflict(false); }} className="shrink-0 rounded px-2 py-1 text-[11.5px] text-fg-3 hover:bg-hover">取消</button>
+            <button type="button" disabled={!file.sha256 || saving || draft === file.content} onClick={() => void saveDraft()} className="shrink-0 rounded px-2 py-1 text-[11.5px] text-brand hover:bg-hover disabled:opacity-40">{saving ? t("保存中…") : t("保存")}</button>
+            <button type="button" onClick={() => { setDraft(file.content); setEditing(false); setSaveConflict(false); }} className="shrink-0 rounded px-2 py-1 text-[11.5px] text-fg-3 hover:bg-hover">{t(`取消`)}</button>
           </>
-          : <button type="button" onClick={() => setEditing(true)} className="shrink-0 rounded px-2 py-1 text-[11.5px] text-fg-2 hover:bg-hover">编辑</button>)}
-        {mode === 'code' && <div className="flex shrink-0 items-center gap-0.5" role="group" aria-label="源码显示设置">
-          <button type="button" aria-pressed={wrapCode} title="切换自动换行" onClick={() => setWrapCode((value) => !value)} className="rounded px-1.5 py-1 text-[10.5px] text-fg-3 hover:bg-hover">换行</button>
-          <button type="button" aria-label="缩小源码字体" onClick={() => setCodeFontSize((size) => Math.max(9, size - 1))} className="rounded px-1 py-1 text-[11px] text-fg-3 hover:bg-hover">A−</button>
-          <button type="button" aria-label="放大源码字体" onClick={() => setCodeFontSize((size) => Math.min(20, size + 1))} className="rounded px-1 py-1 text-[11px] text-fg-3 hover:bg-hover">A+</button>
+          : <button type="button" onClick={() => setEditing(true)} className="shrink-0 rounded px-2 py-1 text-[11.5px] text-fg-2 hover:bg-hover">{t(`编辑`)}</button>)}
+        {mode === 'code' && <div className="flex shrink-0 items-center gap-0.5" role="group" aria-label={t("源码显示设置")}>
+          <button type="button" aria-pressed={wrapCode} title={t("切换自动换行")} onClick={() => setWrapCode((value) => !value)} className="rounded px-1.5 py-1 text-[10.5px] text-fg-3 hover:bg-hover">{t(`换行`)}</button>
+          <button type="button" aria-label={t("缩小源码字体")} onClick={() => setCodeFontSize((size) => Math.max(9, size - 1))} className="rounded px-1 py-1 text-[11px] text-fg-3 hover:bg-hover">A−</button>
+          <button type="button" aria-label={t("放大源码字体")} onClick={() => setCodeFontSize((size) => Math.min(20, size + 1))} className="rounded px-1 py-1 text-[11px] text-fg-3 hover:bg-hover">A+</button>
         </div>}
-        {PREVIEWABLE.test(file.path) && <button onClick={() => onPreview(backend.rawFileUrl(workspace, file.path))} className="shrink-0 text-fg-2 hover:text-fg">在浏览器预览</button>}
-        {window.atlasDesktop?.openPath && !workspace.startsWith('ssh://') && <button title="用默认程序打开" aria-label="用默认程序打开" onClick={() => {
+        {PREVIEWABLE.test(file.path) && <button onClick={() => onPreview(backend.rawFileUrl(workspace, file.path))} className="shrink-0 text-fg-2 hover:text-fg">{t(`在浏览器预览`)}</button>}
+        {window.atlasDesktop?.openPath && !workspace.startsWith('ssh://') && <button title={t("用默认程序打开")} aria-label={t("用默认程序打开")} onClick={() => {
           void openExternal(file.path);
         }} className="grid size-6 shrink-0 place-items-center rounded-md text-fg-3 hover:bg-hover hover:text-fg"><ExternalLink size={13} /></button>}
-        <button type="button" title="复制相对路径" aria-label="复制相对路径" onClick={() => void copyPath(file.path)} className="grid size-6 shrink-0 place-items-center rounded-md text-fg-3 hover:bg-hover hover:text-fg"><Copy size={13} /></button>
-        <button type="button" title="下载文件" aria-label="下载文件" onClick={() => downloadFile(file.path)} className="grid size-6 shrink-0 place-items-center rounded-md text-fg-3 hover:bg-hover hover:text-fg"><Download size={13} /></button>
-        <button onClick={() => closeFileTab(file.path)} className="shrink-0 text-fg-3 hover:text-fg">关闭</button>
+        <button type="button" title={t("复制相对路径")} aria-label={t("复制相对路径")} onClick={() => void copyPath(file.path)} className="grid size-6 shrink-0 place-items-center rounded-md text-fg-3 hover:bg-hover hover:text-fg"><Copy size={13} /></button>
+        <button type="button" title={t("下载文件")} aria-label={t("下载文件")} onClick={() => downloadFile(file.path)} className="grid size-6 shrink-0 place-items-center rounded-md text-fg-3 hover:bg-hover hover:text-fg"><Download size={13} /></button>
+        <button onClick={() => closeFileTab(file.path)} className="shrink-0 text-fg-3 hover:text-fg">{t(`关闭`)}</button>
       </div>
       {version && <div className="flex items-center gap-2 bg-brand-soft px-3 py-1.5 text-[12px] text-fg">
-        <span className="min-w-0 flex-1 truncate">正在看 {version.label} 的版本</span>
-        <button type="button" aria-pressed={showVersionDiff} onClick={() => setShowVersionDiff((value) => !value)} className="shrink-0 rounded px-2 py-1 hover:bg-hover">{showVersionDiff ? '只看此版本' : '查看版本差异'}</button>
-        <button onClick={() => void restore()} className="inline-flex shrink-0 items-center gap-1 font-medium hover:underline"><RotateCcw size={12} />恢复这个版本</button>
-      <button onClick={() => { setVersion(null); setShowVersionDiff(false); }} className="shrink-0 text-fg-2 hover:text-fg">回到当前</button>
+        <span className="min-w-0 flex-1 truncate">{t(`正在看 ${version.label} 的版本`)}</span>
+        <button type="button" aria-pressed={showVersionDiff} onClick={() => setShowVersionDiff((value) => !value)} className="shrink-0 rounded px-2 py-1 hover:bg-hover">{showVersionDiff ? t("只看此版本") : t("查看版本差异")}</button>
+        <button onClick={() => void restore()} className="inline-flex shrink-0 items-center gap-1 font-medium hover:underline"><RotateCcw size={12} />{t("恢复这个版本")}</button>
+      <button onClick={() => { setVersion(null); setShowVersionDiff(false); }} className="shrink-0 text-fg-2 hover:text-fg">{t(`回到当前`)}</button>
       </div>}
       {saveConflict && <div role="alert" className="flex items-center gap-2 bg-danger-soft px-3 py-2 text-[12px] text-danger">
-        <span className="min-w-0 flex-1">文件已在磁盘上更改。你的编辑仍保留；重新加载会丢弃本地草稿。</span>
-        <button type="button" onClick={() => void reloadAfterConflict()} className="shrink-0 underline">加载磁盘版本</button>
+        <span className="min-w-0 flex-1">{t(`文件已在磁盘上更改。你的编辑仍保留；重新加载会丢弃本地草稿。`)}</span>
+        <button type="button" onClick={() => void reloadAfterConflict()} className="shrink-0 underline">{t(`加载磁盘版本`)}</button>
       </div>}
-      {showVersionDiff && version && file ? (() => { const diff = diffLines(version.file.content, file.content); return <pre aria-label="当前文件与选中历史版本的差异" className="m-0 min-h-0 flex-1 overflow-auto bg-code p-3 font-mono text-[12px] leading-[1.6]">{diff.truncated && <span className="block text-fg-3">只比较前 600 行；文件后续内容未显示。</span>}{diff.lines.map((line, index) => <span key={index} className={`block whitespace-pre-wrap break-all ${line.kind === 'add' ? 'bg-ok-soft text-fg' : line.kind === 'remove' ? 'bg-danger-soft text-fg' : 'text-fg-2'}`}>{line.kind === 'add' ? '+ ' : line.kind === 'remove' ? '− ' : '  '}{line.text || ' '}</span>)}</pre>; })()
+      {showVersionDiff && version && file ? (() => { const diff = diffLines(version.file.content, file.content); return <pre aria-label={t("当前文件与选中历史版本的差异")} className="m-0 min-h-0 flex-1 overflow-auto bg-code p-3 font-mono text-[12px] leading-[1.6]">{diff.truncated && <span className="block text-fg-3">{t('只比较前 600 行；文件后续内容未显示。')}</span>}{diff.lines.map((line, index) => <span key={index} className={`block whitespace-pre-wrap break-all ${line.kind === 'add' ? 'bg-ok-soft text-fg' : line.kind === 'remove' ? 'bg-danger-soft text-fg' : 'text-fg-2'}`}>{line.kind === 'add' ? '+ ' : line.kind === 'remove' ? '− ' : '  '}{line.text || ' '}</span>)}</pre>; })()
         : shown && previewing
         ? <DocumentPreview file={shown} workspace={workspace} onCiteToChat={onCiteToChat}
           onOpenExternal={(path) => { void openExternal(path); }} fallback={MARKDOWN.test(shown.path)
@@ -717,55 +790,55 @@ export default function FilesPanel({ workspace, onChooseWorkspace, refreshKey, o
           : OFFICE.test(file.path)
             ? XLSX.test(file.path)
               ? <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-                {sheets.length > 1 && <div className="flex shrink-0 gap-1 overflow-x-auto border-b border-line px-2 py-1" role="tablist" aria-label="工作表">
+                {sheets.length > 1 && <div className="flex shrink-0 gap-1 overflow-x-auto border-b border-line px-2 py-1" role="tablist" aria-label={t("工作表")}>
                   {sheets.map((sheet, index) => <button key={`${index}:${sheet.name}`} role="tab" aria-selected={sheetIndex === index} onClick={() => setSheetIndex(index)}
                     className={cn('shrink-0 rounded-md px-2 py-1 text-[11.5px]', sheetIndex === index ? 'bg-overlay text-fg' : 'text-fg-3 hover:bg-hover hover:text-fg')}>{sheet.name}</button>)}
                 </div>}
-                {workbookLoading ? <p role="status" className="m-0 p-4 text-[12.5px] text-fg-3">正在读取工作簿…</p>
+                {workbookLoading ? <p role="status" className="m-0 p-4 text-[12.5px] text-fg-3">{t(`正在读取工作簿…`)}</p>
                   : workbookError ? <div role="alert" className="p-4 text-[12.5px] text-danger">{workbookError}</div>
-                    : sheets[sheetIndex] && <iframe title={`预览工作表 ${sheets[sheetIndex].name}`} key={`${file.path}:${sheetIndex}`} sandbox=""
+                    : sheets[sheetIndex] && <iframe title={t(`预览工作表 ${sheets[sheetIndex].name}`)} key={`${file.path}:${sheetIndex}`} sandbox=""
                       srcDoc={`<!doctype html><html><head><meta charset="utf-8"><style>body{font:14px system-ui,sans-serif;margin:1rem;color:#20242a}table{border-collapse:collapse;margin:1rem 0;width:100%}td{border:1px solid #bbb;padding:.4rem;white-space:pre-wrap}</style></head><body>${sheets[sheetIndex].html}</body></html>`}
                       className="min-h-0 w-full flex-1 border-0 bg-white" />}
               </div>
               : /\.pptx$/i.test(file.path)
-                ? <div className="min-h-0 flex-1 overflow-auto p-3" aria-label="PPT 幻灯片与元素">
-                  {presentationLoading ? <p role="status" className="m-0 p-4 text-[12.5px] text-fg-3">正在读取演示文稿…</p>
+                ? <div className="min-h-0 flex-1 overflow-auto p-3" aria-label={t("PPT 幻灯片与元素")}>
+                  {presentationLoading ? <p role="status" className="m-0 p-4 text-[12.5px] text-fg-3">{t(`正在读取演示文稿…`)}</p>
                     : presentationError ? <div role="alert" className="p-4 text-[12.5px] text-danger">{presentationError}</div>
                       : <div className="grid gap-3">{slides.map((slide) => <section key={slide.number} className="rounded-xl border border-line bg-white p-4 text-[#20242a] shadow-sm">
-                        <h3 className="m-0 border-b border-[#ddd] pb-2 text-[15px]">第 {slide.number} 页 · {slide.title}</h3>
+                        <h3 className="m-0 border-b border-[#ddd] pb-2 text-[15px]">{t(`第 ${slide.number} 页 · ${slide.title}`)}</h3>
                         {slide.shapes.map((shape) => <div key={shape.id} className="mt-2 flex items-start gap-2 rounded-lg border border-transparent p-2 hover:border-[#8b7cf6] hover:bg-[#f6f4ff]">
                           <div className="min-w-0 flex-1 whitespace-pre-wrap text-[13px]">{shape.text}</div>
-                          <button type="button" className="shrink-0 rounded-md bg-[#eeeaff] px-2 py-1 text-[11px] text-[#4937ac] hover:bg-[#e2dcff]" title={`引用第 ${slide.number} 页的 ${shape.name}`} onClick={() => window.dispatchEvent(new CustomEvent('atlas:add-context-file', { detail: { path: file.path, element: `slide:${slide.number}/shape:${shape.id}`, label: `${basename(file.path)} · 第 ${slide.number} 页 · ${shape.name}` } }))}>引用元素</button>
+                          <button type="button" className="shrink-0 rounded-md bg-[#eeeaff] px-2 py-1 text-[11px] text-[#4937ac] hover:bg-[#e2dcff]" title={t(`引用第 ${slide.number} 页的 ${shape.name}`)} onClick={() => window.dispatchEvent(new CustomEvent('atlas:add-context-file', { detail: { path: file.path, element: `slide:${slide.number}/shape:${shape.id}`, label: t(`${basename(file.path)} · 第 ${slide.number} 页 · ${shape.name}`) } }))}>{t(`引用元素`)}</button>
                         </div>)}
                       </section>)}</div>}
                 </div>
                 // Non-interactive office formats are rendered in a sandboxed document.
                 : <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-                  <p role="status" className="m-0 shrink-0 border-b border-line bg-sunken px-3 py-1.5 text-[11px] text-fg-3">独立子进程隔离渲染 · 禁用宏 · 临时文件会在结束后清理{sandboxStatus && <> · {sandboxStatus}</>}</p>
-                  <iframe title={`隔离预览 ${file.path}`} src={backend.officePreviewUrl(workspace, file.path)} onError={() => setError('隔离预览失败；可查看错误提示中的纯文本降级信息，或用外部程序打开。')} sandbox="" className="min-h-0 w-full flex-1 border-0 bg-white" />
+                  <p role="status" className="m-0 shrink-0 border-b border-line bg-sunken px-3 py-1.5 text-[11px] text-fg-3">{t(`独立子进程隔离渲染 · 禁用宏 · 临时文件会在结束后清理${sandboxStatus && <> · {sandboxStatus}</>}`)}</p>
+                  <iframe title={t(`隔离预览 ${file.path}`)} src={backend.officePreviewUrl(workspace, file.path)} onError={() => setError(t("隔离预览失败；可查看错误提示中的纯文本降级信息，或用外部程序打开。"))} sandbox="" className="min-h-0 w-full flex-1 border-0 bg-white" />
                 </div>
           : PDF.test(file.path) && !version
             ? <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
               <div className="flex shrink-0 items-center gap-1.5 border-b border-line px-3 py-1.5">
-                <span className="min-w-0 flex-1 text-[11px] text-fg-3">独立子进程隔离渲染 · 禁用宏 · 临时文件会在结束后清理{sandboxStatus && <> · {sandboxStatus}</>}</span>
-                <button type="button" onClick={() => downloadFile(file.path)} className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11.5px] text-fg-2 hover:bg-hover"><Download size={12} />下载</button>
+                <span className="min-w-0 flex-1 text-[11px] text-fg-3">{t(`独立子进程隔离渲染 · 禁用宏 · 临时文件会在结束后清理${sandboxStatus && <> · {sandboxStatus}</>}`)}</span>
+                <button type="button" onClick={() => downloadFile(file.path)} className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11.5px] text-fg-2 hover:bg-hover"><Download size={12} />{t("下载")}</button>
               </div>
               {pdfError && <div role="alert" className="flex items-center gap-2 px-3 py-2 text-[12px] text-danger">{pdfError}
-                <button type="button" onClick={() => void openExternal(file.path)} className="shrink-0 underline">用外部程序打开</button>
+                <button type="button" onClick={() => void openExternal(file.path)} className="shrink-0 underline">{t(`用外部程序打开`)}</button>
               </div>}
-              <iframe key={file.path} title={`隔离 PDF 预览 ${file.path}`} src={backend.officePreviewUrl(workspace, file.path)}
+              <iframe key={file.path} title={t(`隔离 PDF 预览 ${file.path}`)} src={backend.officePreviewUrl(workspace, file.path)}
                 onError={() => setPdfError('隔离 PDF 渲染失败；服务会尝试纯文本提取作为降级。')}
                 onLoad={() => setPdfError('')} sandbox="" className="min-h-0 w-full flex-1 border-0 bg-white" />
             </div>
           : IMAGE.test(file.path)
-            ? <button type="button" onClick={() => { setImageZoom(100); setLightbox(true); }} aria-label={`放大预览图片 ${file.path}`}
+            ? <button type="button" onClick={() => { setImageZoom(100); setLightbox(true); }} aria-label={t(`放大预览图片 ${file.path}`)}
               className="grid min-h-0 flex-1 place-items-center overflow-auto bg-code p-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand">
-              <img src={backend.rawFileUrl(workspace, file.path)} alt={file.path} onError={() => setError('图片预览加载失败。')} className="max-h-full max-w-full object-contain" />
+              <img src={backend.rawFileUrl(workspace, file.path)} alt={file.path} onError={() => setError(t("图片预览加载失败。"))} className="max-h-full max-w-full object-contain" />
             </button>
             // The raw endpoint already serves scriptable files sandboxed; the frame gets no same-origin access either way.
-            : <iframe title={`预览 ${file.path}`} src={backend.rawFileUrl(workspace, file.path)} onError={() => setError('文件预览加载失败。')} sandbox="allow-scripts" className="min-h-0 w-full flex-1 border-0 bg-white" />} />
-        : shown?.binary ? <p className="m-0 p-4 text-[13px] text-fg-3">{version ? '这个版本是二进制文件，看不了内容；可以恢复后再预览。' : '这是二进制文件，不能直接预览。'}</p>
-        : editing && !version ? <textarea aria-label={`编辑 ${file.path}`} spellCheck={false} value={draft} onChange={(event) => setDraft(event.target.value)}
+            : <iframe title={t(`预览 ${file.path}`)} src={backend.rawFileUrl(workspace, file.path)} onError={() => setError(t("文件预览加载失败。"))} sandbox="allow-scripts" className="min-h-0 w-full flex-1 border-0 bg-white" />} />
+        : shown?.binary ? <p className="m-0 p-4 text-[13px] text-fg-3">{version ? t("这个版本是二进制文件，看不了内容；可以恢复后再预览。") : t("这是二进制文件，不能直接预览。")}</p>
+        : editing && !version ? <textarea aria-label={t(`编辑 ${file.path}`)} spellCheck={false} value={draft} onChange={(event) => setDraft(event.target.value)}
           wrap={wrapCode ? 'soft' : 'off'} style={{ fontSize: `${codeFontSize}px`, whiteSpace: wrapCode ? 'pre-wrap' : 'pre' }}
           className="m-0 min-h-0 flex-1 resize-none overflow-auto bg-code p-3 font-mono leading-[1.6] text-fg-2 outline-none" />
         : highlightLine && shown?.content ? <pre ref={codeRef} style={{ fontSize: `${codeFontSize}px`, whiteSpace: wrapCode ? 'pre-wrap' : 'pre' }} className="m-0 min-h-0 flex-1 overflow-auto bg-code p-3 font-mono leading-[1.6] text-fg-2">
@@ -777,59 +850,59 @@ export default function FilesPanel({ workspace, onChooseWorkspace, refreshKey, o
               {targetColumn === null ? text : <>{text.slice(0, targetColumn)}<span data-column-target className="border-l-2 border-danger bg-danger-soft">{text.slice(targetColumn, targetColumn + 1) || '\u00a0'}</span>{text.slice(targetColumn + 1)}</>}{'\n'}
             </span>;
           })}
-          {shown.truncated && '\n\n…文件太大，只显示了前 512 KB。'}
+          {shown.truncated && t("\n\n…文件太大，只显示了前 512 KB。")}
         </pre>
-        : <pre style={{ fontSize: `${codeFontSize}px`, whiteSpace: wrapCode ? 'pre-wrap' : 'pre' }} className="m-0 min-h-0 flex-1 overflow-auto bg-code p-3 font-mono leading-[1.6] text-fg-2">{shown?.content}{shown?.truncated && '\n\n…文件太大，只显示了前 512 KB。'}</pre>}
+        : <pre style={{ fontSize: `${codeFontSize}px`, whiteSpace: wrapCode ? 'pre-wrap' : 'pre' }} className="m-0 min-h-0 flex-1 overflow-auto bg-code p-3 font-mono leading-[1.6] text-fg-2">{shown?.content}{shown?.truncated && t("\n\n…文件太大，只显示了前 512 KB。")}</pre>}
     </div>}
-    {!previewOnly && contextMenu && <div ref={contextMenuRef} data-file-context-menu role="menu" aria-label={`${contextMenu.path} 文件操作`}
+    {!previewOnly && contextMenu && <div ref={contextMenuRef} data-file-context-menu role="menu" aria-label={t(`${contextMenu.path} 文件操作`)}
       onContextMenu={(event) => event.preventDefault()} style={{ position: 'fixed', left: contextMenu.x, top: contextMenu.y, zIndex: 80 }}
       className="min-w-52 rounded-lg border border-line bg-overlay p-1 shadow-xl">
       {!contextMenu.directory && <button type="button" role="menuitem" onClick={() => { selectFile(contextMenu.path); setContextMenu(null); }}
-        className="block w-full rounded-md px-2.5 py-1.5 text-left text-[12px] text-fg-2 hover:bg-hover hover:text-fg">在 Atlas 中打开</button>}
+        className="block w-full rounded-md px-2.5 py-1.5 text-left text-[12px] text-fg-2 hover:bg-hover hover:text-fg">{t("在 Atlas 中打开")}</button>}
       {!contextMenu.directory && <button type="button" role="menuitem" onClick={() => { addFileToContext(contextMenu.path); setContextMenu(null); }}
-        className="block w-full rounded-md px-2.5 py-1.5 text-left text-[12px] text-fg-2 hover:bg-hover hover:text-fg">加入消息上下文</button>}
+        className="block w-full rounded-md px-2.5 py-1.5 text-left text-[12px] text-fg-2 hover:bg-hover hover:text-fg">{t("加入消息上下文")}</button>}
       {!contextMenu.directory && <button type="button" role="menuitem" onClick={() => { void copyFileContent(contextMenu.path); setContextMenu(null); }}
-        className="block w-full rounded-md px-2.5 py-1.5 text-left text-[12px] text-fg-2 hover:bg-hover hover:text-fg">复制文件内容</button>}
+        className="block w-full rounded-md px-2.5 py-1.5 text-left text-[12px] text-fg-2 hover:bg-hover hover:text-fg">{t("复制文件内容")}</button>}
       {!contextMenu.directory && <button type="button" role="menuitem" onClick={() => void openTreeHistory(contextMenu.path)}
-        className="block w-full rounded-md px-2.5 py-1.5 text-left text-[12px] text-fg-2 hover:bg-hover hover:text-fg">历史版本与差异…</button>}
+        className="block w-full rounded-md px-2.5 py-1.5 text-left text-[12px] text-fg-2 hover:bg-hover hover:text-fg">{t("历史版本与差异…")}</button>}
       {!contextMenu.directory && window.atlasDesktop?.openPath && !workspace.startsWith('ssh://') && <button type="button" role="menuitem" onClick={() => { void openExternal(contextMenu.path); setContextMenu(null); }}
-        className="block w-full rounded-md px-2.5 py-1.5 text-left text-[12px] text-fg-2 hover:bg-hover hover:text-fg">在外部程序中打开</button>}
+        className="block w-full rounded-md px-2.5 py-1.5 text-left text-[12px] text-fg-2 hover:bg-hover hover:text-fg">{t("在外部程序中打开")}</button>}
       {!contextMenu.directory && window.atlasDesktop?.openFileInEditor && !workspace.startsWith('ssh://') && (['vscode', 'cursor', 'zed', 'idea', 'pycharm'] as const).map((editor) => <button key={editor} type="button" role="menuitem" onClick={() => { void openInEditor(contextMenu.path, editor); setContextMenu(null); }}
-        className="block w-full rounded-md px-2.5 py-1.5 text-left text-[12px] text-fg-2 hover:bg-hover hover:text-fg">在 {{ vscode: 'VS Code', cursor: 'Cursor', zed: 'Zed', idea: 'IntelliJ IDEA', pycharm: 'PyCharm' }[editor]} 中打开</button>)}
+        className="block w-full rounded-md px-2.5 py-1.5 text-left text-[12px] text-fg-2 hover:bg-hover hover:text-fg">{t(`在 ${{ vscode: 'VS Code', cursor: 'Cursor', zed: 'Zed', idea: 'IntelliJ IDEA', pycharm: 'PyCharm' }[editor]} 中打开`)}</button>)}
       {window.atlasDesktop?.openPath && !workspace.startsWith('ssh://') && <button type="button" role="menuitem" onClick={() => { void revealInFolder(contextMenu.path, contextMenu.directory); setContextMenu(null); }}
-        className="block w-full rounded-md px-2.5 py-1.5 text-left text-[12px] text-fg-2 hover:bg-hover hover:text-fg">在文件管理器中显示</button>}
+        className="block w-full rounded-md px-2.5 py-1.5 text-left text-[12px] text-fg-2 hover:bg-hover hover:text-fg">{t("在文件管理器中显示")}</button>}
       <button type="button" role="menuitem" onClick={() => { void copyPath(contextMenu.path); setContextMenu(null); }}
-        className="block w-full rounded-md px-2.5 py-1.5 text-left text-[12px] text-fg-2 hover:bg-hover hover:text-fg">复制相对路径</button>
+        className="block w-full rounded-md px-2.5 py-1.5 text-left text-[12px] text-fg-2 hover:bg-hover hover:text-fg">{t("复制相对路径")}</button>
       {!workspace.startsWith('ssh://') && <button type="button" role="menuitem" onClick={() => { void copyPath(contextMenu.path, true); setContextMenu(null); }}
-        className="block w-full rounded-md px-2.5 py-1.5 text-left text-[12px] text-fg-2 hover:bg-hover hover:text-fg">复制绝对路径</button>}
+        className="block w-full rounded-md px-2.5 py-1.5 text-left text-[12px] text-fg-2 hover:bg-hover hover:text-fg">{t("复制绝对路径")}</button>}
     </div>}
-    {historyDialogPath && <div role="dialog" aria-modal="true" aria-label={`${historyDialogPath} 历史版本`} className="fixed inset-0 z-[85] grid place-items-center bg-black/35 p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) setHistoryDialogPath(null); }}>
-      <section className="flex max-h-[80vh] w-[min(620px,92vw)] flex-col rounded-xl border border-line bg-panel p-4 shadow-xl"><div className="flex items-center gap-2"><h2 className="m-0 min-w-0 flex-1 truncate text-[15px] font-semibold">历史版本 · {historyDialogPath}</h2><button aria-label="关闭历史版本" onClick={() => setHistoryDialogPath(null)} className="grid size-7 place-items-center rounded hover:bg-hover"><X size={15} /></button></div>
-        {historyVersions === null ? <p role="status" className="m-0 py-6 text-center text-[12px] text-fg-3">正在读取文件快照与 Git 提交…</p> : !historyVersions.length ? <p className="m-0 py-6 text-center text-[12px] text-fg-3">还没有可用的历史版本。Atlas 修改文件前会保存快照。</p> : <ul className="m-0 mt-3 grid gap-2 overflow-auto p-0">{historyVersions.map((item) => <li key={item.id} className="flex items-center gap-2 rounded-lg border border-line p-2.5"><span className="min-w-0 flex-1"><b className="block text-[12.5px]">{new Date(item.created_at).toLocaleString('zh-CN')} · {item.source === 'git' ? 'Git 提交' : 'Atlas 快照'}</b><small className="font-mono text-[10.5px] text-fg-3">{item.id} · {item.bytes} B</small></span><button type="button" onClick={() => void viewTreeVersion(historyDialogPath, item)} className="rounded-md border border-line px-2 py-1 text-[11.5px] hover:bg-hover">查看差异</button><button type="button" onClick={() => void restoreTreeVersion(historyDialogPath, item)} className="rounded-md border border-line px-2 py-1 text-[11.5px] hover:bg-hover">恢复</button></li>)}</ul>}
+    {historyDialogPath && <div role="dialog" aria-modal="true" aria-label={t(`${historyDialogPath} 历史版本`)} className="fixed inset-0 z-[85] grid place-items-center bg-black/35 p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) setHistoryDialogPath(null); }}>
+      <section className="flex max-h-[80vh] w-[min(620px,92vw)] flex-col rounded-xl border border-line bg-panel p-4 shadow-xl"><div className="flex items-center gap-2"><h2 className="m-0 min-w-0 flex-1 truncate text-[15px] font-semibold">{t(`历史版本 · ${historyDialogPath}`)}</h2><button aria-label={t("关闭历史版本")} onClick={() => setHistoryDialogPath(null)} className="grid size-7 place-items-center rounded hover:bg-hover"><X size={15} /></button></div>
+        {historyVersions === null ? <p role="status" className="m-0 py-6 text-center text-[12px] text-fg-3">{t(`正在读取文件快照与 Git 提交…`)}</p> : !historyVersions.length ? <p className="m-0 py-6 text-center text-[12px] text-fg-3">{t(`还没有可用的历史版本。Atlas 修改文件前会保存快照。`)}</p> : <ul className="m-0 mt-3 grid gap-2 overflow-auto p-0">{historyVersions.map((item) => <li key={item.id} className="flex items-center gap-2 rounded-lg border border-line p-2.5"><span className="min-w-0 flex-1"><b className="block text-[12.5px]">{new Date(item.created_at).toLocaleString('zh-CN')} · {item.source === 'git' ? t("Git 提交") : t("Atlas 快照")}</b><small className="font-mono text-[10.5px] text-fg-3">{item.id} · {item.bytes} B</small></span><button type="button" onClick={() => void viewTreeVersion(historyDialogPath, item)} className="rounded-md border border-line px-2 py-1 text-[11.5px] hover:bg-hover">{t(`查看差异`)}</button><button type="button" onClick={() => void restoreTreeVersion(historyDialogPath, item)} className="rounded-md border border-line px-2 py-1 text-[11.5px] hover:bg-hover">{t(`恢复`)}</button></li>)}</ul>}
       </section>
     </div>}
-    {lightbox && file && IMAGE.test(file.path) && <div role="dialog" aria-modal="true" aria-label={`图片预览 ${file.path}`}
+    {lightbox && file && IMAGE.test(file.path) && <div role="dialog" aria-modal="true" aria-label={t(`图片预览 ${file.path}`)}
       onMouseDown={(event) => { if (event.target === event.currentTarget) setLightbox(false); }}
       className="fixed inset-0 z-[90] flex flex-col bg-black/90 p-3 text-white">
       <div className="flex shrink-0 items-center gap-2">
         <span className="min-w-0 flex-1 truncate text-[12.5px]" title={file.path}>{file.path}</span>
-        <button type="button" aria-label="缩小图片" title="缩小" disabled={imageZoom <= 25} onClick={() => setImageZoom((zoom) => Math.max(25, zoom - 25))}
+        <button type="button" aria-label={t("缩小图片")} title={t("缩小")} disabled={imageZoom <= 25} onClick={() => setImageZoom((zoom) => Math.max(25, zoom - 25))}
           className="grid size-8 place-items-center rounded-md text-white hover:bg-white/15 disabled:opacity-40"><ZoomOut size={16} /></button>
         <span aria-live="polite" className="min-w-12 text-center text-[12px]">{imageZoom}%</span>
-        <button type="button" aria-label="放大图片" title="放大" disabled={imageZoom >= 400} onClick={() => setImageZoom((zoom) => Math.min(400, zoom + 25))}
+        <button type="button" aria-label={t("放大图片")} title={t("放大")} disabled={imageZoom >= 400} onClick={() => setImageZoom((zoom) => Math.min(400, zoom + 25))}
           className="grid size-8 place-items-center rounded-md text-white hover:bg-white/15 disabled:opacity-40"><ZoomIn size={16} /></button>
-        <button type="button" onClick={() => downloadFile(file.path)} className="inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-[12px] text-white hover:bg-white/15"><Download size={14} />下载</button>
-        <button type="button" aria-label="关闭图片预览" title="关闭" autoFocus onClick={() => setLightbox(false)} className="grid size-8 place-items-center rounded-md text-white hover:bg-white/15"><X size={16} /></button>
+        <button type="button" onClick={() => downloadFile(file.path)} className="inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-[12px] text-white hover:bg-white/15"><Download size={14} />{t("下载")}</button>
+        <button type="button" aria-label={t("关闭图片预览")} title={t("关闭")} autoFocus onClick={() => setLightbox(false)} className="grid size-8 place-items-center rounded-md text-white hover:bg-white/15"><X size={16} /></button>
       </div>
       <div className="grid min-h-0 flex-1 place-items-center overflow-auto p-4">
         <img src={backend.rawFileUrl(workspace, file.path)} alt={file.path} draggable={false}
           style={{ transform: `scale(${imageZoom / 100})`, transformOrigin: 'center center' }} className="max-h-[82vh] max-w-[90vw] object-contain" />
       </div>
-      <p className="m-0 shrink-0 text-center text-[11px] text-white/70">按 Esc 关闭；可用缩放按钮放大和缩小。</p>
+      <p className="m-0 shrink-0 text-center text-[11px] text-white/70">{t(`按 Esc 关闭；可用缩放按钮放大和缩小。`)}</p>
     </div>}
-    {sandboxResult && <div role="dialog" aria-modal="true" aria-label="Windows Sandbox 隔离预览结果" className="fixed inset-6 z-[95] flex flex-col overflow-hidden rounded-xl border border-line bg-overlay shadow-2xl">
-      <div className="flex shrink-0 items-center gap-3 border-b border-line px-4 py-2"><b className="min-w-0 flex-1 truncate text-[12.5px]">Windows Sandbox · {file?.path}</b><button type="button" onClick={() => setSandboxResult('')} className="rounded px-2 py-1 text-[12px] hover:bg-hover">关闭</button></div>
-      <iframe title="Windows Sandbox 渲染结果" sandbox="" srcDoc={sandboxResult} className="min-h-0 flex-1 border-0 bg-white" />
+    {sandboxResult && <div role="dialog" aria-modal="true" aria-label={t("Windows Sandbox 隔离预览结果")} className="fixed inset-6 z-[95] flex flex-col overflow-hidden rounded-xl border border-line bg-overlay shadow-2xl">
+      <div className="flex shrink-0 items-center gap-3 border-b border-line px-4 py-2"><b className="min-w-0 flex-1 truncate text-[12.5px]">Windows Sandbox · {file?.path}</b><button type="button" onClick={() => setSandboxResult('')} className="rounded px-2 py-1 text-[12px] hover:bg-hover">{t(`关闭`)}</button></div>
+      <iframe title={t("Windows Sandbox 渲染结果")} sandbox="" srcDoc={sandboxResult} className="min-h-0 flex-1 border-0 bg-white" />
     </div>}
   </div>;
 }

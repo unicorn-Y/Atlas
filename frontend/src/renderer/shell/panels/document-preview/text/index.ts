@@ -1,4 +1,5 @@
 /** 纯文本与纯文本回退的注册入口。 */
+import { t } from '../../../../services/i18n';
 import type { DocumentPreviewDefinition } from '../document/contract';
 import { TextPreview } from './TextPreview';
 
@@ -21,7 +22,7 @@ export function textPreviewDefinition(): DocumentPreviewDefinition {
     id: TEXT_PREVIEW_ID,
     extensions: TEXT_EXTENSIONS,
     priority: 'builtin',
-    title: () => '纯文本',
+    title: () => t('纯文本'),
     loading: 'text',
     wrap: true,
     sourceLines: true,
@@ -40,7 +41,7 @@ export function plainTextFallbackDefinition(): DocumentPreviewDefinition {
     extensions: [],
     fallback: true,
     priority: 'builtin',
-    title: () => '纯文本',
+    title: () => t('纯文本'),
     loading: 'text',
     wrap: true,
     sourceLines: true,

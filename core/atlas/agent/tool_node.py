@@ -737,7 +737,7 @@ async def execute_tools_node(
                                 # These write files next to the source document.
                                 "export_pdf", "office_recalculate", "office_render",
                                 # These run project scripts or hand work to sub-agents that can change files.
-                                "run_checks", "execute_code", "delegate_task", "delegate_parallel",
+                                "run_checks", "execute_code", "run_code", "node_repl", "delegate_task", "delegate_parallel",
                                 "project_note", "create_checkpoint", "restore_checkpoint",
                                 "kanban_create_board", "kanban_create_task", "kanban_update_task",
                                 "kanban_create", "kanban_update",
@@ -1546,8 +1546,32 @@ async def execute_tools_node(
                     if (candidate in permission_rank and
                             permission_rank[candidate] > permission_rank.get(child_permission, 0)):
                         child_permission = candidate
+                profile_skills = [
+                    name for name in (definition.get("skills") or [])
+                    if isinstance(name, str) and name.strip()
+                ]
+                profile_skill_instructions: list[dict[str, str]] = []
+                if profile_skills:
+                    activator = getattr(getattr(agent, "_skills", None), "activate_for_model", None)
+                    if callable(activator):
+                        for skill_name in profile_skills:
+                            try:
+                                content = await activator(skill_name)
+                            except (ImportError, OSError, ValueError, RuntimeError,
+                                    KeyError, AttributeError, TypeError):
+                                continue
+                            if isinstance(content, str) and content.strip():
+                                profile_skill_instructions.append(
+                                    {"name": skill_name, "content": content}
+                                )
+                profile_mcp = [
+                    name for name in (definition.get("mcp") or [])
+                    if isinstance(name, str) and name.strip()
+                ]
                 child_options = {**atlas_options, "workspace_trusted": ctx.workspace_trusted,
                                  "agent_role": definition.get("role", "leaf"),
+                                 "mcp_server_allow": profile_mcp or None,
+                                 "active_skill_instructions": profile_skill_instructions or None,
                                  "agent_type": definition["name"],
                                  "persona": definition.get("prompt", ""),
                                  "parent_conversation_id": ctx.conversation_id,

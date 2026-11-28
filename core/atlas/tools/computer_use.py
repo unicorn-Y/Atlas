@@ -42,6 +42,7 @@ from atlas.cua import (
     CuaService,
     FrameRegistry,
     WindowsCuaDriver,
+    cua_capabilities,
 )
 from atlas.cua.tool_schema import _tool  # noqa: F401 - historical re-export
 
@@ -62,6 +63,13 @@ _SDK_WINDOW_ACTIONS = frozenset({"restore", "minimize", "maximize", "move", "res
 #: Legacy tool arguments that the SDK adapter can forward as tool properties.
 _SDK_TARGET_KEYS = ("window_id", "pid", "monitor_id")
 _SDK_ELEMENT_KEYS = ("snapshot_id", "element_token", "element_index", "delivery_mode")
+
+#: Internal tool aliases that map onto the same permission-gated native
+#: driver actions.  They are not added to the model-visible schema (the
+#: existing ``computer_observe`` / ``computer_window`` surfaces expose the same
+#: capabilities via ``include_ax_tree`` and ``action="ax_tree"/"open_app"``).
+_AX_TOOL_NAMES = frozenset({"computer_ax_tree"})
+_OPEN_APP_TOOL_NAMES = frozenset({"computer_open_app"})
 
 
 def _configured_driver(config: Any) -> str | None:
@@ -268,7 +276,38 @@ class ComputerUseRuntime:
         if driver_name == "cua_sdk":
             # Explicit SDK selection: fail closed inside the driver when the
             # package/platform/host is unavailable; never fall back to Windows.
+            if name in _AX_TOOL_NAMES or name in _OPEN_APP_TOOL_NAMES:
+                return self._error(
+                    f"{name} requires the native Windows UIA driver; the selected "
+                    "cua_sdk driver does not publish accessibility-tree or "
+                    "application-launch tools.",
+                    code=CUA_DRIVER_UNSUPPORTED,
+                )
             return await self._execute_sdk(run_id, name, args, grant_id)
+        if os.name != "nt" or self._driver is None or self._user32 is None:
+            return self._error("Computer Use requires the active Windows desktop session.")
+        if name in _AX_TOOL_NAMES:
+            return await self.cua.run_guarded(
+                run_id,
+                grant_id,
+                lambda _guard, _driver: self._success(
+                    self._run_sync(run_id, self._ax_tree, args)
+                ),
+                action="ax_tree",
+                write=False,
+                driver_name="windows",
+            )
+        if name in _OPEN_APP_TOOL_NAMES:
+            return await self.cua.run_guarded(
+                run_id,
+                grant_id,
+                lambda _guard, _driver: self._success(
+                    self._run_sync(run_id, self._open_app, args)
+                ),
+                action="open_application",
+                write=True,
+                driver_name="windows",
+            )
         if self.cua_backend is not None and self._is_target_addressed(name, args):
 
             async def targeted(guard, _driver):
@@ -282,8 +321,6 @@ class ComputerUseRuntime:
                 write=True,
                 driver_name="windows",
             )
-        if os.name != "nt" or self._driver is None or self._user32 is None:
-            return self._error("Computer Use requires the active Windows desktop session.")
         actions = {
             "computer_observe": self._observe,
             "computer_window": self._window,
@@ -603,6 +640,18 @@ class ComputerUseRuntime:
     def _observe(self, args: dict[str, Any]) -> dict[str, Any]:
         result = self._driver.capture(args)  # type: ignore[union-attr]
         data = result.get("data") if isinstance(result, dict) else None
+        if isinstance(data, dict) and args.get("include_ax_tree"):
+            # An explicitly requested AX tree is fail-closed: if UIA is
+            # unavailable the observation itself fails instead of silently
+            # looking like a screenshot with no controls.
+            ax_window = int(args.get("window_id") or data.get("foreground_window_id") or 0)
+            data["ax_tree"] = self._driver.ax_tree(  # type: ignore[union-attr]
+                window_id=ax_window or None,
+                pid=args.get("pid"),
+                max_depth=args.get("ax_max_depth"),
+                max_nodes=args.get("ax_max_nodes"),
+                timeout_seconds=args.get("ax_timeout_seconds"),
+            )
         if isinstance(data, dict):
             window_id = int(args.get("window_id") or 0) or None
             geometry = None
@@ -660,6 +709,64 @@ class ComputerUseRuntime:
     def _clipboard(self, args: dict[str, Any]) -> dict[str, Any]:
         return self._driver.clipboard(args)  # type: ignore[union-attr]
 
+    def _ax_tree(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Bounded UIA tree for the requested window/pid (read-only)."""
+        window_id = args.get("window_id")
+        pid = args.get("pid")
+        if window_id is not None:
+            try:
+                window_id = int(window_id)
+            except (TypeError, ValueError):
+                raise ValueError("window_id must be an integer")
+        if pid is not None:
+            try:
+                pid = int(pid)
+            except (TypeError, ValueError):
+                raise ValueError("pid must be an integer")
+        return self._driver.ax_tree(  # type: ignore[union-attr]
+            window_id=window_id,
+            pid=pid,
+            max_depth=args.get("max_depth", args.get("ax_max_depth")),
+            max_nodes=args.get("max_nodes", args.get("ax_max_nodes")),
+            timeout_seconds=args.get(
+                "timeout_seconds", args.get("ax_timeout_seconds")
+            ),
+        )
+
+    def _locate_element(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Resolve a stable locator (automationId / name+role / path)."""
+        path = args.get("element_path", args.get("path"))
+        if path is not None and not isinstance(path, (list, tuple)):
+            raise ValueError("element_path must be an array of child indices")
+        return self._driver.locate_element(  # type: ignore[union-attr]
+            window_id=args.get("window_id"),
+            pid=args.get("pid"),
+            locator=args.get("locator"),
+            automation_id=args.get("automation_id"),
+            name=args.get("name"),
+            role=args.get("role"),
+            path=list(path) if path is not None else None,
+            max_depth=args.get("max_depth", args.get("ax_max_depth")),
+            max_nodes=args.get("max_nodes", args.get("ax_max_nodes")),
+            timeout_seconds=args.get(
+                "timeout_seconds", args.get("ax_timeout_seconds")
+            ),
+        )
+
+    def _open_app(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Launch an allowlisted application without a shell."""
+        application = args.get("application")
+        if application is not None:
+            application = str(application).strip()
+        raw_args = args.get("application_args", args.get("args"))
+        if raw_args is not None and not isinstance(raw_args, (list, tuple)):
+            raise ValueError("application_args must be an array of strings")
+        return self._driver.open_application(  # type: ignore[union-attr]
+            application=application or None,
+            executable=args.get("executable"),
+            args=list(raw_args) if raw_args is not None else None,
+        )
+
     def _cleanup_artifacts(self) -> None:
         while len(self._artifacts) > 8:
             old = self._artifacts.pop(0)
@@ -670,6 +777,12 @@ class ComputerUseRuntime:
         # ``_focus_window``/``_window_record`` hooks keep working.
         self._check_stop()
         action = args["action"]
+        if action == "ax_tree":
+            return self._success(self._ax_tree(args))
+        if action == "locate_element":
+            return self._success(self._locate_element(args))
+        if action == "open_app":
+            return self._success(self._open_app(args))
         if action == "list":
             windows = self._windows()
             foreground = int(self._user32.GetForegroundWindow() or 0)
@@ -966,6 +1079,10 @@ class ComputerUseRuntime:
     # ------------------------------------------------------------------
     def cua_status(self) -> dict[str, Any]:
         return self.cua.status()
+
+    def capabilities(self) -> dict[str, Any]:
+        """AX / open-application / broker capability advertisement."""
+        return cua_capabilities(service=self.cua)
 
     @property
     def cua_service(self) -> CuaService:

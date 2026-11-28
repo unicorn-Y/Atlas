@@ -1,3 +1,4 @@
+import { t } from '../services/i18n';
 import { isImeComposing, isSubmitEnter } from '../ui/inputModality';
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { Check, ChevronDown, ChevronRight, GripHorizontal, ListTodo, Minus, Pencil, Plus, Trash2 } from 'lucide-react';
@@ -69,7 +70,7 @@ export default function PersonalTodos({ apiBaseUrl, connected }: { apiBaseUrl: s
     const timer = window.setTimeout(() => {
       api<{ items: PersonalTodo[] }>(apiBaseUrl, '/api/personal-todos', { method: 'PUT', json: { items } })
         .then(() => setError(null))
-        .catch((err) => setError(`保存失败：${err instanceof Error ? err.message : String(err)}`));
+        .catch((err) => setError(t(`保存失败：${err instanceof Error ? err.message : String(err)}`)));
     }, 400);
     return () => window.clearTimeout(timer);
   }, [items, apiBaseUrl]);
@@ -125,14 +126,14 @@ export default function PersonalTodos({ apiBaseUrl, connected }: { apiBaseUrl: s
   const done = items.filter((item) => item.done).sort((a, b) => (b.done_at ?? '').localeCompare(a.done_at ?? ''));
 
   if (!open) return (
-    <button ref={pillRef} type="button" style={{ right: pos.right, bottom: pos.bottom }} title="展开待办（可拖动）"
+    <button ref={pillRef} type="button" style={{ right: pos.right, bottom: pos.bottom }} title={t("展开待办（可拖动）")}
       aria-label={pending.length > 0 ? `待办，${pending.length} 项未完成` : '待办'}
       className="pressable fixed z-40 flex h-8 cursor-grab select-none items-center gap-1.5 rounded-full raised px-3 text-[12px] text-fg-2 hover:text-fg active:cursor-grabbing"
       onPointerDown={onPointerDown} onPointerMove={onPointerMove}
       onPointerUp={() => { if (onPointerUp()) suppressClickUntil.current = Date.now() + 250; }}
       onClick={() => { if (Date.now() < suppressClickUntil.current) return; toggleOpen(); }}>
       <ListTodo size={14} strokeWidth={1.75} className="shrink-0 text-brand" aria-hidden="true" />
-      <span className="whitespace-nowrap">待办</span>
+      <span className="whitespace-nowrap">{t(`待办`)}</span>
       {pending.length > 0 && <span className="min-w-4 shrink-0 rounded-full bg-brand-soft px-1.5 text-[11px] font-medium tabular-nums text-brand">{pending.length}</span>}
     </button>
   );
@@ -164,8 +165,8 @@ export default function PersonalTodos({ apiBaseUrl, connected }: { apiBaseUrl: s
       )}
       {editing?.id !== item.id && (
         <span data-no-drag className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-150 ease-[var(--ease-out)] group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100">
-          <button type="button" title="修改" aria-label="修改待办" onClick={() => setEditing({ id: item.id, text: item.text })} className="grid size-6 place-items-center rounded-md text-fg-3 hover:text-fg"><Pencil size={12} strokeWidth={1.75} aria-hidden="true" /></button>
-          <button type="button" title="删除" aria-label="删除待办" onClick={() => remove(item.id)} className="grid size-6 place-items-center rounded-md text-fg-3 hover:text-danger"><Trash2 size={12} strokeWidth={1.75} aria-hidden="true" /></button>
+          <button type="button" title={t("修改")} aria-label={t("修改待办")} onClick={() => setEditing({ id: item.id, text: item.text })} className="grid size-6 place-items-center rounded-md text-fg-3 hover:text-fg"><Pencil size={12} strokeWidth={1.75} aria-hidden="true" /></button>
+          <button type="button" title={t("删除")} aria-label={t("删除待办")} onClick={() => remove(item.id)} className="grid size-6 place-items-center rounded-md text-fg-3 hover:text-danger"><Trash2 size={12} strokeWidth={1.75} aria-hidden="true" /></button>
         </span>
       )}
     </li>
@@ -178,24 +179,24 @@ export default function PersonalTodos({ apiBaseUrl, connected }: { apiBaseUrl: s
         onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp}
         onDoubleClick={(event) => { if (!(event.target as HTMLElement).closest('[data-no-drag]')) toggleOpen(); }}>
         <ListTodo size={15} strokeWidth={1.75} className="shrink-0 text-brand" aria-hidden="true" />
-        <span className="min-w-0 truncate text-[13px] font-semibold text-heading" title="我的待办">我的待办</span>
-        <span className="shrink-0 text-[12px] tabular-nums text-fg-3">{pending.length ? `${pending.length} 项未完成` : loaded ? '全部完成' : ''}</span>
+        <span className="min-w-0 truncate text-[13px] font-semibold text-heading" title={t("我的待办")}>{t(`我的待办`)}</span>
+        <span className="shrink-0 text-[12px] tabular-nums text-fg-3">{pending.length ? t(`${pending.length} 项未完成`) : loaded ? t("全部完成") : ''}</span>
         <GripHorizontal size={14} strokeWidth={1.75} className="ml-auto shrink-0 text-fg-3" aria-hidden="true" />
-        <button data-no-drag type="button" onClick={toggleOpen} title="折叠" aria-label="折叠待办" className="pressable grid size-7 shrink-0 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg"><Minus size={14} strokeWidth={1.75} aria-hidden="true" /></button>
+        <button data-no-drag type="button" onClick={toggleOpen} title={t("折叠")} aria-label={t("折叠待办")} className="pressable grid size-7 shrink-0 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg"><Minus size={14} strokeWidth={1.75} aria-hidden="true" /></button>
       </div>
 
       <div className="scroll-contain min-h-0 flex-1 overflow-y-auto px-2 py-1.5">
-        {pending.length === 0 && loaded && <p className="px-2 py-3 text-center text-[12.5px] text-fg-3">没有待办，下面添加一条计划</p>}
+        {pending.length === 0 && loaded && <p className="px-2 py-3 text-center text-[12.5px] text-fg-3">{t(`没有待办，下面添加一条计划`)}</p>}
         <ul className="m-0 list-none p-0">{pending.map(row)}</ul>
         {done.length > 0 && (
           <div className="mt-1 border-t border-line pt-1">
             <div className="flex items-center px-1">
               <button type="button" onClick={() => setShowDone((value) => { writePref(SHOW_DONE_KEY, !value); return !value; })}
-                aria-expanded={showDone} aria-label={`已完成 ${done.length} 项`}
+                aria-expanded={showDone} aria-label={t(`已完成 ${done.length} 项`)}
                 className="flex h-7 items-center gap-1 rounded-md px-1.5 text-[12px] text-fg-3 hover:text-fg">
-                {showDone ? <ChevronDown size={12} strokeWidth={1.75} aria-hidden="true" /> : <ChevronRight size={12} strokeWidth={1.75} aria-hidden="true" />}已完成 <span className="tabular-nums">{done.length}</span>
+                {showDone ? <ChevronDown size={12} strokeWidth={1.75} aria-hidden="true" /> : <ChevronRight size={12} strokeWidth={1.75} aria-hidden="true" />}{t("已完成")} <span className="tabular-nums">{done.length}</span>
               </button>
-              {showDone && <button type="button" onClick={clearDone} className="ml-auto rounded-md px-1.5 py-0.5 text-[11.5px] text-fg-3 hover:text-danger">清空已完成</button>}
+              {showDone && <button type="button" onClick={clearDone} className="ml-auto rounded-md px-1.5 py-0.5 text-[11.5px] text-fg-3 hover:text-danger">{t(`清空已完成`)}</button>}
             </div>
             {showDone && <ul className="m-0 list-none p-0">{done.map(row)}</ul>}
           </div>
@@ -204,10 +205,10 @@ export default function PersonalTodos({ apiBaseUrl, connected }: { apiBaseUrl: s
 
       <form className="flex items-center gap-1.5 border-t border-line px-2 py-2" onSubmit={(event) => { event.preventDefault(); add(); }}>
         <input value={draft} onChange={(event) => setDraft(event.target.value)} placeholder={loaded ? '添加待办，回车保存' : '正在读取待办…'}
-          aria-label="添加待办" disabled={!loaded}
+          aria-label={t("添加待办")} disabled={!loaded}
           onKeyDown={(event) => { if (event.key === 'Enter' && isImeComposing(event)) event.preventDefault(); }}
           className="h-8 min-w-0 flex-1 rounded-lg border border-line bg-bg px-2.5 text-[13px] text-fg outline-none placeholder:text-fg-3 focus-visible:border-brand" />
-        <button type="submit" disabled={!draft.trim()} title="添加" aria-label="添加待办"
+        <button type="submit" disabled={!draft.trim()} title={t("添加")} aria-label={t("添加待办")}
           className="pressable grid size-8 shrink-0 place-items-center rounded-lg bg-brand text-on-primary disabled:opacity-40"><Plus size={14} strokeWidth={1.75} aria-hidden="true" /></button>
       </form>
       {error && <p className="m-0 border-t border-line px-3 py-1.5 text-[11.5px] text-danger">{error}</p>}

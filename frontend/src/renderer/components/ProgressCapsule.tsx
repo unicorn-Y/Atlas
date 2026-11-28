@@ -1,3 +1,4 @@
+import { localizeTable, t } from '../services/i18n';
 import * as Popover from '@radix-ui/react-popover';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, CircleDashed, Clock3, Coins, Gauge, LoaderCircle, Pause, Square, X } from 'lucide-react';
@@ -26,7 +27,7 @@ function progressSteps(events: AgentEvent[], timelineItems: TimelineItem[]): { s
     source: 'plan',
     steps: subtasks.map((raw, index) => {
       const step = (raw ?? {}) as { id?: string; title?: string; status?: string };
-      return { id: String(step.id ?? index), text: String(step.title ?? step.id ?? `步骤 ${index + 1}`),
+      return { id: String(step.id ?? index), text: String(step.title ?? step.id ?? t(`步骤 ${index + 1}`)),
         state: step.status === 'completed' ? 'done' : step.status === 'running' || step.status === 'in_progress' ? 'running' : step.status === 'failed' ? 'failed' : 'pending' };
     }),
   };
@@ -57,7 +58,7 @@ function StepIcon({ state, live, indicatorStyle }: { state: StepState; live: boo
   return <CircleDashed size={13} className="text-fg-3" />;
 }
 
-const RUN_TEXT: Record<string, string> = { completed: '已完成', failed: '没有完成', cancelled: '已停止', paused: '已暂停', waiting: '等你确认', planning: '正在规划' };
+const RUN_TEXT: Record<string, string> = localizeTable({ completed: '已完成', failed: '没有完成', cancelled: '已停止', paused: '已暂停', waiting: '等你确认', planning: '正在规划' });
 
 /** Floating pill at the top-right of the conversation: where the task is now; click for every step. */
 export default function ProgressCapsule({ run, events, onShowAll, indicatorStyle = 'spin' }: { run: AgentRun; events: AgentEvent[]; onShowAll: () => void; indicatorStyle?: IndicatorStyle }) {
@@ -92,7 +93,7 @@ export default function ProgressCapsule({ run, events, onShowAll, indicatorStyle
 
   return <Popover.Root>
     <Popover.Trigger asChild>
-      <button type="button" aria-label="任务进展" title={headline}
+      <button type="button" aria-label={t("任务进展")} title={headline}
         className="pressable group no-drag flex size-8 shrink-0 items-center justify-center gap-2 rounded-full bg-raised @min-[560px]:w-auto @min-[560px]:max-w-[min(260px,36cqw)] @min-[560px]:pr-2.5 @min-[560px]:pl-1.5 text-[12.5px] text-fg-2 ring-1 ring-line shadow-[inset_0_1px_0_var(--surface-edge),0_1px_2px_rgba(0,0,0,.05)] transition-shadow duration-150 ease-[var(--ease-out)] hover:text-fg data-[state=open]:text-fg">
         <StatusDot state={run.status} indicatorStyle={indicatorStyle} />
         {run.status === 'paused' && <Pause size={12} className="hidden shrink-0 text-fg-3 @min-[560px]:block" />}
@@ -109,8 +110,8 @@ export default function ProgressCapsule({ run, events, onShowAll, indicatorStyle
         <div className="px-4 pt-3.5 pb-3">
           <div className="flex items-center gap-2">
             <StatusDot state={run.status} indicatorStyle={indicatorStyle} />
-            <b className="text-[14px] font-semibold text-heading">任务进展</b>
-            <span className="text-[12px] text-fg-2">{live ? (RUN_TEXT[run.status] ?? '进行中') : RUN_TEXT[run.status]}</span>
+            <b className="text-[14px] font-semibold text-heading">{t(`任务进展`)}</b>
+            <span className="text-[12px] text-fg-2">{live ? (RUN_TEXT[run.status] ?? t("进行中")) : RUN_TEXT[run.status]}</span>
             <span className="flex-1" />
             {planned && countable.length > 0 && <span className="text-[12px] tabular-nums text-fg-2">{done} / {countable.length}</span>}
           </div>
@@ -118,16 +119,16 @@ export default function ProgressCapsule({ run, events, onShowAll, indicatorStyle
             <i className={cn('block h-full origin-left rounded-full transition-transform duration-300 ease-[var(--ease-out)]', run.status === 'completed' ? 'bg-ok' : 'bg-brand')} style={{ transform: `scaleX(${ratio})` }} />
           </span>}
           <div className="mt-2.5 flex flex-wrap gap-x-3.5 gap-y-1 text-[11.5px] text-fg-2">
-            <span className="inline-flex items-center gap-1"><Clock3 size={11} />用时 <b className="font-medium tabular-nums text-fg-2">{elapsed}</b></span>
-            {usage && <span className="inline-flex items-center gap-1"><Coins size={11} /><b className="font-medium tabular-nums text-fg-2">{formatTokens(usage.input + usage.output)}</b> tokens · {usage.requests} 次调用</span>}
-            {usage?.context && <span className={cn('inline-flex items-center gap-1', usage.context.percent >= 80 && 'text-danger')}><Gauge size={11} />上下文 <b className="font-medium tabular-nums">{usage.context.percent}%</b></span>}
+            <span className="inline-flex items-center gap-1"><Clock3 size={11} />{t("用时")} <b className="font-medium tabular-nums text-fg-2">{elapsed}</b></span>
+            {usage && <span className="inline-flex items-center gap-1"><Coins size={11} /><b className="font-medium tabular-nums text-fg-2">{formatTokens(usage.input + usage.output)}</b> tokens · {usage.requests} {t("次调用")}</span>}
+            {usage?.context && <span className={cn('inline-flex items-center gap-1', usage.context.percent >= 80 && 'text-danger')}><Gauge size={11} />{t("上下文")} <b className="font-medium tabular-nums">{usage.context.percent}%</b></span>}
           </div>
         </div>
         <div className="border-t border-line">
           {shownSteps.length === 0
-            ? <p className="m-0 px-4 py-4 text-[12.5px] text-fg-2">{live ? 'Atlas 还在想，第一步马上开始…' : '这次没有用到工具。'}</p>
+            ? <p className="m-0 px-4 py-4 text-[12.5px] text-fg-2">{live ? t("Atlas 还在想，第一步马上开始…") : t("这次没有用到工具。")}</p>
             : <ol className="scroll-contain m-0 max-h-[46vh] list-none overflow-y-auto px-2 py-2">
-              {!planned && steps.length > shownSteps.length && <li className="px-2 pb-1 text-[11.5px] tabular-nums text-fg-2">前面还有 {steps.length - shownSteps.length} 步</li>}
+              {!planned && steps.length > shownSteps.length && <li className="px-2 pb-1 text-[11.5px] tabular-nums text-fg-2">{t(`前面还有 ${steps.length - shownSteps.length} 步`)}</li>}
               {shownSteps.map((step) => <li key={step.id}
                 className={cn('flex items-start gap-2.5 rounded-lg px-2 py-[5px]', step.state === 'running' && 'bg-brand-soft ring-1 ring-brand/20')}>
                 <span className="mt-[3px] grid size-[13px] shrink-0 place-items-center"><StepIcon state={step.state} live={live} indicatorStyle={indicatorStyle} /></span>
@@ -141,9 +142,9 @@ export default function ProgressCapsule({ run, events, onShowAll, indicatorStyle
             </ol>}
         </div>
         <div className="flex items-center border-t border-line px-4 py-2 text-[12px]">
-          <span className="text-fg-2">{source === 'todos' ? '按 Atlas 的待办清单' : source === 'plan' ? '按批准的计划' : '按实际执行的步骤'}</span>
+          <span className="text-fg-2">{source === 'todos' ? t("按 Atlas 的待办清单") : source === 'plan' ? t("按批准的计划") : t("按实际执行的步骤")}</span>
           <span className="flex-1" />
-          <Popover.Close asChild><button type="button" onClick={onShowAll} className="pressable rounded-md px-1.5 py-0.5 text-fg-2 hover:text-fg">在任务面板查看 →</button></Popover.Close>
+          <Popover.Close asChild><button type="button" onClick={onShowAll} className="pressable rounded-md px-1.5 py-0.5 text-fg-2 hover:text-fg">{t(`在任务面板查看 →`)}</button></Popover.Close>
         </div>
       </Popover.Content>
     </Popover.Portal>

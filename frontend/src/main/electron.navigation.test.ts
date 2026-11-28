@@ -57,7 +57,10 @@ const electronMocks = vi.hoisted(() => {
     },
     powerSaveBlocker: { isStarted: vi.fn(() => false), start: vi.fn(() => 1), stop: vi.fn() },
     Tray: vi.fn(function TrayMock() { return tray; }),
-    session: { defaultSession: { webRequest: { onBeforeSendHeaders: vi.fn(), onBeforeRequest: vi.fn() } } },
+    session: {
+      defaultSession: { webRequest: { onBeforeSendHeaders: vi.fn(), onBeforeRequest: vi.fn() } },
+      fromPartition: vi.fn(() => ({ webRequest: { onBeforeSendHeaders: vi.fn(), onBeforeRequest: vi.fn() } })),
+    },
     shell: { openExternal: vi.fn(), openPath: vi.fn(), showItemInFolder: vi.fn() },
   };
 });

@@ -1,3 +1,4 @@
+import { localizeTable, t } from '../../services/i18n';
 /** Inspector 审批审计：历史决策流水 + 当前生效的会话级细粒度授权。 */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { RefreshCw, ShieldCheck, ShieldOff } from 'lucide-react';
@@ -36,20 +37,20 @@ interface ApprovalGrantRow {
 }
 interface GrantsResponse { readonly grants?: ApprovalGrantRow[] }
 
-const EVENT_LABEL: Record<string, string> = {
+const EVENT_LABEL: Record<string, string> = localizeTable({
   requested: '请求审批',
   decided: '已决策',
   cancelled: '已取消',
   grant_created: '记录会话授权',
   policy_denied: '策略自动拒绝',
-};
-const OUTCOME_LABEL: Record<string, string> = {
+});
+const OUTCOME_LABEL: Record<string, string> = localizeTable({
   'allowed-once': '允许一次',
   rejected: '拒绝',
   cancelled: '取消',
   unavailable: '不可用',
-};
-const RISK_LABEL: Record<string, string> = { low: '低', medium: '中', high: '高', critical: '严重' };
+});
+const RISK_LABEL: Record<string, string> = localizeTable({ low: '低', medium: '中', high: '高', critical: '严重' });
 const RISK_CLASS: Record<string, string> = {
   low: 'bg-ok-soft text-ok',
   medium: 'bg-sunken text-fg-2',
@@ -60,9 +61,9 @@ const RISK_CLASS: Record<string, string> = {
 function riskBadge(risk?: string) {
   const key = String(risk || '').toLowerCase();
   if (!key) return null;
-  return <span data-risk={key} className={cn('shrink-0 rounded-md px-1.5 py-0.5 text-[10.5px] font-medium', RISK_CLASS[key] ?? 'bg-sunken text-fg-3')}>
-    {RISK_LABEL[key] ?? key}风险
-  </span>;
+  return <span data-risk={key} className={cn('shrink-0 rounded-md px-1.5 py-0.5 text-[10.5px] font-medium', RISK_CLASS[key] ?? 'bg-sunken text-fg-3')}>{t(`
+ ${RISK_LABEL[key] ?? key}风险
+ `)}</span>;
 }
 
 function timeOf(seconds?: number): string {
@@ -135,43 +136,43 @@ export function ApprovalInspectorPanel({ apiBaseUrl, connected = true }: {
       await api<{ revoked?: boolean }>(
         apiBaseUrl, `/api/approvals/grants?${query.toString()}`, { method: 'DELETE' },
       );
-      setNotice(`已撤销 ${grant.tool ?? ''} 的会话授权。`);
+      setNotice(t(`已撤销 ${grant.tool ?? ''} 的会话授权。`));
       setRefresh((value) => value + 1);
     } catch (exc: unknown) {
       const message = exc instanceof Error ? exc.message : String(exc);
       setError(message.includes('HTTP 404')
-        ? `撤销失败：这条授权已不存在（可能已在别处撤销）。${message}`
-        : `撤销失败：${message}`);
+        ? t(`撤销失败：这条授权已不存在（可能已在别处撤销）。${message}`)
+        : t(`撤销失败：${message}`));
     } finally {
       setRevoking('');
     }
   }, [apiBaseUrl]);
 
   if (!connected) {
-    return <p className="m-0 rounded-lg bg-sunken px-3 py-2 text-[12.5px] text-fg-3" data-approval-inspector="">后端没有连接，审批审计不可用。</p>;
+    return <p className="m-0 rounded-lg bg-sunken px-3 py-2 text-[12.5px] text-fg-3" data-approval-inspector="">{t(`后端没有连接，审批审计不可用。`)}</p>;
   }
 
-  return <section aria-label="审批审计" data-approval-inspector="" className="grid gap-4 text-[13px]">
+  return <section aria-label={t("审批审计")} data-approval-inspector="" className="grid gap-4 text-[13px]">
     <header className="flex flex-wrap items-center justify-between gap-2">
       <p className="m-0 text-[12px] text-fg-3">
-        {loading ? '正在读取审批流水…' : `${items.length} 条审计记录 · ${grants.length} 条生效授权`}
+        {loading ? t("正在读取审批流水…") : t(`${items.length} 条审计记录 · ${grants.length} 条生效授权`)}
       </p>
       <button type="button" onClick={() => setRefresh((value) => value + 1)} disabled={loading}
         className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[12px] text-fg-2 hover:bg-hover hover:text-fg disabled:opacity-50">
-        <RefreshCw size={13} />刷新
+        <RefreshCw size={13} />{t("刷新")}
       </button>
     </header>
 
     {error && <p role="alert" className="m-0 rounded-lg bg-danger-soft px-3 py-2 text-[12px] text-danger">{error}</p>}
     {notice && <p role="status" className="m-0 rounded-lg bg-ok-soft px-3 py-2 text-[12px] text-ok">{notice}</p>}
 
-    <section aria-label="当前生效的会话授权">
+    <section aria-label={t("当前生效的会话授权")}>
       <h3 className="m-0 mb-2 flex items-center gap-1.5 text-[12.5px] font-semibold text-fg-2">
-        <ShieldCheck size={13} />生效中的细粒度授权
+        <ShieldCheck size={13} />{t("生效中的细粒度授权")}
       </h3>
       {grants.length === 0
         ? <p className="m-0 rounded-lg bg-sunken px-3 py-2 text-[12.5px] text-fg-3" data-approval-grants-empty="">
-            没有常驻授权。每次审批都只对当次调用生效。
+            {t("没有常驻授权。每次审批都只对当次调用生效。")}
           </p>
         : <ul className="m-0 grid list-none gap-2 p-0">
           {grants.map((grant) => {
@@ -179,52 +180,52 @@ export function ApprovalInspectorPanel({ apiBaseUrl, connected = true }: {
             return <li key={key} data-approval-grant={key}
               className="rounded-xl card-surface p-3">
               <div className="flex flex-wrap items-center gap-2">
-                <code className="min-w-0 truncate font-mono text-[12px] text-fg">{grant.tool || '未知工具'}</code>
+                <code className="min-w-0 truncate font-mono text-[12px] text-fg">{grant.tool || t("未知工具")}</code>
                 {riskBadge(grant.risk)}
                 <span className="text-[11.5px] text-fg-3">{timeOf(grant.created_at)}</span>
                 <button type="button" onClick={() => void revoke(grant)} disabled={revoking === key}
-                  aria-label={`撤销 ${grant.tool ?? ''} 的会话授权`}
+                  aria-label={t(`撤销 ${grant.tool ?? ''} 的会话授权`)}
                   className="ml-auto inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-2 text-[12px] text-fg-3 hover:bg-hover hover:text-danger disabled:opacity-50">
-                  <ShieldOff size={13} />{revoking === key ? '撤销中…' : '撤销'}
+                  <ShieldOff size={13} />{revoking === key ? t("撤销中…") : t("撤销")}
                 </button>
               </div>
-              <p className="m-0 mt-1 break-all text-[11.5px] text-fg-3">
-                会话 {grant.session_id || '—'} · 范围 {grant.path_prefix || '整个工具'}
-              </p>
+              <p className="m-0 mt-1 break-all text-[11.5px] text-fg-3">{t(`
+ 会话 ${grant.session_id || '—'} · 范围 ${grant.path_prefix || t("整个工具")}
+ `)}</p>
             </li>;
           })}
         </ul>}
     </section>
 
-    <section aria-label="审批历史流水">
-      <h3 className="m-0 mb-2 text-[12.5px] font-semibold text-fg-2">审批历史</h3>
+    <section aria-label={t("审批历史流水")}>
+      <h3 className="m-0 mb-2 text-[12.5px] font-semibold text-fg-2">{t(`审批历史`)}</h3>
       {!history && loading
-        ? <p role="status" className="m-0 rounded-lg bg-sunken px-3 py-2 text-[12.5px] text-fg-3">正在读取审批流水…</p>
+        ? <p role="status" className="m-0 rounded-lg bg-sunken px-3 py-2 text-[12.5px] text-fg-3">{t(`正在读取审批流水…`)}</p>
         : items.length === 0
           ? <p className="m-0 rounded-lg bg-sunken px-3 py-2 text-[12.5px] text-fg-3" data-approval-history-empty="">
-              还没有审批记录。工具需要授权、或插件安装脚本待批时，这里会出现。
+              {t("还没有审批记录。工具需要授权、或插件安装脚本待批时，这里会出现。")}
             </p>
           : <ol className="m-0 grid list-none gap-2 p-0">
             {items.map((record, index) => {
               const argumentsText = argumentText(record.arguments);
               const outcome = record.outcome ? OUTCOME_LABEL[record.outcome] ?? record.outcome : '';
-              const decision = record.decision ? (record.decision === 'allow_session' ? '允许本会话' : record.decision === 'allow' ? '允许一次' : '拒绝') : '';
+              const decision = record.decision ? (record.decision === 'allow_session' ? t("允许本会话") : record.decision === 'allow' ? t("允许一次") : t("拒绝")) : '';
               const when = timeOf(record.ts ?? record.created_at);
               const duration = durationOf(record);
               return <li key={`${record.request_id ?? 'record'}-${index}`} data-approval-record={record.event ?? 'unknown'}
                 className="rounded-xl card-surface p-3">
                 <div className="flex flex-wrap items-center gap-2">
-                  <b className="text-[12.5px] font-medium text-fg">{EVENT_LABEL[record.event ?? ''] ?? record.event ?? '记录'}</b>
+                  <b className="text-[12.5px] font-medium text-fg">{EVENT_LABEL[record.event ?? ''] ?? record.event ?? t("记录")}</b>
                   {riskBadge(record.risk)}
                   <code className="min-w-0 truncate font-mono text-[11.5px] text-fg-2">{record.tool || record.operation || '—'}</code>
                   {outcome && <span className="rounded-md bg-sunken px-1.5 py-0.5 text-[10.5px] text-fg-2" data-outcome={record.outcome}>{outcome}</span>}
                   {when && <time className="text-[11.5px] text-fg-3">{when}</time>}
-                  {duration && <span className="text-[11.5px] text-fg-3">耗时 {duration}</span>}
+                  {duration && <span className="text-[11.5px] text-fg-3">{t(`耗时 ${duration}`)}</span>}
                 </div>
-                <p className="m-0 mt-1 break-all text-[11.5px] text-fg-3">
-                  决策人 {record.actor || '—'}{decision ? ` · ${decision}` : ''}{record.source ? ` · 来源 ${record.source}` : ''}
-                  {record.session_id ? ` · 会话 ${record.session_id}` : ''}
-                </p>
+                <p className="m-0 mt-1 break-all text-[11.5px] text-fg-3">{t(`
+ 决策人 ${record.actor || '—'}${decision ? ` · ${decision}` : ''}${record.source ? t(` · 来源 ${record.source}`) : ''}
+ ${record.session_id ? t(` · 会话 ${record.session_id}`) : ''}
+ `)}</p>
                 {(record.reason || record.decision_reason) && <p className="m-0 mt-1 break-words text-[12px] leading-[1.6] text-fg-2">
                   {record.decision_reason || record.reason}
                 </p>}
@@ -233,7 +234,7 @@ export function ApprovalInspectorPanel({ apiBaseUrl, connected = true }: {
             })}
           </ol>}
     </section>
-    {history?.path && <p className="m-0 break-all font-mono text-[10.5px] text-fg-3">审计落盘：{history.path}</p>}
+    {history?.path && <p className="m-0 break-all font-mono text-[10.5px] text-fg-3">{t(`审计落盘：${history.path}`)}</p>}
   </section>;
 }
 

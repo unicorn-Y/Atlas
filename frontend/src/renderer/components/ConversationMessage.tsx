@@ -1,3 +1,4 @@
+import { t } from '../services/i18n';
 import { Children, createElement, isValidElement, memo, useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { defaultRehypePlugins, defaultRemarkPlugins, Streamdown, type Components } from 'streamdown';
 import { cjk } from '@streamdown/cjk';
@@ -13,6 +14,7 @@ import ClipboardAction from './message-actions/ClipboardAction';
 import CodeBlock, { AccessibleContextMenu, CsvMarkdownTable, type ContextAction } from './message-actions/CodeBlock';
 import ImagePreview from './message-actions/ImagePreview';
 import FeedbackActions from './message-actions/FeedbackActions';
+import SentMediaGallery, { type SentMediaItem } from './media/SentMediaGallery';
 import { useAtlasStore } from '../store/useAtlasStore';
 import { api } from '../services/api';
 
@@ -182,11 +184,11 @@ function externalWorkspaceFilePath(href: string): string | null {
 function openWorkspaceFileInEditor(href: string, editor: 'vscode' | 'cursor' | 'zed' | 'idea' | 'pycharm'): Promise<void> {
   const full = externalWorkspaceFilePath(href);
   const target = workspaceFileTarget(href);
-  if (!full || !target) return Promise.reject(new Error('这个文件不属于当前本地工作区。'));
+  if (!full || !target) return Promise.reject(new Error(t("这个文件不属于当前本地工作区。")));
   const state = useAtlasStore.getState();
   const conversation = state.conversations.find((item) => item.id === state.activeConversationId);
   const workspaceRoot = conversation?.worktree_path ?? conversation?.workspace;
-  if (!workspaceRoot || !window.atlasDesktop?.openFileInEditor) return Promise.reject(new Error('当前环境不能在 IDE 中打开文件。'));
+  if (!workspaceRoot || !window.atlasDesktop?.openFileInEditor) return Promise.reject(new Error(t("当前环境不能在 IDE 中打开文件。")));
   return window.atlasDesktop.openFileInEditor(editor, workspaceRoot, full);
 }
 
@@ -280,13 +282,15 @@ export function FormattedMessageContent({ content }: { content: string }) {
  * One chat turn. The user speaks in the UI face inside a bubble; Atlas answers in serif, unboxed.
  * memo 化：历史消息在流式输出期间属性不变，不随每次 delta 重渲染。
  */
-const ConversationMessage = memo(function ConversationMessage({ id, role, content, username, status, working = false, continued = false, note, actions, streaming = false, memoryCitations = [], createdAt }: {
+const ConversationMessage = memo(function ConversationMessage({ id, role, content, username, status, working = false, continued = false, note, actions, streaming = false, memoryCitations = [], createdAt, media }: {
   id?: string;
   role: 'user' | 'assistant'; content: string; username: string; status?: string; working?: boolean;
   /** Small label above a user bubble, e.g. that it was folded into a running task. */
   note?: string;
   /** Controls revealed on hover, such as edit or fork. */
   actions?: ReactNode;
+  /** Media the user actually sent, rendered above the bubble in attachment order. */
+  media?: SentMediaItem[];
   /** Part of an Atlas turn that already showed its header; renders just the text, aligned under it. */
   continued?: boolean;
   /** 仍在生成中：Streamdown 流式模式（补全未闭合语法），落定后切 static。 */
@@ -319,14 +323,14 @@ const ConversationMessage = memo(function ConversationMessage({ id, role, conten
     } catch (reason) { setCitationError(reason instanceof Error ? reason.message : String(reason)); }
   };
   const citationControl = role === 'assistant' && !streaming && memoryCitations.length > 0 && <div className="mt-2">
-    <button type="button" aria-expanded={citationOpen} onClick={() => void loadCitations()} className="pressable inline-flex items-center gap-1 rounded-md border border-line bg-card px-2 py-1 text-[11px] tabular-nums text-fg-2 hover:bg-hover">记忆来源 · {memoryCitations.length}</button>
+    <button type="button" aria-expanded={citationOpen} onClick={() => void loadCitations()} className="pressable inline-flex items-center gap-1 rounded-md border border-line bg-card px-2 py-1 text-[11px] tabular-nums text-fg-2 hover:bg-hover">{t(`记忆来源 · ${memoryCitations.length}`)}</button>
     {citationOpen && <div className="mt-2 grid gap-2 rounded-lg border border-line bg-panel p-3 text-xs">
-      {citationError && <p role="alert" className="m-0 text-danger">来源读取失败：{citationError}</p>}
+      {citationError && <p role="alert" className="m-0 text-danger">{t(`来源读取失败：${citationError}`)}</p>}
       {memoryCitations.map((ref) => { const source = citationDetails[ref]; return <article key={ref} className="border-b border-line pb-2 last:border-0 last:pb-0">
         {source ? <><b>{source.path}</b><p className="my-1 whitespace-pre-wrap text-fg-2">{source.text}</p><button type="button" className="text-brand underline" onClick={async () => {
-          try { const original = await api<{ messages?: Array<{ role?: string; text?: string; at?: string }> }>(apiBaseUrl, `/api/memlib/open?ref=${encodeURIComponent(ref)}&window=3`); const excerpt = (original.messages ?? []).map((message) => `${message.role ?? '消息'}：${message.text ?? ''}`).join('\n'); setCitationDetails((current) => ({ ...current, [ref]: { ...source, text: `${source.text}\n\n原对话出处：\n${excerpt || '原始对话片段暂不可用。'}` } })); }
+          try { const original = await api<{ messages?: Array<{ role?: string; text?: string; at?: string }> }>(apiBaseUrl, `/api/memlib/open?ref=${encodeURIComponent(ref)}&window=3`); const excerpt = (original.messages ?? []).map((message) => `${message.role ?? '消息'}：${message.text ?? ''}`).join('\n'); setCitationDetails((current) => ({ ...current, [ref]: { ...source, text: t(`${source.text}\n\n原对话出处：\n${excerpt || t("原始对话片段暂不可用。")}`) } })); }
           catch (reason) { setCitationError(reason instanceof Error ? reason.message : String(reason)); }
-        }}>展开原对话出处</button></> : <span className="text-fg-2">正在读取来源 {ref}…</span>}
+        }}>{t("展开原对话出处")}</button></> : <span className="text-fg-2">{t(`正在读取来源 ${ref}…`)}</span>}
       </article>; })}
     </div>}
   </div>;
@@ -348,10 +352,10 @@ const ConversationMessage = memo(function ConversationMessage({ id, role, conten
     return () => window.removeEventListener('mousedown', dismiss);
   }, [selectionTooltip]);
   const buildContextActions = (range = selectionRangeWithin(messageRootRef.current)): ContextAction[] => [
-      ...(content ? [{ id: 'copy-message', label: '复制消息', onSelect: () => navigator.clipboard.writeText(content) }] : []),
-      ...(content ? [{ id: 'copy-message-markdown', label: '复制为 Markdown', onSelect: () => navigator.clipboard.writeText(content) }] : []),
+      ...(content ? [{ id: 'copy-message', label: t("复制消息"), onSelect: () => navigator.clipboard.writeText(content) }] : []),
+      ...(content ? [{ id: 'copy-message-markdown', label: t("复制为 Markdown"), onSelect: () => navigator.clipboard.writeText(content) }] : []),
       ...historyContextActions(actions),
-      ...(range ? [{ id: 'add-selection-to-draft', label: '将选中文本加入消息草稿', restoreFocus: false, onSelect: () => {
+      ...(range ? [{ id: 'add-selection-to-draft', label: t("将选中文本加入消息草稿"), restoreFocus: false, onSelect: () => {
         const selection = window.getSelection();
         if (!selection) throw new Error('selection unavailable');
         selection.removeAllRanges();
@@ -360,12 +364,12 @@ const ConversationMessage = memo(function ConversationMessage({ id, role, conten
         window.dispatchEvent(shortcut);
         if (!shortcut.defaultPrevented) throw new Error('selected-text command unavailable');
       } }] : []),
-      ...(range ? [{ id: 'side-chat-selection', label: '用选中文本开启侧聊', restoreFocus: false, onSelect: () => {
+      ...(range ? [{ id: 'side-chat-selection', label: t("用选中文本开启侧聊"), restoreFocus: false, onSelect: () => {
         window.dispatchEvent(new CustomEvent('atlas:side-chat-selection', { detail: { text: range.toString().trim() } }));
       } }] : []),
       ...(role === 'assistant' && content && !streaming ? [{
         id: 'markdown-source',
-        label: markdownSource ? '查看渲染预览' : '查看 Markdown 源码',
+        label: markdownSource ? t("查看渲染预览") : t("查看 Markdown 源码"),
         onSelect: () => setMarkdownSource((value) => !value),
       }] : []),
     ];
@@ -383,17 +387,17 @@ const ConversationMessage = memo(function ConversationMessage({ id, role, conten
         const externalPath = externalWorkspaceFilePath(href);
         const fileMention = fileTarget.file;
         setContextMenu({ x: event.clientX, y: event.clientY, items: [
-          { id: 'open-linked-file', label: `在工作区打开文件${suffix}`, onSelect: () => { if (!openWorkspaceFile(href)) throw new Error('file target changed'); } },
-          { id: 'attach-linked-file', label: '加入消息上下文', onSelect: () => window.dispatchEvent(new CustomEvent('atlas:add-context-file', { detail: { path: fileMention } })) },
-          ...(externalPath && window.atlasDesktop?.openPath ? [{ id: 'open-linked-file-external', label: '用系统默认程序打开', onSelect: async () => {
+          { id: 'open-linked-file', label: t(`在工作区打开文件${suffix}`), onSelect: () => { if (!openWorkspaceFile(href)) throw new Error('file target changed'); } },
+          { id: 'attach-linked-file', label: t("加入消息上下文"), onSelect: () => window.dispatchEvent(new CustomEvent('atlas:add-context-file', { detail: { path: fileMention } })) },
+          ...(externalPath && window.atlasDesktop?.openPath ? [{ id: 'open-linked-file-external', label: t("用系统默认程序打开"), onSelect: async () => {
             const result = await window.atlasDesktop!.openPath(externalPath);
-            if (result !== 'opened' && result !== 'revealed') throw new Error(`无法打开文件：${result}`);
+            if (result !== 'opened' && result !== 'revealed') throw new Error(t(`无法打开文件：${result}`));
           } }] : []),
           ...(externalPath && window.atlasDesktop?.openFileInEditor ? (['vscode', 'cursor', 'zed', 'idea', 'pycharm'] as const).map((editor) => ({
-            id: `open-linked-file-${editor}`, label: `在 ${{ vscode: 'VS Code', cursor: 'Cursor', zed: 'Zed', idea: 'IntelliJ IDEA', pycharm: 'PyCharm' }[editor]} 中打开`,
+            id: `open-linked-file-${editor}`, label: t(`在 ${{ vscode: 'VS Code', cursor: 'Cursor', zed: 'Zed', idea: 'IntelliJ IDEA', pycharm: 'PyCharm' }[editor]} 中打开`),
             onSelect: () => openWorkspaceFileInEditor(href, editor),
           })) : []),
-          { id: 'copy-linked-file-path', label: '复制文件路径', onSelect: () => navigator.clipboard.writeText(fileTarget.line === null ? fileTarget.file : `${fileTarget.file}:${fileTarget.line}${fileTarget.column === null ? '' : `:${fileTarget.column}`}`) },
+          { id: 'copy-linked-file-path', label: t("复制文件路径"), onSelect: () => navigator.clipboard.writeText(fileTarget.line === null ? fileTarget.file : `${fileTarget.file}:${fileTarget.line}${fileTarget.column === null ? '' : `:${fileTarget.column}`}`) },
         ] });
         return;
       }
@@ -412,18 +416,18 @@ const ConversationMessage = memo(function ConversationMessage({ id, role, conten
     }
   };
   const currentContextActions = contextMenu?.items ?? contextActions;
-  const selectionActionTooltip = selectionTooltip && <div data-selection-tooltip role="toolbar" aria-label="选中文本操作"
+  const selectionActionTooltip = selectionTooltip && <div data-selection-tooltip role="toolbar" aria-label={t("选中文本操作")}
     onMouseDown={(event) => event.preventDefault()}
     style={{ left: selectionTooltip.x, top: selectionTooltip.y, transform: 'translate(-50%, -100%)' }}
     className="fixed z-[120] flex items-center gap-1 rounded-lg border border-line bg-panel p-1 shadow-xl">
     <button type="button" onClick={() => {
       window.dispatchEvent(new CustomEvent('atlas:add-selection-to-draft', { detail: { text: selectionTooltip.text, messageId: id } }));
       setSelectionTooltip(null);
-    }} className="rounded-md px-2 py-1 text-[12px] text-fg hover:bg-hover">引用这段继续问</button>
+    }} className="rounded-md px-2 py-1 text-[12px] text-fg hover:bg-hover">{t("引用这段继续问")}</button>
     <button type="button" onClick={() => {
       window.dispatchEvent(new CustomEvent('atlas:side-chat-selection', { detail: { text: selectionTooltip.text } }));
       setSelectionTooltip(null);
-    }} className="rounded-md px-2 py-1 text-[12px] text-fg hover:bg-hover">开启侧聊</button>
+    }} className="rounded-md px-2 py-1 text-[12px] text-fg hover:bg-hover">{t("开启侧聊")}</button>
   </div>;
   const assistantContent = markdownSource && !streaming
     ? <pre data-message-content className="scroll-contain my-2 max-h-[70vh] overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-lg bg-code p-3 font-mono text-[12px] leading-[1.6] text-fg-2">{content}</pre>
@@ -436,7 +440,7 @@ const ConversationMessage = memo(function ConversationMessage({ id, role, conten
       title={markdownSource ? '查看渲染预览' : '查看 Markdown 源码'}
       onClick={() => setMarkdownSource((value) => !value)}
       className="pressable inline-flex h-7 items-center rounded-lg px-2 text-[11px] text-fg-2 hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand">
-      {markdownSource ? '预览' : '源码'}
+      {markdownSource ? t("预览") : t("源码")}
     </button>}
   </>;
   if (role === 'assistant' && continued) {
@@ -447,36 +451,38 @@ const ConversationMessage = memo(function ConversationMessage({ id, role, conten
       {selectionActionTooltip}
       {content && <div className="mt-1 flex gap-0.5 opacity-0 transition-opacity duration-150 ease-[var(--ease-out)] group-hover:opacity-100 group-focus-within:opacity-100">
         {assistantActions}
-        {contextActions.length > 0 && <button ref={contextTriggerRef} type="button" aria-label="更多消息操作" title="更多消息操作"
+        {contextActions.length > 0 && <button ref={contextTriggerRef} type="button" aria-label={t("更多消息操作")} title={t("更多消息操作")}
           onMouseDown={() => { pendingSelectionRangeRef.current = selectionRangeWithin(messageRootRef.current); }}
           aria-haspopup="menu" aria-expanded={Boolean(contextMenu)} onClick={openContextMenuFromButton}
           className="pressable grid size-7 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand"><MoreHorizontal size={14} /></button>}
       </div>}
-      {contextMenu && <AccessibleContextMenu label="消息操作" items={currentContextActions} x={contextMenu.x} y={contextMenu.y}
+      {contextMenu && <AccessibleContextMenu label={t("消息操作")} items={currentContextActions} x={contextMenu.x} y={contextMenu.y}
         onClose={closeContextMenu} restoreFocus={() => contextTriggerRef.current?.focus()} />}
     </div>;
   }
   if (role === 'user') {
+    const hasMedia = Boolean(media?.length);
     return <div ref={messageRootRef} className="group my-5 flex flex-col items-end gap-1" data-message-id={id} data-message-role="user" onContextMenu={openContextMenu} onMouseUp={showSelectionTooltip}>
       {timestampLabel && <time dateTime={createdAt} className="text-[10.5px] tabular-nums text-fg-3">{timestampLabel}</time>}
       {note && <span className="text-[11.5px] text-fg-2">{note}</span>}
-      <div data-message-content data-no-i18n
+      {hasMedia && <SentMediaGallery items={media ?? []} />}
+      {content && <div data-message-content data-no-i18n
         className="max-w-[78%] min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere] rounded-[18px] rounded-br-[6px] bg-card px-4 py-2.5 text-[14px] leading-[1.65] text-fg ring-1 ring-line shadow-[inset_0_1px_0_var(--surface-edge),0_1px_2px_rgba(0,0,0,.05)]"
-        title={username}>{content}</div>
+        title={username}>{content}</div>}
       {selectionActionTooltip}
-      {(content || actions) && <div className="flex gap-0.5 opacity-0 transition-opacity duration-150 ease-[var(--ease-out)] group-hover:opacity-100 group-focus-within:opacity-100">
+      {(content || actions || hasMedia) && <div className="flex gap-0.5 opacity-0 transition-opacity duration-150 ease-[var(--ease-out)] group-hover:opacity-100 group-focus-within:opacity-100">
         {content && <ClipboardAction text={content} />}{actions}
-        {contextActions.length > 0 && <button ref={contextTriggerRef} type="button" aria-label="更多消息操作" title="更多消息操作"
+        {contextActions.length > 0 && <button ref={contextTriggerRef} type="button" aria-label={t("更多消息操作")} title={t("更多消息操作")}
           onMouseDown={() => { pendingSelectionRangeRef.current = selectionRangeWithin(messageRootRef.current); }}
           aria-haspopup="menu" aria-expanded={Boolean(contextMenu)} onClick={openContextMenuFromButton}
           className="pressable grid size-7 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand"><MoreHorizontal size={14} /></button>}
       </div>}
-      {contextMenu && <AccessibleContextMenu label="消息操作" items={currentContextActions} x={contextMenu.x} y={contextMenu.y}
+      {contextMenu && <AccessibleContextMenu label={t("消息操作")} items={currentContextActions} x={contextMenu.x} y={contextMenu.y}
         onClose={closeContextMenu} restoreFocus={() => contextTriggerRef.current?.focus()} />}
     </div>;
   }
   // Replies read as plain text under the user's turn (Codex 26.1007, Claude 2.37337): no avatar, no name.
-  return <div ref={messageRootRef} className="group my-5" data-message-id={id} data-message-role="assistant" aria-label="Atlas 的回复" onContextMenu={openContextMenu} onMouseUp={showSelectionTooltip}>
+  return <div ref={messageRootRef} className="group my-5" data-message-id={id} data-message-role="assistant" aria-label={t("Atlas 的回复")} onContextMenu={openContextMenu} onMouseUp={showSelectionTooltip}>
     {timestampLabel && <time dateTime={createdAt} className="mb-1 block text-[10.5px] tabular-nums text-fg-3">{timestampLabel}</time>}
     <div className="min-w-0">
       {(working || status) && <div className="mb-1.5 flex items-center gap-2 text-[12px] text-fg-2">
@@ -488,12 +494,12 @@ const ConversationMessage = memo(function ConversationMessage({ id, role, conten
       {selectionActionTooltip}
       {(content || actions) && <div className="mt-1 flex gap-0.5 opacity-0 transition-opacity duration-150 ease-[var(--ease-out)] group-hover:opacity-100 group-focus-within:opacity-100">
         {assistantActions}{actions}
-        {contextActions.length > 0 && <button ref={contextTriggerRef} type="button" aria-label="更多消息操作" title="更多消息操作"
+        {contextActions.length > 0 && <button ref={contextTriggerRef} type="button" aria-label={t("更多消息操作")} title={t("更多消息操作")}
           onMouseDown={() => { pendingSelectionRangeRef.current = selectionRangeWithin(messageRootRef.current); }}
           aria-haspopup="menu" aria-expanded={Boolean(contextMenu)} onClick={openContextMenuFromButton}
           className="pressable grid size-7 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-brand"><MoreHorizontal size={14} /></button>}
       </div>}
-      {contextMenu && <AccessibleContextMenu label="消息操作" items={currentContextActions} x={contextMenu.x} y={contextMenu.y}
+      {contextMenu && <AccessibleContextMenu label={t("消息操作")} items={currentContextActions} x={contextMenu.x} y={contextMenu.y}
         onClose={closeContextMenu} restoreFocus={() => contextTriggerRef.current?.focus()} />}
     </div>
   </div>;

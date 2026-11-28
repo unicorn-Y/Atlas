@@ -1,3 +1,4 @@
+import { localizeTable, t } from '../../services/i18n';
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { ArrowLeft, ArrowRight, BoxSelect, Code2, Crosshair, FileText, Plus, ScrollText, ExternalLink, Globe, Monitor, RotateCw, Smartphone, Tablet, X, Paintbrush } from 'lucide-react';
 import type { AgentEvent } from '../../../types/runtime';
@@ -5,12 +6,16 @@ import { backend } from '../../store/useAtlasStore';
 import BrowserRecorderPanel, { type BrowserStepView } from '../../components/x2/BrowserRecorderPanel';
 import DesignOverlayToolbar from '../../components/browser-design/DesignOverlayToolbar';
 import { applyDesignPatch, classifyDesignToken, createDesignPatch, serializeDesignPatches, type DesignToken, type DesignTokenPatch } from '../../components/browser-design/designInspector';
+import { createInspectRequestBody, ELEMENT_INSPECTOR_CLEANUP, ELEMENT_INSPECTOR_SCRIPT, normalizeInspectedElement, toDesignInspection, type DesignSuggestion, type ElementInspection, type SourceCandidate } from '../../components/browser-design/elementInspector';
+import { createSignalsRequestBody, createSignalSessionId, normalizeSignalBatch, PAGE_SIGNALS_DRAIN, PAGE_SIGNALS_SCRIPT, PAGE_SIGNALS_STOP, toPageSignalSummary, type PageSignalEvent, type PageSignalSummary } from '../../components/browser-design/pageSignals';
+import { buildDesignEdits, createApplyRequestBody, createConfirmRequestBody, createDesignEdit, createRollbackRequestBody, toDesignApplyPlan, toDesignRollbackResult, toDesignTransaction, type DesignApplyPlan, type DesignEdit } from '../../components/browser-design/sourceEdit';
 import { api } from '../../services/api';
 import { cn } from '../../ui/cn';
 import { ESCAPE_PRIORITY, registerEscapeHandler } from '../../ui/escapeLayers';
 import { isImeComposing, isSubmitEnter } from '../../ui/inputModality';
 import { Empty } from './Empty';
 import { BROWSER_FAILURE_GUIDE, classifyBrowserFailure, type BrowserFailureKind } from './browserErrors';
+import { BROWSER_HOST_MAX_TABS, type BrowserHostApi, type BrowserHostBounds, type BrowserHostEvent, type BrowserHostState, type BrowserHostTab } from '../../../shared/ipc';
 
 declare global {
   interface Window {
@@ -60,12 +65,12 @@ const USER_RECORDER_READ = `(() => { try { const key = '__atlas_browser_steps'; 
 const USER_RECORDER_REMOVE = `(() => { const rec = window.__atlasUserRecorder; if (!rec) return; document.removeEventListener('click', rec.click, true); document.removeEventListener('change', rec.input, true); delete window.__atlasUserRecorder; localStorage.removeItem('__atlas_browser_steps'); })()`;
 
 /** Viewport presets for checking a page at other sizes; the panel scales them down to fit. */
-const DEVICES = {
-  fit: { label: '自适应', width: 0, height: 0, icon: Globe },
-  phone: { label: '手机', width: 390, height: 844, icon: Smartphone },
-  tablet: { label: '平板', width: 820, height: 1180, icon: Tablet },
-  desktop: { label: '桌面', width: 1440, height: 900, icon: Monitor },
-} as const;
+const DEVICES = localizeTable({
+  fit: { label: t("自适应"), width: 0, height: 0, icon: Globe },
+  phone: { label: t("手机"), width: 390, height: 844, icon: Smartphone },
+  tablet: { label: t("平板"), width: 820, height: 1180, icon: Tablet },
+  desktop: { label: t("桌面"), width: 1440, height: 900, icon: Monitor },
+} as const);
 type Device = keyof typeof DEVICES;
 
 /** What the user picked on a page, ready to hand to the Agent. */
@@ -88,7 +93,12 @@ export interface PickedElement {
   screenshot?: string;
 }
 
-interface WebviewElement extends HTMLElement {
+/**
+ * The operations the panel needs from a page surface. `<webview>` supplies them
+ * directly; the main-process host supplies an IPC-backed proxy with the same shape,
+ * so tab state, agent commands and design tools never fork by mode.
+ */
+interface BrowserViewSurface {
   src: string;
   canGoBack(): boolean;
   canGoForward(): boolean;
@@ -108,6 +118,69 @@ interface WebviewElement extends HTMLElement {
   stopFindInPage(action: 'clearSelection' | 'keepSelection' | 'activateSelection'): void;
 }
 
+interface WebviewElement extends BrowserViewSurface, HTMLElement {}
+
+/** IPC-backed surface for a tab whose page lives in a main-process WebContentsView. */
+class HostViewProxy implements BrowserViewSurface {
+  src = '';
+  private zoomFactor = 1;
+
+  constructor(
+    private readonly bridge: BrowserHostApi,
+    private readonly hostId: string,
+    private readonly read: () => BrowserHostTab | undefined,
+  ) {}
+
+  canGoBack(): boolean { return this.read()?.canGoBack ?? false; }
+  canGoForward(): boolean { return this.read()?.canGoForward ?? false; }
+  goBack(): void { void this.bridge.back(this.hostId).catch(() => undefined); }
+  goForward(): void { void this.bridge.forward(this.hostId).catch(() => undefined); }
+  reload(): void { void this.bridge.reload(this.hostId).catch(() => undefined); }
+  stop(): void { void this.bridge.stop(this.hostId).catch(() => undefined); }
+  getURL(): string { return this.read()?.url ?? ''; }
+  async loadURL(url: string): Promise<void> {
+    const result = await this.bridge.navigate(this.hostId, url);
+    if (!result.ok) throw new Error(result.message);
+    await this.waitForNavigation();
+  }
+  /** Match <webview>.loadURL semantics: resolve once the new document stops loading. */
+  private waitForNavigation(): Promise<void> {
+    return new Promise((resolve) => {
+      const deadline = Date.now() + 15_000;
+      const check = () => {
+        const tab = this.read();
+        if (!tab || !tab.loading || Date.now() >= deadline) { resolve(); return; }
+        window.setTimeout(check, 50);
+      };
+      check();
+    });
+  }
+  openDevTools(): void { void this.bridge.openDevTools(this.hostId).catch(() => undefined); }
+  getZoomFactor(): number { return this.zoomFactor; }
+  getWebContentsId(): number { return this.read()?.webContentsId ?? 0; }
+  setZoomFactor(factor: number): void {
+    this.zoomFactor = factor;
+    void this.bridge.setZoom(this.hostId, factor).catch(() => undefined);
+  }
+  async executeJavaScript<T>(code: string): Promise<T> {
+    const result = await this.bridge.execute(this.hostId, code);
+    if (!result.ok) throw new Error(result.message);
+    return result.value as T;
+  }
+  async capturePage(): Promise<{ toDataURL(): string }> {
+    const result = await this.bridge.capture(this.hostId);
+    const dataUrl = result.ok ? result.dataUrl : '';
+    return { toDataURL: () => dataUrl };
+  }
+  findInPage(text: string, options?: { forward?: boolean; findNext?: boolean; matchCase?: boolean }): number {
+    void this.bridge.find(this.hostId, text, options).catch(() => undefined);
+    return 0;
+  }
+  stopFindInPage(action: 'clearSelection' | 'keepSelection' | 'activateSelection'): void {
+    void this.bridge.stopFind(this.hostId, action).catch(() => undefined);
+  }
+}
+
 interface BrowserTab {
   id: number;
   /** Set once when the tab first loads; changing it later would reload the embedded page. */
@@ -123,7 +196,7 @@ interface BrowserTab {
 }
 
 function tabTitle(url: string): string {
-  if (!url) return '新标签页';
+  if (!url) return t("新标签页");
   try { return new URL(url).host || url; } catch { return url; }
 }
 
@@ -136,7 +209,7 @@ function sameWorkspace(left: string, right: string): boolean {
 }
 
 type UserTabCommand = { command_id: string; tab_id: string; action: string; payload: Record<string, unknown> };
-async function executeUserTabCommand(view: WebviewElement, command: UserTabCommand, refMaps: Map<string, string[]>): Promise<Record<string, unknown>> {
+async function executeUserTabCommand(view: BrowserViewSurface, command: UserTabCommand, refMaps: Map<string, string[]>): Promise<Record<string, unknown>> {
   const payload = command.payload;
   switch (command.action) {
     case 'navigate': {
@@ -380,7 +453,7 @@ function localDocumentKind(file: File): 'html' | 'pdf' | 'image' | 'video' | nul
   return null;
 }
 
-function safeNavigation(view?: WebviewElement): { back: boolean; forward: boolean } {
+function safeNavigation(view?: BrowserViewSurface): { back: boolean; forward: boolean } {
   if (!view) return { back: false, forward: false };
   try { return { back: view.canGoBack(), forward: view.canGoForward() }; }
   catch { return { back: false, forward: false }; }
@@ -390,6 +463,13 @@ function safeNavigation(view?: WebviewElement): { back: boolean; forward: boolea
  * A browser next to the conversation for checking what the Agent built.
  * Pages run in their own session with no access to Atlas; picking an element hands its details to the composer.
  */
+/** ZCode keeps a 32-tab in-process ceiling; the same bound protects the main-process host. */
+const MAX_BROWSER_TABS = BROWSER_HOST_MAX_TABS;
+
+/** Main-process host bridge when this window's preload exposes one (main window only). */
+const desktopBrowserHost = (): BrowserHostApi | null =>
+  typeof window === 'undefined' ? null : window.atlasDesktop?.browserHost ?? null;
+
 export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast, onAsk, workspace, apiBaseUrl, runId, events }: {
   url: string;
   onUrl: (url: string) => void;
@@ -408,19 +488,36 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
   events?: AgentEvent[];
 }) {
   const [tabs, setTabs] = useState<BrowserTab[]>(() => {
-    // Never seed a <webview> with file:/javascript:/data: even if a stale or hostile
-    // caller supplied one; an empty initialUrl renders the blank tab instead.
-    const initialUrl = isWebviewUrl(url) ? url : '';
+    // Never seed a page with file:/javascript:/data: even if a stale or hostile
+    // caller supplied one; the host also refuses about:blank, so keep it blank there.
+    const initialUrl = isWebviewUrl(url) && (!desktopBrowserHost() || /^https?:/i.test(url)) ? url : '';
     return [{ id: 0, initialUrl, url: initialUrl, address: initialUrl, title: tabTitle(initialUrl), zoom: 1, lastActivatedAt: Date.now() }];
   });
   const [activeTabId, setActiveTabId] = useState(0);
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
   const activeOrigin = (() => { try { return activeTab?.url ? new URL(activeTab.url).origin : ''; } catch { return ''; } })();
+  // Main-process host when the preload exposes it (main window only). Everything
+  // below uses this single switch; the <webview> path remains for web/non-main windows.
+  const hostBridgeRef = useRef<BrowserHostApi | null>(desktopBrowserHost());
+  const [hostMode, setHostMode] = useState(Boolean(hostBridgeRef.current));
+  const hostModeRef = useRef(hostMode);
+  hostModeRef.current = hostMode;
+  const [hostRevision, setHostRevision] = useState(0);
+  const hostTabsRef = useRef(new Map<number, BrowserHostTab>());
+  const hostTabIdRef = useRef(new Map<number, string>());
+  const hostLocalIdRef = useRef(new Map<string, number>());
+  const hostViewProxiesRef = useRef(new Map<number, HostViewProxy>());
+  const hostAdoptedRef = useRef(false);
+  const stageBoundsRef = useRef<BrowserHostBounds>({ x: 0, y: 0, width: 0, height: 0 });
+  const hostSyncRef = useRef<(state: BrowserHostState, event?: BrowserHostEvent) => void>(() => undefined);
   const liveWebviewTabIds = new Set(tabs
     .filter((tab) => tab.initialUrl)
     .sort((left, right) => right.lastActivatedAt - left.lastActivatedAt)
     .slice(0, MAX_LIVE_WEBVIEWS)
     .map((tab) => tab.id));
+  const liveTabIds = hostMode
+    ? new Set([...hostTabsRef.current.entries()].filter(([, hostTab]) => hostTab.live).map(([localId]) => localId))
+    : liveWebviewTabIds;
   const [loadingTabs, setLoadingTabs] = useState<Set<number>>(() => new Set());
   const [loadErrors, setLoadErrors] = useState<Record<number, { code: number; description: string; kind: BrowserFailureKind }>>({});
   const [nav, setNav] = useState({ back: false, forward: false });
@@ -437,7 +534,25 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
   const [designOpen, setDesignOpen] = useState(false);
   const [designTokens, setDesignTokens] = useState<DesignToken[]>([]);
   const [designPatches, setDesignPatches] = useState<DesignTokenPatch[]>([]);
+  const [designInspection, setDesignInspection] = useState<ElementInspection | null>(null);
+  const [inspectLoading, setInspectLoading] = useState(false);
+  const [inspectError, setInspectError] = useState('');
+  const [applyPlan, setApplyPlan] = useState<DesignApplyPlan | null>(null);
+  const [pendingEdits, setPendingEdits] = useState<DesignEdit[]>([]);
+  const [applyError, setApplyError] = useState('');
+  const [applyStatus, setApplyStatus] = useState('');
+  const [applying, setApplying] = useState(false);
+  const [lastTransaction, setLastTransaction] = useState('');
+  const [signalsOn, setSignalsOn] = useState(false);
+  const [signalTimeline, setSignalTimeline] = useState<PageSignalEvent[]>([]);
+  const [signalSummary, setSignalSummary] = useState<PageSignalSummary | null>(null);
+  const [signalError, setSignalError] = useState('');
+  const signalTimerRef = useRef<number | null>(null);
+  const signalSessionRef = useRef('');
+  const signalBusyRef = useRef(false);
+  const signalsOnRef = useRef(false);
   const designBaseTokensRef = useRef<DesignToken[]>([]);
+  const inspectSessionRef = useRef(0);
   const [annotation, setAnnotation] = useState('');
   const [localFile, setLocalFile] = useState<File | null>(null);
   const [localFileUrl, setLocalFileUrl] = useState('');
@@ -455,7 +570,7 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
   const lastPanelSyncRef = useRef({ runId: '', sequence: -1 });
   const lastBrowserArtifactRef = useRef({ runId: '', sequence: -1 });
   const nextTabIdRef = useRef(1);
-  const viewRefs = useRef(new Map<number, WebviewElement>());
+  const viewRefs = useRef(new Map<number, BrowserViewSurface>());
   const readyWebviewsRef = useRef(new Set<number>());
   const boundViewRefs = useRef(new Map<number, { view: WebviewElement; listeners: Array<[string, EventListener]> }>());
   const zoomGestureRef = useRef<(id: number, event: Event) => void>(() => undefined);
@@ -554,6 +669,177 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
     }
     return callback;
   };
+  /**
+   * Reconcile the main-process tab list into the panel's tab state. Host tab ids are
+   * the panel's numeric ids whenever the panel created the tab, so agent/user command
+   * tab_ids keep working in both modes; externally created tabs get a local id.
+   */
+  const syncHostState = (state: BrowserHostState, event?: BrowserHostEvent) => {
+    const previous = tabsRef.current;
+    const previousById = new Map(previous.map((tab) => [tab.id, tab] as const));
+    const incoming = new Set(state.tabs.map((tab) => tab.id));
+    const nextTabs: BrowserTab[] = [];
+    const adopting = !hostAdoptedRef.current;
+    let hostActiveLocal: number | undefined;
+    for (const hostTab of state.tabs) {
+      let localId = hostLocalIdRef.current.get(hostTab.id);
+      if (localId === undefined) {
+        const numeric = /^\d{1,9}$/.test(hostTab.id) ? Number(hostTab.id) : Number.NaN;
+        const free = Number.isInteger(numeric) && !nextTabs.some((tab) => tab.id === numeric);
+        localId = free ? numeric : nextTabIdRef.current++;
+        if (localId >= nextTabIdRef.current) nextTabIdRef.current = localId + 1;
+        hostLocalIdRef.current.set(hostTab.id, localId);
+        hostTabIdRef.current.set(localId, hostTab.id);
+      }
+      const mappedId = localId;
+      hostTabsRef.current.set(mappedId, hostTab);
+      const old = previousById.get(mappedId);
+      const navigated = !old || event?.type === 'navigated' || event?.type === 'created';
+      const tab: BrowserTab = old ? {
+        ...old,
+        initialUrl: old.initialUrl || hostTab.url,
+        url: hostTab.url || old.url,
+        address: navigated ? (hostTab.url || old.address) : old.address,
+        title: hostTab.title || old.title,
+      } : {
+        id: mappedId,
+        initialUrl: hostTab.url,
+        url: hostTab.url,
+        address: hostTab.url,
+        title: hostTab.title || tabTitle(hostTab.url),
+        zoom: 1,
+        lastActivatedAt: Date.now(),
+      };
+      nextTabs.push(tab);
+      let proxy = hostViewProxiesRef.current.get(mappedId);
+      if (!proxy) {
+        proxy = new HostViewProxy(hostBridgeRef.current!, hostTab.id, () => hostTabsRef.current.get(mappedId));
+        hostViewProxiesRef.current.set(mappedId, proxy);
+      }
+      viewRefs.current.set(mappedId, proxy);
+      if (hostTab.live) readyWebviewsRef.current.add(mappedId);
+      else readyWebviewsRef.current.delete(mappedId);
+      if (hostTab.id === state.activeId) hostActiveLocal = mappedId;
+    }
+    // Local tabs that never reached the host (blank "new tab", or a failed create)
+    // stay visible; on first adoption their single bootstrap blank gives way to the
+    // host's resident tabs.
+    for (const tab of previous) {
+      if (hostTabIdRef.current.has(tab.id)) continue;
+      if (adopting && state.tabs.length > 0
+        && (!tab.initialUrl || state.tabs.some((hostTab) => hostTab.url === tab.initialUrl))) continue;
+      if (!nextTabs.some((candidate) => candidate.id === tab.id)) nextTabs.push(tab);
+    }
+    for (const [localId, hostId] of [...hostTabIdRef.current.entries()]) {
+      if (incoming.has(hostId)) continue;
+      hostTabIdRef.current.delete(localId);
+      hostLocalIdRef.current.delete(hostId);
+      hostTabsRef.current.delete(localId);
+      hostViewProxiesRef.current.delete(localId);
+      viewRefs.current.delete(localId);
+      readyWebviewsRef.current.delete(localId);
+    }
+    if (!nextTabs.length) {
+      nextTabs.push({
+        id: nextTabIdRef.current++, initialUrl: '', url: '', address: '',
+        title: t("新标签页"), zoom: 1, lastActivatedAt: Date.now(),
+      });
+    }
+    tabsRef.current = nextTabs;
+    setTabs(nextTabs);
+    const loading = new Set<number>();
+    for (const [localId, hostTab] of hostTabsRef.current) if (hostTab.loading) loading.add(localId);
+    setLoadingTabs(loading);
+
+    const followActive = adopting
+      || event?.type === 'activated'
+      || event?.type === 'closed'
+      || (event?.type === 'created' && event.tabId === state.activeId);
+    let nextActive = activeTabIdRef.current;
+    if (!nextTabs.some((tab) => tab.id === nextActive)) nextActive = nextTabs[0].id;
+    if (hostActiveLocal !== undefined && followActive) nextActive = hostActiveLocal;
+    if (nextActive !== activeTabIdRef.current) {
+      activeTabIdRef.current = nextActive;
+      setActiveTabId(nextActive);
+    }
+    const activeHostId = hostTabIdRef.current.get(nextActive);
+    const activeHostTab = activeHostId ? state.tabs.find((tab) => tab.id === activeHostId) : undefined;
+    if (activeHostTab) setNav({ back: activeHostTab.canGoBack, forward: activeHostTab.canGoForward });
+    if (event?.type === 'navigated' && event.url && event.tabId) {
+      const localId = hostLocalIdRef.current.get(event.tabId);
+      if (localId !== undefined && localId === activeTabIdRef.current) reportUrlRef.current(event.url);
+    }
+    if (event?.type === 'loading' && event.loading && event.tabId) {
+      const localId = hostLocalIdRef.current.get(event.tabId);
+      if (localId !== undefined) {
+        setLoadErrors((previousErrors) => {
+          if (!previousErrors[localId]) return previousErrors;
+          const nextErrors = { ...previousErrors };
+          delete nextErrors[localId];
+          return nextErrors;
+        });
+      }
+    }
+    if (event?.type === 'failed' && event.error && event.tabId) {
+      const localId = hostLocalIdRef.current.get(event.tabId);
+      if (localId !== undefined) {
+        setLoadErrors((previousErrors) => ({
+          ...previousErrors,
+          [localId]: {
+            code: event.error!.code,
+            description: event.error!.description,
+            kind: classifyBrowserFailure(event.error!.code, event.error!.description),
+          },
+        }));
+      }
+    }
+    if (event?.type === 'find' && event.find && event.tabId) {
+      const localId = hostLocalIdRef.current.get(event.tabId);
+      if (localId !== undefined && localId === activeTabIdRef.current) setFindCount(event.find);
+    }
+    if (event?.type === 'blocked' && event.blocked) {
+      onToastRef.current(t("已阻止不安全的浏览器导航。"));
+    }
+    hostAdoptedRef.current = true;
+    setHostRevision((value) => value + 1);
+  };
+  hostSyncRef.current = syncHostState;
+  useEffect(() => {
+    const bridge = hostBridgeRef.current;
+    if (!bridge) return;
+    let disposed = false;
+    const unsubscribe = bridge.onEvent((event) => {
+      if (disposed || !hostModeRef.current) return;
+      hostSyncRef.current(event, event);
+    });
+    void bridge.list().then((result) => {
+      if (disposed) return;
+      if (!result.ok) { setHostMode(false); return; }
+      hostSyncRef.current(result);
+      setHostMode(true);
+      // Tabs that existed before the host adopted them (the URL prop on first open)
+      // still need a real view.
+      for (const tab of tabsRef.current) {
+        if (!tab.initialUrl || hostTabIdRef.current.has(tab.id)) continue;
+        void bridge.create({
+          id: String(tab.id), url: tab.initialUrl, source: 'user', activate: tab.id === activeTabIdRef.current,
+        }).then((created) => { if (!created.ok) onToastRef.current(created.message); }).catch(() => undefined);
+      }
+    }).catch(() => { if (!disposed) setHostMode(false); });
+    return () => {
+      disposed = true;
+      unsubscribe();
+      void bridge.bounds(stageBoundsRef.current, false).catch(() => undefined);
+    };
+  }, []);
+  useEffect(() => {
+    if (!hostMode) return;
+    const bridge = hostBridgeRef.current;
+    if (!bridge) return;
+    const hostId = hostTabIdRef.current.get(activeTabId);
+    if (hostId) void bridge.activate(hostId).catch(() => undefined);
+    else void bridge.bounds(stageBoundsRef.current, false).catch(() => undefined);
+  }, [hostMode, activeTabId]);
   const [device, setDevice] = useState<Device>('fit');
   const [recorderOpen, setRecorderOpen] = useState(false);
   const [userRecordingId, setUserRecordingId] = useState<string | null>(null);
@@ -569,6 +855,43 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
     observer.observe(node);
     return () => observer.disconnect();
   }, []);
+  /**
+   * Keep the main-process child view over the stage only. Hiding the panel (the
+   * Inspector uses display:none) or a local-file preview reports a zero/absent
+   * rect and detaches the view without destroying the page.
+   */
+  useEffect(() => {
+    if (!hostMode) return;
+    const bridge = hostBridgeRef.current;
+    const node = stageRef.current;
+    if (!bridge || !node) return;
+    const send = () => {
+      const rect = node.getBoundingClientRect();
+      const bounds: BrowserHostBounds = {
+        x: Math.round(rect.left),
+        y: Math.round(rect.top),
+        width: Math.max(0, Math.round(rect.width)),
+        height: Math.max(0, Math.round(rect.height)),
+      };
+      stageBoundsRef.current = bounds;
+      const hostId = hostTabIdRef.current.get(activeTabIdRef.current);
+      const activeError = loadErrors[activeTabIdRef.current];
+      const visible = Boolean(hostId) && bounds.width > 0 && bounds.height > 0 && !localFile && !activeError;
+      void bridge.bounds(bounds, visible).catch(() => undefined);
+    };
+    const observer = new ResizeObserver(send);
+    observer.observe(node);
+    window.addEventListener('resize', send);
+    // Any ancestor can scroll/move the stage without resizing it.
+    window.addEventListener('scroll', send, true);
+    const frame = window.requestAnimationFrame(send);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      observer.disconnect();
+      window.removeEventListener('resize', send);
+      window.removeEventListener('scroll', send, true);
+    };
+  }, [hostMode, hostRevision, activeTabId, localFile, loadErrors]);
   const desktop = typeof window !== 'undefined' && Boolean(window.atlasDesktop);
 
   const closeFind = () => {
@@ -671,7 +994,19 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
       ...item, url: next, address: next, initialUrl: item.initialUrl || next,
       title: tabTitle(next),
     } : item));
-    if (tab.initialUrl) {
+    const bridge = hostModeRef.current ? hostBridgeRef.current : null;
+    if (bridge) {
+      const hostId = hostTabIdRef.current.get(id);
+      if (hostId) {
+        void bridge.navigate(hostId, next)
+          .then((result) => { if (!result.ok) onToastRef.current(result.message); })
+          .catch(() => undefined);
+      } else {
+        void bridge.create({ id: String(id), url: next, source: 'user', activate: id === activeTabIdRef.current })
+          .then((result) => { if (!result.ok) onToastRef.current(result.message); })
+          .catch(() => undefined);
+      }
+    } else if (tab.initialUrl) {
       try { void viewRefs.current.get(id)?.loadURL(next).catch(() => undefined); }
       catch { /* A just-mounted guest starts from its `src`; Electron throws before dom-ready. */ }
     }
@@ -707,7 +1042,16 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
     setTabs((previous) => previous.map((item) => item.id === activeId
       ? { ...item, initialUrl: item.initialUrl || nextUrl, url: nextUrl, address: nextUrl, title }
       : item));
-    if (tab?.url !== nextUrl) void viewRefs.current.get(activeId)?.loadURL(nextUrl).catch(() => undefined);
+    if (tab?.url !== nextUrl) {
+      if (hostModeRef.current && hostBridgeRef.current) {
+        const bridge = hostBridgeRef.current;
+        const hostId = hostTabIdRef.current.get(activeId);
+        if (hostId) void bridge.navigate(hostId, nextUrl).catch(() => undefined);
+        else void bridge.create({ id: String(activeId), url: nextUrl, source: 'user', activate: true }).catch(() => undefined);
+      } else {
+        void viewRefs.current.get(activeId)?.loadURL(nextUrl).catch(() => undefined);
+      }
+    }
     setNav({ back: false, forward: false });
     reportUrlRef.current(nextUrl);
   }, [events, runId]);
@@ -731,7 +1075,7 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
       const activeId = activeTabIdRef.current;
       navigateTabRef.current(activeId, artifactUrl);
       setTabs((previous) => previous.map((tab) => tab.id === activeId
-        ? { ...tab, title: `截图 · ${artifactPath.slice(18)}` }
+        ? { ...tab, title: t(`截图 · ${artifactPath.slice(18)}`) }
         : tab));
     }
   }, [events, runId, workspace]);
@@ -740,7 +1084,7 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
       const view = viewRefs.current.get(activeTab.id);
       setNav(safeNavigation(view));
     }
-  }, [activeTabId, activeTab?.id]);
+  }, [activeTabId, activeTab?.id, hostRevision]);
   useEffect(() => {
     let cancelled = false;
     const currentUrl = activeTab?.url ?? '';
@@ -752,15 +1096,26 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
       .then((result) => { if (!cancelled && result?.origin) setSitePermissions(result); })
       .catch(() => { if (!cancelled) setSitePermissions(null); });
     return () => { cancelled = true; };
-  }, [activeTabId, activeTab?.url]);
+  }, [activeTabId, activeTab?.url, hostRevision]);
   useEffect(() => {
     if (designOpen) closeDesignInspector();
     // Navigation invalidates the current root-token snapshot.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTabId, activeTab?.url]);
   useEffect(() => () => {
-    for (const view of viewRefs.current.values()) void view.executeJavaScript(CLEAR_ROOT_PREVIEW).catch(() => undefined);
-  }, []);
+    for (const view of viewRefs.current.values()) {
+      void view.executeJavaScript(CLEAR_ROOT_PREVIEW).catch(() => undefined);
+      void view.executeJavaScript(ELEMENT_INSPECTOR_CLEANUP).catch(() => undefined);
+      void view.executeJavaScript(PAGE_SIGNALS_STOP).catch(() => undefined);
+    }
+    if (signalTimerRef.current !== null) window.clearInterval(signalTimerRef.current);
+    const session = signalSessionRef.current;
+    if (apiBaseUrl && session) {
+      void api(apiBaseUrl, `/api/forge/design/signals/${encodeURIComponent(session)}`, { method: 'DELETE' }).catch(() => undefined);
+    }
+    signalSessionRef.current = '';
+    signalsOnRef.current = false;
+  }, [apiBaseUrl]);
 
   useEffect(() => {
     if (!apiBaseUrl) return;
@@ -882,8 +1237,12 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
     reportUrlRef.current(tab.url);
   };
   const addTab = () => {
+    if (tabsRef.current.length >= MAX_BROWSER_TABS) {
+      onToastRef.current(t("最多 32 个浏览器标签；请先关闭一个"));
+      return;
+    }
     const id = nextTabIdRef.current++;
-    const tab: BrowserTab = { id, initialUrl: '', url: '', address: '', title: '新标签页', zoom: 1, lastActivatedAt: Date.now() };
+    const tab: BrowserTab = { id, initialUrl: '', url: '', address: '', title: t("新标签页"), zoom: 1, lastActivatedAt: Date.now() };
     const next = [...tabsRef.current, tab];
     tabsRef.current = next;
     activeTabIdRef.current = id;
@@ -900,6 +1259,15 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
     const current = tabsRef.current;
     const index = current.findIndex((tab) => tab.id === id);
     if (index < 0) return;
+    const hostId = hostTabIdRef.current.get(id);
+    if (hostModeRef.current && hostId) {
+      void hostBridgeRef.current?.close(hostId).catch(() => undefined);
+    }
+    hostTabIdRef.current.delete(id);
+    hostTabsRef.current.delete(id);
+    hostViewProxiesRef.current.delete(id);
+    if (hostId) hostLocalIdRef.current.delete(hostId);
+    if (id === activeTabIdRef.current && signalsOnRef.current) stopPageSignals();
     viewRefs.current.get(id)?.setZoomFactor(1);
     if (zoomBannerTimerRef.current !== null) window.clearTimeout(zoomBannerTimerRef.current);
     setZoomBannerTab((currentId) => currentId === id ? null : currentId);
@@ -907,7 +1275,7 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
     let next = current.filter((tab) => tab.id !== id);
     if (!next.length) {
       const blankId = nextTabIdRef.current++;
-      next = [{ id: blankId, initialUrl: '', url: '', address: '', title: '新标签页', zoom: 1, lastActivatedAt: Date.now() }];
+      next = [{ id: blankId, initialUrl: '', url: '', address: '', title: t("新标签页"), zoom: 1, lastActivatedAt: Date.now() }];
     }
     tabsRef.current = next;
     setTabs(next);
@@ -965,7 +1333,7 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
         computedStyle: result.computedStyle, contextText: result.contextText, viewportRect: result.rect, screenshot });
       setAnnotation('');
     } catch {
-      onToast(kind === 'element' ? '这个页面不允许点选元素' : '这个页面不允许框选');
+      onToast(kind === 'element' ? t("这个页面不允许点选元素") : t("这个页面不允许框选"));
     } finally { setPicking(''); }
   };
 
@@ -976,10 +1344,20 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
       const found = await view.executeJavaScript<Array<{ name: string; value: string }>>(READ_ROOT_TOKENS);
       const tokens = found.map(({ name, value }) => ({ name, value, category: classifyDesignToken(name, value) }));
       designBaseTokensRef.current = tokens;
+      inspectSessionRef.current += 1;
       setDesignTokens(tokens);
       setDesignPatches([]);
+      setDesignInspection(null);
+      setInspectError('');
+      setApplyPlan(null);
+      setPendingEdits([]);
+      setApplyError('');
+      setApplyStatus('');
+      setSignalTimeline([]);
+      setSignalSummary(null);
+      setSignalError('');
       setDesignOpen(true);
-    } catch { onToast('无法读取当前页面的 :root CSS 变量'); }
+    } catch { onToast(t("无法读取当前页面的 :root CSS 变量")); }
   };
   const changeDesignToken = (name: string, value: string) => {
     const base = designBaseTokensRef.current;
@@ -995,10 +1373,212 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
     }
     setDesignPatches((current) => [...current.filter((item) => item.property !== name), patch]);
     setDesignTokens((current) => applyDesignPatch(current, patch));
-    void viewRefs.current.get(activeTabIdRef.current)?.executeJavaScript(WRITE_ROOT_TOKEN(name, patch.after)).catch(() => onToast('实时预览变量失败'));
+    void viewRefs.current.get(activeTabIdRef.current)?.executeJavaScript(WRITE_ROOT_TOKEN(name, patch.after)).catch(() => onToast(t("实时预览变量失败")));
+  };
+  const clearDesignInspection = () => {
+    inspectSessionRef.current += 1;
+    setDesignInspection(null);
+    setInspectError('');
+    setInspectLoading(false);
+    for (const view of viewRefs.current.values()) void view.executeJavaScript(ELEMENT_INSPECTOR_CLEANUP).catch(() => undefined);
+  };
+  const inspectDesignElement = async () => {
+    const view = viewRefs.current.get(activeTabIdRef.current);
+    if (!view || !readyWebviewsRef.current.has(activeTabIdRef.current)) return;
+    if (!apiBaseUrl || !workspace) {
+      setInspectError('需要先打开一个工作区，才能把元素映射到项目 token 和源文件。');
+      return;
+    }
+    const session = inspectSessionRef.current + 1;
+    inspectSessionRef.current = session;
+    setInspectLoading(true);
+    setInspectError('');
+    try {
+      const raw = await view.executeJavaScript<unknown>(ELEMENT_INSPECTOR_SCRIPT);
+      if (session !== inspectSessionRef.current || !raw) return;
+      const element = normalizeInspectedElement(raw);
+      if (!element) { setInspectError('无法读取这个元素的信息。'); return; }
+      const response = await api<unknown>(apiBaseUrl, '/api/forge/design/inspect', {
+        method: 'POST',
+        json: createInspectRequestBody(element, workspace),
+      });
+      if (session !== inspectSessionRef.current) return;
+      setDesignInspection(toDesignInspection(response, workspace));
+    } catch (error) {
+      if (session !== inspectSessionRef.current) return;
+      const message = error instanceof Error ? error.message : String(error);
+      setInspectError(`元素检查失败：${message}`);
+    } finally {
+      if (session === inspectSessionRef.current) setInspectLoading(false);
+    }
+  };
+  const flushPageSignals = async (drainScript = PAGE_SIGNALS_DRAIN) => {
+    if (!apiBaseUrl || signalBusyRef.current) return;
+    const session = signalSessionRef.current;
+    const view = viewRefs.current.get(activeTabIdRef.current);
+    if (!session || !view) return;
+    signalBusyRef.current = true;
+    try {
+      const raw = await view.executeJavaScript<unknown>(drainScript);
+      const batch = normalizeSignalBatch(raw, session);
+      if (!batch.events.length) return;
+      const response = await api<{ summary?: unknown }>(apiBaseUrl, '/api/forge/design/signals', {
+        method: 'POST',
+        json: createSignalsRequestBody(batch),
+      });
+      const summary = toPageSignalSummary(response?.summary);
+      if (summary) setSignalSummary(summary);
+      setSignalTimeline((current) => [...current, ...batch.events].slice(-200));
+    } catch (error) {
+      setSignalError(`页面信号采集失败：${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      signalBusyRef.current = false;
+    }
+  };
+  const startPageSignals = async () => {
+    const view = viewRefs.current.get(activeTabIdRef.current);
+    if (!view || !readyWebviewsRef.current.has(activeTabIdRef.current)) { setSignalError('当前页面还不能采集信号。'); return; }
+    if (!apiBaseUrl) { setSignalError('需要后端地址才能保存页面信号。'); return; }
+    try {
+      await view.executeJavaScript(PAGE_SIGNALS_SCRIPT);
+      if (signalTimerRef.current !== null) window.clearInterval(signalTimerRef.current);
+      const session = createSignalSessionId();
+      signalSessionRef.current = session;
+      signalsOnRef.current = true;
+      setSignalsOn(true);
+      setSignalError('');
+      setSignalTimeline([]);
+      setSignalSummary(null);
+      signalTimerRef.current = window.setInterval(() => { void flushPageSignals(); }, 2000);
+    } catch {
+      setSignalError('这个页面不允许注入页面信号脚本。');
+    }
+  };
+  const stopPageSignals = (options: { clearRemote?: boolean } = {}) => {
+    if (signalTimerRef.current !== null) { window.clearInterval(signalTimerRef.current); signalTimerRef.current = null; }
+    const session = signalSessionRef.current;
+    const view = viewRefs.current.get(activeTabIdRef.current);
+    signalSessionRef.current = '';
+    signalsOnRef.current = false;
+    setSignalsOn(false);
+    if (!view) return;
+    void view.executeJavaScript<unknown>(PAGE_SIGNALS_STOP).then(async (raw) => {
+      if (!apiBaseUrl || !session) return;
+      const batch = normalizeSignalBatch(raw, session);
+      if (batch.events.length) {
+        try {
+          const response = await api<{ summary?: unknown }>(apiBaseUrl, '/api/forge/design/signals', {
+            method: 'POST',
+            json: createSignalsRequestBody(batch),
+          });
+          const summary = toPageSignalSummary(response?.summary);
+          if (summary) setSignalSummary(summary);
+          setSignalTimeline((current) => [...current, ...batch.events].slice(-200));
+        } catch { /* the backend may already be gone on shutdown */ }
+      }
+      if (options.clearRemote !== false) {
+        try { await api(apiBaseUrl, `/api/forge/design/signals/${encodeURIComponent(session)}`, { method: 'DELETE' }); } catch { /* cleanup is best-effort */ }
+      }
+    }).catch(() => undefined);
+  };
+  const clearPageSignals = () => {
+    const session = signalSessionRef.current;
+    setSignalTimeline([]);
+    setSignalSummary(null);
+    setSignalError('');
+    if (session && apiBaseUrl) {
+      void api(apiBaseUrl, `/api/forge/design/signals/${encodeURIComponent(session)}`, { method: 'DELETE' }).catch(() => undefined);
+    }
+  };
+  const togglePageSignals = () => { if (signalsOnRef.current) stopPageSignals(); else void startPageSignals(); };
+  const resetApplyState = () => {
+    setApplyPlan(null);
+    setPendingEdits([]);
+    setApplyError('');
+  };
+  const requestApplyPlan = async (edits: DesignEdit[]) => {
+    if (!apiBaseUrl || !workspace) { setApplyError('需要先打开一个工作区，才能写回项目样式。'); return; }
+    if (!edits.length) { setApplyError('没有可应用的样式表目标：请先检查元素并在 CSS 行上应用建议。'); return; }
+    setApplying(true);
+    setApplyError('');
+    setApplyStatus('');
+    try {
+      const raw = await api<unknown>(apiBaseUrl, '/api/forge/design/apply', {
+        method: 'POST',
+        json: createApplyRequestBody(workspace, edits, { dryRun: true }),
+      });
+      const plan = toDesignApplyPlan(raw, workspace);
+      setPendingEdits(edits);
+      setApplyPlan(plan);
+      setApplyStatus(plan.changed
+        ? `dry run：${plan.files.filter((file) => file.changed).length} 个文件待确认，尚未写入`
+        : 'dry run：没有需要写入的差异');
+    } catch (error) {
+      setApplyError(`生成补丁失败：${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      setApplying(false);
+    }
+  };
+  const applySuggestion = (suggestion: DesignSuggestion, candidate: SourceCandidate) => {
+    const edit = createDesignEdit(suggestion, candidate);
+    if (!edit) { setApplyError('这条建议没有可写入的 CSS 声明目标。'); return; }
+    void requestApplyPlan([edit]);
+  };
+  const applyAllSuggestions = () => {
+    const edits = buildDesignEdits(designInspection?.suggestions ?? [], designInspection?.sourceCandidates ?? []);
+    void requestApplyPlan(edits);
+  };
+  const confirmApply = async () => {
+    if (!apiBaseUrl || !workspace || !applyPlan || !pendingEdits.length) return;
+    setApplying(true);
+    setApplyError('');
+    try {
+      const raw = await api<unknown>(apiBaseUrl, '/api/forge/design/apply', {
+        method: 'POST',
+        json: createConfirmRequestBody(workspace, pendingEdits, applyPlan),
+      });
+      const transaction = toDesignTransaction(raw);
+      setLastTransaction(transaction.transactionId);
+      setApplyPlan(null);
+      setPendingEdits([]);
+      setApplyStatus(`已应用 ${transaction.filesWritten.length} 个文件；可回滚`);
+      onToast(t(`已写回 ${transaction.filesWritten.join('、')}`));
+    } catch (error) {
+      setApplyError(`应用失败：${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      setApplying(false);
+    }
+  };
+  const cancelApply = () => {
+    resetApplyState();
+    setApplyStatus('已取消，未写入任何文件');
+  };
+  const rollbackApply = async () => {
+    if (!apiBaseUrl || !workspace || !lastTransaction) return;
+    setApplying(true);
+    setApplyError('');
+    try {
+      const raw = await api<unknown>(apiBaseUrl, '/api/forge/design/rollback', {
+        method: 'POST',
+        json: createRollbackRequestBody(workspace, lastTransaction),
+      });
+      const result = toDesignRollbackResult(raw, lastTransaction);
+      setLastTransaction('');
+      setApplyStatus(`已回滚 ${result.restored.length} 个文件`);
+      onToast(result.restored.length ? t(`已回滚 ${result.restored.join('、')}`) : t("没有需要回滚的文件"));
+    } catch (error) {
+      setApplyError(`回滚失败：${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      setApplying(false);
+    }
   };
   const closeDesignInspector = () => {
+    stopPageSignals();
+    resetApplyState();
+    setApplyStatus('');
+    setLastTransaction('');
     void viewRefs.current.get(activeTabIdRef.current)?.executeJavaScript(CLEAR_ROOT_PREVIEW).catch(() => undefined);
+    clearDesignInspection();
     setDesignOpen(false);
     setDesignTokens([]);
     setDesignPatches([]);
@@ -1015,7 +1595,7 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
     onAsk(`请根据以下 Browser Design :root CSS 变量补丁清单更新当前项目源码。请先确认目标文件及原变量，再只修改对应变量；这里的变更是浏览器临时预览，不代表源码已写回。\n\n${serializeDesignPatches(designPatches, activeTab?.url ?? '')}`);
   };
 
-  if (!desktop) return <Empty title="在桌面版里使用" body="浏览器面板需要 Atlas 桌面应用，网页版里不可用。" icon={<Globe size={22} />} />;
+  if (!desktop) return <Empty title={t("在桌面版里使用")} body={t("浏览器面板需要 Atlas 桌面应用，网页版里不可用。")} icon={<Globe size={22} />} />;
 
   const size = device === 'fit' ? null : DEVICES[device];
   const scale = size && stage.width && stage.height ? Math.min(1, stage.width / size.width, stage.height / size.height) : 1;
@@ -1023,7 +1603,7 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
   const finishPick = () => {
     if (!pendingPick) return;
     const note = annotation.trim();
-    onPick(note ? { ...pendingPick, text: `${pendingPick.text}${pendingPick.text ? '\n\n' : ''}用户批注：${note}` } : pendingPick);
+    onPick(note ? { ...pendingPick, text: t(`${pendingPick.text}${pendingPick.text ? '\n\n' : ''}用户批注：${note}`) } : pendingPick);
     setPendingPick(null);
     setAnnotation('');
   };
@@ -1034,7 +1614,7 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
   useEffect(() => {
     const view = viewRefs.current.get(activeTabId);
     if (view && activeTab && readyWebviewsRef.current.has(activeTabId)) { try { view.setZoomFactor(activeTab.zoom); } catch { /* guest teardown */ } }
-  }, [activeTabId, activeTab?.zoom]);
+  }, [activeTabId, activeTab?.zoom, hostRevision]);
   const updateZoom = (id: number, next: number) => {
     const factor = Math.max(0.5, Math.min(2, Math.round(next * 100) / 100));
     setTabs((previous) => previous.map((tab) => tab.id === id ? { ...tab, zoom: factor } : tab));
@@ -1076,7 +1656,7 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
   useEffect(() => {
     const view = readyWebviewsRef.current.has(activeTabId) ? viewRefs.current.get(activeTabId) : undefined;
     if (view && activeTab && readyWebviewsRef.current.has(activeTabId)) { try { view.setZoomFactor(activeTab.zoom); } catch { /* guest teardown */ } }
-  }, [activeTabId, activeTab?.zoom]);
+  }, [activeTabId, activeTab?.zoom, hostRevision]);
   useEffect(() => {
     const onKey = (event: globalThis.KeyboardEvent) => {
       if (!(event.ctrlKey || event.metaKey) || !activeTab) return;
@@ -1118,30 +1698,30 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
       addressInputRef.current?.focus(); addressInputRef.current?.select();
     });
     return () => { unsubscribe?.(); window.atlasDesktop?.setBrowserAddressShortcutWebContents?.(null); };
-  }, [activeTabId, activeTab?.id]);
+  }, [activeTabId, activeTab?.id, hostRevision]);
   const hasActiveOriginPermissions = Boolean(activeOrigin && sitePermissions?.origin === activeOrigin);
   return <div className="flex h-full min-h-0 flex-col gap-2">
-    <div className="flex min-w-0 items-center gap-1 border-b border-line" aria-label="浏览器标签">
-      <div role="tablist" aria-label="浏览器标签页" className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-1">
+    <div className="flex min-w-0 items-center gap-1 border-b border-line" aria-label={t("浏览器标签")}>
+      <div role="tablist" aria-label={t("浏览器标签页")} className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-1">
         {tabs.map((tab, index) => {
           const selected = tab.id === activeTabId;
           return <div key={tab.id} role="presentation" className={cn('flex h-7 max-w-52 shrink-0 items-center rounded-lg', selected ? 'bg-selected text-fg' : 'text-fg-3 hover:bg-hover')}>
             <button ref={getTabButtonRef(tab.id)} type="button" role="tab" id={`browser-tab-${tab.id}`} aria-selected={selected} aria-controls="browser-tabpanel" tabIndex={selected ? 0 : -1}
-              aria-label={`${tab.title}${tab.url ? `，${tab.url}` : ''}${tab.initialUrl && !liveWebviewTabIds.has(tab.id) ? '，已休眠，切换时恢复' : ''}`} title={`${tab.url || tab.title}${tab.initialUrl && !liveWebviewTabIds.has(tab.id) ? ' · 已休眠，切换时恢复' : ''}`} onClick={() => activateTab(tab.id)} onKeyDown={(event) => onTabKeyDown(event, index)}
+              aria-label={`${tab.title}${tab.url ? `，${tab.url}` : ''}${tab.initialUrl && !liveTabIds.has(tab.id) ? '，已休眠，切换时恢复' : ''}`} title={`${tab.url || tab.title}${tab.initialUrl && !liveTabIds.has(tab.id) ? ' · 已休眠，切换时恢复' : ''}`} onClick={() => activateTab(tab.id)} onKeyDown={(event) => onTabKeyDown(event, index)}
               className="h-full min-w-0 truncate rounded-l-lg px-2 text-left text-[11.5px] outline-none focus-visible:ring-2 focus-visible:ring-brand">
-              {loadingTabs.has(tab.id) && <span aria-label="正在加载" className="mr-1 inline-block size-1.5 animate-pulse rounded-full bg-brand align-middle" />}
-              {tab.initialUrl && !liveWebviewTabIds.has(tab.id) && <span aria-hidden="true" className="mr-1 text-fg-3">◌</span>}{tab.title}
+              {loadingTabs.has(tab.id) && <span aria-label={t("正在加载")} className="mr-1 inline-block size-1.5 animate-pulse rounded-full bg-brand align-middle" />}
+              {tab.initialUrl && !liveTabIds.has(tab.id) && <span aria-hidden="true" className="mr-1 text-fg-3">◌</span>}{tab.title}
             </button>
-            <button type="button" aria-label={`关闭标签：${tab.title}`} title="关闭标签" onClick={() => closeTab(tab.id)} onKeyDown={(event) => onTabKeyDown(event, index)}
+            <button type="button" aria-label={t(`关闭标签：${tab.title}`)} title={t("关闭标签")} onClick={() => closeTab(tab.id)} onKeyDown={(event) => onTabKeyDown(event, index)}
               className="grid size-6 shrink-0 place-items-center rounded-r-lg text-fg-3 hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"><X size={11} /></button>
           </div>;
         })}
       </div>
-      <button type="button" aria-label="新建浏览器标签" title="新建标签（Ctrl/⌘+T）" onClick={addTab} onKeyDown={(event) => onTabKeyDown(event, tabs.length - 1)}
+      <button type="button" aria-label={t("新建浏览器标签")} title={t("新建标签（Ctrl/⌘+T）")} onClick={addTab} onKeyDown={(event) => onTabKeyDown(event, tabs.length - 1)}
         className="grid size-7 shrink-0 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"><Plus size={14} /></button>
     </div>
-    <div role="status" aria-label="标签接管状态" className={cn('flex shrink-0 items-center gap-2 rounded-lg px-2.5 py-1 text-[10.5px]', claimedTabs[activeTabId] ? 'bg-brand-soft text-fg' : 'bg-sunken text-fg-3')}>
-      <span className="min-w-0 flex-1">{claimedTabs[activeTabId] ? 'Agent 已接管此标签。你可以随时收回控制权。' : '当前标签由你控制 · Agent 尚未接管此标签'}</span>
+    <div role="status" aria-label={t("标签接管状态")} className={cn('flex shrink-0 items-center gap-2 rounded-lg px-2.5 py-1 text-[10.5px]', claimedTabs[activeTabId] ? 'bg-brand-soft text-fg' : 'bg-sunken text-fg-3')}>
+      <span className="min-w-0 flex-1">{claimedTabs[activeTabId] ? t("Agent 已接管此标签。你可以随时收回控制权。") : t("当前标签由你控制 · Agent 尚未接管此标签")}</span>
       {claimedTabs[activeTabId] && <button type="button" onClick={() => {
         const id = `${panelIdRef.current}:${activeTabId}`;
         locallyReleasedTabIdsRef.current.add(id);
@@ -1153,54 +1733,54 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
           .catch((error) => {
             locallyReleasedTabIdsRef.current.delete(id);
             setClaimedTabs((previous) => ({ ...previous, [activeTabId]: true }));
-            onToast(`无法收回标签控制权：${String(error)}`);
+            onToast(t(`无法收回标签控制权：${String(error)}`));
           });
-      }} className="shrink-0 rounded-md bg-surface px-2 py-1 text-fg hover:bg-hover">收回控制权</button>}
+      }} className="shrink-0 rounded-md bg-surface px-2 py-1 text-fg hover:bg-hover">{t("收回控制权")}</button>}
     </div>
     <form onSubmit={go} className="flex items-center gap-1">
-      <button type="button" aria-label="后退" disabled={!nav.back || Boolean(localFile)} onClick={() => activeView?.goBack()} className={button}><ArrowLeft size={15} /></button>
-      <button type="button" aria-label="前进" disabled={!nav.forward || Boolean(localFile)} onClick={() => activeView?.goForward()} className={button}><ArrowRight size={15} /></button>
+      <button type="button" aria-label={t("后退")} disabled={!nav.back || Boolean(localFile)} onClick={() => activeView?.goBack()} className={button}><ArrowLeft size={15} /></button>
+      <button type="button" aria-label={t("前进")} disabled={!nav.forward || Boolean(localFile)} onClick={() => activeView?.goForward()} className={button}><ArrowRight size={15} /></button>
       <button type="button" aria-label={loading ? '停止加载' : '刷新'} disabled={!activeTab?.url || Boolean(localFile)} onClick={() => loading ? activeView?.stop() : activeView?.reload()} className={button}>{loading ? <X size={15} /> : <RotateCw size={14} />}</button>
-      <input ref={addressInputRef} aria-keyshortcuts="Control+L Meta+L" title="聚焦并全选地址（Ctrl+L / ⌘+L；浏览器面板内覆盖页面快捷键）" value={activeTab?.address ?? ''} onChange={(event) => {
+      <input ref={addressInputRef} aria-keyshortcuts="Control+L Meta+L" title={t("聚焦并全选地址（Ctrl+L / ⌘+L；浏览器面板内覆盖页面快捷键）")} value={activeTab?.address ?? ''} onChange={(event) => {
         const value = event.target.value;
         if (activeTab) setTabs((previous) => previous.map((tab) => tab.id === activeTab.id ? { ...tab, address: value } : tab));
-      }} onFocus={(event) => event.target.select()} placeholder="输入网址、localhost:端口，或搜索" aria-label="地址"
+      }} onFocus={(event) => event.target.select()} placeholder={t("输入网址、localhost:端口，或搜索")} aria-label={t("地址")}
         className="h-8 min-w-0 flex-1 rounded-[9px] bg-sunken px-3 text-[12.5px] text-fg outline-none shadow-[inset_0_0_0_1px_var(--line)] focus:shadow-[inset_0_0_0_1px_var(--brand)]" />
-      <input ref={localFileInput} type="file" accept=".html,.htm,.pdf,image/*,video/*" className="hidden" aria-label="选择本地 HTML、PDF、图片或视频" onChange={(event) => {
+      <input ref={localFileInput} type="file" accept=".html,.htm,.pdf,image/*,video/*" className="hidden" aria-label={t("选择本地 HTML、PDF、图片或视频")} onChange={(event) => {
         const file = event.currentTarget.files?.[0];
         event.currentTarget.value = '';
         if (!file) return;
         if (!localDocumentKind(file)) {
-          onToast('请选择 HTML、PDF、图片或视频文件'); return;
+          onToast(t("请选择 HTML、PDF、图片或视频文件")); return;
         }
         setLocalFile(file);
       }} />
-      <button type="button" aria-label="预览本地文档" title="预览本地 HTML、PDF、图片或视频" onClick={() => localFileInput.current?.click()} className={button}><FileText size={15} /></button>
-      <button type="button" aria-label="点选页面元素发给 Atlas" title="点选页面元素并添加批注（Esc 取消）" disabled={!activeTab?.url || Boolean(picking) || Boolean(localFile)} onClick={() => void pick('element')}
+      <button type="button" aria-label={t("预览本地文档")} title={t("预览本地 HTML、PDF、图片或视频")} onClick={() => localFileInput.current?.click()} className={button}><FileText size={15} /></button>
+      <button type="button" aria-label={t("点选页面元素发给 Atlas")} title={t("点选页面元素并添加批注（Esc 取消）")} disabled={!activeTab?.url || Boolean(picking) || Boolean(localFile)} onClick={() => void pick('element')}
         className={cn(button, picking === 'element' && '!bg-brand-soft !text-fg')}><Crosshair size={15} /></button>
-      <button type="button" aria-label="框选页面区域发给 Atlas" title="框选一块区域并添加批注（Esc 取消）" disabled={!activeTab?.url || Boolean(picking) || Boolean(localFile)} onClick={() => void pick('region')}
+      <button type="button" aria-label={t("框选页面区域发给 Atlas")} title={t("框选一块区域并添加批注（Esc 取消）")} disabled={!activeTab?.url || Boolean(picking) || Boolean(localFile)} onClick={() => void pick('region')}
         className={cn(button, picking === 'region' && '!bg-brand-soft !text-fg')}><BoxSelect size={15} /></button>
-      <button type="button" aria-label="打开 Design 样式检查器" title="编辑页面 :root CSS 变量并实时预览" aria-pressed={designOpen} disabled={!activeTab?.url || Boolean(localFile)} onClick={() => designOpen ? closeDesignInspector() : void openDesignInspector()}
+      <button type="button" aria-label={t("打开 Design 样式检查器")} title={t("编辑页面 :root CSS 变量并检查页面元素（只读建议）")} aria-pressed={designOpen} disabled={!activeTab?.url || Boolean(localFile)} onClick={() => designOpen ? closeDesignInspector() : void openDesignInspector()}
         className={cn(button, designOpen && '!bg-brand-soft !text-fg')}><Paintbrush size={14} /></button>
-      {onAsk && <button type="button" aria-label="让 Atlas 总结这页" title="让 Atlas 读这页正文（视频读字幕）并总结要点" disabled={!activeTab?.url || Boolean(localFile) || /^(about|file|data):/i.test(activeTab?.url ?? '')}
+      {onAsk && <button type="button" aria-label={t("让 Atlas 总结这页")} title={t("让 Atlas 读这页正文（视频读字幕）并总结要点")} disabled={!activeTab?.url || Boolean(localFile) || /^(about|file|data):/i.test(activeTab?.url ?? '')}
         onClick={() => {
           const current = activeView?.getURL() || activeTab?.url || '';
           const local = /^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(current);
           onAsk(`用 web_extract 读取这个${/youtube\.com|youtu\.be|bilibili\.com/i.test(current) ? '视频的字幕' : '网页的正文'}${local ? '（是我本机的开发页面，allow_local 设为 true）' : ''}，然后用中文总结要点，最后列出值得注意的细节：
 ${current}`);
         }} className={button}><ScrollText size={15} /></button>}
-      <button type="button" aria-label="开发者工具" disabled={!activeTab?.url || Boolean(localFile)} onClick={() => activeView?.openDevTools()} className={button}><Code2 size={15} /></button>
+      <button type="button" aria-label={t("开发者工具")} disabled={!activeTab?.url || Boolean(localFile)} onClick={() => activeView?.openDevTools()} className={button}><Code2 size={15} /></button>
     </form>
-    {findOpen && <div className="flex items-center gap-1 rounded-lg border border-line bg-surface px-2 py-1" role="search" aria-label="页内查找">
+    {findOpen && <div className="flex items-center gap-1 rounded-lg border border-line bg-surface px-2 py-1" role="search" aria-label={t("页内查找")}>
       <input ref={findInputRef} value={findText} onChange={(event) => searchPage(event.target.value)} onKeyDown={(event) => {
         if (isSubmitEnter(event)) { event.preventDefault(); searchPage(findText, !event.shiftKey, true); }
-      }} placeholder="查找当前页面" aria-label="查找文本" className="h-7 min-w-0 flex-1 bg-transparent text-[12px] outline-none" />
+      }} placeholder={t("查找当前页面")} aria-label={t("查找文本")} className="h-7 min-w-0 flex-1 bg-transparent text-[12px] outline-none" />
       <span className="min-w-12 text-center text-[11px] text-fg-3" aria-live="polite">{findText ? `${findCount.matches ? findCount.activeMatchOrdinal : 0}/${findCount.matches}` : '0/0'}</span>
-      <button type="button" aria-label="上一个匹配" title="上一个匹配" disabled={!findCount.matches} onClick={() => searchPage(findText, false, true)} className={button}><ArrowLeft size={14} /></button>
-      <button type="button" aria-label="下一个匹配" title="下一个匹配" disabled={!findCount.matches} onClick={() => searchPage(findText, true, true)} className={button}><ArrowRight size={14} /></button>
-      <button type="button" aria-label="关闭查找" title="关闭（Esc）" onClick={closeFind} className={button}><X size={14} /></button>
+      <button type="button" aria-label={t("上一个匹配")} title={t("上一个匹配")} disabled={!findCount.matches} onClick={() => searchPage(findText, false, true)} className={button}><ArrowLeft size={14} /></button>
+      <button type="button" aria-label={t("下一个匹配")} title={t("下一个匹配")} disabled={!findCount.matches} onClick={() => searchPage(findText, true, true)} className={button}><ArrowRight size={14} /></button>
+      <button type="button" aria-label={t("关闭查找")} title={t("关闭（Esc）")} onClick={closeFind} className={button}><X size={14} /></button>
     </div>}
-    {activeTab?.url && !localFile && <div className="flex items-center gap-0.5 text-[12px]" role="group" aria-label="预览尺寸">
+    {activeTab?.url && !localFile && !hostMode && <div className="flex items-center gap-0.5 text-[12px]" role="group" aria-label={t("预览尺寸")}>
       {(Object.keys(DEVICES) as Device[]).map((key) => {
         const Icon = DEVICES[key].icon;
         return <button key={key} type="button" onClick={() => setDevice(key)} aria-pressed={device === key}
@@ -1210,19 +1790,19 @@ ${current}`);
       {size && <span className="ml-auto tabular-nums text-fg-3">{size.width} × {size.height}{scale < 1 ? ` · ${Math.round(scale * 100)}%` : ''}</span>}
     </div>}
     {activeTab?.url && /^https?:/i.test(activeTab.url) && !localFile && <details className="shrink-0 rounded-lg border border-line bg-panel px-2.5 py-1.5 text-[11.5px] text-fg-2">
-      <summary className="cursor-pointer select-none">站点权限 · {hasActiveOriginPermissions ? '已读取' : '读取中'}</summary>
+      <summary className="cursor-pointer select-none">{t(`站点权限 · ${hasActiveOriginPermissions ? '已读取' : '读取中'}`)}</summary>
       <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
         {['notifications', 'geolocation', 'clipboard-read', 'clipboard-write', 'media'].map((name) => {
           const labels: Record<string, string> = { notifications: '通知', geolocation: '定位', 'clipboard-read': '读取剪贴板', 'clipboard-write': '写入剪贴板', media: '麦克风与摄像头' };
-          const state = siteGrants[name] ? '已允许' : '默认拒绝';
+          const state = siteGrants[name] ? t("已允许") : t("默认拒绝");
           return <span key={name} className="inline-flex items-center gap-1.5">{labels[name]}：{state}
             <button type="button" onClick={() => {
               if (!activeOrigin || !window.atlasBrowserDesktop) return;
               const enabled = !siteGrants[name];
               void window.atlasBrowserDesktop.setSitePermission(activeOrigin, name, enabled).then((result) => {
                 if (result.ok) setSiteGrants(result.permissions ?? {});
-              }).catch((error) => onToast(`更新站点权限失败：${String(error)}`));
-            }} className="rounded px-1.5 py-0.5 text-brand hover:bg-hover">{siteGrants[name] ? '撤销' : '允许'}</button>
+              }).catch((error) => onToast(t(`更新站点权限失败：${String(error)}`)));
+            }} className="rounded px-1.5 py-0.5 text-brand hover:bg-hover">{siteGrants[name] ? t("撤销") : t("允许")}</button>
           </span>;
         })}
         <button type="button" onClick={() => {
@@ -1231,39 +1811,42 @@ ${current}`);
           void view.executeJavaScript<{ origin: string; permissions: Record<string, string> }>(SITE_PERMISSION_QUERY)
             .then((result) => { if (result?.origin) setSitePermissions(result); })
             .catch(() => setSitePermissions(null));
-        }} className="rounded px-1.5 py-0.5 text-brand hover:bg-hover">重新读取</button>
+        }} className="rounded px-1.5 py-0.5 text-brand hover:bg-hover">{t("重新读取")}</button>
       </div>
-      <p className="mb-0 mt-1 text-[10.5px] text-fg-3">按来源保存授权；未明确允许的权限都会被拒绝。</p>
+      <p className="mb-0 mt-1 text-[10.5px] text-fg-3">{t(`按来源保存授权；未明确允许的权限都会被拒绝。`)}</p>
     </details>}
     {localFile && localFileUrl
-      ? <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl bg-white shadow-[inset_0_0_0_1px_var(--line)]" aria-label={`本地文档预览：${localFile.name}`}>
+      ? <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl bg-white shadow-[inset_0_0_0_1px_var(--line)]" aria-label={t(`本地文档预览：${localFile.name}`)}>
         <div className="flex h-8 shrink-0 items-center gap-2 border-b border-line px-3 text-[12px] text-fg-2">
-          <span className="min-w-0 flex-1 truncate">本地预览 · {localFile.name}</span>
-          <button type="button" aria-label="关闭本地文档预览" onClick={() => setLocalFile(null)} className="grid size-6 place-items-center rounded text-fg-3 hover:bg-hover hover:text-fg"><X size={13} /></button>
+          <span className="min-w-0 flex-1 truncate">{t(`本地预览 · ${localFile.name}`)}</span>
+          <button type="button" aria-label={t("关闭本地文档预览")} onClick={() => setLocalFile(null)} className="grid size-6 place-items-center rounded text-fg-3 hover:bg-hover hover:text-fg"><X size={13} /></button>
         </div>
         <div className="min-h-0 flex-1 overflow-auto">
           {localKind === 'image' && <img src={localFileUrl} alt={localFile.name} className="mx-auto max-h-full max-w-full object-contain" />}
           {localKind === 'video' && <video src={localFileUrl} controls className="h-full w-full" aria-label={localFile.name} />}
-          {localKind === 'pdf' && <iframe src={localFileUrl} title={`PDF 预览：${localFile.name}`} className="h-full min-h-[360px] w-full border-0" />}
-          {localKind === 'html' && <iframe src={localFileUrl} title={`HTML 预览：${localFile.name}`} sandbox="allow-scripts" className="h-full min-h-[360px] w-full border-0" />}
+          {localKind === 'pdf' && <iframe src={localFileUrl} title={t(`PDF 预览：${localFile.name}`)} className="h-full min-h-[360px] w-full border-0" />}
+          {localKind === 'html' && <iframe src={localFileUrl} title={t(`HTML 预览：${localFile.name}`)} sandbox="allow-scripts" className="h-full min-h-[360px] w-full border-0" />}
         </div>
       </section>
       : null}
     <div ref={stageRef} role="tabpanel" id="browser-tabpanel" aria-labelledby={`browser-tab-${activeTabId}`} tabIndex={0} className={cn('relative flex min-h-0 flex-1 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand', localFile && 'hidden', size && 'items-start justify-center overflow-hidden')}>
-      {zoomBannerTab === activeTabId && activeTab?.initialUrl && <div role="group" aria-label="网页缩放" className="absolute right-3 top-3 z-40 flex items-center gap-1 rounded-xl border border-line bg-panel/95 p-1.5 text-fg shadow-xl backdrop-blur">
-        <button type="button" aria-label="缩小网页" title="缩小网页（Ctrl 加减号）" onClick={() => updateZoom(activeTabId, activeTab.zoom - 0.1)} className="grid size-7 place-items-center rounded-lg text-fg-2 hover:bg-hover"><span aria-hidden="true">−</span></button>
+      {zoomBannerTab === activeTabId && activeTab?.initialUrl && <div role="group" aria-label={t("网页缩放")} className="absolute right-3 top-3 z-40 flex items-center gap-1 rounded-xl border border-line bg-panel/95 p-1.5 text-fg shadow-xl backdrop-blur">
+        <button type="button" aria-label={t("缩小网页")} title={t("缩小网页（Ctrl 加减号）")} onClick={() => updateZoom(activeTabId, activeTab.zoom - 0.1)} className="grid size-7 place-items-center rounded-lg text-fg-2 hover:bg-hover"><span aria-hidden="true">−</span></button>
         <span className="min-w-12 text-center font-mono text-[11px] tabular-nums" aria-live="polite">{Math.round(activeTab.zoom * 100)}%</span>
-        <button type="button" aria-label="放大网页" title="放大网页（Ctrl 加加号）" onClick={() => updateZoom(activeTabId, activeTab.zoom + 0.1)} className="grid size-7 place-items-center rounded-lg text-fg-2 hover:bg-hover"><span aria-hidden="true">+</span></button>
+        <button type="button" aria-label={t("放大网页")} title={t("放大网页（Ctrl 加加号）")} onClick={() => updateZoom(activeTabId, activeTab.zoom + 0.1)} className="grid size-7 place-items-center rounded-lg text-fg-2 hover:bg-hover"><span aria-hidden="true">+</span></button>
         <span aria-hidden="true" className="mx-0.5 h-5 w-px bg-line" />
-        <button type="button" aria-label="重置网页缩放" title="重置网页缩放（Ctrl+0）" onClick={() => updateZoom(activeTabId, 1)} className="rounded-lg px-2 py-1 text-[10.5px] text-fg-2 hover:bg-hover">重置</button>
+        <button type="button" aria-label={t("重置网页缩放")} title={t("重置网页缩放（Ctrl+0）")} onClick={() => updateZoom(activeTabId, 1)} className="rounded-lg px-2 py-1 text-[10.5px] text-fg-2 hover:bg-hover">{t(`重置`)}</button>
       </div>}
-        {activeLoadError && <section role="alert" aria-label="浏览器加载失败指引" className="absolute inset-x-3 top-3 z-30 max-h-[75%] overflow-auto rounded-xl border border-danger/30 bg-panel p-4 shadow-xl">
-          <div className="flex items-start gap-2"><span className="min-w-0 flex-1"><b className="text-[14px] text-danger">{BROWSER_FAILURE_GUIDE[activeLoadError.kind].title}</b><small className="mt-1 block break-all font-mono text-[11px] text-fg-3">{activeLoadError.description} · Chromium {activeLoadError.code}</small></span><button type="button" aria-label="关闭错误指引" onClick={() => setLoadErrors((previous) => { const next = { ...previous }; delete next[activeTabId]; return next; })} className="rounded px-2 text-fg-3 hover:bg-hover">×</button></div>
+        {activeLoadError && <section role="alert" aria-label={t("浏览器加载失败指引")} className="absolute inset-x-3 top-3 z-30 max-h-[75%] overflow-auto rounded-xl border border-danger/30 bg-panel p-4 shadow-xl">
+          <div className="flex items-start gap-2"><span className="min-w-0 flex-1"><b className="text-[14px] text-danger">{BROWSER_FAILURE_GUIDE[activeLoadError.kind].title}</b><small className="mt-1 block break-all font-mono text-[11px] text-fg-3">{activeLoadError.description} · Chromium {activeLoadError.code}</small></span><button type="button" aria-label={t("关闭错误指引")} onClick={() => setLoadErrors((previous) => { const next = { ...previous }; delete next[activeTabId]; return next; })} className="rounded px-2 text-fg-3 hover:bg-hover">×</button></div>
           <ul className="my-2 grid list-disc gap-1 pl-5 text-[12.5px] text-fg-2">{BROWSER_FAILURE_GUIDE[activeLoadError.kind].checks.map((check) => <li key={check}>{check}</li>)}</ul>
-          <div className="flex flex-wrap gap-2"><button type="button" onClick={() => { setLoadErrors((previous) => { const next = { ...previous }; delete next[activeTabId]; return next; }); activeView?.reload(); }} className="rounded-lg bg-brand-soft px-3 py-1.5 text-[12px] text-fg">重试</button><button type="button" onClick={() => void window.atlasDesktop?.openExternal?.('ms-settings:network-proxy')} className="rounded-lg px-3 py-1.5 text-[12px] text-fg-2 hover:bg-hover">打开系统代理设置</button></div>
+          <div className="flex flex-wrap gap-2"><button type="button" onClick={() => { setLoadErrors((previous) => { const next = { ...previous }; delete next[activeTabId]; return next; }); activeView?.reload(); }} className="rounded-lg bg-brand-soft px-3 py-1.5 text-[12px] text-fg">{t(`重试`)}</button><button type="button" onClick={() => void window.atlasDesktop?.openExternal?.('ms-settings:network-proxy')} className="rounded-lg px-3 py-1.5 text-[12px] text-fg-2 hover:bg-hover">{t(`打开系统代理设置`)}</button></div>
         </section>}
+        {/* The page itself is a main-process WebContentsView drawn over this box. */}
+        {hostMode && activeTab?.initialUrl && !localFile && <div data-testid="browser-host-placeholder" aria-hidden="true"
+          className="pointer-events-none absolute inset-0 rounded-xl bg-white shadow-[inset_0_0_0_1px_var(--line)]" />}
         {/* Other device sizes render at full size and are scaled to fit, so the page lays out as it would there. */}
-        {tabs.filter((tab) => tab.initialUrl && liveWebviewTabIds.has(tab.id)).map((tab) => {
+        {!hostMode && tabs.filter((tab) => tab.initialUrl && liveWebviewTabIds.has(tab.id)).map((tab) => {
           const selected = tab.id === activeTabId;
           return <div key={tab.id} aria-hidden={!selected} className={cn('absolute inset-0 min-h-0 flex', selected ? 'visible' : 'invisible pointer-events-none', size && 'items-start justify-center')}>
             <div style={size ? { width: size.width * scale, height: size.height * scale } : undefined} className={cn(!size && 'flex min-h-0 flex-1', size && 'relative shrink-0')}>
@@ -1274,49 +1857,56 @@ ${current}`);
           </div>;
         })}
         {!activeTab?.initialUrl && <div className="relative z-10 min-h-0 flex-1 overflow-auto">
-          <Empty title="打开一个页面" body="Agent 起了本地服务，或者你想对照某个网页，都可以在这里看，还能点选元素发给 Atlas。" icon={<Globe size={22} />} />
+          <Empty title={t("打开一个页面")} body={t("Agent 起了本地服务，或者你想对照某个网页，都可以在这里看，还能点选元素发给 Atlas。")} icon={<Globe size={22} />} />
           {suggestions.length > 0 && <div className="grid gap-1.5 px-2">
-            <p className="m-0 mb-1 text-[12px] text-fg-3">这次对话里出现的本地地址</p>
+            <p className="m-0 mb-1 text-[12px] text-fg-3">{t(`这次对话里出现的本地地址`)}</p>
             {suggestions.map((item) => <button key={item} type="button" onClick={() => activeTab && navigateTabRef.current(activeTab.id, item)} className="flex items-center gap-2 rounded-xl card-surface px-3 py-2 text-left text-[12.5px] text-fg hover:brightness-105">
               <ExternalLink size={13} className="shrink-0 text-brand" /><span className="truncate font-mono">{item}</span>
             </button>)}
           </div>}
         </div>}
       {/* Floats over the selected page so starting a pick never shifts what the user is about to click. */}
-      {picking && !localFile && <p role="status" className="pop pointer-events-none absolute top-2 left-1/2 z-20 m-0 -translate-x-1/2 rounded-lg px-3 py-1.5 text-[12px] whitespace-nowrap text-fg">{picking === 'element' ? '点一下页面上的元素' : '按住鼠标拖出一块区域'}，按 Esc 取消</p>}
+      {picking && !localFile && <p role="status" className="pop pointer-events-none absolute top-2 left-1/2 z-20 m-0 -translate-x-1/2 rounded-lg px-3 py-1.5 text-[12px] whitespace-nowrap text-fg">{t(`${picking === 'element' ? '点一下页面上的元素' : '按住鼠标拖出一块区域'}，按 Esc 取消`)}</p>}
     </div>
-    {designOpen && <DesignOverlayToolbar tokens={designTokens} patches={designPatches} onChange={changeDesignToken} onSend={sendDesignPatches} onExport={exportDesignPatches} onClose={closeDesignInspector} />}
-    {pendingPick && <section aria-label="页面批注" className="shrink-0 rounded-xl border border-line bg-panel p-3 shadow-lg">
+    {designOpen && <DesignOverlayToolbar tokens={designTokens} patches={designPatches} onChange={changeDesignToken} onSend={sendDesignPatches} onExport={exportDesignPatches} onClose={closeDesignInspector}
+      inspection={designInspection} inspectLoading={inspectLoading} inspectError={inspectError}
+      onInspect={() => void inspectDesignElement()} onClearInspection={clearDesignInspection}
+      applyPlan={applyPlan} applyError={applyError} applyStatus={applyStatus} applying={applying} canRollback={Boolean(lastTransaction)}
+      onApplySuggestion={applySuggestion} onApplyAllSuggestions={applyAllSuggestions} onConfirmApply={() => void confirmApply()}
+      onCancelApply={cancelApply} onRollback={() => void rollbackApply()}
+      signalsOn={signalsOn} signalSummary={signalSummary} signalTimeline={signalTimeline} signalError={signalError}
+      onToggleSignals={togglePageSignals} onClearSignals={clearPageSignals} />}
+    {pendingPick && <section aria-label={t("页面批注")} className="shrink-0 rounded-xl border border-line bg-panel p-3 shadow-lg">
       <div className="flex items-start gap-2">
-        {pendingPick.screenshot && <img src={pendingPick.screenshot} alt="已标记的页面区域" className="size-14 shrink-0 rounded-lg border border-line object-cover" />}
+        {pendingPick.screenshot && <img src={pendingPick.screenshot} alt={t("已标记的页面区域")} className="size-14 shrink-0 rounded-lg border border-line object-cover" />}
         <div className="min-w-0 flex-1 text-[12px] text-fg-2">
-          <p className="m-0 font-medium">已标记{pendingPick.kind === 'element' ? '页面元素' : '页面区域'}</p>
-          <p className="m-0 mt-1 line-clamp-2 text-fg-3">{pendingPick.kind === 'element' ? `${pendingPick.tag}${pendingPick.role ? ` · ${pendingPick.role}` : ''} · ${pendingPick.selector}` : pendingPick.text || '区域截图已准备好'}</p>
+          <p className="m-0 font-medium">{t(`已标记${pendingPick.kind === 'element' ? '页面元素' : '页面区域'}`)}</p>
+          <p className="m-0 mt-1 line-clamp-2 text-fg-3">{pendingPick.kind === 'element' ? `${pendingPick.tag}${pendingPick.role ? ` · ${pendingPick.role}` : ''} · ${pendingPick.selector}` : pendingPick.text || t("区域截图已准备好")}</p>
         </div>
-        <button type="button" aria-label="取消页面标记" onClick={() => setPendingPick(null)} className="grid size-6 shrink-0 place-items-center rounded text-fg-3 hover:bg-hover hover:text-fg"><X size={13} /></button>
+        <button type="button" aria-label={t("取消页面标记")} onClick={() => setPendingPick(null)} className="grid size-6 shrink-0 place-items-center rounded text-fg-3 hover:bg-hover hover:text-fg"><X size={13} /></button>
       </div>
-      <label className="sr-only" htmlFor="browser-page-annotation">给 Atlas 的页面批注</label>
-      <textarea id="browser-page-annotation" autoFocus value={annotation} onChange={(event) => setAnnotation(event.target.value)} rows={2} placeholder="补充想怎么修改或关注什么（可选）" className="mt-2 min-h-12 w-full resize-y rounded-lg bg-sunken px-2.5 py-2 text-[12px] text-fg outline-none shadow-[inset_0_0_0_1px_var(--line)] focus:shadow-[inset_0_0_0_1px_var(--brand)]" onKeyDown={(event) => {
+      <label className="sr-only" htmlFor="browser-page-annotation">{t(`给 Atlas 的页面批注`)}</label>
+      <textarea id="browser-page-annotation" autoFocus value={annotation} onChange={(event) => setAnnotation(event.target.value)} rows={2} placeholder={t("补充想怎么修改或关注什么（可选）")} className="mt-2 min-h-12 w-full resize-y rounded-lg bg-sunken px-2.5 py-2 text-[12px] text-fg outline-none shadow-[inset_0_0_0_1px_var(--line)] focus:shadow-[inset_0_0_0_1px_var(--brand)]" onKeyDown={(event) => {
         if (event.defaultPrevented || isImeComposing(event)) return;
         if (event.key === 'Escape') { event.preventDefault(); setPendingPick(null); }
         if ((event.ctrlKey || event.metaKey) && isSubmitEnter(event)) { event.preventDefault(); finishPick(); }
       }} />
       <div className="mt-2 flex justify-end gap-2">
-        <button type="button" onClick={() => setPendingPick(null)} className="h-7 rounded-lg px-2.5 text-[12px] text-fg-3 hover:bg-hover hover:text-fg">取消</button>
+        <button type="button" onClick={() => setPendingPick(null)} className="h-7 rounded-lg px-2.5 text-[12px] text-fg-3 hover:bg-hover hover:text-fg">{t(`取消`)}</button>
         {onAsk && <button type="button" onClick={() => {
           if (!pendingPick) return;
           const reference = { ...pendingPick, screenshot: undefined };
           const note = annotation.trim();
           onAsk(`请查看并处理我在浏览器中引用的页面${reference.kind === 'element' ? '元素' : '区域'}。${note ? `我的要求：${note}\n\n` : ''}网页引用（JSON）：\n${JSON.stringify(reference, null, 2)}`);
           setPendingPick(null); setAnnotation('');
-        }} className="h-7 rounded-lg px-2.5 text-[12px] text-fg-2 hover:bg-hover">直接发给 Agent</button>}
-        <button type="button" onClick={finishPick} className="primary-fill h-7 rounded-lg px-2.5 text-[12px]">添加到输入框</button>
+        }} className="h-7 rounded-lg px-2.5 text-[12px] text-fg-2 hover:bg-hover">{t("直接发给 Agent")}</button>}
+        <button type="button" onClick={finishPick} className="primary-fill h-7 rounded-lg px-2.5 text-[12px]">{t(`添加到输入框`)}</button>
       </div>
     </section>}
     {apiBaseUrl && <div className="shrink-0 border-t border-line pt-1.5">
       <button type="button" onClick={() => setRecorderOpen((value) => !value)} aria-expanded={recorderOpen}
         className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[12.5px] text-fg-3 hover:bg-hover hover:text-fg">
-        <ScrollText size={13} />{recorderOpen ? '收起操作录制' : '操作录制（可存成技能）'}
+        <ScrollText size={13} />{recorderOpen ? t("收起操作录制") : t("操作录制（可存成技能）")}
       </button>
       {recorderOpen && <BrowserRecorderPanel apiBaseUrl={apiBaseUrl} runId={runId} events={events} userSteps={recordedUserSteps}
         onRecordingChange={(recording, id) => { if (recording) setRecordedUserSteps([]); setUserRecordingId(recording ? id : null); }}

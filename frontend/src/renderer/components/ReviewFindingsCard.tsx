@@ -1,3 +1,4 @@
+import { localizeTable, t } from '../services/i18n';
 import { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, ChevronRight, ChevronUp, ClipboardCheck, ClipboardCopy, FileSearch, Hammer, ListChecks, SearchCheck, ShieldCheck } from 'lucide-react';
 import type { useAtlasStore } from '../store/useAtlasStore';
@@ -7,11 +8,11 @@ import type { ReviewFinding, TimelineItem } from './timeline';
 type Store = ReturnType<typeof useAtlasStore.getState>;
 
 /** 审查严重级的中文标签、小圆点和徽标配色（只用 Tailwind 调色板与主题 token）。 */
-export const FINDING_SEVERITY: Record<ReviewFinding['severity'], { label: string; chip: string; dot: string }> = {
-  blocker: { label: '阻断', chip: 'bg-danger-soft text-danger', dot: 'bg-danger' },
-  major: { label: '主要', chip: 'bg-amber-500/15 text-amber-600', dot: 'bg-amber-500' },
-  minor: { label: '次要', chip: 'bg-sunken text-fg-3', dot: 'bg-fg-3' },
-};
+export const FINDING_SEVERITY: Record<ReviewFinding['severity'], { label: string; chip: string; dot: string }> = localizeTable({
+  blocker: { label: t("阻断"), chip: 'bg-danger-soft text-danger', dot: 'bg-danger' },
+  major: { label: t("主要"), chip: 'bg-amber-500/15 text-amber-600', dot: 'bg-amber-500' },
+  minor: { label: t("次要"), chip: 'bg-sunken text-fg-3', dot: 'bg-fg-3' },
+});
 
 /** `文件:行号`，行号缺失时只给文件。 */
 export const findingWhere = (finding: ReviewFinding) => `${finding.file}${finding.line ? `:${finding.line}` : ''}`;
@@ -19,7 +20,7 @@ export const findingWhere = (finding: ReviewFinding) => `${finding.file}${findin
 /** 复制/发回对话共用的纯文本格式：一条发现一段，位置、说明、证据、建议修法都在。 */
 export function formatFinding(finding: ReviewFinding, index?: number): string {
   const head = `${index === undefined ? '' : `${index + 1}. `}[${FINDING_SEVERITY[finding.severity].label}] ${findingWhere(finding)} ${finding.title}`;
-  return `${head}\n   说明：${finding.explanation}\n   证据：${finding.evidence}\n   建议修法：${finding.suggested_fix}`;
+  return t(`${head}\n   说明：${finding.explanation}\n   证据：${finding.evidence}\n   建议修法：${finding.suggested_fix}`);
 }
 
 /** 修复某一条的指令：按位置逐项列清，Atlas 直接照单开修。 */
@@ -40,7 +41,7 @@ export default function ReviewFindingsCard({ item, store }: { item: Extract<Time
   if (!item.findings.length) {
     return <div className="my-4 overflow-hidden rounded-xl card-surface">
       <div className="flex items-center gap-2.5 border-l-[3px] border-ok bg-ok-soft px-4 py-3 text-[13px] text-ok">
-        <ShieldCheck size={16} className="shrink-0" />{modeLabel} · {item.scopeLabel}：没有发现问题{modeNote && <span className="ml-1 text-[12px] opacity-80">{modeNote}</span>}
+        <ShieldCheck size={16} className="shrink-0" />{modeLabel} · {item.scopeLabel}{t("：没有发现问题")}{modeNote && <span className="ml-1 text-[12px] opacity-80">{modeNote}</span>}
       </div>
     </div>;
   }
@@ -95,7 +96,7 @@ export default function ReviewFindingsCard({ item, store }: { item: Extract<Time
     <div className="flex flex-wrap items-center gap-2 px-4 py-3">
       <SearchCheck size={16} className="shrink-0 text-brand" />
       <b className="text-[14px] font-semibold text-heading">{modeLabel} · {item.scopeLabel}</b>
-      {modeNote && <span className="basis-full text-[12px] text-fg-3">{modeNote} 点击 Fix 或 Apply fixes 后会把选中的建议提交为一个可检查的修复回合。</span>}
+      {modeNote && <span className="basis-full text-[12px] text-fg-3">{t(`${modeNote} 点击 Fix 或 Apply fixes 后会把选中的建议提交为一个可检查的修复回合。`)}</span>}
       <span className="ml-auto flex items-center gap-1.5 text-[11.5px]">
         {(Object.keys(counts) as Array<ReviewFinding['severity']>).map((severity) =>
           <span key={severity} className={cn('inline-flex items-center gap-1 rounded-full px-2 py-0.5 tabular-nums', FINDING_SEVERITY[severity].chip, counts[severity] === 0 && 'opacity-40')}>
@@ -103,10 +104,10 @@ export default function ReviewFindingsCard({ item, store }: { item: Extract<Time
           </span>)}
       </span>
       <span className="flex shrink-0 items-center gap-1 border-l border-line pl-2">
-        <span className="mr-1 text-[11px] text-fg-3">逐条查看 {activePosition < 0 ? '—' : `${activePosition + 1}/${visibleFindingIndexes.length}`}</span>
-        <button type="button" aria-label="上一个审查发现" title="上一个发现（Alt+↑）" disabled={!visibleFindingIndexes.length || activePosition <= 0}
+        <span className="mr-1 text-[11px] text-fg-3">{t(`逐条查看 ${activePosition < 0 ? '—' : `${activePosition + 1}/${visibleFindingIndexes.length}`}`)}</span>
+        <button type="button" aria-label={t("上一个审查发现")} title={t("上一个发现（Alt+↑）")} disabled={!visibleFindingIndexes.length || activePosition <= 0}
           onClick={() => navigateFinding(-1)} className="grid size-7 place-items-center rounded-md text-fg-2 hover:bg-hover disabled:opacity-40"><ChevronUp size={14} /></button>
-        <button type="button" aria-label="下一个审查发现" title="下一个发现（Alt+↓）" disabled={!visibleFindingIndexes.length || activePosition >= visibleFindingIndexes.length - 1}
+        <button type="button" aria-label={t("下一个审查发现")} title={t("下一个发现（Alt+↓）")} disabled={!visibleFindingIndexes.length || activePosition >= visibleFindingIndexes.length - 1}
           onClick={() => navigateFinding(1)} className="grid size-7 place-items-center rounded-md text-fg-2 hover:bg-hover disabled:opacity-40"><ChevronDown size={14} /></button>
       </span>
     </div>
@@ -116,18 +117,18 @@ export default function ReviewFindingsCard({ item, store }: { item: Extract<Time
         sent={sent.includes(index)} sending={sending.includes(index)} onFix={() => fixOne(index, finding)} onDismiss={() => setDismissed((current) => [...current, index])} />)}
     </ol>
     {dismissed.length > 0 && <div className="flex items-center gap-2 border-t border-line px-4 py-2 text-[12px] text-fg-3">
-      <span className="flex-1">已忽略 {dismissed.length} 条</span>
-      <button type="button" className="text-fg-2 hover:text-fg" onClick={() => setDismissed([])}>恢复查看</button>
+      <span className="flex-1">{t(`已忽略 ${dismissed.length} 条`)}</span>
+      <button type="button" className="text-fg-2 hover:text-fg" onClick={() => setDismissed([])}>{t(`恢复查看`)}</button>
     </div>}
     <div className="flex items-center gap-4 border-t border-line px-4 py-2.5 text-[12.5px]">
       <button className={cn('inline-flex items-center gap-1.5 hover:text-fg', sent.length && sent.length === item.findings.length - dismissed.length ? 'text-ok' : 'text-fg-2')} onClick={() => void applyFixes()} disabled={sending.length > 0 || sent.length + dismissed.length === item.findings.length}>
-        {sending.length > 0 ? <Check size={13} /> : sent.length + dismissed.length === item.findings.length ? <Check size={13} className="text-ok" /> : <ListChecks size={13} />}{sending.length > 0 ? '正在提交…' : sent.length + dismissed.length === item.findings.length ? '已提交/忽略' : `Apply fixes（${item.findings.length - dismissed.length - sent.length}）`}
+        {sending.length > 0 ? <Check size={13} /> : sent.length + dismissed.length === item.findings.length ? <Check size={13} className="text-ok" /> : <ListChecks size={13} />}{sending.length > 0 ? t("正在提交…") : sent.length + dismissed.length === item.findings.length ? t("已提交/忽略") : `Apply fixes（${item.findings.length - dismissed.length - sent.length}）`}
       </button>
       <button className="inline-flex items-center gap-1.5 text-fg-2 hover:text-fg" onClick={copy}>
-        {copied ? <ClipboardCheck size={13} className="text-ok" /> : <ClipboardCopy size={13} />}{copied ? '已复制' : '复制'}
+        {copied ? <ClipboardCheck size={13} className="text-ok" /> : <ClipboardCopy size={13} />}{copied ? t("已复制") : t("复制")}
       </button>
     </div>
-    {sendError && <p role="alert" className="m-0 border-t border-line px-4 py-2 text-[12px] text-danger">未能提交修复要求：{sendError}</p>}
+    {sendError && <p role="alert" className="m-0 border-t border-line px-4 py-2 text-[12px] text-danger">{t(`未能提交修复要求：${sendError}`)}</p>}
   </div>;
 }
 
@@ -154,11 +155,11 @@ export function FindingRow({ finding, store, workspace, defaultOpen = false, sen
     {open && <div className="anim-fade grid gap-2 px-4 pb-3 text-[12.5px]">
       {finding.explanation && <p className="m-0 leading-[1.7] text-fg-2">{finding.explanation}</p>}
       {finding.evidence && <pre className="m-0 max-h-40 overflow-auto whitespace-pre-wrap rounded-lg bg-code p-2.5 font-mono text-[11.5px] leading-[1.6] text-fg-2 shadow-[inset_0_0_0_1px_var(--line)]">{finding.evidence}</pre>}
-      {finding.suggested_fix && <p className="m-0 text-fg-2"><span className="text-fg-3">建议修法：</span>{finding.suggested_fix}</p>}
+      {finding.suggested_fix && <p className="m-0 text-fg-2"><span className="text-fg-3">{t(`建议修法：`)}</span>{finding.suggested_fix}</p>}
       <div className="flex flex-wrap items-center gap-4">
-        {canOpen && <button className="inline-flex items-center gap-1.5 text-fg-2 hover:text-fg" onClick={openFile}><FileSearch size={13} />打开文件</button>}
+        {canOpen && <button className="inline-flex items-center gap-1.5 text-fg-2 hover:text-fg" onClick={openFile}><FileSearch size={13} />{t("打开文件")}</button>}
         <button className={cn('inline-flex items-center gap-1.5 hover:text-fg', sent ? 'text-ok' : 'text-fg-2')} onClick={fix} disabled={sent || sending}>
-          {sent ? <Check size={13} className="text-ok" /> : <Hammer size={13} />}{sending ? '正在提交…' : sent ? '已提交对话' : 'Fix'}
+          {sent ? <Check size={13} className="text-ok" /> : <Hammer size={13} />}{sending ? t("正在提交…") : sent ? t("已提交对话") : 'Fix'}
         </button>
         {!sent && <button className="inline-flex items-center gap-1.5 text-fg-2 hover:text-fg disabled:opacity-50" disabled={sending} onClick={onDismiss}>Dismiss</button>}
         {note && <span role="status" className="text-fg-3">{note}</span>}

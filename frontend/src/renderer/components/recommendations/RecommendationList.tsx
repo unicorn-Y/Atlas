@@ -1,3 +1,4 @@
+import { t } from '../../services/i18n';
 import { useEffect, useRef, useState } from 'react';
 import {
   RecommendationPreferencesStore,
@@ -67,7 +68,7 @@ export function RecommendationList({ items, preferences, workspacePath, onChoose
     try {
       result = onChoose(choice);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '推荐操作未能提交。');
+      setError(cause instanceof Error ? cause.message : t("推荐操作未能提交。"));
       return;
     }
     if (result === undefined) return;
@@ -76,7 +77,7 @@ export function RecommendationList({ items, preferences, workspacePath, onChoose
     setBusyId(item.id);
     void Promise.resolve(result).catch((cause: unknown) => {
       if (run !== generation.current) return;
-      setError(cause instanceof Error ? cause.message : '推荐操作未能提交。');
+      setError(cause instanceof Error ? cause.message : t("推荐操作未能提交。"));
     }).finally(() => {
       if (pending.current !== item.id) return;
       pending.current = null;
@@ -84,15 +85,15 @@ export function RecommendationList({ items, preferences, workspacePath, onChoose
     });
   };
 
-  return <section aria-label="推荐" className="grid gap-2">
+  return <section aria-label={t("推荐")} className="grid gap-2">
     <header className="flex items-center justify-between">
-      <h2 className="m-0 text-[13px] font-semibold text-fg">推荐</h2>
+      <h2 className="m-0 text-[13px] font-semibold text-fg">{t(`推荐`)}</h2>
       <button type="button" aria-pressed={showHidden} onClick={() => setShowHidden(value => !value)}
-        className="rounded-md px-2 py-1 text-[11px] text-fg-3 hover:bg-hover">{showHidden ? '隐藏已收起' : '查看已隐藏'}</button>
+        className="rounded-md px-2 py-1 text-[11px] text-fg-3 hover:bg-hover">{showHidden ? t("隐藏已收起") : t("查看已隐藏")}</button>
     </header>
     {error && <p role="alert" className="m-0 rounded-lg border border-danger-soft bg-danger-soft p-2 text-[12px] text-danger">{error}</p>}
     {records.length === 0 && <p role="status" className="m-0 rounded-lg border border-dashed border-line p-3 text-[12px] text-fg-3">
-      {loading ? '正在加载推荐…' : validCount === 0 ? (emptyMessage ?? '暂无可用推荐') : '没有可显示的推荐'}
+      {loading ? t("正在加载推荐…") : validCount === 0 ? (emptyMessage ?? t("暂无可用推荐")) : t("没有可显示的推荐")}
     </p>}
     <ul className="m-0 grid list-none gap-2 p-0">
       {records.map(item => {
@@ -104,19 +105,19 @@ export function RecommendationList({ items, preferences, workspacePath, onChoose
           data-recommendation-id={item.id} data-selected={selected ? 'true' : undefined} aria-current={selected ? 'true' : undefined}>
           <div className="flex items-start gap-2">
             <div className="min-w-0 flex-1">
-              <h3 className="m-0 text-[12.5px] font-medium text-fg">{item.title}{pinned && <span className="ml-1 text-[10px] text-brand">已固定</span>}</h3>
+              <h3 className="m-0 text-[12.5px] font-medium text-fg">{item.title}{pinned && <span className="ml-1 text-[10px] text-brand">{t(`已固定`)}</span>}</h3>
               {item.description && <p className="mb-0 mt-1 text-[11.5px] text-fg-2">{item.description}</p>}
             </div>
             <span className="text-[10px] text-fg-3">{item.capabilityId}</span>
           </div>
           {!hidden && <button type="button" disabled={disabled || busyId !== undefined} aria-busy={busy || undefined}
             className="mt-2 rounded-lg bg-brand-soft px-2.5 py-1.5 text-[11.5px] text-brand hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-50"
-            onClick={() => choose(item)}>{busy ? '正在打开…' : '用于新会话'}</button>}
+            onClick={() => choose(item)}>{busy ? t("正在打开…") : t("用于新会话")}</button>}
           <div className="mt-2 flex gap-3">
             <button type="button" aria-pressed={pinned} onClick={() => { preferences.togglePinned(item.id); }}
-              className="text-[10.5px] text-fg-3 hover:text-fg">{pinned ? '取消固定' : '固定'}</button>
+              className="text-[10.5px] text-fg-3 hover:text-fg">{pinned ? t("取消固定") : t("固定")}</button>
             <button type="button" onClick={() => { preferences.setHidden(item.id, !hidden); }}
-              className="text-[10.5px] text-fg-3 hover:text-fg">{hidden ? '恢复显示' : '隐藏'}</button>
+              className="text-[10.5px] text-fg-3 hover:text-fg">{hidden ? t("恢复显示") : t("隐藏")}</button>
           </div>
         </li>;
       })}

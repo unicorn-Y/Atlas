@@ -1,3 +1,4 @@
+import { t } from './i18n';
 /**
  * App-wide keyboard shortcuts. Defaults live here; user rebinds are stored per machine.
  * A combo is written like "Ctrl+Shift+K" (Ctrl also matches Cmd on macOS).
@@ -8,6 +9,8 @@
  * packages/app/src/settings/keybinds/keybinds.tsx). Atlas keeps its existing action IDs,
  * defaults, storage key, and single-action matchShortcut contract.
  */
+import { localizeTable } from './i18n';
+
 export type ShortcutAction =
   | 'palette' | 'newTask' | 'settings' | 'nextTab' | 'prevTab' | 'closeTab' | 'closeWindow'
   | 'tab1' | 'tab2' | 'tab3' | 'tab4' | 'tab5' | 'tab6' | 'tab7' | 'tab8' | 'tab9'
@@ -19,7 +22,7 @@ export type ShortcutAction =
 export type ShortcutBindings = Record<ShortcutAction, string[]>;
 export type ShortcutBindingValue = string | readonly string[];
 
-export const SHORTCUTS: Array<{ action: ShortcutAction; label: string; hint?: string; combo: string }> = [
+export const SHORTCUTS: Array<{ action: ShortcutAction; label: string; hint?: string; combo: string }> = localizeTable([
   { action: 'palette', label: '搜索与命令', combo: 'Ctrl+K' },
   { action: 'newTask', label: '新任务', combo: 'Ctrl+N' },
   { action: 'temporaryChat', label: '空白临时聊天', combo: 'Ctrl+Shift+Y' },
@@ -28,7 +31,7 @@ export const SHORTCUTS: Array<{ action: ShortcutAction; label: string; hint?: st
   { action: 'prevTab', label: '上一个标签页', combo: 'Ctrl+Shift+Tab' },
   { action: 'closeTab', label: '关闭当前标签页', hint: '草稿保留，可用 Ctrl+Shift+T 恢复；运行会继续', combo: 'Ctrl+W' },
   { action: 'closeWindow', label: '关闭当前窗口', hint: 'Atlas 最小化到托盘，运行会继续', combo: 'Ctrl+Shift+W' },
-  ...Array.from({ length: 9 }, (_, index) => ({ action: `tab${index + 1}` as ShortcutAction, label: `切换到第 ${index + 1} 个标签页`, hint: '标签不足时无操作；输入框聚焦时仍生效', combo: `Ctrl+${index + 1}` })),
+  ...Array.from({ length: 9 }, (_, index) => ({ action: `tab${index + 1}` as ShortcutAction, label: `切换到第 ${index + 1} 个标签页`, hint: t("标签不足时无操作；输入框聚焦时仍生效"), combo: `Ctrl+${index + 1}` })),
   { action: 'toggleSidebar', label: '收起/展开侧边栏', combo: 'Ctrl+B' },
   { action: 'toggleInspector', label: '打开/关闭任务面板', combo: 'Ctrl+.' },
   { action: 'focusComposer', label: '跳到输入框', combo: 'Ctrl+L' },
@@ -48,7 +51,7 @@ export const SHORTCUTS: Array<{ action: ShortcutAction; label: string; hint?: st
   { action: 'diffNextHunk', label: '下一个差异块', combo: 'Ctrl+Alt+ArrowDown' },
   { action: 'diffCollapseHunks', label: '折叠全部差异块', combo: 'Ctrl+Alt+[' },
   { action: 'diffExpandHunks', label: '展开全部差异块', combo: 'Ctrl+Alt+]' },
-];
+]);
 
 const STORAGE_KEY = 'atlas.shortcuts';
 
@@ -157,17 +160,17 @@ export function shortcutRejection(combo: string): string | null {
   const parts = signature.split('+');
   const key = parts[parts.length - 1] ?? '';
   const modifiers = new Set(parts.slice(0, -1));
-  if (!modifiers.has('CTRL') && !modifiers.has('ALT')) return '需要带 Ctrl 或 Alt，免得和打字冲突';
+  if (!modifiers.has('CTRL') && !modifiers.has('ALT')) return t("需要带 Ctrl 或 Alt，免得和打字冲突");
 
   const reservedKeys = new Set(['escape', 'enter', 'tab', 'space', 'backspace', 'delete', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright']);
-  if (reservedKeys.has(key) || /^f(?:[1-9]|1[0-2])$/.test(key)) return '这是系统或界面保留键，不能分配给全局操作';
+  if (reservedKeys.has(key) || /^f(?:[1-9]|1[0-2])$/.test(key)) return t("这是系统或界面保留键，不能分配给全局操作");
 
   const reservedCombos = new Set([
     'ctrl+a', 'ctrl+c', 'ctrl+v', 'ctrl+x', 'ctrl+z', 'ctrl+y', 'ctrl+shift+z',
     'ctrl+s', 'ctrl+p', 'ctrl+l', 'ctrl+r', 'ctrl+shift+r',
     'ctrl+shift+i', 'ctrl+shift+j', 'ctrl+shift+c',
   ]);
-  if (reservedCombos.has(signature.toLowerCase())) return '这是系统或界面保留键，不能分配给全局操作';
+  if (reservedCombos.has(signature.toLowerCase())) return t("这是系统或界面保留键，不能分配给全局操作");
   return null;
 }
 

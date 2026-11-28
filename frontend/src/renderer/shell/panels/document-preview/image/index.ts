@@ -1,4 +1,5 @@
 /** 图片预览的注册入口。 */
+import { t } from '../../../../services/i18n';
 import type { DocumentPreviewDefinition } from '../document/contract';
 import { IMAGE_EXTENSIONS, ImageBody } from './ImageBody';
 
@@ -14,7 +15,7 @@ export function imagePreviewDefinition(): DocumentPreviewDefinition {
     extensions: IMAGE_EXTENSIONS,
     binaryExtensions: IMAGE_EXTENSIONS,
     priority: 'builtin',
-    title: () => '图片',
+    title: () => t('图片'),
     loading: 'bytes',
     renderer: ImageBody,
   };

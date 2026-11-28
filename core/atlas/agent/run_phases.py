@@ -272,6 +272,8 @@ class RunRequest:
     evaluate_goal: bool = False
     source_run_id: str | None = None
     image_attachments: list[str] | None = None
+    video_attachments: list[str] | None = None
+    file_attachments: list[str] | None = None
     active_skill_instructions: list[dict[str, str]] | None = None
     run_id: str | None = None
     workspace: str | None = None
@@ -292,6 +294,7 @@ class RunRequest:
     tool_mode: str = "native"
     tool_allow: list[str] | None = None
     tool_deny: list[str] | None = None
+    mcp_server_allow: list[str] | None = None
     read_only: bool = False
     permission_mode: str = "full_access"
     allowed_paths: list[str] | None = None
@@ -413,6 +416,7 @@ class RunCallbacks:
     cancel_event: asyncio.Event | None = None
     pause_event: asyncio.Event | None = None
     approval_callback: Callable[[str, str, dict], Any] | None = None
+    plan_approval_callback: Callable[[dict[str, Any]], Any] | None = None
     plan_update_callback: Callable[[dict[str, Any]], Any] | None = None
     steer_queue: asyncio.Queue[dict[str, str]] | None = None
     input_callback: Callable[[str, str, list[str] | None], Any] | None = None
@@ -453,6 +457,9 @@ class _RunState:
     abort: bool = False
     cancelled: bool = False
     tool_steps: list[dict[str, Any]] = field(default_factory=list)
+    # Interaction-broker registration shared with ``execute_run`` so cleanup
+    # runs on abort, cancellation and generator close alike.
+    interaction_holder: dict[str, Any] = field(default_factory=dict)
 
 
 async def execute_run(
@@ -471,14 +478,21 @@ async def execute_run(
     """
     from atlas.engine.session_handle import hold_turn_lease
 
-    async with hold_turn_lease(request):
-        async with aclosing(_execute_run_phases(agent, request, callbacks)) as events:
-            async for event in events:
-                yield event
+    holder: dict[str, Any] = {}
+    try:
+        async with hold_turn_lease(request):
+            async with aclosing(_execute_run_phases(
+                agent, request, callbacks, interaction_holder=holder,
+            )) as events:
+                async for event in events:
+                    yield event
+    finally:
+        _release_run_interactions(holder)
 
 
 async def _execute_run_phases(
     agent, request: RunRequest, callbacks: RunCallbacks,
+    *, interaction_holder: dict[str, Any] | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Run the agent on a user message, yielding streaming events.
 
@@ -500,7 +514,10 @@ async def _execute_run_phases(
         except Exception:
             log.debug("agent.phase_timing_log_failed", stage=stage, exc_info=True)
 
-    state = _RunState(request=request, callbacks=callbacks, message=request.message)
+    state = _RunState(
+        request=request, callbacks=callbacks, message=request.message,
+        interaction_holder=interaction_holder if interaction_holder is not None else {},
+    )
     for phase in (_phase_begin, _phase_prompt_hook, _phase_plan, _phase_context):
         started = time.perf_counter()
         try:
@@ -548,6 +565,7 @@ async def _execute_run_phases(
             }}
         record_phase_timing(phase.__name__, round((time.perf_counter() - started) * 1000))
         if state.abort:
+            _release_run_interactions(state.interaction_holder)
             return
     started = time.perf_counter()
     state.initial_messages = await _build_messages(agent, state)
@@ -587,6 +605,112 @@ def _idle_maintenance_callback():
         return result
 
     return _run_idle_maintenance
+
+
+def _interaction_timeout_seconds() -> float:
+    raw = os.environ.get("ATLAS_SUBAGENT_INTERACTION_TIMEOUT_SECONDS", "")
+    try:
+        return max(1.0, float(raw)) if raw.strip() else 300.0
+    except (TypeError, ValueError):
+        return 300.0
+
+
+async def _parent_conversation_id(agent: Any, conversation_id: str) -> str:
+    """The child conversation's recorded parent, or "" when it is a root run."""
+    getter = getattr(getattr(agent, "_memory", None), "get_conversation", None)
+    if not callable(getter):
+        return ""
+    try:
+        conversation = await getter(conversation_id)
+    except Exception:  # noqa: BLE001 - a missing row keeps the child non-interactive
+        return ""
+    if not isinstance(conversation, dict):
+        return ""
+    return str(conversation.get("parent_conversation_id") or "").strip()
+
+
+async def _bind_run_interactions(
+    agent: Any, request: RunRequest, callbacks: RunCallbacks,
+    runtime: Any, state: _RunState,
+) -> None:
+    """Publish a parent channel or install a child's routed interaction callbacks.
+
+    ZCode parity (``subagent-interaction-broker.ts``): the child never answers an
+    AskUserQuestion/permission/ExitPlanMode itself. The parent session owns the
+    card and the lifetime; a parent cancel or an unanswered wait settles the
+    child interaction instead of leaving it blocked.
+    """
+    from atlas.subagents.interaction_broker import get_interaction_broker
+
+    broker = get_interaction_broker()
+    timeout = _interaction_timeout_seconds()
+    if callbacks.plan_approval_callback is not None:
+        runtime.plan_approval_callback = callbacks.plan_approval_callback
+    if request.worker or int(request.agent_depth or 0) > 0:
+        parent_session_id = await _parent_conversation_id(agent, request.conversation_id)
+        if not parent_session_id:
+            return
+        routed = broker.register_child(
+            request.conversation_id,
+            parent_session_id,
+            agent_id=str(request.memory_scope_id or request.run_id or ""),
+            agent_type=str(request.agent_type or "general"),
+            description=str(request.message or "")[:200],
+            child_run_id=str(request.run_id or "") or None,
+            cancel_event=callbacks.cancel_event,
+            timeout_seconds=timeout,
+        )
+        if routed.origin is None:
+            return
+        state.interaction_holder.update({
+            "role": "child",
+            "session_id": request.conversation_id,
+            "token": routed.token,
+        })
+        # Only replace a channel the broker can actually supply: a child whose
+        # parent has no input channel keeps the existing "no channel" error.
+        if routed.input_callback is not None:
+            runtime.input_callback = routed.input_callback
+        if routed.approval_callback is not None:
+            runtime.approval_callback = routed.approval_callback
+        if routed.plan_approval_callback is not None:
+            runtime.plan_approval_callback = routed.plan_approval_callback
+        return
+    token = broker.register_parent(
+        request.conversation_id,
+        input_callback=callbacks.input_callback,
+        approval_callback=callbacks.approval_callback,
+        plan_approval_callback=callbacks.plan_approval_callback,
+        cancel_event=callbacks.cancel_event,
+        timeout_seconds=timeout,
+    )
+    state.interaction_holder.update({
+        "role": "parent",
+        "session_id": request.conversation_id,
+        "token": token,
+    })
+
+
+def _release_run_interactions(holder: dict[str, Any] | None) -> None:
+    if not isinstance(holder, dict) or not holder:
+        return
+    role = str(holder.get("role") or "")
+    session_id = str(holder.get("session_id") or "")
+    token = str(holder.get("token") or "") or None
+    if not role or not session_id:
+        return
+    try:
+        from atlas.subagents.interaction_broker import get_interaction_broker
+
+        broker = get_interaction_broker()
+        if role == "parent":
+            broker.release_parent(session_id, token)
+        elif role == "child":
+            broker.release_child(session_id, token)
+    except Exception:  # noqa: BLE001 - cleanup must never fail the run
+        log.debug("agent.interaction_broker_release_failed", role=role, session_id=session_id,
+                  exc_info=True)
+    holder.clear()
 
 
 async def _phase_begin(agent, state: _RunState) -> AsyncIterator[dict[str, Any]]:
@@ -663,8 +787,18 @@ async def _phase_begin(agent, state: _RunState) -> AsyncIterator[dict[str, Any]]
     from atlas.tools.acp_fs import current as current_acp_filesystem
     runtime.acp_filesystem = current_acp_filesystem()
     state.runtime = runtime
+    # ZCode interaction broker parity: a child run routes AskUserQuestion,
+    # permission prompts and ExitPlanMode to the parent session's channels,
+    # while a root run publishes its channels for any child it will spawn.
+    # This runs before the first model call; an unavailable parent channel
+    # leaves the child's behaviour exactly as before (no fabricated answers).
+    await _bind_run_interactions(agent, request, callbacks, runtime, state)
 
     preset_error = await _apply_agent_preset_capabilities(agent, request, runtime)
+    if request.mcp_server_allow is not None and request.agent_preset_capabilities is None:
+        # A subagent definition's MCP scope is a real allow-list, not a display
+        # field. A resolved preset supplies its own scope and wins.
+        runtime.mcp_server_allow = list(dict.fromkeys(request.mcp_server_allow))
     if preset_error:
         yield {"type": "error", "category": "agent_preset", "detail": preset_error}
         state.abort = True
@@ -1308,22 +1442,35 @@ async def _build_messages(agent, state: _RunState) -> list[BaseMessage]:
     if request.worker:
         initial_messages.append(HumanMessage(content=state.message))
 
-    # Image bytes are transient run input. Keep the durable conversation
-    # text small while passing supported data URLs to vision-capable models.
-    if (
-        request.image_attachments
-        and initial_messages
-        and isinstance(initial_messages[-1], HumanMessage)
-    ):
+    # Media bytes are transient run input. Keep the durable conversation text small
+    # while passing supported data URLs to the model; the kernel persists the
+    # blocks as content-addressed refs before the user row is written.
+    has_media = bool(
+        request.image_attachments or request.video_attachments or request.file_attachments
+    )
+    if has_media and initial_messages and isinstance(initial_messages[-1], HumanMessage):
         capabilities = state.selected_config.get("capabilities")
-        if isinstance(capabilities, dict) and capabilities.get("supports_vision") is False:
-            initial_messages[-1] = HumanMessage(content=(
-                state.message + "\n\n[Atlas: 当前选择的模型不支持图片输入，请切换视觉模型后重试。]"
-            ))
+        if (
+            request.image_attachments
+            and isinstance(capabilities, dict)
+            and capabilities.get("supports_vision") is False
+        ):
+            if request.video_attachments or request.file_attachments:
+                # Video/PDF input does not depend on vision support; keep those
+                # blocks and only omit the images with a visible note.
+                initial_messages[-1] = HumanMessage(content=agent._multimodal_content(
+                    state.message + "\n\n[Atlas: 当前选择的模型不支持图片输入，图片未随消息发送。]",
+                    [], request.video_attachments, request.file_attachments,
+                ))
+            else:
+                initial_messages[-1] = HumanMessage(content=(
+                    state.message + "\n\n[Atlas: 当前选择的模型不支持图片输入，请切换视觉模型后重试。]"
+                ))
         else:
-            initial_messages[-1] = HumanMessage(
-                content=agent._multimodal_content(state.message, request.image_attachments)
-            )
+            initial_messages[-1] = HumanMessage(content=agent._multimodal_content(
+                state.message, request.image_attachments or [],
+                request.video_attachments, request.file_attachments,
+            ))
     if state.runtime is not None and getattr(state.runtime, "event_queue", None) is not None:
         sources = [
             *[{"kind": "resident_memory", "path": str(path), "loaded": True}
@@ -1415,8 +1562,12 @@ async def _engine_turn(agent, state: _RunState) -> dict[str, Any]:
             model_manager=agent._model_mgr,
         )
         model_input = (
-            agent._multimodal_content(state.message, request.image_attachments)
-            if request.image_attachments else None
+            agent._multimodal_content(
+                state.message, request.image_attachments or [],
+                request.video_attachments, request.file_attachments,
+            )
+            if request.image_attachments or request.video_attachments or request.file_attachments
+            else None
         )
         last_automatic_title: str | None = None
         terminal_error: dict[str, Any] | None = None
@@ -1695,6 +1846,7 @@ async def _turn(agent, state: _RunState) -> AsyncIterator[dict[str, Any]]:
             "detail": detail,
         }
     finally:
+        _release_run_interactions(state.interaction_holder)
         await agent._emit_hook(runtime, "agent_stop", conversation_id=request.conversation_id)
         if not engine_task.done():
             engine_task.cancel()

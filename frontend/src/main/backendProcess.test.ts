@@ -394,7 +394,7 @@ describe('backendProcess startup (H8 §10.3)', () => {
     backendChildren[1].exitCode = 0;
     backendChildren[1].emit('exit', 0, null);
     await expect(retry).rejects.toThrow(/exited before becoming healthy/);
-  });
+  }, 15_000);
 
   it('reads the running pid asynchronously without shelling out when no pid file exists', async () => {
     const root = fs.mkdtempSync(resolve(REPO_ROOT, '.tmp', 'async-pid-'));

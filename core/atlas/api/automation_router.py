@@ -34,6 +34,11 @@ from atlas.automation.webhooks import (
     get_webhook_credentials,
     get_webhook_provider,
 )
+from atlas.workspace_identity import (
+    NO_WORKSPACE_IDENTITY,
+    workspace_identity as _workspace_identity,
+    workspace_key as _workspace_key,
+)
 
 log = structlog.get_logger()
 
@@ -258,6 +263,28 @@ def _project(record: dict[str, Any]) -> dict[str, Any]:
     return projected
 
 
+def _run_with_workspace(run: dict[str, Any], record: dict[str, Any]) -> dict[str, Any]:
+    """Annotate a run with workspace fields, preserving anything it already has.
+
+    A run may already carry ``workspace`` (from the dispatch result) and/or the
+    two fields; those win. Otherwise the run inherits the automation's scope so
+    run history can be filtered by the same key as the record.
+    """
+    result = run.get("result") if isinstance(run.get("result"), dict) else {}
+    workspace = str(run.get("workspace") or result.get("workspace") or "").strip()
+    if workspace:
+        key = str(run.get("workspace_key") or _workspace_key(workspace))
+        identity = str(run.get("workspace_identity") or _workspace_identity(workspace))
+    else:
+        key = str(run.get("workspace_key") or record.get("workspace_key") or "")
+        identity = str(
+            run.get("workspace_identity")
+            or record.get("workspace_identity")
+            or NO_WORKSPACE_IDENTITY
+        )
+    return {**run, "workspace_key": key, "workspace_identity": identity}
+
+
 def _validation_error(exc: Exception) -> HTTPException:
     return HTTPException(status_code=400, detail=str(exc))
 
@@ -286,9 +313,16 @@ def _materialize_relative_delay(trigger: dict[str, Any]) -> dict[str, Any]:
 
 
 @automation_router.get("")
-async def list_automations() -> dict[str, Any]:
+async def list_automations(
+    workspace_key: str | None = Query(
+        default=None, min_length=1, max_length=64,
+        description="只返回该 workspace_key 的自动化（可选）",
+    ),
+) -> dict[str, Any]:
     engine = _engine()
     items = [_project(record) for record in engine.store.list()]
+    if workspace_key is not None:
+        items = [item for item in items if item.get("workspace_key") == workspace_key]
     return {"automations": items, "engine_started": engine.started, "max_automations": engine.store.max_automations()}
 
 
@@ -468,10 +502,11 @@ async def list_automation_runs(
     automation_id: str, limit: int = Query(default=20, ge=1, le=200)
 ) -> dict[str, Any]:
     engine = _require_started_engine()
-    if engine.store.get(automation_id) is None:
+    record = engine.store.get(automation_id)
+    if record is None:
         raise _not_found(automation_id)
     runs = await engine.get_runs(automation_id, limit=limit)
-    return {"runs": runs, "limit": limit}
+    return {"runs": [_run_with_workspace(run, record) for run in runs], "limit": limit}
 
 
 @automation_router.post("/{automation_id}/pause")

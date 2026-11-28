@@ -1,3 +1,4 @@
+import { localizeTable } from '../services/i18n';
 /** 自动追新（Self-Evolution / X5-E7）的侧栏导航项定义。
  * 页面组件：frontend/src/renderer/pages/EvolutionPage.tsx（props: apiBaseUrl, onToast）。
  *
@@ -11,6 +12,6 @@
  *      {view === 'evolution' && <EvolutionPage apiBaseUrl={store.apiBaseUrl} onToast={notify} />}
  *    并在文件头部 import EvolutionPage from './pages/EvolutionPage'。
  */
-export const EVOLUTION_NAV: ReadonlyArray<{ id: 'evolution'; view: 'evolution'; label: string }> = [
+export const EVOLUTION_NAV: ReadonlyArray<{ id: 'evolution'; view: 'evolution'; label: string }> = localizeTable([
   { id: 'evolution', view: 'evolution', label: '自动追新' },
-];
+]);

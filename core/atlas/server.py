@@ -393,6 +393,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from atlas.logs import configure_logging
 
     configure_logging(get_config())
+    # HPACK-56: on Windows the Proactor event loop can accept a socket that a
+    # client already reset, which surfaces as a ConnectionResetError outside any
+    # request task. Install the bounded accept guard before the server serves.
+    try:
+        from atlas.runtime.proactor_guard import install_proactor_accept_guard
+
+        install_proactor_accept_guard()
+    except (ImportError, OSError, RuntimeError, ValueError):
+        pass
     services = app.state.services
     manager = services.runtime_mgr
     global model_mgr, memory, orchestrator, mcp_client, local_execution, computer_use
@@ -408,6 +417,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     startup = StartupComponents()
     startup.mark_core_ready(False)
     services.startup = startup
+    # The task index is independent of the conversation DB and only needs the
+    # data root; construct it before requests so the settings/search routes do
+    # not race a lazy first write.
+    try:
+        from atlas.task_index import build_task_index_repo
+
+        if getattr(services, "task_index", None) is None:
+            services.task_index = build_task_index_repo(get_config())
+    except (ImportError, OSError, ValueError, RuntimeError) as exc:
+        log.warning("task_index.init_failed", error=str(exc))
     for component_name in COMPONENT_NAMES:
         startup.mark(component_name, "starting")
 
@@ -462,6 +481,28 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
         await manager.init(cfg.db_path)
 
+        # HPACK-56 wiring: the bounded per-socket queue and the stall watchdog
+        # are opt-in at construction so unit tests keep synchronous ``send``
+        # assertions. Production turns both on here; ATLAS_WS_BACKPRESSURE=0
+        # keeps the old direct ``ws.send_json`` path. The watchdog ticks every
+        # 30s and notifies at most once per stalled episode.
+        manager.enable_backpressure()
+        manager.start_stall_watchdog()
+
+        # Emergency stop must reach live runs: the REST route sets the process
+        # latch, and this subscriber latches every active run's cancel event.
+        # New runs are refused in ``_handle_run_start_inner``.
+        from atlas.engine.kernel import estop
+
+        def _cancel_runs_on_estop() -> None:
+            for run in list(manager.runs.values()):
+                try:
+                    run.cancel_event.set()
+                except (AttributeError, RuntimeError, TypeError):
+                    continue
+
+        unsubscribe_estop = estop.subscribe(_cancel_runs_on_estop)
+
         # Approval seam: constructed on the critical path because the first tool
         # call can ask for a decision before the deferred components finish. The
         # audit trail lives beside the main database, never in data/memory.
@@ -488,6 +529,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         local_execution = LocalExecutionRuntime()
         cua_backend = CuaBackend()
         computer_use = ComputerUseRuntime(cua_backend=cua_backend)
+        # The helper broker is what mints/verifies one-time sidecar tokens. It
+        # must exist in production even when no signed helper binary is
+        # installed, otherwise every helper route answers "broker unavailable".
+        try:
+            from atlas.cua.broker import HelperBroker
+
+            computer_use.cua.attach_helper_broker(HelperBroker())
+        except (ImportError, OSError, RuntimeError, ValueError):
+            log.warning("cua.helper_broker_unavailable", exc_info=True)
         capability_bus = CapabilityBus(dict(cfg.raw.get("integrations", {})))
         browser_use = BrowserUseAdapter()
         agent_backend_host = AgentBackendHost()
@@ -1232,24 +1282,41 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         pr_monitor_task = asyncio.create_task(monitor_linked_prs(), name="atlas-pr-monitor")
 
         async def process_idle_queue() -> None:
-            from atlas.background_tasks import IdleTaskQueue, idle_ready, seconds_since_input
+            """Drive the idle queue's task-level lifecycle.
+
+            One task owns the queue slot at a time. The loop is a reconciler:
+            each tick compares a running task with its live run and mirrors
+            pause/terminal/resident/input-takeover instead of blocking on one
+            run for its whole lifetime. Pausing keeps ``run_id``, workspace and
+            the model overlay so resume continues the same run.
+            """
+            from atlas.api import gateway_run_controller
+            from atlas.background_tasks import (
+                IdleTaskNotFoundError,
+                IdleTaskQueue,
+                IdleTaskTransitionError,
+                idle_ready,
+                idle_task_age_seconds,
+                idle_task_outcome,
+                seconds_since_input,
+            )
+            from atlas.notifications.busy import status as busy_status
 
             queue = IdleTaskQueue(cfg.db_path.parent / "idle-tasks.db")
-            while True:
-                await asyncio.sleep(15)
-                rows = queue.list()
-                if not rows:
-                    continue
-                forced = any(row.get("run_now") for row in rows if row.get("status") == "queued")
-                if not forced and not idle_ready(now=datetime.now().astimezone(), start="01:00", end="07:00",
-                                                 idle_minutes=15, seconds_since_input=seconds_since_input()):
-                    continue
-                item = queue.claim_next()
-                if item is None:
-                    continue
+            keep_awake_notified: dict[str, str] = {}
+            max_run_seconds = 24 * 3600
+
+            def deferred_notifications() -> int:
+                try:
+                    return int(busy_status().get("deferred") or 0)
+                except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                    return 0
+
+            async def start_item(item: dict[str, Any]) -> None:
+                task_id = str(item["id"])
                 conversation_id = str(__import__("uuid").uuid4())
                 run_id = str(__import__("uuid").uuid4())
-                queue.set_status(str(item["id"]), "running", run_id)
+                queue.attach_run(task_id, run_id)
                 await memory.save_conversation_metadata(conversation_id, title_hint=str(item["prompt"])[:100])
                 try:
                     await _handle_run_start("idle-task", {
@@ -1259,32 +1326,120 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                         "reasoning_effort": str(item.get("execution_reasoning_effort") or "").strip() or None,
                         "source": "idle-queue",
                     }, manager)
-                    deadline = asyncio.get_running_loop().time() + 86400
-                    while asyncio.get_running_loop().time() < deadline:
-                        run = manager.runs.get(run_id)
-                        if run is None or run.status in {"completed", "failed", "cancelled"}:
-                            terminal_status = (
-                                "completed" if run and run.status == "completed" else
-                                "cancelled" if run and run.status == "cancelled" else "failed"
-                            )
-                            queue.set_status(str(item["id"]), terminal_status, run_id)
-                            break
-                        # Idle work relinquishes control as soon as local input
-                        # resumes. The temporary model applies only to this run;
-                        # cancelling it leaves the foreground model untouched.
-                        active_input = seconds_since_input()
-                        if active_input is not None and active_input < 2:
+                except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, AttributeError,
+                        RuntimeError, ImportError, AssertionError) as exc:
+                    # keep background dispatch alive; the position is retained
+                    queue.finish(task_id, "failed", f"{type(exc).__name__}: {exc}")
+                    log.warning("idle_queue.run_failed", task_id=task_id, error_type=type(exc).__name__)
+
+            while True:
+                dispatched = False
+                has_running = False
+                try:
+                    rows = queue.list()
+                    active_input = seconds_since_input()
+                    deferred = deferred_notifications()
+                    for item in rows:
+                        if item.get("status") != "running":
+                            continue
+                        has_running = True
+                        task_id = str(item["id"])
+                        run_id = str(item.get("run_id") or "")
+                        run = manager.runs.get(run_id) if run_id else None
+                        elapsed = idle_task_age_seconds(str(item.get("run_started_at") or ""))
+                        if (run is not None and elapsed is not None and elapsed > max_run_seconds
+                                and str(getattr(run, "status", "")) not in {
+                                    "completed", "failed", "cancelled",
+                                }):
                             run.cancel_event.set()
-                            queue.set_status(str(item["id"]), "cancelled", run_id)
-                            break
-                        await asyncio.sleep(2)
-                    else:
-                        queue.set_status(str(item["id"]), "failed", run_id)
+                            queue.finish(task_id, "failed", "运行超过 24 小时，已停止并保留队列位置")
+                            keep_awake_notified.pop(task_id, None)
+                            continue
+                        resident_seconds = (
+                            idle_task_age_seconds(str(item.get("updated_at") or ""))
+                            if item.get("resident") else None
+                        )
+                        outcome = idle_task_outcome(
+                            item, run,
+                            seconds_since_input=active_input,
+                            deferred_notifications=deferred,
+                            resident_seconds=resident_seconds,
+                        )
+                        action = str(outcome.get("action") or "wait")
+                        try:
+                            if action == "fail":
+                                queue.finish(task_id, "failed", str(outcome.get("error") or "运行未启动或已丢失"))
+                                keep_awake_notified.pop(task_id, None)
+                            elif action == "pause":
+                                queue.mark_paused(task_id, run_id)
+                                keep_awake_notified.pop(task_id, None)
+                            elif action == "finish":
+                                queue.finish(
+                                    task_id, str(outcome.get("status") or "completed"),
+                                    str(outcome.get("error") or ""),
+                                )
+                                keep_awake_notified.pop(task_id, None)
+                            elif action == "resident":
+                                if not item.get("resident"):
+                                    queue.mark_resident(task_id, True)
+                                    # A deferred notification would itself count as
+                                    # pending follow-up and extend the residence;
+                                    # only announce when the bus can deliver now.
+                                    if (keep_awake_notified.get(task_id) != run_id
+                                            and notifications is not None and deferred == 0):
+                                        keep_awake_notified[task_id] = run_id
+                                        # Keep the machine awake while the tail of
+                                        # the run's replies is still landing.
+                                        await notifications.notify(
+                                            "Atlas 保持唤醒",
+                                            f"闲时任务「{str(item.get('prompt') or '')[:60]}」已收尾，"
+                                            "但仍有后台回复或待处理通知；处理完才结束。",
+                                        )
+                            elif action == "takeover":
+                                # Real local input owns the foreground again;
+                                # pause the same run instead of cancelling it.
+                                paused = await gateway_run_controller.pause(manager, run_id)
+                                if paused.error is None:
+                                    queue.mark_paused(task_id, run_id)
+                                    keep_awake_notified.pop(task_id, None)
+                                else:
+                                    log.info(
+                                        "idle_queue.takeover_pause_skipped",
+                                        task_id=task_id, reason=paused.reason,
+                                    )
+                        except (IdleTaskNotFoundError, IdleTaskTransitionError) as exc:
+                            log.info(
+                                "idle_queue.transition_skipped",
+                                task_id=task_id, error_type=type(exc).__name__,
+                            )
+                        except (sqlite3.Error, OSError, ValueError, TypeError, KeyError,
+                                AttributeError, RuntimeError) as exc:
+                            log.warning(
+                                "idle_queue.reconcile_failed",
+                                task_id=task_id, error_type=type(exc).__name__,
+                            )
+
+                    # A paused task keeps the slot: resuming it continues the
+                    # original run, so a second task must not start beside it.
+                    rows = queue.list()
+                    if not any(row.get("status") in {"running", "paused"} for row in rows):
+                        forced = any(row.get("run_now") for row in rows if row.get("status") == "queued")
+                        if forced or idle_ready(
+                            now=datetime.now().astimezone(), start="01:00", end="07:00",
+                            idle_minutes=15, seconds_since_input=active_input,
+                        ):
+                            item = queue.claim_next()
+                            if item is not None:
+                                dispatched = True
+                                has_running = True
+                                await start_item(item)
+                except asyncio.CancelledError:
+                    raise
                 except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, AttributeError,
                         RuntimeError, ImportError, AssertionError) as exc:
                     # keep background dispatch alive
-                    queue.set_status(str(item["id"]), "failed", run_id)
-                    log.warning("idle_queue.run_failed", task_id=str(item["id"]), error_type=type(exc).__name__)
+                    log.warning("idle_queue.tick_failed", error_type=type(exc).__name__)
+                await asyncio.sleep(2.0 if (dispatched or has_running) else 15.0)
 
         idle_queue_task = asyncio.create_task(process_idle_queue(), name="atlas-idle-task-queue")
 
@@ -1533,6 +1688,22 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             except ExceptionGroup:
                 log.exception("service_registry.final_teardown_failed")
             finally:
+                with suppress(Exception):
+                    await manager.stop_stall_watchdog()
+                with suppress(Exception):
+                    await manager.stop_backpressure()
+                with suppress(Exception):
+                    from atlas.engine.tools.node_repl_tool import aclose_node_repl_manager
+
+                    await aclose_node_repl_manager()
+                with suppress(Exception):
+                    from atlas.api.workspace_router import _close_all_watch_sessions
+
+                    await _close_all_watch_sessions()
+                with suppress(Exception):
+                    unsubscribe = vars().get("unsubscribe_estop")
+                    if callable(unsubscribe):
+                        unsubscribe()
                 # A stopped runtime must not advertise its closed services.
                 manager.services = None
         if cancelled:

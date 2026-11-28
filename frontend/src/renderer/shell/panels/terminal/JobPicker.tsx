@@ -1,3 +1,4 @@
+import { t } from '../../../services/i18n';
 import { useEffect, useState } from 'react';
 import { Plus, X } from 'lucide-react';
 import { cn } from '../../../ui/cn';
@@ -33,7 +34,7 @@ export default function JobPicker({
         setJobs(result.jobs);
         setError('');
       } catch (caught) {
-        if (!disposed) setError(caught instanceof Error ? caught.message : '读取后台作业失败');
+        if (!disposed) setError(caught instanceof Error ? caught.message : t("读取后台作业失败"));
       }
     };
     void load();
@@ -41,18 +42,18 @@ export default function JobPicker({
     return () => { disposed = true; window.clearInterval(timer); };
   }, [client]);
 
-  return <section className="rounded-xl border border-line bg-sunken p-2.5" aria-label="后台作业列表">
+  return <section className="rounded-xl border border-line bg-sunken p-2.5" aria-label={t("后台作业列表")}>
     <div className="mb-2 flex items-center gap-2 text-[12px] text-fg-2">
-      <strong className="font-medium text-fg">后台作业（JobEngine）</strong>
-      <span className="text-fg-3">附着后实时查看输出，可在终端标签里一键终止</span>
-      <button type="button" aria-label="关闭后台作业列表" onClick={onClose}
+      <strong className="font-medium text-fg">{t(`后台作业（JobEngine）`)}</strong>
+      <span className="text-fg-3">{t(`附着后实时查看输出，可在终端标签里一键终止`)}</span>
+      <button type="button" aria-label={t("关闭后台作业列表")} onClick={onClose}
         className="ml-auto grid size-6 place-items-center rounded-md text-fg-3 hover:bg-hover hover:text-fg"><X size={12} /></button>
     </div>
     {error && <p role="alert" className="m-0 mb-2 text-[12px] text-danger">{error}</p>}
-    {!available && <p role="status" className="m-0 text-[12px] text-fg-2">
-      后端没有可用的后台作业接口{reason ? `（${reason}）` : ''}；路由挂载后这里会自动列出作业。
-    </p>}
-    {available && !jobs.length && <p className="m-0 text-[12px] text-fg-3">当前没有后台作业。</p>}
+    {!available && <p role="status" className="m-0 text-[12px] text-fg-2">{t(`
+ 后端没有可用的后台作业接口${reason ? `（${reason}）` : ''}；路由挂载后这里会自动列出作业。
+ `)}</p>}
+    {available && !jobs.length && <p className="m-0 text-[12px] text-fg-3">{t(`当前没有后台作业。`)}</p>}
     {available && jobs.length > 0 && <ul className="m-0 grid max-h-48 gap-1 overflow-auto p-0">
       {jobs.map((job) => {
         const attached = attachedIds.has(job.id);
@@ -62,9 +63,9 @@ export default function JobPicker({
           <code className="shrink-0 font-mono text-[10.5px] text-fg-3">{job.id}</code>
           <span className="shrink-0 text-[11px] text-fg-3">{job.state}</span>
           <button type="button" disabled={attached} onClick={() => onAttach(job)}
-            aria-label={`附着作业 ${job.title}`}
+            aria-label={t(`附着作业 ${job.title}`)}
             className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] text-fg-2 hover:bg-hover hover:text-fg disabled:opacity-40">
-            {attached ? '已附着' : <><Plus size={11} />附着</>}
+            {attached ? t("已附着") : <><Plus size={11} />{t("附着")}</>}
           </button>
         </li>;
       })}

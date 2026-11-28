@@ -1,12 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
-
-from atlas.api import side_question_router
 from atlas.api.app_services import AppServices
+from atlas.api.conversations_router import create_handoff_summary
 from atlas.api.message_quotes import build_annotation_block, normalize_annotations
 from atlas.memory import MemoryStore
 
@@ -25,30 +23,40 @@ def test_annotation_ranges_are_validated_and_rendered_as_one_block() -> None:
     assert "bad range" not in block
 
 
-def test_handoff_summary_is_bounded_and_mentions_target_task(monkeypatch) -> None:
+def test_handoff_summary_uses_the_production_transcript_and_model(monkeypatch) -> None:
     async def scenario() -> None:
         memory = MemoryStore()
         await memory.init()
         conversation_id = await memory.create_conversation("handoff source")
-        monkeypatch.setattr(side_question_router, "read_session_all_messages", lambda *_: [
-            {"role": "user", "content": "Need to migrate the index"},
-            {"role": "assistant", "content": "The migration needs a rollback plan."},
-        ])
-        app = FastAPI()
-        app.state.services = AppServices(memory=memory)
-        app.include_router(side_question_router.router)
+
+        def rows(*_args, **_kwargs):
+            return [
+                {"id": "m1", "role": "user", "content": "Need to migrate the index"},
+                {"id": "m2", "role": "assistant",
+                 "content": "The migration needs a rollback plan."},
+            ]
+
+        monkeypatch.setattr("atlas.engine.session_sync.read_session_messages", rows)
+
+        class Router:
+            async def resolve(self, model, purpose):
+                return SimpleNamespace(model=model, purpose=purpose)
+
+            async def complete(self, route, *, messages, max_tokens, temperature, timeout):
+                assert any("rollback plan" in str(item.get("content", "")) for item in messages)
+                return SimpleNamespace(text="## 交接\n- 需要 rollback plan。")
+
+        class ModelManager:
+            current_model = "fake-model"
+            model_router = Router()
+
         try:
-            with TestClient(app) as client:
-                response = client.post(
-                    f"/api/conversations/{conversation_id}/handoff-summary",
-                    json={"target_task": "write migration", "max_chars": 500},
-                    headers={"origin": "http://localhost:5173"},
-                )
-            assert response.status_code == 200, response.text
-            body = response.json()
-            assert body["target_task"] == "write migration"
-            assert "rollback plan" in body["summary"]
-            assert len(body["summary"]) <= 500
+            body = await create_handoff_summary(
+                AppServices(memory=memory, model_mgr=ModelManager()),
+                conversation_id,
+            )
+            assert body["model"] == "fake-model"
+            assert "rollback plan" in body["text"]
         finally:
             await memory.close()
 

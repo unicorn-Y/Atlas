@@ -1,4 +1,5 @@
 /** Office 文档预览的注册入口（Phase 2 已接管）。 */
+import { t } from '../../../../services/i18n';
 import type { DocumentPreviewDefinition } from '../document/contract';
 import { LazyOfficeBody } from './LazyOfficeBody';
 
@@ -20,7 +21,7 @@ export function officePreviewDefinition(): DocumentPreviewDefinition {
     extensions: OFFICE_EXTENSIONS,
     binaryExtensions: OFFICE_EXTENSIONS,
     priority: 'builtin',
-    title: () => 'Office 文档',
+    title: () => t('Office 文档'),
     loading: 'bytes',
     wrap: false,
     renderer: LazyOfficeBody,

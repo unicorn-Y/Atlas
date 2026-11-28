@@ -18,8 +18,30 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from ..app_launch import (
+    ApplicationLaunchPolicy,
+    open_application_capabilities,
+)
+from ..app_launch import (
+    open_application as launch_application,
+)
+from ..ax_tree import (
+    AxLimits,
+    ax_tree_capabilities,
+    build_ax_tree,
+    create_windows_uia_provider,
+)
+from ..ax_tree import (
+    locate_element as locate_ax_element,
+)
 from ..coordinates import Monitor, MonitorTopology, PhysicalRect, ScreenshotMapping
-from ..errors import CUA_CANCELLED, CUA_REQUIRES_WINDOWS, CuaDriverError, CuaError
+from ..errors import (
+    CUA_AX_UNAVAILABLE,
+    CUA_CANCELLED,
+    CUA_REQUIRES_WINDOWS,
+    CuaDriverError,
+    CuaError,
+)
 from .base import CuaDriver
 
 
@@ -157,11 +179,15 @@ class WindowsCuaDriver(CuaDriver):
         artifact_dir: Path | None = None,
         guard=None,
         input_release_timeout_seconds: float = 2.0,
+        ax_provider=None,
+        launch_policy: ApplicationLaunchPolicy | None = None,
     ) -> None:
         super().__init__(
             artifact_dir=artifact_dir or Path("data") / "computer-use",
             guard=guard,
         )
+        self._ax_provider = ax_provider
+        self._launch_policy = launch_policy
         self._artifacts: list[Path] = []
         self._closed = False
         self._state_lock = threading.RLock()
@@ -287,7 +313,20 @@ class WindowsCuaDriver(CuaDriver):
             displays = topology.as_dict()
         except (OSError, ValueError, CuaError):
             displays = {"virtual_physical_bounds": {}, "monitors": []}
-        return {**super().capabilities(), "driver": self.name, "displays": displays}
+        base = super().capabilities()
+        base["features"] = {
+            "ax_tree": bool(os.name == "nt"),
+            "element_locator": bool(os.name == "nt"),
+            "open_application": bool(os.name == "nt"),
+            "helper_broker": True,
+        }
+        return {
+            **base,
+            "driver": self.name,
+            "displays": displays,
+            "ax_tree": ax_tree_capabilities(),
+            "open_application": open_application_capabilities(self._launch_policy),
+        }
 
     def logical_to_physical(self, x: float, y: float) -> tuple[int, int]:
         """Convert a DIP point to the physical pixel the driver injects."""
@@ -1166,6 +1205,134 @@ class WindowsCuaDriver(CuaDriver):
                 self.user32.CloseClipboard()
             return self._success({"action": action, "text": text})
         raise ValueError(f"Unsupported clipboard action: {action}")
+
+    # ------------------------------------------------------------------
+    # Accessibility tree / element resolution
+    # ------------------------------------------------------------------
+    def ax_tree(
+        self,
+        *,
+        window_id: int | None = None,
+        pid: int | None = None,
+        max_depth: int | None = None,
+        max_nodes: int | None = None,
+        timeout_seconds: float | None = None,
+        max_children_per_node: int | None = None,
+        **_: Any,
+    ) -> dict[str, Any]:
+        """Walk the complete UIA tree for a window/pid under hard limits."""
+        self._check_guard()
+        if os.name != "nt" or self.user32 is None:
+            raise CuaError(
+                CUA_REQUIRES_WINDOWS,
+                "The full accessibility tree requires the active Windows desktop session.",
+            )
+        target_window = int(window_id) if window_id is not None else None
+        target_pid = int(pid) if pid is not None else None
+        if target_window is None and target_pid is None:
+            target_window = int(self.user32.GetForegroundWindow() or 0)
+            if not target_window:
+                raise CuaError(
+                    CUA_AX_UNAVAILABLE,
+                    "No foreground window is available for the accessibility tree.",
+                )
+        provider = self._ax_provider
+        if provider is None:
+            provider = create_windows_uia_provider()
+            self._ax_provider = provider
+        limits = AxLimits.from_values(
+            max_depth=max_depth,
+            max_nodes=max_nodes,
+            timeout_seconds=timeout_seconds,
+            max_children_per_node=max_children_per_node,
+        )
+        result = build_ax_tree(
+            provider,
+            window_id=target_window,
+            pid=target_pid,
+            limits=limits,
+            guard=self._check_guard,
+        )
+        self._check_guard()
+        result["driver"] = self.name
+        return result
+
+    def locate_element(
+        self,
+        *,
+        window_id: int | None = None,
+        pid: int | None = None,
+        locator: Any = None,
+        automation_id: str | None = None,
+        name: str | None = None,
+        role: str | None = None,
+        path: list[int] | tuple[int, ...] | None = None,
+        max_depth: int | None = None,
+        max_nodes: int | None = None,
+        timeout_seconds: float | None = None,
+        **_: Any,
+    ) -> dict[str, Any]:
+        """Resolve a stable locator against a fresh bounded AX tree."""
+        tree = self.ax_tree(
+            window_id=window_id,
+            pid=pid,
+            max_depth=max_depth,
+            max_nodes=max_nodes,
+            timeout_seconds=timeout_seconds,
+        )
+        node = locate_ax_element(
+            tree,
+            locator,
+            automation_id=automation_id,
+            name=name,
+            role=role,
+            path=list(path) if path is not None else None,
+        )
+        return {
+            "ok": True,
+            "driver": self.name,
+            "platform": os.name,
+            "tree_id": tree.get("tree_id"),
+            "node_id": node.get("node_id"),
+            "locator": node.get("locator"),
+            "element": node,
+            "node_count": tree.get("node_count"),
+            "truncated": tree.get("truncated"),
+        }
+
+    # ------------------------------------------------------------------
+    # Allowlisted application launch
+    # ------------------------------------------------------------------
+    def open_application(
+        self,
+        *,
+        application: str | None = None,
+        executable: str | None = None,
+        args: list[str] | tuple[str, ...] | None = None,
+        **_: Any,
+    ) -> dict[str, Any]:
+        """Launch an allowlisted executable without a shell."""
+        self._check_guard()
+        if os.name != "nt" or self.user32 is None:
+            raise CuaError(
+                CUA_REQUIRES_WINDOWS,
+                "Opening desktop applications requires the active Windows session.",
+            )
+        policy = self._launch_policy or ApplicationLaunchPolicy()
+        result = launch_application(
+            application,
+            executable=executable,
+            args=args,
+            policy=policy,
+            guard=self._check_guard,
+            window_resolver=self._windows_for_pid,
+        )
+        self._check_guard()
+        result["driver"] = self.name
+        return result
+
+    def _windows_for_pid(self, pid: int) -> list[dict[str, Any]]:
+        return [window for window in self._windows() if int(window.get("pid") or 0) == int(pid)]
 
     # ------------------------------------------------------------------
     # Helpers

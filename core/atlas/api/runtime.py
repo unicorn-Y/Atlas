@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import time
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -14,6 +16,13 @@ import aiosqlite
 import structlog
 from fastapi import WebSocket, WebSocketDisconnect
 
+from atlas.api.stall_watchdog import (
+    STALL_EVENT,
+    TERMINAL_RUN_STATUSES,
+    StallWatchdog,
+    get_stall_watchdog,
+)
+from atlas.api.ws_backpressure import WSBackpressureHub, get_ws_backpressure
 from atlas.config import get_config
 
 log = structlog.get_logger(__name__)
@@ -35,6 +44,7 @@ MAX_STARTUP_RUNS = 200
 _PERSIST_IMMEDIATE_EVENTS = frozenset({
     "run.started", "run.completed", "run.failed", "run.cancelled",
     "run.paused", "run.resumed", "run.status", "run.recovery.notice",
+    "run.stalled",
     "approval.required", "approval.responded", "input.required",
     "run.plan.proposed", "rules.loaded", "rules.trust_required",
     "subtask.completed", "subtask.group_completed", "subtask.background_completed",
@@ -48,6 +58,26 @@ _PERSIST_MAX_INTERVAL_S = 2.0
 # forever; after this drain window the latch force-cancels the task so stop
 # always ends. Cooperative workers finish well inside it and are untouched.
 _CANCEL_DRAIN_GRACE_S = 0.5
+
+#: The stall watchdog ticks on this interval in the server lifespan. One notice
+#: per stalled episode means the interval only bounds detection latency.
+DEFAULT_STALL_TICK_SECONDS = 30.0
+
+#: Feature flag for the bounded per-connection send queue. The queue is opt-in
+#: (``enable_backpressure``) so unit tests keep synchronous ``send`` assertions;
+#: the production lifespan turns it on and an operator can set this to ``0`` to
+#: fall back to a direct ``ws.send_json``.
+WS_BACKPRESSURE_ENV = "ATLAS_WS_BACKPRESSURE"
+_WS_BACKPRESSURE_DISABLED_VALUES = frozenset({"0", "false", "off", "no"})
+
+#: Terminal run events and the watchdog status each one hands to
+#: ``note_terminal`` (the event is authoritative: the run's ``status`` field is
+#: assigned just before the envelope is built).
+_TERMINAL_EVENT_STATUS = {
+    "run.completed": "completed",
+    "run.failed": "failed",
+    "run.cancelled": "cancelled",
+}
 
 
 class _RunCancelEvent(asyncio.Event):
@@ -253,10 +283,42 @@ def _resume_context(run: "RunState") -> dict[str, Any]:
     return {key: value for key, value in context.items() if value not in (None, "", [], False)}
 
 
+def _backpressure_disabled_by_env() -> bool:
+    """True when ``ATLAS_WS_BACKPRESSURE`` explicitly turns the queue off."""
+    raw = os.environ.get(WS_BACKPRESSURE_ENV)
+    return raw is not None and str(raw).strip().lower() in _WS_BACKPRESSURE_DISABLED_VALUES
+
+
+def _run_has_pending_inbound(run: "RunState") -> bool:
+    """Whether the run has user work it has not applied yet.
+
+    The steer queue is the real signal: a message queued there is outstanding
+    until the kernel consumes it. ``RunState`` has no dedicated inbound flag, so
+    the documented fallback is the ``waiting`` status. Note that a run waiting
+    for an approval/plan answer also reads as pending under that fallback; the
+    watchdog still requires the full idle timeout before notifying.
+    """
+    queue = getattr(run, "steer_queue", None)
+    qsize = getattr(queue, "qsize", None)
+    if callable(qsize):
+        try:
+            if qsize() > 0:
+                return True
+        except (RuntimeError, ValueError, AttributeError, NotImplementedError):
+            pass
+    return getattr(run, "status", "") == "waiting"
+
+
 class RuntimeManager:
     """Manages active WebSocket connections and agent runs."""
 
-    def __init__(self, db_path: Path | None = None) -> None:
+    def __init__(
+        self,
+        db_path: Path | None = None,
+        *,
+        stall_watchdog: StallWatchdog | None = None,
+        backpressure_hub: WSBackpressureHub | None = None,
+    ) -> None:
         self.connections: dict[str, WebSocket] = {}  # conn_id → ws
         self.runs: dict[str, RunState] = {}  # run_id → RunState
         self.conn_runs: dict[str, str] = {}  # conn_id → active run_id
@@ -267,6 +329,171 @@ class RuntimeManager:
         # run_ids interrupted by a restart that may be resumed automatically.
         # Populated by init(), consumed once by resume_interrupted_runs().
         self.pending_resumes: list[str] = []
+        # Bounded fan-out is opt-in: ``send`` stays a direct ``ws.send_json``
+        # until the production lifespan calls ``enable_backpressure``.
+        self._backpressure_enabled = False
+        self._backpressure_hub: WSBackpressureHub | None = backpressure_hub
+        # The watchdog policy is part of the event funnel and is always attached;
+        # the production lifespan starts its 30s tick. Without a tick no notice
+        # is ever emitted, so unit tests keep their synchronous behaviour.
+        self._stall_watchdog: StallWatchdog = (
+            stall_watchdog if stall_watchdog is not None else get_stall_watchdog()
+        )
+        self._stall_run_ids: set[str] = set()
+        self._stall_tick_seconds = DEFAULT_STALL_TICK_SECONDS
+        self._stall_task: asyncio.Task[None] | None = None
+
+    # -- opt-in stream safeguards -----------------------------------------
+
+    @property
+    def backpressure_enabled(self) -> bool:
+        """True when ``send`` queues frames instead of awaiting the socket."""
+        return self._backpressure_enabled
+
+    @property
+    def backpressure_hub(self) -> WSBackpressureHub | None:
+        return self._backpressure_hub
+
+    def enable_backpressure(self, hub: WSBackpressureHub | None = None) -> bool:
+        """Route ``send`` through a bounded per-connection queue.
+
+        Called by the production server lifespan. Unit tests construct a manager
+        without calling this, so ``send`` keeps its synchronous semantics. The
+        ``ATLAS_WS_BACKPRESSURE=0`` feature flag disables the queue even when the
+        lifespan asks for it. Returns whether backpressure is now active.
+        """
+        if _backpressure_disabled_by_env():
+            self._backpressure_enabled = False
+            return False
+        self._backpressure_hub = (
+            hub if hub is not None
+            else (self._backpressure_hub or get_ws_backpressure())
+        )
+        self._backpressure_enabled = True
+        return True
+
+    def disable_backpressure(self) -> None:
+        """Stop queueing new frames; existing connections detach on disconnect."""
+        self._backpressure_enabled = False
+
+    async def stop_backpressure(self) -> None:
+        """Disable the queue and cancel every consumer task before shutdown."""
+        self._backpressure_enabled = False
+        hub = self._backpressure_hub
+        if hub is not None:
+            await hub.aclose()
+
+    @property
+    def stall_watchdog(self) -> StallWatchdog | None:
+        return self._stall_watchdog
+
+    @property
+    def stall_tick_task(self) -> asyncio.Task[None] | None:
+        return self._stall_task
+
+    def enable_stall_watchdog(
+        self, watchdog: StallWatchdog | None = None,
+    ) -> StallWatchdog:
+        """Attach the watchdog policy to this manager's run-event funnel.
+
+        ``send_run`` then registers ``run.started``, notes activity on every
+        other event, and drops terminal runs. The production lifespan also calls
+        :meth:`start_stall_watchdog` for the periodic tick; tests may enable the
+        policy alone and drive :meth:`check_stalled_runs` with a fake clock.
+        """
+        if watchdog is not None:
+            self._stall_watchdog = watchdog
+        elif self._stall_watchdog is None:
+            self._stall_watchdog = get_stall_watchdog()
+        return self._stall_watchdog
+
+    def start_stall_watchdog(
+        self,
+        *,
+        tick_seconds: float = DEFAULT_STALL_TICK_SECONDS,
+        watchdog: StallWatchdog | None = None,
+    ) -> asyncio.Task[None] | None:
+        """Start the periodic stall tick (no-op without a running loop)."""
+        if tick_seconds <= 0:
+            raise ValueError("tick_seconds must be positive")
+        self.enable_stall_watchdog(watchdog)
+        if self._stall_task is not None and not self._stall_task.done():
+            return self._stall_task
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return None
+        self._stall_tick_seconds = float(tick_seconds)
+        self._stall_task = loop.create_task(
+            self._stall_tick_loop(), name="atlas-stall-watchdog",
+        )
+        return self._stall_task
+
+    async def stop_stall_watchdog(self) -> None:
+        """Cancel and await the tick task, if one is running."""
+        task, self._stall_task = self._stall_task, None
+        if task is None:
+            return
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+    async def _stall_tick_loop(self) -> None:
+        try:
+            while True:
+                await asyncio.sleep(self._stall_tick_seconds)
+                try:
+                    await self.check_stalled_runs()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - one bad tick must not kill the watchdog
+                    log.exception("run.stall_tick_failed")
+        except asyncio.CancelledError:
+            raise
+
+    async def check_stalled_runs(self, now: float | None = None) -> list[dict[str, Any]]:
+        """Advance the stall policy and emit ``run.stalled`` for due episodes.
+
+        Pending inbound is read from the live run state each tick rather than
+        latched by events, so a queued steer marks the run pending the moment it
+        is enqueued and drains without needing another event.
+        """
+        watchdog = self._stall_watchdog
+        if watchdog is None:
+            return []
+        for run_id in list(self._stall_run_ids):
+            run = self.runs.get(run_id)
+            if run is None:
+                self._stall_run_ids.discard(run_id)
+                watchdog.discard(run_id)
+                continue
+            if run.status in TERMINAL_RUN_STATUSES:
+                self._stall_run_ids.discard(run_id)
+                watchdog.note_terminal(run_id, run.status)
+                continue
+            if not watchdog.is_registered(run_id):
+                watchdog.register(run_id)
+            watchdog.note_pending_inbound(run_id, _run_has_pending_inbound(run))
+        emitted: list[dict[str, Any]] = []
+        for notice in watchdog.tick(now):
+            if notice.run_id not in self._stall_run_ids:
+                # A shared process-wide watchdog may retain a state from an
+                # earlier manager/lifespan; this manager never emits for a run
+                # it does not track.
+                watchdog.discard(notice.run_id)
+                continue
+            run = self.runs.get(notice.run_id)
+            if run is None:
+                watchdog.discard(notice.run_id)
+                self._stall_run_ids.discard(notice.run_id)
+                continue
+            payload = notice.as_payload()
+            envelope = run.next_envelope(STALL_EVENT, payload)
+            await self.send_run(run, envelope, fallback_conn_id="")
+            emitted.append(payload)
+        return emitted
+
+    # -- websocket connections --------------------------------------------
 
     async def init(self, db_path: Path | None = None) -> None:
         """Load persisted lifecycle metadata and fail runs interrupted by restart."""
@@ -483,6 +710,12 @@ class RuntimeManager:
         return latest[0] if latest[1] > mine else None
 
     async def close(self) -> None:
+        await self.stop_stall_watchdog()
+        # Drop this manager's episodes from a shared process-wide watchdog.
+        watchdog = self._stall_watchdog
+        for run_id in self._stall_run_ids:
+            watchdog.discard(run_id)
+        self._stall_run_ids.clear()
         if self._db is not None:
             await self._db.close()
             self._db = None
@@ -721,14 +954,26 @@ class RuntimeManager:
     def disconnect(self, conn_id: str) -> None:
         self.connections.pop(conn_id, None)
         self.conn_runs.pop(conn_id, None)
+        hub = self._backpressure_hub
+        if hub is not None:
+            # Drop the queue and its consumer task; never closes the socket.
+            hub.detach(conn_id)
 
     async def send(self, conn_id: str, data: dict[str, Any]) -> None:
         ws = self.connections.get(conn_id)
         if ws:
-            try:
-                await ws.send_json(data)
-            except (OSError, RuntimeError, WebSocketDisconnect):
-                return  # connection may have closed
+            if self._backpressure_enabled:
+                hub = self._backpressure_hub or get_ws_backpressure()
+                # Never awaits the socket: a slow or half-dead client consumes
+                # from its own bounded queue instead of blocking this run's
+                # event lock. Preview frames may be dropped; lifecycle frames
+                # are never dropped by the hub's policy.
+                hub.enqueue(conn_id, ws, data)
+            else:
+                try:
+                    await ws.send_json(data)
+                except (OSError, RuntimeError, WebSocketDisconnect):
+                    return  # connection may have closed
         self._forward_remote_event(conn_id, data)
 
     def _forward_remote_event(self, conn_id: str, data: dict[str, Any]) -> None:
@@ -764,6 +1009,28 @@ class RuntimeManager:
     async def send_run(self, run: RunState, data: dict[str, Any], fallback_conn_id: str) -> None:
         """Send to the most recently attached connection for this run."""
         event = data.get("event")
+        watchdog = self._stall_watchdog
+        if watchdog is not None and isinstance(event, str) and event:
+            # One funnel for every run event: registration, progress, and the
+            # terminal drop live here so no emitter has to remember them. The
+            # stall notice itself is not progress; counting it would re-arm the
+            # latch and let one episode notify every tick.
+            if event == STALL_EVENT:
+                # The notice is not progress; counting it would re-arm the latch
+                # and let one stalled episode notify on every tick.
+                pass
+            elif event in _TERMINAL_EVENT_STATUS:
+                watchdog.note_terminal(run.run_id, _TERMINAL_EVENT_STATUS[event])
+                self._stall_run_ids.discard(run.run_id)
+            else:
+                if run.run_id not in self._stall_run_ids:
+                    # Preamble frames (rules.loaded, run.context.sources) can
+                    # arrive before run.started, and a restarted run may replay
+                    # without re-emitting it; first live event registers either
+                    # way.
+                    watchdog.register(run.run_id)
+                    self._stall_run_ids.add(run.run_id)
+                watchdog.note_activity(run.run_id)
         if event == "run.failed":
             try:
                 from atlas.diagnostic_alerts import record_alert

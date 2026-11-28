@@ -1,3 +1,4 @@
+import { t } from '../../services/i18n';
 import { cn } from '../../ui/cn';
 
 export interface DiffCell { number: number; text: string; changed: boolean }
@@ -41,19 +42,19 @@ export function pairDiffLines(diff: string): DiffPair[] {
 
 export function DiffFilePreview({ path, diff }: { path: string; diff: string }) {
   const lines = diff.split('\n');
-  return <div aria-label={`${path} 改动预览`} data-no-i18n className="max-w-[min(36rem,75vw)] py-1">
+  return <div aria-label={t(`${path} 改动预览`)} data-no-i18n className="max-w-[min(36rem,75vw)] py-1">
     <p className="m-0 mb-1 break-all font-medium">{path}</p>
-    {isBinaryDiff(diff) ? <p role="status" className="m-0 text-fg-3">二进制文件 · 无文本差异预览</p>
-      : <pre className="m-0 max-h-64 overflow-hidden whitespace-pre-wrap break-all font-mono text-[11px] text-fg-2">{lines.slice(0, 20).join('\n') || '没有文本改动'}</pre>}
-    {!isBinaryDiff(diff) && lines.length > 20 && <p className="m-0 mt-1 text-fg-3">预览前 20 行，打开文件查看完整差异。</p>}
+    {isBinaryDiff(diff) ? <p role="status" className="m-0 text-fg-3">{t("二进制文件 · 无文本差异预览")}</p>
+      : <pre className="m-0 max-h-64 overflow-hidden whitespace-pre-wrap break-all font-mono text-[11px] text-fg-2">{lines.slice(0, 20).join('\n') || t("没有文本改动")}</pre>}
+    {!isBinaryDiff(diff) && lines.length > 20 && <p className="m-0 mt-1 text-fg-3">{t("预览前 20 行，打开文件查看完整差异。")}</p>}
   </div>;
 }
 
 export function SideBySideDiff({ diff, path, wrap = false }: { diff: string; path: string; wrap?: boolean }) {
-  if (isBinaryDiff(diff)) return <p role="status" className="m-0 px-3 py-2 font-sans text-fg-3">二进制文件 · {path} · 无文本差异预览</p>;
-  return <div role="table" aria-label={`${path} 并排差异`} className="min-w-0">
+  if (isBinaryDiff(diff)) return <p role="status" className="m-0 px-3 py-2 font-sans text-fg-3">{t(`二进制文件 · ${path} · 无文本差异预览`)}</p>;
+  return <div role="table" aria-label={t(`${path} 并排差异`)} className="min-w-0">
     <div role="row" className="grid grid-cols-2 border-y border-line bg-sunken font-sans text-fg-3">
-      <div role="columnheader" className="px-3 py-1">修改前</div><div role="columnheader" className="border-l border-line px-3 py-1">修改后</div>
+      <div role="columnheader" className="px-3 py-1">{t(`修改前`)}</div><div role="columnheader" className="border-l border-line px-3 py-1">{t(`修改后`)}</div>
     </div>
     {pairDiffLines(diff).map((row, index) => row.header !== undefined
       ? <div role="row" key={index} className="px-3 py-1 text-fg-3"><div role="cell">{row.header}</div></div>

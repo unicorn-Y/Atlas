@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import type { SlashCommand } from './slashCommands';
 
 export interface PluginSlashCommandDescriptor {
@@ -15,7 +16,7 @@ export function createPluginSlashCommand(
   return {
     id: descriptor.id,
     label: `/${descriptor.name}`,
-    hint: descriptor.description || '插件命令（直接执行）',
+    hint: descriptor.description || t("插件命令（直接执行）"),
     group: '插件',
     source: '插件',
     takesArgument: true,
@@ -24,10 +25,10 @@ export function createPluginSlashCommand(
       let arguments_: unknown = {};
       if (raw.trim()) {
         try { arguments_ = JSON.parse(raw); }
-        catch { reportError(new Error('参数必须是有效的 JSON object')); return; }
+        catch { reportError(new Error(t("参数必须是有效的 JSON object"))); return; }
       }
       if (!arguments_ || typeof arguments_ !== 'object' || Array.isArray(arguments_)) {
-        reportError(new Error('参数必须是 JSON object'));
+        reportError(new Error(t("参数必须是 JSON object")));
         return;
       }
       void Promise.resolve(invoke(descriptor.id, arguments_ as Record<string, unknown>)).catch((error) =>

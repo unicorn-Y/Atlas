@@ -11,35 +11,39 @@ import json
 import os
 import re
 import tempfile
+import uuid
 from contextlib import suppress
 from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
-from pydantic import BaseModel, Field
 import structlog
 import yaml
+from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
+from pydantic import BaseModel, Field
 
+from atlas.api.app_services import AppServices
+from atlas.api.dependencies import get_app_services
 from atlas.asr import ASRManager
 from atlas.config import get_config
+from atlas.runtime.commands import (
+    CommandAck,
+    CommandEnvelope,
+    CommandInvocationStore,
+    UserCommand,
+    _frontmatter,
+    execute_command_envelope,
+    list_user_commands,
+    render_user_command,
+)
+from atlas.runtime.hooks import HookStore
+from atlas.usage import empty_usage_stats
 from atlas.safety.policy import (
     get_log as get_safety_log,
     get_settings as get_safety_settings,
     rule_catalog as get_safety_rules,
     update_settings as update_safety_settings,
 )
-from atlas.runtime.commands import (
-    CommandInvocationStore,
-    _frontmatter,
-    list_user_commands,
-    render_user_command,
-    UserCommand,
-)
-from atlas.runtime.hooks import HookStore
-
-from atlas.api.app_services import AppServices
-from atlas.api.dependencies import get_app_services
 
 router = APIRouter()
 log = structlog.get_logger(__name__)
@@ -367,33 +371,180 @@ async def list_commands(
     return {"commands": commands}
 
 
+def _command_event_store() -> CommandInvocationStore:
+    """The durable command event/ack store shared with the registry inbox."""
+    return CommandInvocationStore(
+        get_config().db_path.parent / "command-invocations.sqlite3",
+    )
+
+
+def _command_inbox(services: AppServices) -> tuple[CommandInvocationStore, Any]:
+    store = _command_event_store()
+    return store, services.slash_command_registry.command_inbox(store)
+
+
+def _command_request_int(req: dict[str, Any], *keys: str) -> int | None:
+    for key in keys:
+        value = req.get(key)
+        if value is None or value == "":
+            continue
+        try:
+            return int(value)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=f"{key} must be an integer") from exc
+    return None
+
+
+def _command_request_name(req: dict[str, Any]) -> str | None:
+    """Resolve a handler name from the new or legacy (``id``) request shape."""
+    explicit = str(req.get("command") or "").strip()
+    if explicit:
+        return explicit.removeprefix("plugin-handler:")
+    raw_id = str(req.get("id") or "").strip()
+    prefix = "plugin-handler:"
+    if raw_id.startswith(prefix):
+        return raw_id[len(prefix):]
+    return None
+
+
+def _command_envelope(req: dict[str, Any]) -> CommandEnvelope:
+    """Build one idempotent envelope, accepting both old and new client shapes."""
+    name = _command_request_name(req)
+    if name is None:
+        raise HTTPException(status_code=400, detail="Expected a plugin-handler command ID")
+    arguments = req.get("arguments", {})
+    if not isinstance(arguments, dict):
+        raise HTTPException(status_code=422, detail="arguments must be an object")
+    command_id = str(req.get("command_id") or req.get("commandId") or "").strip()
+    if not command_id:
+        # Legacy clients have no idempotency key; mint one so their response
+        # still carries a durable identity and every old field stays present.
+        command_id = uuid.uuid4().hex
+    session_id = str(
+        req.get("session_id") or req.get("sessionId") or req.get("conversation_id") or ""
+    ).strip() or None
+    return CommandEnvelope(
+        command_id=command_id,
+        command=name,
+        arguments=arguments,
+        session_id=session_id,
+        client_id=str(req.get("client_id") or req.get("clientId") or ""),
+        priority=str(req.get("priority") or "next"),
+        base_revision=_command_request_int(req, "base_revision", "baseRevision"),
+        issued_at=str(req.get("issued_at") or req.get("issuedAt") or ""),
+        kind=str(req.get("kind") or "command"),
+    )
+
+
+def _command_ack_payload(ack: CommandAck) -> dict[str, Any]:
+    """New ack fields plus the two fields old ``/invoke`` clients still read."""
+    return {
+        "ack": ack.to_dict(),
+        "command_id": ack.command_id,
+        "status": ack.status,
+        "reason_code": ack.reason_code,
+        "message": ack.message,
+        "admission_seq": ack.admission_seq,
+        "result": ack.result,
+        # Legacy shape: invocation_id + result.
+        "invocation_id": ack.invocation_id,
+    }
+
+
 @router.post("/api/commands/invoke")
 async def invoke_plugin_command(
     services: Annotated[AppServices, Depends(get_app_services)],
     req: dict[str, Any],
 ) -> dict[str, Any]:
-    """Invoke a registered plugin handler directly and durably record its lifecycle."""
-    command_id = str(req.get("id", ""))
-    prefix = "plugin-handler:"
-    if not command_id.startswith(prefix):
-        raise HTTPException(status_code=400, detail="Expected a plugin-handler command ID")
-    name = command_id[len(prefix):]
-    arguments = req.get("arguments", {})
-    if not isinstance(arguments, dict):
-        raise HTTPException(status_code=422, detail="arguments must be an object")
-    invocation_store = CommandInvocationStore(
-        get_config().db_path.parent / "command-invocations.sqlite3",
-    )
+    """Invoke a registered plugin handler through the ack envelope contract."""
+    envelope = _command_envelope(req)
+    store = _command_event_store()
     try:
-        invocation_id, result = await services.slash_command_registry.invoke_with_id(
-            name, arguments, event_store=invocation_store,
+        ack = await execute_command_envelope(
+            envelope,
+            registry=services.slash_command_registry,
+            event_store=store,
         )
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="Plugin command not found") from exc
+    except HTTPException:
+        raise
     except Exception as exc:
-        log.exception("plugin_command.invoke_failed", command=name)
+        log.exception("plugin_command.invoke_failed", command=envelope.command)
         raise HTTPException(status_code=500, detail="Plugin command failed") from exc
-    return {"invocation_id": invocation_id, "result": result}
+    if ack.status == "failed":
+        if "unknown slash command" in ack.message:
+            # Preserve the legacy 404 for old clients; the durable ack fact
+            # stays in the event table for the new query endpoint.
+            raise HTTPException(status_code=404, detail="Plugin command not found")
+        raise HTTPException(status_code=500, detail={
+            "message": "Plugin command failed",
+            "ack": ack.to_dict(),
+        })
+    return _command_ack_payload(ack)
+
+
+@router.get("/api/commands/query")
+async def query_plugin_command(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    command_id: str = Query(min_length=1),
+    session_id: str | None = Query(default=None),
+) -> dict[str, Any]:
+    """Answer one ``command_id`` from live state, the ack ledger or discarded log."""
+    _store, inbox = _command_inbox(services)
+    ack = await inbox.query_one(session_id, command_id)
+    if ack is None:
+        return {
+            "command_id": command_id,
+            "session_id": session_id,
+            "status": "unknown",
+            "reason_code": "",
+            "message": "",
+            "admission_seq": None,
+            "result": "unknown",
+            "ack": "unknown",
+            "invocation_id": "",
+            "results": [{
+                "key": {"session_id": session_id, "command_id": command_id},
+                "result": "unknown",
+            }],
+        }
+    answer = ack.to_dict()
+    return {
+        "command_id": ack.command_id,
+        "session_id": ack.session_id,
+        "status": ack.status,
+        "reason_code": ack.reason_code,
+        "message": ack.message,
+        "admission_seq": ack.admission_seq,
+        # ZCode's commands/query result is the ack itself, not the handler result.
+        "result": answer,
+        "execution_result": ack.result,
+        "ack": answer,
+        "invocation_id": ack.invocation_id,
+        "results": [{
+            "key": {"session_id": ack.session_id, "command_id": ack.command_id},
+            "result": answer,
+        }],
+    }
+
+
+@router.get("/api/commands/discarded")
+async def list_discarded_commands(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    session_id: str | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=512),
+) -> dict[str, Any]:
+    """List bounded discarded-input facts (prompts dropped by resume/cancel)."""
+    _store, inbox = _command_inbox(services)
+    ledger = inbox.ledger
+    rows = [] if ledger is None else ledger.discarded_inputs(session_id, limit=limit)
+    total = 0 if ledger is None else ledger.discarded_count(session_id)
+    return {
+        "discarded": rows,
+        "rows": rows,
+        "count": len(rows),
+        "total": total,
+        "session_id": session_id,
+    }
 
 
 @router.post("/api/commands/render")
@@ -480,6 +631,32 @@ async def get_usage(
         "by_provider": provider_rows,
         "by_conversation": conversation_rows.get("rows", []),
     }
+
+
+@router.get("/api/usage/stats")
+async def get_usage_stats(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    days: int = Query(default=7, ge=1, le=365),
+    model: str | None = Query(default=None, max_length=256),
+) -> dict[str, Any]:
+    """ZCode-shaped turn/tool/approval snapshot from the agent database.
+
+    ``/api/usage`` keeps its model-request contract; this additive endpoint
+    reports the kernel facts (daily token series by model, tool durations and
+    approval answers) for the dashboard's multi-model bars.
+    """
+    usage_ledger = _service("usage_ledger", services)
+    stats_query = getattr(usage_ledger, "stats", None)
+    if not callable(stats_query):
+        return empty_usage_stats(days=days)
+    try:
+        snapshot = stats_query(days=days, model=model)
+        if hasattr(snapshot, "__await__"):
+            snapshot = await snapshot
+    except Exception:  # noqa: BLE001 - a broken facts table must not 500 the dashboard
+        log.exception("usage.stats_query_failed")
+        return empty_usage_stats(days=days)
+    return snapshot if isinstance(snapshot, dict) else empty_usage_stats(days=days)
 
 
 @router.get("/api/safety")

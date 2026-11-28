@@ -1,3 +1,4 @@
+import { localizeTable, t } from '../services/i18n';
 import { useMemo, useState, type ReactNode } from 'react';
 import { ChevronDown, ChevronLeft, ChevronRight, Lightbulb, MessageSquare } from 'lucide-react';
 import type { ConversationSummary } from '@atlas/backend-adapter';
@@ -8,12 +9,12 @@ import { RecommendationPreferencesStore, type Recommendation } from '../componen
 
 export interface Suggestion { label: string; text: string; mode?: string }
 
-export const SUGGESTIONS: Suggestion[] = [
-  { label: '理一理今天要做的事', text: '帮我把今天要做的事理一理，按轻重缓急排个顺序：' },
-  { label: '把桌面截图按日期归档', text: '把桌面上的截图按拍摄日期归档到「图片/截图/年-月」文件夹里' },
-  { label: '写个脚本批量改文件名', text: '写一个脚本，把这个文件夹里的文件按「日期_序号」批量重命名：' },
-  { label: '画一张产品海报', text: '一张极简风格的产品海报，深色背景，产品居中，柔和的顶光', mode: 'image' },
-];
+export const SUGGESTIONS: Suggestion[] = localizeTable([
+  { label: t("理一理今天要做的事"), text: t("帮我把今天要做的事理一理，按轻重缓急排个顺序：") },
+  { label: t("把桌面截图按日期归档"), text: t("把桌面上的截图按拍摄日期归档到「图片/截图/年-月」文件夹里") },
+  { label: t("写个脚本批量改文件名"), text: t("写一个脚本，把这个文件夹里的文件按「日期_序号」批量重命名：") },
+  { label: t("画一张产品海报"), text: t("一张极简风格的产品海报，深色背景，产品居中，柔和的顶光"), mode: 'image' },
+]);
 
 export function greeting() {
   const hour = new Date().getHours();
@@ -59,13 +60,13 @@ export default function HomeView({ username, composer, notice, recent, onOpen, o
 
       <div className={`mt-8 grid min-w-0 gap-7 ${recent.length && suggestions.length ? '@min-[640px]:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]' : ''}`}>
         {recent.length > 0 && <section aria-labelledby="atlas-home-recent">
-          <h2 id="atlas-home-recent" className="m-0 border-b border-line px-2 pb-2.5 text-[13px] font-semibold text-heading">继续任务</h2>
+          <h2 id="atlas-home-recent" className="m-0 border-b border-line px-2 pb-2.5 text-[13px] font-semibold text-heading">{t(`继续任务`)}</h2>
           <div className="divide-y divide-line">
             {recent.map((conversation) => <button key={conversation.id} type="button" onClick={() => onOpen(conversation)}
               className="pressable flex min-h-11 w-full items-center gap-2.5 rounded-md px-2 py-2 text-left hover:bg-hover">
               <MessageSquare size={15} aria-hidden="true" className="shrink-0 text-fg-2" />
               <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-fg" title={conversation.title}>{conversation.title}</span>
-              <span className="shrink-0 text-[11.5px] tabular-nums text-fg-2">{conversation.updated_at ? relativeTime(conversation.updated_at) : '对话'}</span>
+              <span className="shrink-0 text-[11.5px] tabular-nums text-fg-2">{conversation.updated_at ? relativeTime(conversation.updated_at) : t("对话")}</span>
               <ChevronRight size={14} aria-hidden="true" className="shrink-0 text-fg-2" />
             </button>)}
           </div>
@@ -81,19 +82,19 @@ export default function HomeView({ username, composer, notice, recent, onOpen, o
       {tip && <details className="group mt-5 max-w-full border-t border-line text-[12px] text-fg-2">
         <summary className="flex min-h-9 w-fit max-w-full cursor-pointer list-none items-center gap-2 rounded-md px-2 text-fg-2 hover:bg-hover [&::-webkit-details-marker]:hidden">
           <Lightbulb size={14} aria-hidden="true" className="shrink-0" />
-          固定提示示例
+          {t("固定提示示例")}
           <ChevronDown size={13} aria-hidden="true" className="shrink-0 group-open:rotate-180" />
         </summary>
         <div className="mt-1.5 grid gap-3 rounded-xl bg-sunken/45 px-3 py-3">
           <p className="m-0 text-[13px] leading-relaxed text-fg [overflow-wrap:anywhere]" aria-live="polite" aria-atomic="true">{tip.text}</p>
           <div className="flex flex-wrap items-center gap-2">
-            <button type="button" aria-label="上一条首页示例" onClick={() => setTipIndex((index) => stepHomeTip(index, -1, suggestions.length))}
+            <button type="button" aria-label={t("上一条首页示例")} onClick={() => setTipIndex((index) => stepHomeTip(index, -1, suggestions.length))}
               className="pressable grid size-7 place-items-center rounded-md text-fg-2 hover:bg-hover hover:text-fg"><ChevronLeft size={14} aria-hidden="true" /></button>
             <span className="text-[11.5px] tabular-nums text-fg-2">{tipIndex % suggestions.length + 1} / {suggestions.length}</span>
-            <button type="button" aria-label="下一条首页示例" onClick={() => setTipIndex((index) => stepHomeTip(index, 1, suggestions.length))}
+            <button type="button" aria-label={t("下一条首页示例")} onClick={() => setTipIndex((index) => stepHomeTip(index, 1, suggestions.length))}
               className="pressable grid size-7 place-items-center rounded-md text-fg-2 hover:bg-hover hover:text-fg"><ChevronRight size={14} aria-hidden="true" /></button>
             <button type="button" onClick={() => onSuggest(tip)}
-              className="pressable ml-auto min-h-8 rounded-lg bg-surface px-2.5 text-[12px] font-medium text-fg ring-1 ring-line-strong hover:bg-hover">填入完整示例</button>
+              className="pressable ml-auto min-h-8 rounded-lg bg-surface px-2.5 text-[12px] font-medium text-fg ring-1 ring-line-strong hover:bg-hover">{t("填入完整示例")}</button>
           </div>
         </div>
       </details>}

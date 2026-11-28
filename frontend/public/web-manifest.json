@@ -1,0 +1,29 @@
+{
+  "id": "./",
+  "name": "Atlas Web",
+  "short_name": "Atlas",
+  "description": "Atlas 本地优先 AI 助手的浏览器界面",
+  "lang": "zh-CN",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "background_color": "#EEEDE9",
+  "theme_color": "#EEEDE9",
+  "orientation": "any",
+  "categories": ["productivity", "utilities"],
+  "icons": [
+    {
+      "src": "./web-icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./web-icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

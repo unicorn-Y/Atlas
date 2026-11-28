@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import atexit
 import base64
+import copy
 import hashlib
 import json
 import math
@@ -429,89 +430,317 @@ def ensure_session_workspace(home: str | Path, conversation_id: str, workspace: 
         db.ensure_session(conversation_id, "api_server", cwd=workspace)
 
 
+_ATTACHMENT_REF_PREFIX = "atlas-attachment://"
+
+#: Decoded byte ceilings per attachment kind. Video and documents are far larger
+#: than a vision payload; the read route serves up to 32 MiB.
+_ATTACHMENT_KIND_LIMITS = {
+    "image": 8 * 1024 * 1024,
+    "video": 32 * 1024 * 1024,
+    "file": 32 * 1024 * 1024,
+}
+
+#: Data-URL media types Atlas may persist. Unsupported types fail loudly instead
+#: of being dropped: a silently missing attachment is worse than a reject.
+_ATTACHMENT_KIND_MEDIA_TYPES = {
+    "image": frozenset({
+        "image/png", "image/jpeg", "image/jpg", "image/gif", "image/webp",
+        "image/avif", "image/heic", "image/bmp",
+    }),
+    "video": frozenset({"video/mp4", "video/webm", "video/quicktime"}),
+    "file": frozenset({"application/pdf", "application/octet-stream"}),
+}
+
+_IMAGE_BLOCK_TYPES = frozenset({"image_url", "input_image"})
+_VIDEO_BLOCK_TYPES = frozenset({"video_url", "input_video"})
+_FILE_BLOCK_TYPES = frozenset({"input_file", "file"})
+_IMAGE_SLOT_KEYS = ("image_url", "input_image")
+_VIDEO_SLOT_KEYS = ("video_url", "input_video")
+_FILE_SLOT_KEYS = ("file_data", "file", "source", "url", "data")
+#: Slots that stay a URL object after resolution (providers expect ``{url}``).
+_URL_OBJECT_SLOT_KEYS = frozenset({"image_url", "input_image", "video_url", "input_video"})
+
+
+def _attachment_url_slot(value: Any) -> tuple[dict[str, Any] | None, str, str] | None:
+    """Locate one base64 data URL inside a block value.
+
+    Returns ``(holder, key, url)``; ``holder`` is ``None`` when the value itself
+    is the URL string. Only ``data:`` URLs are considered: remote URLs, file ids
+    and other provider references must stay untouched.
+    """
+    if isinstance(value, str):
+        return (None, "", value) if value.startswith("data:") else None
+    if not isinstance(value, dict):
+        return None
+    for key in ("url", "file_data", "data"):
+        candidate = value.get(key)
+        if isinstance(candidate, str) and candidate.startswith("data:"):
+            return (value, key, candidate)
+    for key in ("file", "source"):
+        nested = value.get(key)
+        found = _attachment_url_slot(nested)
+        if found is not None:
+            return found
+    return None
+
+
+def _attachment_block_slot(
+    block: dict[str, Any],
+) -> tuple[str, str, dict[str, Any] | None, str, str] | None:
+    """Classify a content block and locate its data URL.
+
+    Returns ``(kind, block_key, holder, holder_key, url)``. ``holder`` is the
+    nested object that owns the URL (for ``file``/``source`` shapes), and is
+    ``None`` when the block-level value is the URL itself.
+    """
+    block_type = str(block.get("type") or "").strip().lower()
+    if block_type in _IMAGE_BLOCK_TYPES:
+        kind, keys = "image", _IMAGE_SLOT_KEYS
+    elif block_type in _VIDEO_BLOCK_TYPES:
+        kind, keys = "video", _VIDEO_SLOT_KEYS
+    elif block_type in _FILE_BLOCK_TYPES:
+        kind, keys = "file", _FILE_SLOT_KEYS
+    elif not block_type and isinstance(block.get("image_url"), (str, dict)):
+        # Legacy typed-less content still carried an ``image_url`` member.
+        kind, keys = "image", ("image_url",)
+    else:
+        return None
+    for key in keys:
+        value = block.get(key)
+        if value is None:
+            continue
+        found = _attachment_url_slot(value)
+        if found is None:
+            continue
+        holder, holder_key, url = found
+        return kind, key, holder, holder_key, url
+    return None
+
+
+def _attachment_metadata(
+    block: dict[str, Any], holder: dict[str, Any] | None,
+) -> tuple[str | None, int | None]:
+    """Read name/size metadata already present on the block (never invented)."""
+    name = None
+    size = None
+    for source in (holder, block):
+        if not isinstance(source, dict):
+            continue
+        if name is None:
+            for key in ("name", "filename", "file_name"):
+                candidate = source.get(key)
+                if isinstance(candidate, str) and candidate.strip():
+                    name = candidate.strip()
+                    break
+        if size is None:
+            for key in ("size", "bytes"):
+                candidate = source.get(key)
+                if isinstance(candidate, int) and not isinstance(candidate, bool) and candidate >= 0:
+                    size = candidate
+                    break
+    return name, size
+
+
+def _decode_attachment_data_url(url: str, kind: str) -> tuple[str, bytes]:
+    """Decode one supported base64 data URL, enforcing the kind's mime and size."""
+    limit = _ATTACHMENT_KIND_LIMITS[kind]
+    if not url.startswith("data:"):
+        raise ValueError(f"{kind} attachment must be a base64 data URL")
+    header, separator, encoded = url.partition(",")
+    if not separator or ";base64" not in header.lower():
+        raise ValueError(f"{kind} attachment must be a base64 data URL")
+    media_type = header[5:].split(";", 1)[0].strip().lower()
+    if media_type not in _ATTACHMENT_KIND_MEDIA_TYPES[kind]:
+        allowed = ", ".join(sorted(_ATTACHMENT_KIND_MEDIA_TYPES[kind]))
+        raise ValueError(
+            f"unsupported {kind} attachment mime type: {media_type or 'unknown'} "
+            f"(allowed: {allowed})"
+        )
+    # Reject an oversized encoding before allocating its decoded copy.
+    if len(encoded) > (limit * 4 // 3) + 8:
+        raise ValueError(f"{kind} attachment exceeds the {limit // (1024 * 1024)} MiB limit")
+    try:
+        payload = base64.b64decode(encoded, validate=True)
+    except (ValueError, TypeError) as exc:
+        raise ValueError(f"{kind} attachment has invalid base64 data") from exc
+    if len(payload) > limit:
+        raise ValueError(f"{kind} attachment exceeds the {limit // (1024 * 1024)} MiB limit")
+    return media_type, payload
+
+
+def _store_attachment_bytes(root: Path, payload: bytes) -> str:
+    """Write one payload under ``<root>/<sha[:2]>/<sha>``; return its digest."""
+    digest = hashlib.sha256(payload).hexdigest()
+    destination = root / digest[:2] / digest
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if destination.exists():
+        if hashlib.sha256(destination.read_bytes()).hexdigest() != digest:
+            raise ValueError("existing durable attachment failed integrity verification")
+        return digest
+    fd, temporary = tempfile.mkstemp(prefix=".attachment-", dir=destination.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if destination.exists():
+            if hashlib.sha256(destination.read_bytes()).hexdigest() != digest:
+                raise ValueError("existing durable attachment failed integrity verification")
+        else:
+            os.replace(temporary, destination)
+    finally:
+        with suppress(FileNotFoundError):
+            os.unlink(temporary)
+    return digest
+
+
+def _attachment_ref(
+    digest: str, media_type: str, size: int, name: str | None,
+    base: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build the durable ref dict kept in place of the data URL.
+
+    ``base`` preserves provider fields (e.g. ``detail``) from the replaced
+    object; mime/name/size stay beside the ref so a reader can rebuild the data
+    URL without consulting the content type of the surrounding block.
+    """
+    ref = dict(base) if isinstance(base, dict) else {}
+    for key in ("url", "file_data", "data"):
+        ref.pop(key, None)
+    ref["url"] = f"{_ATTACHMENT_REF_PREFIX}{digest}"
+    ref["media_type"] = media_type
+    ref["size"] = size
+    if name:
+        ref["name"] = name
+    ref[_ATTACHMENT_REF_KEY] = True
+    return ref
+
+
 def persist_session_attachments(
     home: str | Path, conversation_id: str, content: Any,
 ) -> Any:
-    """Persist image data URLs before a user transcript row can reference them."""
+    """Persist inline attachment data URLs before a transcript row references them.
+
+    Supports the content-block shapes Atlas and imported providers produce:
+    ``image_url``/``input_image`` (images), ``video_url``/``input_video``
+    (videos) and ``input_file``/``file`` (PDF and opaque files). Each payload is
+    content-addressed under ``<home>/attachments/<sha[:2]>/<sha>`` and replaced
+    by an ``atlas-attachment://<sha>`` ref that
+    :func:`resolve_session_attachments` restores on every model-history read.
+
+    Unsupported, malformed or oversized payloads raise ``ValueError`` instead of
+    being silently dropped.
+    """
     if not isinstance(content, list):
         return content
     root = Path(home).expanduser().resolve() / "attachments"
     result = []
     for block in content:
-        item = dict(block) if isinstance(block, dict) else block
-        image = item.get("image_url") if isinstance(item, dict) else None
-        url = image.get("url") if isinstance(image, dict) else None
-        if not isinstance(url, str) or not url.startswith("data:image/"):
+        if not isinstance(block, dict):
+            result.append(block)
+            continue
+        # Nested file/source objects are mutated; copy them so the caller's
+        # block is never altered when persistence fails halfway.
+        item = copy.deepcopy(block)
+        slot = _attachment_block_slot(item)
+        if slot is None:
             result.append(item)
             continue
-        try:
-            header, encoded = url.split(",", 1)
-            media_type = header[5:].split(";", 1)[0]
-            if not media_type.startswith("image/") or ";base64" not in header:
-                raise ValueError("unsupported attachment encoding")
-            payload = base64.b64decode(encoded, validate=True)
-        except (ValueError, TypeError) as exc:
-            raise ValueError("invalid image attachment") from exc
-        digest = hashlib.sha256(payload).hexdigest()
-        destination = root / digest[:2] / digest
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        if destination.exists():
-            if hashlib.sha256(destination.read_bytes()).hexdigest() != digest:
-                raise ValueError("existing durable image attachment failed integrity verification")
+        kind, block_key, holder, holder_key, url = slot
+        media_type, payload = _decode_attachment_data_url(url, kind)
+        digest = _store_attachment_bytes(root, payload)
+        name, recorded_size = _attachment_metadata(item, holder)
+        reference = _attachment_ref(
+            digest, media_type, recorded_size if recorded_size is not None else len(payload), name,
+            base=holder if kind in {"image", "video"} else None,
+        )
+        if kind in {"image", "video"}:
+            # Providers expect a URL object at the image/video slot.
+            item[block_key] = reference
+        elif holder is not None and holder_key:
+            holder[holder_key] = reference
         else:
-            fd, temporary = tempfile.mkstemp(prefix=".attachment-", dir=destination.parent)
-            try:
-                with os.fdopen(fd, "wb") as stream:
-                    stream.write(payload)
-                    stream.flush()
-                    os.fsync(stream.fileno())
-                if destination.exists():
-                    if hashlib.sha256(destination.read_bytes()).hexdigest() != digest:
-                        raise ValueError("existing durable image attachment failed integrity verification")
-                else:
-                    os.replace(temporary, destination)
-            finally:
-                with suppress(FileNotFoundError):
-                    os.unlink(temporary)
-        item["image_url"] = {
-            "url": f"atlas-attachment://{digest}", "media_type": media_type,
-            _ATTACHMENT_REF_KEY: True,
-        }
+            item[block_key] = reference
         result.append(item)
     return result
+
+
+def _restore_attachment_ref(
+    ref: dict[str, Any], slot_key: str | None, root: Path,
+) -> str:
+    """Verify one durable ref and rebuild its base64 data URL."""
+    url = ref.get("url")
+    if not isinstance(url, str) or not url.startswith(_ATTACHMENT_REF_PREFIX):
+        raise SessionAttachmentIntegrityError("invalid durable attachment reference")
+    digest = url.removeprefix(_ATTACHMENT_REF_PREFIX)
+    if len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest):
+        raise SessionAttachmentIntegrityError("invalid durable attachment reference")
+    try:
+        payload = (root / digest[:2] / digest).read_bytes()
+    except OSError as exc:
+        raise SessionAttachmentIntegrityError(
+            "durable attachment is missing or unreadable"
+        ) from exc
+    if hashlib.sha256(payload).hexdigest() != digest:
+        raise SessionAttachmentIntegrityError(
+            "durable attachment failed integrity verification"
+        )
+    media_type = str(ref.get("media_type") or "").strip().lower()
+    if not media_type:
+        if slot_key in _URL_OBJECT_SLOT_KEYS:
+            media_type = "image/png"
+        else:
+            raise SessionAttachmentIntegrityError(
+                "durable attachment is missing its media type"
+            )
+    if not re.fullmatch(r"[a-z0-9][a-z0-9.+-]*/[a-z0-9][a-z0-9.+-]*", media_type):
+        raise SessionAttachmentIntegrityError(
+            "durable attachment has an invalid media type"
+        )
+    return f"data:{media_type};base64,{base64.b64encode(payload).decode('ascii')}"
+
+
+def _resolve_attachment_value(value: Any, slot_key: str | None, root: Path) -> Any:
+    if isinstance(value, dict):
+        raw_url = value.get("url")
+        is_ref = (
+            value.get(_ATTACHMENT_REF_KEY) is True
+            or (
+                slot_key in _URL_OBJECT_SLOT_KEYS
+                and isinstance(raw_url, str)
+                and raw_url.startswith(_ATTACHMENT_REF_PREFIX)
+            )
+        ) and isinstance(raw_url, str)
+        if is_ref:
+            data_url = _restore_attachment_ref(value, slot_key, root)
+            if slot_key in _URL_OBJECT_SLOT_KEYS:
+                resolved = dict(value)
+                resolved["url"] = data_url
+                for key in ("media_type", "size", _ATTACHMENT_REF_KEY):
+                    resolved.pop(key, None)
+                return resolved
+            return data_url
+        return {
+            key: _resolve_attachment_value(child, key, root)
+            for key, child in value.items()
+        }
+    if isinstance(value, list):
+        return [_resolve_attachment_value(child, slot_key, root) for child in value]
+    return value
 
 
 def resolve_session_attachments(
     home: str | Path, conversation_id: str, messages: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """Resolve and SHA-256 verify immutable image refs whenever model history is read."""
+    """Resolve and SHA-256 verify durable attachment refs on every history read."""
     root = Path(home).expanduser().resolve() / "attachments"
     for message in messages:
         content = message.get("content")
         if not isinstance(content, list):
             continue
-        for block in content:
-            image = block.get("image_url") if isinstance(block, dict) else None
-            ref = image.get("url") if isinstance(image, dict) else None
-            if not isinstance(ref, str) or not ref.startswith("atlas-attachment://"):
-                continue
-            digest = ref.removeprefix("atlas-attachment://")
-            if len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest):
-                raise SessionAttachmentIntegrityError("invalid durable image attachment reference")
-            try:
-                payload = (root / digest[:2] / digest).read_bytes()
-            except OSError as exc:
-                raise SessionAttachmentIntegrityError(
-                    "durable image attachment is missing or unreadable"
-                ) from exc
-            if hashlib.sha256(payload).hexdigest() != digest:
-                raise SessionAttachmentIntegrityError(
-                    "durable image attachment failed integrity verification"
-                )
-            media_type = str(image.get("media_type") or "image/png")
-            image["url"] = f"data:{media_type};base64,{base64.b64encode(payload).decode('ascii')}"
-            image.pop("media_type", None)
-            image.pop(_ATTACHMENT_REF_KEY, None)
+        message["content"] = [
+            _resolve_attachment_value(block, None, root) for block in content
+        ]
     return messages
 
 

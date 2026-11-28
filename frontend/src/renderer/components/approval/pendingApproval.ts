@@ -1,3 +1,4 @@
+import { t } from '../../services/i18n';
 /**
  * 一次审批在 composer 里的纯状态机。
  *
@@ -51,9 +52,9 @@ export function approvalWarningForRisk(
   const critical = level === 'critical';
   const context = (description ?? '').trim();
   return {
-    label: critical ? '严重风险' : '高风险',
-    title: critical ? '这次操作可能涉及凭据、权限或系统级改动。' : '这次操作可能越出工作区或造成不可逆改动。',
-    detail: [context, critical ? '除非你清楚后果，否则建议拒绝。' : '请确认目标与影响范围后再允许。']
+    label: critical ? t("严重风险") : t("高风险"),
+    title: critical ? t("这次操作可能涉及凭据、权限或系统级改动。") : t("这次操作可能越出工作区或造成不可逆改动。"),
+    detail: [context, critical ? t("除非你清楚后果，否则建议拒绝。") : t("请确认目标与影响范围后再允许。")]
       .filter((part) => part !== '').join('\n\n'),
   };
 }

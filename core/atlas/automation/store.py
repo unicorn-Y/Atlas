@@ -5,7 +5,8 @@
 
 记录结构（§4 冻结字段；``state`` 是运行投影，不进产品编辑面）::
 
-    id, name, enabled, owner_agent_id, created_at, updated_at
+    id, name, enabled, owner_agent_id, created_at, updated_at,
+    workspace_key, workspace_identity
     trigger  = { kind = cron|interval|date|event|webhook,
                  cron_expr, tz, every_seconds, at, event_path, event_glob, event_debounce }
     payload  = { kind = agent_turn|heartbeat|script,
@@ -34,6 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from atlas.task_artifacts import _toml_value
+from atlas.workspace_identity import workspace_fields
 
 _STORE_LOCKS_GUARD = threading.Lock()
 _STORE_LOCKS: dict[str, threading.RLock] = {}
@@ -234,10 +236,34 @@ def normalize_source_binding(raw: dict[str, Any] | None) -> dict[str, str]:
     return result
 
 
+def _workspace_source(payload: dict[str, Any]) -> str:
+    """The workspace an automation runs in: local base directory, else worktree.
+
+    ``base_directory`` stays authoritative even after a per-run worktree is
+    created, so the automation keeps one stable scope instead of a new key for
+    every transient worktree.
+    """
+    base = _text(payload.get("base_directory")).strip()
+    if base:
+        return base
+    return _text(payload.get("worktree_path")).strip()
+
+
+def _record_workspace_fields(payload: dict[str, Any]) -> dict[str, str]:
+    """Derive the top-level workspace fields from the payload.
+
+    These fields are a projection, never a second source of truth: the payload
+    (``base_directory`` / ``worktree_path``) stays authoritative, so clearing
+    the workspace clears the scope and a pre-field record is filled on read.
+    """
+    return workspace_fields(_workspace_source(payload))
+
+
 def normalize_record(raw: dict[str, Any]) -> dict[str, Any]:
     """Fill defaults for every §4 field; returns a normalized copy."""
     raw = raw if isinstance(raw, dict) else {}
     automation_id = _text(raw.get("id")) or new_automation_id()
+    payload = normalize_payload(raw.get("payload"))
     record = {
         "id": automation_id,
         "name": _text(raw.get("name"), automation_id),
@@ -245,8 +271,9 @@ def normalize_record(raw: dict[str, Any]) -> dict[str, Any]:
         "owner_agent_id": _text(raw.get("owner_agent_id")),
         "created_at": _text(raw.get("created_at")),
         "updated_at": _text(raw.get("updated_at")),
+        **_record_workspace_fields(payload),
         "trigger": normalize_trigger(raw.get("trigger")),
-        "payload": normalize_payload(raw.get("payload")),
+        "payload": payload,
         "delivery": normalize_delivery(raw.get("delivery")),
         "policy": normalize_policy(raw.get("policy")),
         "state": normalize_state(raw.get("state")),

@@ -1,3 +1,4 @@
+import { localizeTable, t } from '../../services/i18n';
 /**
  * MCP server settings, adapted to Atlas's existing MCP API.
  * Form/list interaction patterns ported from zai-org/ZCode@aac4755666d09fdcd70272fcf063c077a639015f:
@@ -6,7 +7,7 @@
  * packages/app/src/settings/servers/ (MIT).
  */
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { Cable, KeyRound, LoaderCircle, Plus, RefreshCw, RotateCw, ShieldCheck, Trash2, X } from 'lucide-react';
+import { Cable, Check, Copy, KeyRound, LoaderCircle, Plus, RefreshCw, RotateCw, ShieldCheck, Trash2, X } from 'lucide-react';
 import styles from '../../App.module.css';
 import { Button } from '../../ui/Button';
 import { EditorDialog } from '../../ui/EditorDialog';
@@ -48,12 +49,12 @@ const EMPTY_DRAFT: Draft = {
 const fieldClass = 'h-9 w-full rounded-lg border border-line bg-sunken px-3 text-[13px] text-fg placeholder:text-fg-3 outline-none focus:border-brand disabled:opacity-60';
 
 function statusLabel(server: McpServerRow): string {
-  if (!server.enabled) return '已停用';
-  if (server.connected || server.state === 'connected') return '已连接';
-  if (server.state === 'starting' || server.state === 'connecting') return '连接中';
-  if (server.state === 'failed' || server.state === 'error') return '连接失败';
-  if (server.state === 'stopped') return '已停止';
-  return '未连接';
+  if (!server.enabled) return t("已停用");
+  if (server.connected || server.state === 'connected') return t("已连接");
+  if (server.state === 'starting' || server.state === 'connecting') return t("连接中");
+  if (server.state === 'failed' || server.state === 'error') return t("连接失败");
+  if (server.state === 'stopped') return t("已停止");
+  return t("未连接");
 }
 
 function statusTone(server: McpServerRow): { dot: string; text: string } {
@@ -61,6 +62,90 @@ function statusTone(server: McpServerRow): { dot: string; text: string } {
   if (server.connected || server.state === 'connected') return { dot: 'bg-ok', text: 'text-ok' };
   if (server.state === 'failed' || server.state === 'error') return { dot: 'bg-danger', text: 'text-danger' };
   return { dot: 'bg-warn', text: 'text-warn' };
+}
+
+export type McpFailureKind = 'transport' | 'auth' | 'protocol' | 'tool_list' | 'timeout' | 'permission' | 'unknown';
+
+export interface McpFailureDiagnostics {
+  failure_kind?: string | null;
+  request_id?: string | null;
+  detail?: string | null;
+}
+
+export interface McpFailureSummary {
+  kind: McpFailureKind;
+  label: string;
+  hint: string;
+  requestId: string;
+  detail: string;
+}
+
+const FAILURE_LABELS: Record<McpFailureKind, string> = localizeTable({
+  transport: '传输失败',
+  auth: '认证失败',
+  protocol: '协议错误',
+  tool_list: '工具列表失败',
+  timeout: '连接超时',
+  permission: '权限不足',
+  unknown: '未知错误',
+});
+
+const FAILURE_HINTS: Record<McpFailureKind, string> = localizeTable({
+  transport: '无法建立或维持与 MCP 服务的连接，请检查地址、网络或启动命令。',
+  auth: '服务拒绝了凭据，请检查令牌或完成 OAuth 授权后重试。',
+  protocol: '服务返回了无法解析的 MCP/JSON-RPC 响应，请确认服务端协议版本。',
+  tool_list: '已连接，但读取工具列表失败，请检查服务端 tools/list 实现或工具数量限制。',
+  timeout: '等待服务响应超时，请检查服务是否卡住或网络较慢。',
+  permission: '启动命令或文件缺少执行权限，请检查权限设置。',
+  unknown: '连接失败，未能识别具体原因，可查看下方详情。',
+});
+
+const FAILURE_STATES = new Set([
+  'failed', 'error', 'unreachable', 'auth-needed', 'auth_needed', 'authorization_required', 'needs_authorization',
+]);
+
+function isFailureState(state: string): boolean {
+  return FAILURE_STATES.has(state);
+}
+
+/** Localize one backend `failure_kind`; unknown values fail closed to 未知错误. */
+export function mcpFailureSummary(failure?: McpFailureDiagnostics | null): McpFailureSummary | null {
+  const raw = typeof failure?.failure_kind === 'string' ? failure.failure_kind.trim() : '';
+  if (!raw) return null;
+  const kind: McpFailureKind = raw in FAILURE_LABELS ? raw as McpFailureKind : 'unknown';
+  return {
+    kind,
+    label: FAILURE_LABELS[kind],
+    hint: FAILURE_HINTS[kind],
+    requestId: typeof failure?.request_id === 'string' ? failure.request_id.trim() : '',
+    detail: typeof failure?.detail === 'string' ? failure.detail.trim() : '',
+  };
+}
+
+function failureTone(kind: McpFailureKind): string {
+  if (kind === 'auth' || kind === 'permission' || kind === 'transport') return 'bg-danger-soft text-danger';
+  if (kind === 'timeout' || kind === 'tool_list' || kind === 'protocol') return 'bg-warn-soft text-warn';
+  return 'bg-sunken text-fg-2';
+}
+
+interface McpManagerServerRow extends McpFailureDiagnostics {
+  name?: string;
+}
+
+/** Read the per-server diagnostics the manager status route adds on failure. */
+async function loadMcpFailureDiagnostics(baseUrl: string): Promise<Record<string, McpFailureDiagnostics>> {
+  try {
+    const response = await fetch(`${baseUrl}/api/mcp/manager/servers`);
+    if (!response.ok) return {};
+    const body = await response.json() as { servers?: McpManagerServerRow[] };
+    return Object.fromEntries((body.servers ?? [])
+      .filter((row): row is McpManagerServerRow & { name: string } => Boolean(row) && typeof row.name === 'string')
+      .map((row) => [row.name, { failure_kind: row.failure_kind, request_id: row.request_id, detail: row.detail }]));
+  } catch {
+    // Diagnostics are additive: an older backend without the route must not
+    // break the server list itself.
+    return {};
+  }
 }
 
 export interface McpOAuthSummary {
@@ -74,34 +159,34 @@ export interface McpOAuthSummary {
 
 /** One status line for the OAuth row: pending / authorized / reauth / signed out. */
 export function mcpOAuthSummary(status?: McpOAuthStatus | null): McpOAuthSummary {
-  if (!status) return { label: '授权状态未知', tone: 'muted', detail: '', canAuthorize: true, canRevoke: false, pending: false };
+  if (!status) return { label: t("授权状态未知"), tone: 'muted', detail: '', canAuthorize: true, canRevoke: false, pending: false };
   if (status.pending) return {
-    label: '等待浏览器授权回调', tone: 'warn', detail: '在浏览器完成授权后，这里会自动更新。',
+    label: t("等待浏览器授权回调"), tone: 'warn', detail: t("在浏览器完成授权后，这里会自动更新。"),
     canAuthorize: false, canRevoke: false, pending: true,
   };
   if (status.authorized && !status.needs_reauth) {
     const seconds = status.expires_in_seconds;
     const expiry = seconds == null ? '' : seconds <= 0 ? '已过期' : seconds < 3600 ? `剩余 ${Math.max(1, Math.round(seconds / 60))} 分钟` : `剩余 ${Math.round(seconds / 3600)} 小时`;
     return {
-      label: 'OAuth 已授权', tone: 'ok',
-      detail: [expiry, status.has_refresh_token ? '可自动续期' : '无刷新令牌'].filter(Boolean).join(' · '),
+      label: t("OAuth 已授权"), tone: 'ok',
+      detail: [expiry, status.has_refresh_token ? t("可自动续期") : t("无刷新令牌")].filter(Boolean).join(' · '),
       canAuthorize: false, canRevoke: true, pending: false,
     };
   }
   if (status.needs_reauth) return {
-    label: '需要重新授权', tone: 'warn',
-    detail: status.invalid_reason || '令牌已过期且没有可用的刷新令牌。',
+    label: t("需要重新授权"), tone: 'warn',
+    detail: status.invalid_reason || t("令牌已过期且没有可用的刷新令牌。"),
     canAuthorize: true, canRevoke: true, pending: false,
   };
   if (status.flow_status === 'failed' || status.flow_status === 'cancelled') return {
-    label: status.flow_status === 'failed' ? '授权失败' : '授权已取消',
+    label: status.flow_status === 'failed' ? t("授权失败") : t("授权已取消"),
     tone: status.flow_status === 'failed' ? 'warn' : 'muted',
-    detail: status.flow_status === 'failed' ? '请检查服务配置后重试。' : '',
+    detail: status.flow_status === 'failed' ? t("请检查服务配置后重试。") : '',
     canAuthorize: true, canRevoke: false, pending: false,
   };
   return {
-    label: '尚未授权', tone: 'muted',
-    detail: status.invalid_reason || '远程服务要求 OAuth 时，在这里发起授权。',
+    label: t("尚未授权"), tone: 'muted',
+    detail: status.invalid_reason || t("远程服务要求 OAuth 时，在这里发起授权。"),
     canAuthorize: true, canRevoke: Boolean(status.has_access_token), pending: false,
   };
 }
@@ -110,22 +195,22 @@ function parseEnv(raw: string): Record<string, string> {
   if (!raw.trim()) return {};
   let value: unknown;
   try { value = JSON.parse(raw) as unknown; }
-  catch { throw new Error('环境变量必须是有效的 JSON 对象。'); }
+  catch { throw new Error(t("环境变量必须是有效的 JSON 对象。")); }
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw new Error('环境变量必须是键值对象，例如 {"API_KEY":"…"}。');
+    throw new Error(t("环境变量必须是键值对象，例如 {\"API_KEY\":\"…\"}。"));
   }
   const entries = Object.entries(value as Record<string, unknown>);
   if (entries.some(([key, item]) => !key.trim() || typeof item !== 'string')) {
-    throw new Error('环境变量的键和值都必须是非空字符串。');
+    throw new Error(t("环境变量的键和值都必须是非空字符串。"));
   }
   return Object.fromEntries(entries) as Record<string, string>;
 }
 
 function makeRequest(draft: Draft): McpServerRequest {
   const name = draft.name.trim();
-  if (!name) throw new Error('请填写服务名称。');
+  if (!name) throw new Error(t("请填写服务名称。"));
   if (draft.transport === 'stdio') {
-    if (!draft.command.trim()) throw new Error('stdio 服务需要启动命令。');
+    if (!draft.command.trim()) throw new Error(t("stdio 服务需要启动命令。"));
     return {
       name,
       transport: 'stdio',
@@ -138,9 +223,9 @@ function makeRequest(draft: Draft): McpServerRequest {
   const url = draft.url.trim();
   let parsed: URL;
   try { parsed = new URL(url); }
-  catch { throw new Error('请填写有效的远程服务 URL。'); }
+  catch { throw new Error(t("请填写有效的远程服务 URL。")); }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new Error('远程服务 URL 必须使用 HTTP 或 HTTPS。');
+    throw new Error(t("远程服务 URL 必须使用 HTTP 或 HTTPS。"));
   }
   return { name, transport: 'sse', url };
 }
@@ -163,6 +248,8 @@ export default function McpServersPanel({ apiBaseUrl }: { apiBaseUrl: string }) 
   const [oauthNotice, setOauthNotice] = useState('');
   const [oauthError, setOauthError] = useState('');
   const [revokeConfirm, setRevokeConfirm] = useState('');
+  const [failureDiagnostics, setFailureDiagnostics] = useState<Record<string, McpFailureDiagnostics>>({});
+  const [copiedRequestId, setCopiedRequestId] = useState('');
   const oauthRequest = useRef(0);
 
   const loadOauth = useCallback(async (names: string[]) => {
@@ -179,10 +266,13 @@ export default function McpServersPanel({ apiBaseUrl }: { apiBaseUrl: string }) 
     setLoading(true);
     setError('');
     try {
-      const [loaded, progress] = await Promise.all([loadMcpServers(apiBaseUrl), loadMcpStartupProgress(apiBaseUrl)]);
+      const [loaded, progress, failures] = await Promise.all([
+        loadMcpServers(apiBaseUrl), loadMcpStartupProgress(apiBaseUrl), loadMcpFailureDiagnostics(apiBaseUrl),
+      ]);
       if (!alive.current) return;
       setServers(loaded);
       setStartupProgress(progress.slice(-24).reverse());
+      setFailureDiagnostics(failures);
       await loadOauth(loaded.map(({ name }) => name));
     }
     catch (cause) { if (alive.current) setError(cause instanceof Error ? cause.message : String(cause)); }
@@ -192,8 +282,8 @@ export default function McpServersPanel({ apiBaseUrl }: { apiBaseUrl: string }) 
   useEffect(() => { void refresh(); }, [refresh]);
   useEffect(() => {
     const timer = window.setInterval(() => {
-      void Promise.all([loadMcpServers(apiBaseUrl), loadMcpStartupProgress(apiBaseUrl)]).then(([loaded, progress]) => {
-        setServers(loaded); setStartupProgress(progress.slice(-24).reverse());
+      void Promise.all([loadMcpServers(apiBaseUrl), loadMcpStartupProgress(apiBaseUrl), loadMcpFailureDiagnostics(apiBaseUrl)]).then(([loaded, progress, failures]) => {
+        setServers(loaded); setStartupProgress(progress.slice(-24).reverse()); setFailureDiagnostics(failures);
       }).catch(() => undefined);
     }, busy.startsWith('restart:') || busy.startsWith('reconnect') || busy === 'add' ? 450 : 1200);
     return () => window.clearInterval(timer);
@@ -273,6 +363,17 @@ export default function McpServersPanel({ apiBaseUrl }: { apiBaseUrl: string }) 
     finally { setOauthBusy(''); }
   };
 
+  const copyRequestId = async (value: string) => {
+    try {
+      const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
+      if (!clipboard?.writeText) return;
+      await clipboard.writeText(value);
+      setCopiedRequestId(value);
+    } catch {
+      // Clipboard permission can be denied; the id remains selectable text.
+    }
+  };
+
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (busy) return;
@@ -284,7 +385,7 @@ export default function McpServersPanel({ apiBaseUrl }: { apiBaseUrl: string }) 
     setBusy('add');
     try {
       const created = await addMcpServer(apiBaseUrl, request);
-      setNotice(`已添加 ${created.name}，发现 ${created.tool_count} 个工具。`);
+      setNotice(t(`已添加 ${created.name}，发现 ${created.tool_count} 个工具。`));
       setDraft(EMPTY_DRAFT);
       setFormOpen(false);
       await refresh();
@@ -298,7 +399,7 @@ export default function McpServersPanel({ apiBaseUrl }: { apiBaseUrl: string }) 
     setError(''); setNotice('');
     try {
       const result = await restartMcpServer(apiBaseUrl, name);
-      setNotice(`已重启 ${name}，当前有 ${result.tool_count} 个工具。`);
+      setNotice(t(`已重启 ${name}，当前有 ${result.tool_count} 个工具。`));
       await refresh();
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setBusy(''); }
@@ -310,8 +411,8 @@ export default function McpServersPanel({ apiBaseUrl }: { apiBaseUrl: string }) 
       const result = await reconnectFailedMcpServers(apiBaseUrl);
       setReconnectReport(result);
       setNotice(result.selected
-        ? `批量重连完成：成功 ${result.succeeded} 个，失败 ${result.failed} 个（并发上限 ${result.concurrency_limit}）。`
-        : '没有失败、重连中或待授权的已启用 MCP 服务。');
+        ? t(`批量重连完成：成功 ${result.succeeded} 个，失败 ${result.failed} 个（并发上限 ${result.concurrency_limit}）。`)
+        : t("没有失败、重连中或待授权的已启用 MCP 服务。"));
       await refresh();
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setBusy(''); }
@@ -323,7 +424,7 @@ export default function McpServersPanel({ apiBaseUrl }: { apiBaseUrl: string }) 
     setError(''); setNotice(''); setConfirmRemove('');
     try {
       await removeMcpServer(apiBaseUrl, name);
-      setNotice(`已移除 ${name}。`);
+      setNotice(t(`已移除 ${name}。`));
       await refresh();
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setBusy(''); }
@@ -336,36 +437,36 @@ export default function McpServersPanel({ apiBaseUrl }: { apiBaseUrl: string }) 
     setFormError('');
   };
   const reconnectable = servers.some((server) => server.enabled && ['failed', 'error', 'reconnecting', 'auth-needed', 'auth_needed', 'authorization_required', 'needs_authorization'].includes(server.state));
-  return <div className={styles.settingsPage} aria-label="MCP 服务管理">
+  return <div className={styles.settingsPage} aria-label={t("MCP 服务管理")}>
     <section className={styles.settingsCard}>
       <div className={styles.settingsCardHeading}>
-        <h2>已配置服务</h2>
+        <h2>{t(`已配置服务`)}</h2>
         <div className="flex flex-wrap gap-2">
           <Button variant="secondary" disabled={loading || Boolean(busy)} onClick={() => void refresh()}>
-            {loading ? <LoaderCircle className="spin" aria-hidden /> : <RefreshCw aria-hidden />}刷新
+            {loading ? <LoaderCircle className="spin" aria-hidden /> : <RefreshCw aria-hidden />}{t("刷新")}
           </Button>
           <Button variant="secondary" disabled={Boolean(busy) || !reconnectable} onClick={() => void reconnectFailed()}>
-            {busy === 'reconnect-all' ? <LoaderCircle className="spin" aria-hidden /> : <RotateCw aria-hidden />}重连失败服务
+            {busy === 'reconnect-all' ? <LoaderCircle className="spin" aria-hidden /> : <RotateCw aria-hidden />}{t("重连失败服务")}
           </Button>
           <Button variant="primary" disabled={Boolean(busy)} onClick={() => { setFormOpen(true); setFormError(''); setNotice(''); }}>
-            <Plus aria-hidden />添加 MCP 服务
+            <Plus aria-hidden />{t("添加 MCP 服务")}
           </Button>
         </div>
       </div>
-      <p className="m-0 text-[11px] text-fg-3">声明 ui:// HTML 资源的服务可在“MCP 资源”面板中以隔离 App 页面打开；页面能力需逐项授权。</p>
+      <p className="m-0 text-[11px] text-fg-3">{t(`声明 ui:// HTML 资源的服务可在“MCP 资源”面板中以隔离 App 页面打开；页面能力需逐项授权。`)}</p>
 
       {error && <p className={styles.settingsError} role="alert">{error}</p>}
       {notice && <p className={styles.settingsStatus} role="status">{notice}</p>}
-      {oauthError && <p className={styles.settingsError} role="alert">MCP 授权未完成：{oauthError}</p>}
+      {oauthError && <p className={styles.settingsError} role="alert">{t(`MCP 授权未完成：${oauthError}`)}</p>}
       {oauthNotice && <p className={styles.settingsStatus} role="status" data-mcp-oauth-notice>{oauthNotice}</p>}
-      {busy === 'reconnect-all' && <p role="status" aria-live="polite" className={styles.settingsStatus}>正在按最多 3 个并发连接重试问题服务；启动进度会在下方更新。</p>}
-      {reconnectReport && <section aria-label="批量重连结果" className="grid gap-1 rounded-xl bg-sunken p-3 text-[12px]">
-        <strong className="tabular-nums">逐服务器结果：成功 {reconnectReport.succeeded} · 失败 {reconnectReport.failed} · 共 {reconnectReport.selected}</strong>
-        {reconnectReport.results.map((result) => <div key={result.name} role={result.ok ? 'status' : 'alert'} className="[overflow-wrap:anywhere]">{result.ok ? '已连接' : '失败'} · {result.name} · {result.state} · {result.tool_count} 个工具{result.reason ? ` · ${result.reason}` : ''}</div>)}
+      {busy === 'reconnect-all' && <p role="status" aria-live="polite" className={styles.settingsStatus}>{t(`正在按最多 3 个并发连接重试问题服务；启动进度会在下方更新。`)}</p>}
+      {reconnectReport && <section aria-label={t("批量重连结果")} className="grid gap-1 rounded-xl bg-sunken p-3 text-[12px]">
+        <strong className="tabular-nums">{t(`逐服务器结果：成功 ${reconnectReport.succeeded} · 失败 ${reconnectReport.failed} · 共 ${reconnectReport.selected}`)}</strong>
+        {reconnectReport.results.map((result) => <div key={result.name} role={result.ok ? 'status' : 'alert'} className="[overflow-wrap:anywhere]">{t(`${result.ok ? '已连接' : '失败'} · ${result.name} · ${result.state} · ${result.tool_count} 个工具${result.reason ? ` · ${result.reason}` : ''}`)}</div>)}
       </section>}
 
       {startupProgress.length > 0 && <details className="rounded-xl bg-sunken px-3 py-2.5 text-[12px] text-fg-2" open={startupProgress.some((event) => ['connecting', 'initializing', 'discovering_tools'].includes(event.state))}>
-        <summary className="cursor-pointer select-none">启动进度（{startupProgress.length} 条）</summary>
+        <summary className="cursor-pointer select-none">{t(`启动进度（${startupProgress.length} 条）`)}</summary>
         <ol className="m-0 mt-2 grid gap-1.5 pl-5">
           {startupProgress.map((event, index) => <li key={`${event.server}:${event.timestamp}:${index}`} className="min-w-0 [overflow-wrap:anywhere]">
             <span className={event.state === 'failed' ? 'text-danger' : event.state === 'ready' ? 'text-ok' : 'text-fg-2'}>{event.server} · {event.message}</span>
@@ -374,23 +475,40 @@ export default function McpServersPanel({ apiBaseUrl }: { apiBaseUrl: string }) 
         </ol>
       </details>}
 
-      <div className="set-list" aria-label="MCP 服务列表" aria-busy={loading}>
+      <div className="set-list" aria-label={t("MCP 服务列表")} aria-busy={loading}>
         {servers.map((server) => {
           const tone = statusTone(server);
           const status = oauth[server.name];
           const summary = mcpOAuthSummary(status);
           const showOauth = server.transport === 'sse' || Boolean(status?.authorized || status?.pending || status?.needs_reauth);
           const authUrl = status?.authorization_url || '';
+          const diagnostic = failureDiagnostics[server.name] ?? (server as McpServerRow & McpFailureDiagnostics);
+          const failure = isFailureState(server.state) ? mcpFailureSummary(diagnostic) : null;
           return <article key={server.name} className="set-row settings-adaptive-row">
             <div className="grid min-w-0 gap-1.5">
               <div className="flex min-w-0 items-center gap-2">
                 <Cable size={16} className="shrink-0 text-fg-3" aria-hidden />
                 <strong className="min-w-0 truncate font-mono text-[13px] font-medium text-fg">{server.name}</strong>
               </div>
-              <span className="text-[11.5px] tabular-nums text-fg-3">{server.transport === 'stdio' ? '本地 stdio' : server.transport === 'sse' ? '远程 SSE' : '传输方式未知'} · {server.tool_count} 个工具</span>
+              <span className="text-[11.5px] tabular-nums text-fg-3">{t(`${server.transport === 'stdio' ? '本地 stdio' : server.transport === 'sse' ? '远程 SSE' : '传输方式未知'} · ${server.tool_count} 个工具`)}</span>
               {server.blocking_reason && <p className="m-0 rounded-lg bg-danger-soft px-2.5 py-2 text-[12px] leading-[1.5] text-danger [overflow-wrap:anywhere]">{server.blocking_reason}</p>}
+              {failure && <div data-mcp-failure={server.name} className="grid gap-1.5 rounded-lg bg-sunken px-2.5 py-2 text-[12px] leading-[1.5]">
+                <span className="flex flex-wrap items-center gap-2">
+                  <span data-mcp-failure-badge={failure.kind} className={cn('inline-flex items-center rounded-md px-1.5 py-0.5 text-[11px] font-medium', failureTone(failure.kind))}>{failure.label}</span>
+                  {failure.requestId && <>
+                    <span className="text-fg-3">request ID</span>
+                    <code data-mcp-request-id={failure.requestId} className="select-all font-mono text-[11px] text-fg-2 [overflow-wrap:anywhere]">{failure.requestId}</code>
+                    <Button variant="ghost" size="sm" aria-label={t(`复制 request ID ${failure.requestId}`)} onClick={() => void copyRequestId(failure.requestId)}>
+                      {copiedRequestId === failure.requestId ? <Check aria-hidden /> : <Copy aria-hidden />}
+                      {copiedRequestId === failure.requestId ? t("已复制") : t("复制")}
+                    </Button>
+                  </>}
+                </span>
+                <p className="m-0 text-fg-2">{failure.hint}</p>
+                {failure.detail && <p data-mcp-failure-detail={server.name} className="m-0 border-t border-line pt-1.5 font-mono text-[11px] text-fg-3 [overflow-wrap:anywhere]">{failure.detail}</p>}
+              </div>}
               {server.tools.length > 0 && <details className="min-w-0 text-[12px] text-fg-3">
-                <summary className="cursor-pointer select-none">查看工具（{server.tools.length}）</summary>
+                <summary className="cursor-pointer select-none">{t(`查看工具（${server.tools.length}）`)}</summary>
                 <ul className="m-0 mt-1.5 grid gap-1 pl-5">
                   {server.tools.map((tool) => <li key={tool} className="[overflow-wrap:anywhere]">{tool}</li>)}
                 </ul>
@@ -412,64 +530,64 @@ export default function McpServersPanel({ apiBaseUrl }: { apiBaseUrl: string }) 
                 </span>
                 <span className="flex flex-wrap items-center gap-1.5">
                   {summary.canAuthorize && <Button variant="secondary" size="sm" disabled={Boolean(oauthBusy)} onClick={() => void authorize(server)}>
-                    {oauthBusy === `authorize:${server.name}` ? <LoaderCircle className="spin" aria-hidden /> : <ShieldCheck aria-hidden />}开始授权
+                    {oauthBusy === `authorize:${server.name}` ? <LoaderCircle className="spin" aria-hidden /> : <ShieldCheck aria-hidden />}{t("开始授权")}
                   </Button>}
                   {summary.canRevoke && <Button variant={revokeConfirm === server.name ? 'danger' : 'ghost'} size="sm" disabled={Boolean(oauthBusy)}
                     onClick={() => void revoke(server.name)} onBlur={() => setRevokeConfirm((current) => current === server.name ? '' : current)}>
                     {oauthBusy === `revoke:${server.name}` ? <LoaderCircle className="spin" aria-hidden /> : revokeConfirm === server.name ? <X aria-hidden /> : <KeyRound aria-hidden />}
-                    {revokeConfirm === server.name ? '再点一次撤销授权' : '撤销授权'}
+                    {revokeConfirm === server.name ? t("再点一次撤销授权") : t("撤销授权")}
                   </Button>}
-                  {summary.pending && authUrl && <a href={authUrl} target="_blank" rel="noreferrer" className="text-[11.5px] text-brand underline underline-offset-2">重新打开授权页面</a>}
+                  {summary.pending && authUrl && <a href={authUrl} target="_blank" rel="noreferrer" className="text-[11.5px] text-brand underline underline-offset-2">{t(`重新打开授权页面`)}</a>}
                   {summary.pending && <Button variant="ghost" size="sm" disabled={Boolean(oauthBusy)} onClick={() => void cancelAuthorization(server.name)}>
-                    <X aria-hidden />取消授权
+                    <X aria-hidden />{t("取消授权")}
                   </Button>}
                 </span>
               </div>}
               <div className="flex flex-wrap justify-end gap-1.5">
                 <Button variant="ghost" disabled={!server.connected || Boolean(busy)} onClick={() => void restart(server.name)}>
-                  {busy === `restart:${server.name}` ? <LoaderCircle className="spin" aria-hidden /> : <RotateCw aria-hidden />}重启
+                  {busy === `restart:${server.name}` ? <LoaderCircle className="spin" aria-hidden /> : <RotateCw aria-hidden />}{t("重启")}
                 </Button>
                 <Button variant={confirmRemove === server.name ? 'danger' : 'ghost'} disabled={!server.connected || Boolean(busy)}
                   onClick={() => void remove(server.name)} onBlur={() => setConfirmRemove((current) => current === server.name ? '' : current)}>
                   {busy === `remove:${server.name}` ? <LoaderCircle className="spin" aria-hidden /> : confirmRemove === server.name ? <X aria-hidden /> : <Trash2 aria-hidden />}
-                  {confirmRemove === server.name ? '再点一次确认移除' : '移除'}
+                  {confirmRemove === server.name ? t("再点一次确认移除") : t("移除")}
                 </Button>
               </div>
             </div>
           </article>;
         })}
       </div>
-      {!loading && !servers.length && !error && <p className="m-0 rounded-xl bg-sunken px-3.5 py-4 text-[12.5px] text-fg-3">还没有可显示的 MCP 服务。可以添加一个本地或远程服务。</p>}
+      {!loading && !servers.length && !error && <p className="m-0 rounded-xl bg-sunken px-3.5 py-4 text-[12.5px] text-fg-3">{t(`还没有可显示的 MCP 服务。可以添加一个本地或远程服务。`)}</p>}
     </section>
 
-    {formOpen && <EditorDialog title="添加 MCP 服务" description="选择本地进程或远程地址，配置好后即可连接。"
-      onSubmit={(event) => void submit(event)} onClose={closeEditor} submitLabel="添加并连接"
+    {formOpen && <EditorDialog title={t("添加 MCP 服务")} description={t("选择本地进程或远程地址，配置好后即可连接。")}
+      onSubmit={(event) => void submit(event)} onClose={closeEditor} submitLabel={t("添加并连接")}
       busy={busy === 'add'} error={formError}>
       <div className={styles.settingsForm}>
-        <label>服务名称
-          <input className={fieldClass} required value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} placeholder="例如 filesystem" disabled={Boolean(busy)} />
+        <label>{t("服务名称")}
+          <input className={fieldClass} required value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} placeholder={t("例如 filesystem")} disabled={Boolean(busy)} />
         </label>
-        <label>连接方式
+        <label>{t("连接方式")}
           <select className={fieldClass} value={draft.transport} onChange={(event) => setDraft({ ...draft, transport: event.target.value as McpTransport })} disabled={Boolean(busy)}>
-            <option value="stdio">本地进程（stdio）</option>
-            <option value="sse">远程服务（SSE）</option>
+            <option value="stdio">{t(`本地进程（stdio）`)}</option>
+            <option value="sse">{t(`远程服务（SSE）`)}</option>
           </select>
         </label>
         {draft.transport === 'stdio' ? <>
-          <label>启动命令
+          <label>{t("启动命令")}
             <input className={fieldClass} required value={draft.command} onChange={(event) => setDraft({ ...draft, command: event.target.value })} placeholder="npx" disabled={Boolean(busy)} />
           </label>
-          <label>参数（每行一个）
+          <label>{t("参数（每行一个）")}
             <textarea className={cn(fieldClass, 'min-h-20 resize-y font-mono')} value={draft.args} onChange={(event) => setDraft({ ...draft, args: event.target.value })} placeholder={'-y\n@modelcontextprotocol/server-filesystem\nD:/workspace'} disabled={Boolean(busy)} />
           </label>
-          <label>工作目录（可选）
-            <input className={fieldClass} value={draft.cwd} onChange={(event) => setDraft({ ...draft, cwd: event.target.value })} placeholder="留空使用默认目录" disabled={Boolean(busy)} />
+          <label>{t("工作目录（可选）")}
+            <input className={fieldClass} value={draft.cwd} onChange={(event) => setDraft({ ...draft, cwd: event.target.value })} placeholder={t("留空使用默认目录")} disabled={Boolean(busy)} />
           </label>
-          <label>环境变量 JSON（可选）
+          <label>{t("环境变量 JSON（可选）")}
             <textarea className={cn(fieldClass, 'min-h-20 resize-y font-mono')} value={draft.env} onChange={(event) => setDraft({ ...draft, env: event.target.value })} placeholder={'{\n  "API_KEY": "…"\n}'} disabled={Boolean(busy)} />
           </label>
-          <span className="text-[11.5px] text-fg-3">环境变量会写入 Atlas MCP 配置文件。请只填入需要传给该本地进程的值。</span>
-        </> : <label>远程 SSE URL
+          <span className="text-[11.5px] text-fg-3">{t(`环境变量会写入 Atlas MCP 配置文件。请只填入需要传给该本地进程的值。`)}</span>
+        </> : <label>{t("远程 SSE URL")}
           <input className={fieldClass} required type="url" value={draft.url} onChange={(event) => setDraft({ ...draft, url: event.target.value })} placeholder="https://example.com/sse" disabled={Boolean(busy)} />
         </label>}
       </div>

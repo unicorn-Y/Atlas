@@ -1,3 +1,4 @@
+import { t } from '../../services/i18n';
 import { ChevronRight, LoaderCircle, X, type LucideIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Button } from '../../ui/Button';
@@ -32,11 +33,11 @@ export default function Section({ icon: Icon, title, count, hint, open, onToggle
       {controls}
     </div>
     {open && <div className="min-w-0 border-t border-line p-4 pt-3">
-      {loading && <p role="status" className="m-0 flex items-center gap-2 text-[12.5px] text-fg-3"><LoaderCircle size={14} className="animate-spin" />正在读取…</p>}
+      {loading && <p role="status" className="m-0 flex items-center gap-2 text-[12.5px] text-fg-3"><LoaderCircle size={14} className="animate-spin" />{t("正在读取…")}</p>}
       {error && <div role="alert" className="error-note">
         <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{error}</span>
-        {onRetry && <Button variant="ghost" size="sm" onClick={onRetry}>重试</Button>}
-        {onDismissError && <Button variant="ghost" size="icon" aria-label="关闭错误提示" onClick={onDismissError}><X size={15} /></Button>}
+        {onRetry && <Button variant="ghost" size="sm" onClick={onRetry}>{t(`重试`)}</Button>}
+        {onDismissError && <Button variant="ghost" size="icon" aria-label={t("关闭错误提示")} onClick={onDismissError}><X size={15} /></Button>}
       </div>}
       {!loading && children}
     </div>}
