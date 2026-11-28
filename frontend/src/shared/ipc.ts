@@ -163,8 +163,9 @@ export interface PlatformSettingsState {
 export const BROWSER_HOST_EVENT_CHANNEL = 'browser-host:event';
 /** Hard ceiling shared by the renderer tab strip and the main-process host. */
 export const BROWSER_HOST_MAX_TABS = 32;
-/** How many tabs may keep a live WebContents at once; older background tabs are recreated on activation. */
-export const BROWSER_HOST_RESIDENT_LIMIT = 8;
+/** How many tabs may keep a live WebContents at once; older background tabs are recreated on activation.
+ * Override with ATLAS_BROWSER_RESIDENT_TABS (1-32) when the machine has memory to spare. */
+export const BROWSER_HOST_RESIDENT_LIMIT = 16;
 
 export interface BrowserHostBounds { x: number; y: number; width: number; height: number }
 

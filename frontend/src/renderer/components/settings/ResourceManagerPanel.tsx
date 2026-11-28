@@ -18,11 +18,21 @@ export type ResourceProcess = {
   cpu_percent: number | null;
   memory_rss: number | null;
   role: ResourceRole | string;
+  /** Owning plugin for a plugin-contributed MCP process; null when unattributed. */
+  plugin?: string | null;
 };
 
 export type ResourceGroup = {
   role: string;
   label: string;
+  count: number;
+  cpu_percent: number;
+  memory_rss: number;
+};
+
+/** Per-plugin rollup across every role (MCP servers and their helper processes). */
+export type ResourcePluginSummary = {
+  name: string;
   count: number;
   cpu_percent: number;
   memory_rss: number;
@@ -52,6 +62,8 @@ export type ResourceSnapshot = {
     cpu_percent: number;
     memory_rss: number;
   };
+  /** Absent on backends that predate plugin attribution. */
+  plugins?: ResourcePluginSummary[] | null;
 };
 
 const ROLE_LABELS: Record<string, string> = localizeTable({
@@ -118,8 +130,7 @@ function aggregateGroups(rows: ResourceProcess[], previous: ResourceGroup[]): Re
   }).filter((group) => group.count > 0);
 }
 
-/**
- * Fold Electron's own metrics (Browser/renderer/GPU/utility) into the backend
+/** Fold Electron's own metrics (Browser/renderer/GPU/utility) into the backend
  * psutil tree. A pid already present keeps the backend row, its name and its
  * role group, while CPU/memory take Electron's fresher sample. New pids become
  * extra rows in their Electron role group. Groups and totals are recomputed
@@ -163,6 +174,48 @@ export function mergeElectronMetrics(
       memory_rss: sumOf(rows.map((row) => row.memory_rss)),
     },
   };
+}
+
+/**
+ * The "MCP 插件" summary: the backend's rollup when present, otherwise derived
+ * from attributed rows so a partial snapshot still gets a useful section.
+ * An empty result means "no plugin data" and keeps the pre-plugin UI.
+ */
+export function summarizePlugins(
+  rows: readonly ResourceProcess[],
+  provided: readonly ResourcePluginSummary[] | null | undefined,
+): ResourcePluginSummary[] {
+  const declared = Array.isArray(provided)
+    ? provided.filter((item): item is ResourcePluginSummary => (
+      item !== null && typeof item === 'object'
+      && typeof item.name === 'string' && item.name.length > 0
+    ))
+    : [];
+  if (declared.length) return [...declared];
+  const buckets = new Map<string, ResourcePluginSummary>();
+  for (const row of rows) {
+    const name = row.plugin?.trim();
+    if (!name) continue;
+    const bucket = buckets.get(name) ?? { name, count: 0, cpu_percent: 0, memory_rss: 0 };
+    bucket.count += 1;
+    bucket.cpu_percent += isNumber(row.cpu_percent) ? row.cpu_percent : 0;
+    bucket.memory_rss += isNumber(row.memory_rss) ? row.memory_rss : 0;
+    buckets.set(name, bucket);
+  }
+  return Array.from(buckets.values()).sort((left, right) => left.name.localeCompare(right.name));
+}
+
+/** Plugin owner counts inside one role group, used as MCP sub-labels. */
+function pluginBreakdown(rows: readonly ResourceProcess[]): Array<{ name: string; count: number }> {
+  const counts = new Map<string, number>();
+  for (const row of rows) {
+    const name = row.plugin?.trim();
+    if (!name) continue;
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  return Array.from(counts.entries())
+    .map(([name, count]) => ({ name, count }))
+    .sort((left, right) => left.name.localeCompare(right.name));
 }
 
 /** Read the desktop bridge's metric sample; Web builds and errors yield no extra rows. */
@@ -291,6 +344,16 @@ export default function ResourceManagerPanel({ apiBaseUrl, pollIntervalMs = RESO
     })).filter((entry) => entry.rows.length > 0);
   }, [display]);
 
+  // Older backends send no plugin data at all; then the table keeps its
+  // original five columns and the plugin summary is not rendered.
+  const plugins = useMemo(
+    () => (display ? summarizePlugins(display.processes, display.plugins) : []),
+    [display],
+  );
+  const showPlugins = plugins.length > 0
+    || (display?.processes.some((process) => Boolean(process.plugin?.trim())) ?? false);
+  const columnCount = showPlugins ? 6 : 5;
+
   const share = display
     ? memorySharePercent(display.system.memory_used, display.system.memory_total)
     : null;
@@ -348,10 +411,11 @@ export default function ResourceManagerPanel({ apiBaseUrl, pollIntervalMs = RESO
       </div>
 
       {display.processes.length ? <div className="overflow-auto rounded-xl border border-line" aria-label={t("进程列表")}>
-        <table className="w-full min-w-[560px] border-collapse text-left text-[11.5px] tabular-nums">
+        <table className={`w-full ${showPlugins ? 'min-w-[640px]' : 'min-w-[560px]'} border-collapse text-left text-[11.5px] tabular-nums`}>
           <thead>
             <tr className="bg-sunken text-fg-3">
               <th scope="col" className="px-2.5 py-1.5 font-medium">{t(`角色`)}</th>
+              {showPlugins && <th scope="col" className="px-2.5 py-1.5 font-medium">{t(`插件`)}</th>}
               <th scope="col" className="px-2.5 py-1.5 font-medium">PID</th>
               <th scope="col" className="px-2.5 py-1.5 font-medium">{t(`名称`)}</th>
               <th scope="col" className="px-2.5 py-1.5 text-right font-medium">CPU</th>
@@ -359,26 +423,49 @@ export default function ResourceManagerPanel({ apiBaseUrl, pollIntervalMs = RESO
             </tr>
           </thead>
           <tbody>
-            {grouped.map(({ role, label, group, rows }) => <Fragment key={role}>
-              <tr className="border-t border-line bg-sunken/60">
-                <th scope="rowgroup" colSpan={5} className="px-2.5 py-1.5 text-left text-[11px] font-medium text-fg-2">{t(`
+            {grouped.map(({ role, label, group, rows }) => {
+              // The MCP group keeps role grouping but shows which plugin owns
+              // each contributed server (#sub-labels), so mixed ownership is
+              // visible without opening the rows.
+              const breakdown = role === 'mcp' && showPlugins ? pluginBreakdown(rows) : [];
+              return <Fragment key={role}>
+                <tr className="border-t border-line bg-sunken/60">
+                  <th scope="rowgroup" colSpan={columnCount} className="px-2.5 py-1.5 text-left text-[11px] font-medium text-fg-2">{t(`
  ${label} · ${rows.length} 个 · CPU ${formatCpu(group?.cpu_percent)} · 内存 ${formatMegabytes(group?.memory_rss)}
- `)}</th>
-              </tr>
-              {rows.map((process) => <tr key={process.pid} className="border-t border-line/70">
-                <td className="px-2.5 py-1.5 text-fg-3">{label}</td>
-                <td className="px-2.5 py-1.5 text-fg-2">{process.pid}</td>
-                <td className="max-w-[280px] px-2.5 py-1.5">
-                  <span className="block truncate text-fg" title={process.cmdline || process.name}>{process.name || t("未知进程")}</span>
-                  {process.cmdline && <span className="block truncate text-[10px] text-fg-3" title={process.cmdline}>{process.cmdline}</span>}
-                </td>
-                <td className="px-2.5 py-1.5 text-right text-fg-2">{formatCpu(process.cpu_percent)}</td>
-                <td className="px-2.5 py-1.5 text-right text-fg-2">{megabytesOf(process.memory_rss)?.toFixed(1) ?? t("未知")}</td>
-              </tr>)}
-            </Fragment>)}
+ `)}{breakdown.length > 0 && <span className="ml-1.5 font-normal text-fg-3">{t(`插件 ${breakdown.map((item) => `${item.name} ×${item.count}`).join(' · ')}`)}</span>}</th>
+                </tr>
+                {rows.map((process) => <tr key={process.pid} className="border-t border-line/70">
+                  <td className="px-2.5 py-1.5 text-fg-3">{label}</td>
+                  {showPlugins && <td className="max-w-[150px] px-2.5 py-1.5 text-fg-2">
+                    {process.plugin
+                      ? <span className="block truncate" title={process.plugin}>{process.plugin}</span>
+                      : '—'}
+                  </td>}
+                  <td className="px-2.5 py-1.5 text-fg-2">{process.pid}</td>
+                  <td className="max-w-[280px] px-2.5 py-1.5">
+                    <span className="block truncate text-fg" title={process.cmdline || process.name}>{process.name || t("未知进程")}</span>
+                    {process.cmdline && <span className="block truncate text-[10px] text-fg-3" title={process.cmdline}>{process.cmdline}</span>}
+                  </td>
+                  <td className="px-2.5 py-1.5 text-right text-fg-2">{formatCpu(process.cpu_percent)}</td>
+                  <td className="px-2.5 py-1.5 text-right text-fg-2">{megabytesOf(process.memory_rss)?.toFixed(1) ?? t("未知")}</td>
+                </tr>)}
+              </Fragment>;
+            })}
           </tbody>
         </table>
       </div> : <p role="status" className="m-0 rounded-xl border border-dashed border-line p-3 text-center text-[12px] text-fg-3">{t(`当前没有可枚举的进程。`)}</p>}
+
+      {plugins.length > 0 && <section aria-label={t("MCP 插件")} className="rounded-xl border border-line p-2.5">
+        <h4 className="m-0 text-[11.5px] font-medium text-fg-2">{t("MCP 插件")}</h4>
+        <ul className="m-0 mt-1 grid list-none gap-1 p-0">
+          {plugins.map((plugin) => <li key={plugin.name} className="flex flex-wrap items-baseline gap-x-2 text-[11.5px] tabular-nums text-fg-2">
+            <span className="max-w-[220px] truncate text-fg" title={plugin.name}>{plugin.name}</span>
+            <span className="text-fg-3">{t(`${plugin.count} 个进程`)}</span>
+            <span className="text-fg-3">CPU {formatCpu(plugin.cpu_percent)}</span>
+            <span className="text-fg-3">{t(`内存 ${formatMegabytes(plugin.memory_rss)}`)}</span>
+          </li>)}
+        </ul>
+      </section>}
 
       {display.generated_at && <p className="m-0 text-[10.5px] tabular-nums text-fg-3">{t(`
  更新于 ${new Date(display.generated_at).toLocaleTimeString()} · 仅采样本机进程树，远程进程不会出现在这里。

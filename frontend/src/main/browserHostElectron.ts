@@ -59,6 +59,13 @@ function ownerWindow(options: ElectronBrowserHostOptions): BrowserWindow | null 
   return win && !win.isDestroyed() ? win : null;
 }
 
+/** 1-32 resident views from ATLAS_BROWSER_RESIDENT_TABS; invalid values fall back. */
+function residentLimitFromEnv(): number | undefined {
+  const raw = Number(process.env.ATLAS_BROWSER_RESIDENT_TABS);
+  if (!Number.isInteger(raw) || raw < 1 || raw > 32) return undefined;
+  return raw;
+}
+
 function createElectronDriver(options: ElectronBrowserHostOptions): BrowserHostDriver {
   return {
     createView({ onEvent }) {
@@ -216,11 +223,12 @@ function createElectronDriver(options: ElectronBrowserHostOptions): BrowserHostD
 }
 
 export function createElectronBrowserHost(options: ElectronBrowserHostOptions): BrowserHost {
+  const residentLimit = options.residentLimit ?? residentLimitFromEnv();
   return new BrowserHost({
     driver: createElectronDriver(options),
     onEvent: options.onEvent,
     ...(options.maxTabs !== undefined ? { maxTabs: options.maxTabs } : {}),
-    ...(options.residentLimit !== undefined ? { residentLimit: options.residentLimit } : {}),
+    ...(residentLimit !== undefined ? { residentLimit } : {}),
   });
 }
 

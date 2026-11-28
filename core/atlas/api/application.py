@@ -83,6 +83,7 @@ from atlas.api.remote_router import router as remote_router
 from atlas.api.remote_tasks_router import router as remote_tasks_router
 from atlas.api.resources_router import router as resources_router
 from atlas.api.task_index_router import router as task_index_router
+from atlas.api.inbox_router import router as inbox_router
 from atlas.api.remote_tasks_router import start_remote_tasks, stop_remote_tasks
 from atlas.api.run_limits_router import router as run_limits_router
 from atlas.api.run_replay_router import router as run_replay_router
@@ -228,6 +229,7 @@ def create_app(
         agent_skills_router,
         conversations_router,
         task_index_router,
+        inbox_router,
         side_question_router,
         deliverables_router,
         team_router,

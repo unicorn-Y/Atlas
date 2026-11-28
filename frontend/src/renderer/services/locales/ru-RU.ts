@@ -10497,4 +10497,7 @@ export const messages: Record<string, string> = {
   "GPU 进程": "Процесс GPU",
   "Utility 进程": "Процесс Utility",
   "Electron __U26_SLOT_0__ 个进程 · CPU __U26_SLOT_1__ · 内存 __U26_SLOT_2__": "Electron: процессов __U26_SLOT_0__ · CPU __U26_SLOT_1__ · память __U26_SLOT_2__",
+  "插件 __U26_SLOT_0__": "Плагин __U26_SLOT_0__",
+  "MCP 插件": "Плагины MCP",
+  "__U26_SLOT_0__ 个进程": "Процессов: __U26_SLOT_0__",
 };

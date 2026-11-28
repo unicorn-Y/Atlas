@@ -36,6 +36,7 @@ def test_new_routes_are_in_the_real_openapi(client: TestClient) -> None:
         "/api/estop",
         "/api/moa/run",
         "/api/conversations/{conversation_id}/side-question",
+        "/api/conversations/{conversation_id}/inbox",
         "/api/attachments/{sha256}",
         "/api/plugins/ui-surfaces",
         "/api/feedback/tickets",

@@ -62,6 +62,72 @@ def _append_session_event_row(
 
     mirror_session_event(conn, sequence)
     return sequence
+
+
+_INBOX_MUTATION_EVENT_TYPES = (
+    "inbox.enqueued", "inbox.started", "inbox.consumed", "inbox.cancelled",
+    "inbox.edited", "inbox.reordered",
+)
+
+
+def _load_inbox_mutation_state(
+    conn, session_id: str,
+) -> tuple[dict[str, dict[str, Any]], dict[str, list[str]]]:
+    """Fold inbox lifecycle rows into per-item state plus the last order per lane.
+
+    The fold is sequential and last-writer-wins, so applying the same journal
+    twice (a duplicate event, a reopened process, a reset cursor) converges on
+    the same state. Rows without a usable ``event_id`` are skipped rather than
+    failing the whole mutation.
+    """
+    rows = conn.execute(
+        "SELECT event_type, payload_json FROM session_events "
+        "WHERE session_id = ? AND event_type IN (?, ?, ?, ?, ?, ?) ORDER BY seq",
+        (str(session_id), *_INBOX_MUTATION_EVENT_TYPES),
+    ).fetchall()
+    items: dict[str, dict[str, Any]] = {}
+    orders: dict[str, list[str]] = {}
+    for row in rows:
+        payload = safe_json_loads(row["payload_json"], default={})
+        if not isinstance(payload, dict):
+            continue
+        kind = str(row["event_type"] or "")
+        if kind == "inbox.reordered":
+            lane = payload.get("lane")
+            ordered = payload.get("ordered_ids")
+            if lane in {"next-turn", "next-step"} and isinstance(ordered, list):
+                orders[lane] = [
+                    str(item) for item in ordered
+                    if isinstance(item, str) and item.strip()
+                ]
+            continue
+        event_id = str(payload.get("event_id") or "").strip()
+        if not event_id:
+            continue
+        state = items.setdefault(event_id, {
+            "lanes": set(), "content": "", "request_id": None,
+            "started": False, "terminal": False,
+        })
+        if kind == "inbox.enqueued":
+            lane = payload.get("lane")
+            if lane in {"next-turn", "next-step"}:
+                state["lanes"].add(lane)
+                state["content"] = str(payload.get("content") or "")
+                request_id = str(payload.get("request_id") or "").strip()
+                if request_id:
+                    state["request_id"] = request_id
+        elif kind == "inbox.started":
+            state["started"] = True
+        elif kind in {"inbox.consumed", "inbox.cancelled"}:
+            state["terminal"] = True
+        elif kind == "inbox.edited":
+            lane = payload.get("lane")
+            content = payload.get("content")
+            if lane in state["lanes"] and isinstance(content, str):
+                state["content"] = content
+    return items, orders
+
+
 _IMPORT_MESSAGE_JSON_FIELDS = (
     "reasoning_details", "codex_reasoning_items", "codex_message_items", "absorbed_message_uids", "tool_call_uids",
 )
@@ -1006,23 +1072,48 @@ class SessionPortabilityMixin:
             content = payload.get("content")
 
             def _append(conn):
+                # A durable receipt describes the request id's CURRENT payload. An
+                # accepted edit is part of that identity, so the comparison folds in
+                # every ``inbox.edited`` event rather than only the original enqueue:
+                # replaying the edited content is idempotent, replaying the replaced
+                # content is a conflicting reuse of the same request id.
                 rows = conn.execute(
-                    "SELECT seq, payload_json FROM session_events "
-                    "WHERE session_id = ? AND event_type = 'inbox.enqueued' ORDER BY seq",
+                    "SELECT seq, event_type, payload_json FROM session_events "
+                    "WHERE session_id = ? "
+                    "AND event_type IN ('inbox.enqueued', 'inbox.edited') ORDER BY seq",
                     (str(session_id),),
                 ).fetchall()
+                effective: dict[str, tuple[Any, Any]] = {}
+                matched: tuple[str, int] | None = None
                 for row in rows:
                     previous = safe_json_loads(row["payload_json"], default={})
                     if not isinstance(previous, dict):
                         continue
-                    if str(previous.get("request_id") or "").strip() != request_id:
-                        continue
-                    if previous.get("lane") != lane or previous.get("content") != content:
-                        raise ValueError("request id was already used with a different payload")
                     previous_event_id = str(previous.get("event_id") or "").strip()
                     if not previous_event_id:
-                        raise RuntimeError("durable inbox request is missing its event id")
-                    return previous_event_id, int(row["seq"]), False
+                        if (row["event_type"] == "inbox.enqueued"
+                                and str(previous.get("request_id") or "").strip() == request_id):
+                            raise RuntimeError(
+                                "durable inbox request is missing its event id"
+                            )
+                        continue
+                    if row["event_type"] == "inbox.edited":
+                        if previous_event_id in effective:
+                            previous_lane, _previous_content = effective[previous_event_id]
+                            effective[previous_event_id] = (previous_lane, previous.get("content"))
+                        continue
+                    effective[previous_event_id] = (
+                        previous.get("lane"), previous.get("content"),
+                    )
+                    if (matched is None
+                            and str(previous.get("request_id") or "").strip() == request_id):
+                        matched = (previous_event_id, int(row["seq"]))
+                if matched is not None:
+                    previous_event_id, sequence = matched
+                    previous_lane, previous_content = effective[previous_event_id]
+                    if previous_lane != lane or previous_content != content:
+                        raise ValueError("request id was already used with a different payload")
+                    return previous_event_id, sequence, False
 
                 sequence = self.append_session_event_with_cursor(
                     conn, session_id, "inbox.enqueued", payload,
@@ -1090,9 +1181,14 @@ class SessionPortabilityMixin:
 
     def cancel_inbox_if_unstarted(
         self, session_id: str, *, event_id: str, lane: str,
-        request_id: str | None = None,
+        request_id: str | None = None, reason: str | None = None,
     ) -> bool:
-        """Append cancellation only if no worker has durably started the event."""
+        """Append cancellation only if no worker has durably started the event.
+
+        ``reason='removed'`` is how the backend delete route distinguishes a
+        user delete from a task cancel; both terminate the item and neither is
+        replayed by a later restore.
+        """
         session_key = str(session_id or "").strip()
         event_key = str(event_id or "").strip()
         lane_key = str(lane or "").strip()
@@ -1124,12 +1220,125 @@ class SessionPortabilityMixin:
                     terminal = True
             if not enqueued or started or terminal:
                 return False
-            self.append_session_event_with_cursor(conn, session_key, "inbox.cancelled", {
+            payload = {
                 "event_id": event_key, "lane": lane_key, "request_id": request_id,
-            })
+            }
+            reason_key = str(reason or "").strip()
+            if reason_key:
+                payload["reason"] = reason_key[:64]
+            self.append_session_event_with_cursor(
+                conn, session_key, "inbox.cancelled", payload,
+            )
             return True
 
         return self._execute_write(_cancel)
+
+    def edit_inbox_if_unstarted(
+        self, session_id: str, *, event_id: str, lane: str, content: str,
+        previous_content: str | None = None, request_id: str | None = None,
+    ) -> str:
+        """Append ``inbox.edited`` only while the item is queued and unclaimed.
+
+        Returns ``"edited"``, ``"unchanged"`` (same effective content, no new
+        event), ``"started"`` or ``"missing"`` (also terminal). The check and the
+        append share one write transaction, so a worker claiming the item cannot
+        interleave between them.
+        """
+        session_key = str(session_id or "").strip()
+        event_key = str(event_id or "").strip()
+        lane_key = str(lane or "").strip()
+        value = str(content or "").strip()
+        if not session_key or not event_key:
+            raise ValueError("session and event identities must not be empty")
+        if lane_key not in {"next-turn", "next-step"}:
+            raise ValueError("invalid inbox lane")
+        if not value:
+            raise ValueError("inbox content must not be empty")
+
+        def _edit(conn):
+            items, _orders = _load_inbox_mutation_state(conn, session_key)
+            state = items.get(event_key)
+            if state is None or lane_key not in state["lanes"] or state["terminal"]:
+                return "missing"
+            if state["started"]:
+                return "started"
+            request_key = str(request_id or state["request_id"] or "").strip()
+            if request_key:
+                # A request id is the idempotency identity of exactly one queued
+                # item; editing must never attach it to a second live item.
+                for other_id, other in items.items():
+                    if (other_id != event_key and other["request_id"] == request_key
+                            and not other["terminal"]):
+                        raise ValueError(
+                            "request id is already bound to a different inbox item"
+                        )
+            if state["content"] == value:
+                return "unchanged"
+            self.append_session_event_with_cursor(conn, session_key, "inbox.edited", {
+                "event_id": event_key, "lane": lane_key, "content": value,
+                "previous_content": (
+                    previous_content if previous_content is not None
+                    else state["content"]
+                ),
+                "request_id": request_key or None,
+            })
+            return "edited"
+
+        return self._execute_write(_edit)
+
+    def reorder_inbox_if_unstarted(
+        self, session_id: str, *, event_id: str, lane: str,
+        ordered_ids: list[str] | tuple[str, ...],
+    ) -> str:
+        """Persist one lane's complete relative order while the item is unclaimed.
+
+        Returns ``"reordered"``, ``"unchanged"`` (same order already durable),
+        ``"started"``, ``"missing"`` (item absent or terminal) or ``"conflict"``
+        (an ordered id is not a live item in this lane — the caller's snapshot is
+        stale). ``restore`` applies the order by event id, so items enqueued
+        after the snapshot keep their relative order at the tail instead of
+        being dropped.
+        """
+        session_key = str(session_id or "").strip()
+        event_key = str(event_id or "").strip()
+        lane_key = str(lane or "").strip()
+        if not session_key or not event_key:
+            raise ValueError("session and event identities must not be empty")
+        if lane_key not in {"next-turn", "next-step"}:
+            raise ValueError("invalid inbox lane")
+        ordered: list[str] = []
+        for raw in ordered_ids:
+            identity = str(raw or "").strip()
+            if not identity:
+                raise ValueError("inbox ordered ids must not contain empty values")
+            if identity in ordered:
+                raise ValueError("inbox ordered ids must not contain duplicates")
+            ordered.append(identity)
+        if not ordered:
+            raise ValueError("inbox ordered ids must not be empty")
+        if event_key not in ordered:
+            raise ValueError("inbox ordered ids must include the moved event")
+
+        def _reorder(conn):
+            items, orders = _load_inbox_mutation_state(conn, session_key)
+            state = items.get(event_key)
+            if state is None or lane_key not in state["lanes"] or state["terminal"]:
+                return "missing"
+            if state["started"]:
+                return "started"
+            for identity in ordered:
+                other = items.get(identity)
+                if (other is None or lane_key not in other["lanes"]
+                        or other["terminal"]):
+                    return "conflict"
+            if orders.get(lane_key) == ordered:
+                return "unchanged"
+            self.append_session_event_with_cursor(conn, session_key, "inbox.reordered", {
+                "event_id": event_key, "lane": lane_key, "ordered_ids": ordered,
+            })
+            return "reordered"
+
+        return self._execute_write(_reorder)
 
     def repair_interrupted_turns(self, session_id: str, turn_ids: set[str]) -> int:
         """Append reader-discovered turn closers without modifying transcript messages.
@@ -1202,16 +1411,14 @@ class SessionPortabilityMixin:
         if type(limit) is not int or not 1 <= limit <= 10_000:
             raise ValueError("limit must be between 1 and 10000")
 
-        event_types = (
-            "inbox.enqueued", "inbox.started", "inbox.consumed", "inbox.cancelled",
-        )
+        event_types = _INBOX_MUTATION_EVENT_TYPES
         with self._lock:
             self._conn.execute("BEGIN")
             try:
                 rows = self._conn.execute(
                     "SELECT seq, session_id, event_type, payload_json, created_at "
                     "FROM session_events WHERE session_id = ? AND seq > ? "
-                    "AND event_type IN (?, ?, ?, ?) ORDER BY seq LIMIT ?",
+                    "AND event_type IN (?, ?, ?, ?, ?, ?) ORDER BY seq LIMIT ?",
                     (session_id, after_seq, *event_types, limit),
                 ).fetchall()
                 high_water = int(self._conn.execute(

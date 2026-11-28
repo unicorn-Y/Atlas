@@ -35,6 +35,19 @@ const SNAPSHOT: ResourceSnapshot = {
   totals: { count: 3, cpu_percent: 6.5, memory_rss: 352 * MIB },
 };
 
+/** The same tree with plugin ownership on the MCP row plus the backend rollup. */
+const PLUGIN_SNAPSHOT: ResourceSnapshot = {
+  ...SNAPSHOT,
+  processes: [
+    SNAPSHOT.processes[0],
+    { ...SNAPSHOT.processes[1], plugin: 'acme-tools' },
+    { ...SNAPSHOT.processes[2], plugin: null },
+  ],
+  plugins: [
+    { name: 'acme-tools', count: 1, cpu_percent: 1.5, memory_rss: 64 * MIB },
+  ],
+};
+
 let calls: string[] = [];
 let mounted: Array<{ container: HTMLDivElement; root: Root }> = [];
 
@@ -58,8 +71,9 @@ function clearDesktopMetrics(): void {
 
 /** Table row whose PID cell matches; group header rows have no `<td>`. */
 function dataRow(container: ParentNode, pid: number): HTMLTableRowElement | null {
-  return (Array.from(container.querySelectorAll('tbody tr'))
-    .find((row) => row.querySelectorAll('td')[1]?.textContent === String(pid)) ?? null) as HTMLTableRowElement | null;
+  const row = Array.from(container.querySelectorAll('tbody tr'))
+    .find((candidate) => Array.from(candidate.querySelectorAll('td')).some((cell) => cell.textContent === String(pid)));
+  return (row ?? null) as HTMLTableRowElement | null;
 }
 
 function stubFetch(body: ResourceSnapshot = SNAPSHOT) {
@@ -294,6 +308,66 @@ describe('ResourceManagerPanel', () => {
     expect(container.querySelector('table')!.textContent).toContain('python.exe');
     expect(container.querySelector('table')!.textContent).not.toContain('GPU 进程');
     expect(container.querySelector('[aria-label="进程总数"]')!.querySelector('p')!.textContent).toBe('3');
+  });
+
+  it('renders the plugin column, MCP sub-labels and the plugin summary', async () => {
+    stubFetch(PLUGIN_SNAPSHOT);
+    const container = await renderPanel(<ResourceManagerPanel apiBaseUrl="http://backend" />);
+
+    const headers = Array.from(container.querySelectorAll('thead th')).map((cell) => cell.textContent);
+    expect(headers).toEqual(['角色', '插件', 'PID', '名称', 'CPU', '内存（MB）']);
+
+    const mcpRow = dataRow(container, 5001)!;
+    expect(mcpRow.children[0].textContent).toBe('MCP 服务');
+    expect(mcpRow.children[1].textContent).toBe('acme-tools');
+    expect(mcpRow.children[2].textContent).toBe('5001');
+    expect(mcpRow.children[5].textContent).toBe('64.0');
+
+    // A process no plugin owns keeps an explicit empty marker.
+    expect(dataRow(container, 4321)!.children[1].textContent).toBe('—');
+    expect(dataRow(container, 5002)!.children[1].textContent).toBe('—');
+
+    const mcpHeader = Array.from(container.querySelectorAll('tbody th'))
+      .find((cell) => cell.textContent?.includes('MCP 服务'))!;
+    expect(mcpHeader.textContent).toContain('插件 acme-tools ×1');
+
+    const summary = container.querySelector('[aria-label="MCP 插件"]')!;
+    expect(summary.textContent).toContain('acme-tools');
+    expect(summary.textContent).toContain('1 个进程');
+    expect(summary.textContent).toContain('CPU 1.5%');
+    expect(summary.textContent).toContain('内存 64.0 MB');
+  });
+
+  it('derives the plugin summary from rows when the backend omits the rollup', async () => {
+    stubFetch({ ...PLUGIN_SNAPSHOT, plugins: undefined });
+    const container = await renderPanel(<ResourceManagerPanel apiBaseUrl="http://backend" />);
+
+    expect(Array.from(container.querySelectorAll('thead th')).map((cell) => cell.textContent)).toContain('插件');
+    expect(dataRow(container, 5001)!.children[1].textContent).toBe('acme-tools');
+    expect(container.querySelector('[aria-label="MCP 插件"]')!.textContent).toContain('acme-tools');
+  });
+
+  it('keeps the pre-plugin table and hides the summary without plugin data', async () => {
+    stubFetch(SNAPSHOT);
+    const container = await renderPanel(<ResourceManagerPanel apiBaseUrl="http://backend" />);
+
+    const headers = Array.from(container.querySelectorAll('thead th')).map((cell) => cell.textContent);
+    expect(headers).toEqual(['角色', 'PID', '名称', 'CPU', '内存（MB）']);
+    expect(container.querySelector('[aria-label="MCP 插件"]')).toBeNull();
+    // Row layout is the original five-cell one.
+    expect(dataRow(container, 5001)!.children[3].textContent).toBe('1.5%');
+  });
+
+  it('shows the plugin column with empty markers when only the rollup is present', async () => {
+    stubFetch({
+      ...SNAPSHOT,
+      plugins: [{ name: 'beta', count: 1, cpu_percent: 0.5, memory_rss: 32 * MIB }],
+    });
+    const container = await renderPanel(<ResourceManagerPanel apiBaseUrl="http://backend" />);
+
+    expect(Array.from(container.querySelectorAll('thead th')).map((cell) => cell.textContent)).toContain('插件');
+    expect(dataRow(container, 5001)!.children[1].textContent).toBe('—');
+    expect(container.querySelector('[aria-label="MCP 插件"]')!.textContent).toContain('beta');
   });
 });
 

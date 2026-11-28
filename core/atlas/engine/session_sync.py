@@ -1023,12 +1023,37 @@ def claim_inbox_start(
 
 def cancel_inbox_if_unstarted(
     home: str | Path, conversation_id: str, *, event_id: str,
-    lane: str, request_id: str | None = None,
+    lane: str, request_id: str | None = None, reason: str | None = None,
 ) -> bool:
     """Atomically cancel one queued item only while it remains unstarted."""
     with _open_db(home) as db:
         return db.cancel_inbox_if_unstarted(
             conversation_id, event_id=event_id, lane=lane, request_id=request_id,
+            reason=reason,
+        )
+
+
+def edit_inbox_if_unstarted(
+    home: str | Path, conversation_id: str, *, event_id: str, lane: str,
+    content: str, previous_content: str | None = None,
+    request_id: str | None = None,
+) -> str:
+    """Atomically append an edit only while the queued item is unstarted."""
+    with _open_db(home) as db:
+        return db.edit_inbox_if_unstarted(
+            conversation_id, event_id=event_id, lane=lane, content=content,
+            previous_content=previous_content, request_id=request_id,
+        )
+
+
+def reorder_inbox_if_unstarted(
+    home: str | Path, conversation_id: str, *, event_id: str, lane: str,
+    ordered_ids: list[str],
+) -> str:
+    """Atomically persist one lane's full order while the moved item is unstarted."""
+    with _open_db(home) as db:
+        return db.reorder_inbox_if_unstarted(
+            conversation_id, event_id=event_id, lane=lane, ordered_ids=ordered_ids,
         )
 
 

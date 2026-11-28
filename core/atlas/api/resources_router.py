@@ -13,16 +13,23 @@ rather than a meaningless first call.
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import time
+from collections.abc import Mapping
 from datetime import UTC, datetime
-from typing import Any
+from typing import Annotated, Any
 
 import psutil
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
+
+from atlas.api.app_services import AppServices
+from atlas.api.dependencies import get_optional_app_services
 
 router = APIRouter()
+
+log = logging.getLogger(__name__)
 
 #: Seconds between the two CPU samples. Short enough for a 3 s UI poll.
 SAMPLE_SECONDS = 0.1
@@ -30,6 +37,14 @@ SAMPLE_SECONDS = 0.1
 #: Command lines can be arbitrarily long; the resource list only needs the
 #: executable and its leading arguments.
 CMDLINE_LIMIT = 320
+
+#: Plugin ids come from user-supplied manifests; the process table only needs
+#: enough of one to identify the owner.
+PLUGIN_NAME_LIMIT = 120
+
+#: Plugin-contributed MCP servers can be registered under a namespaced name so
+#: two plugins may declare the same short server name.
+PLUGIN_SERVER_PREFIX = "plugin:"
 
 #: Display order. ``host`` (the Python backend) leads because it is the one
 #: process this endpoint runs in; the rest follow the ZCode-style split.
@@ -154,6 +169,134 @@ def _display_cmdline(parts: list[str]) -> str:
     return text[:CMDLINE_LIMIT]
 
 
+def _plugin_name(value: Any) -> str:
+    """A plugin id as it appears in the snapshot, capped to the display limit."""
+    return str(value or "").strip()[:PLUGIN_NAME_LIMIT]
+
+
+def _contribution_server_names(contribution: Mapping[str, Any]) -> list[str]:
+    """MCP server names declared by one plugin contribution.
+
+    ``enabled_contributions`` reports ``mcp_servers`` as a name->config map;
+    older or third-party runtimes may report a plain name list instead.
+    """
+    servers = contribution.get("mcp_servers")
+    if isinstance(servers, Mapping):
+        values: Any = servers.keys()
+    elif isinstance(servers, (list, tuple, set, frozenset)):
+        values = servers
+    else:
+        return []
+    return [str(name).strip() for name in values if str(name or "").strip()]
+
+
+def _split_plugin_server(name: str) -> tuple[str, str]:
+    """Split ``plugin:<plugin>:<server>`` into ``(plugin, server)``.
+
+    Names without the namespace return ``("", name)``; the plain server name is
+    always the useful match key because it is what the launched process carries.
+    """
+    if not name.startswith(PLUGIN_SERVER_PREFIX):
+        return "", name
+    owner, separator, tail = name[len(PLUGIN_SERVER_PREFIX):].partition(":")
+    if not separator or not owner or not tail:
+        return "", name
+    return owner, tail
+
+
+def plugin_mcp_owner_maps(
+    plugin_runtime: Any | None,
+) -> tuple[dict[str, str], dict[str, list[str]]]:
+    """Derive MCP server ownership from the plugin runtime's contributions.
+
+    Returns ``(server_name -> plugin_name, plugin_name -> keywords)``. Keys are
+    casefolded for substring matching; a namespaced server name contributes
+    both its full form and its server tail. Any failure (runtime absent, API
+    change, unreadable manifest) yields empty maps: process attribution is
+    best-effort and must never take the snapshot down.
+    """
+    owners: dict[str, str] = {}
+    keywords: dict[str, list[str]] = {}
+    contributions = getattr(plugin_runtime, "enabled_contributions", None)
+    if not callable(contributions):
+        return owners, keywords
+    try:
+        rows = contributions(workspace=None)
+    except Exception:  # noqa: BLE001 - provenance gaps must not break the snapshot
+        log.debug("resources.plugin_contributions_unavailable", exc_info=True)
+        return {}, {}
+    if not isinstance(rows, (list, tuple)):
+        return {}, {}
+
+    for contribution in rows:
+        if not isinstance(contribution, Mapping):
+            continue
+        owned: dict[str, set[str]] = {}
+        for raw_name in _contribution_server_names(contribution):
+            prefix_owner, tail = _split_plugin_server(raw_name)
+            owner = _plugin_name(contribution.get("name")) or _plugin_name(prefix_owner)
+            if not owner:
+                continue
+            for key in (raw_name, tail):
+                folded = key.casefold()
+                if len(folded) < 2:
+                    # A one-character server name would label most of the
+                    # process tree; it is not a usable attribution key.
+                    continue
+                owners.setdefault(folded, owner)
+                owned.setdefault(owner, set()).add(key)
+        for owner, server_names in owned.items():
+            keywords[owner] = sorted(
+                set(keywords.get(owner, [])) | server_names, key=str.casefold
+            )
+    return owners, keywords
+
+
+def _attribute_plugin_owners(rows: list[dict[str, Any]], owners: dict[str, str]) -> None:
+    """Attach ``row["plugin"]`` by case-insensitive substring match.
+
+    Every row carries the field; ``None`` means "no plugin owns this process".
+    Longer server names win so a specific server is not shadowed by a short
+    name that happens to be its prefix.
+    """
+    table = sorted(owners.items(), key=lambda item: (-len(item[0]), item[0]))
+    for row in rows:
+        plugin: str | None = None
+        if table:
+            haystack = f"{row.get('name') or ''} {row.get('cmdline') or ''}".casefold()
+            plugin = next((owner for key, owner in table if key in haystack), None)
+        row["plugin"] = plugin
+
+
+def aggregate_plugin_usage(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Sum CPU/memory per owning plugin for the "MCP 插件" summary.
+
+    Rows of every role are included, so a plugin's helper processes count even
+    when they were classified as ``task`` or ``other``.
+    """
+    buckets: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        plugin = row.get("plugin")
+        if not isinstance(plugin, str) or not plugin:
+            continue
+        bucket = buckets.setdefault(
+            plugin,
+            {"name": plugin, "count": 0, "cpu_percent": 0.0, "memory_rss": 0},
+        )
+        bucket["count"] += 1
+        bucket["cpu_percent"] += float(row.get("cpu_percent") or 0.0)
+        bucket["memory_rss"] += int(row.get("memory_rss") or 0)
+    return [
+        {
+            "name": bucket["name"],
+            "count": bucket["count"],
+            "cpu_percent": round(bucket["cpu_percent"], 1),
+            "memory_rss": bucket["memory_rss"],
+        }
+        for _, bucket in sorted(buckets.items(), key=lambda item: item[0].casefold())
+    ]
+
+
 def _looks_like_electron(process: psutil.Process) -> bool:
     try:
         text = f"{process.name()} {' '.join(process.cmdline())}".casefold()
@@ -236,6 +379,9 @@ def _sample_rows() -> tuple[list[dict[str, Any]], list[tuple[dict[str, Any], psu
             "role": classify_process_role(
                 name, cmdline, pid=pid, self_pid=os.getpid()
             ),
+            # Filled by the plugin-owner pass in build_snapshot; ``None`` means
+            # no plugin-contributed MCP server matched this process.
+            "plugin": None,
         }
         rows.append(row)
         sampled.append((row, process))
@@ -296,8 +442,13 @@ def _group_rows(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[
     return groups, totals
 
 
-def build_snapshot() -> dict[str, Any]:
-    """Build one local resource snapshot. Safe to call repeatedly."""
+def build_snapshot(*, plugin_runtime: Any | None = None) -> dict[str, Any]:
+    """Build one local resource snapshot. Safe to call repeatedly.
+
+    ``plugin_runtime`` is optional: attribution of MCP processes to the plugin
+    that contributes them is best-effort, so a missing or failing runtime only
+    leaves every ``plugin`` field ``None`` and ``plugins`` empty.
+    """
     started = time.monotonic()
     self_pid = os.getpid()
 
@@ -312,11 +463,15 @@ def build_snapshot() -> dict[str, Any]:
     system_cpu = round(max(0.0, float(psutil.cpu_percent(interval=None))), 1)
     _read_final_samples(sampled)
 
+    owners, _keywords = plugin_mcp_owner_maps(plugin_runtime)
+    _attribute_plugin_owners(rows, owners)
+
     virtual = psutil.virtual_memory()
     logical_cpus = psutil.cpu_count(logical=True) or 0
 
     rows.sort(key=lambda row: (_ROLE_INDEX.get(str(row["role"]), len(ROLE_ORDER)), int(row["pid"])))
     groups, totals = _group_rows(rows)
+    plugins = aggregate_plugin_usage(rows)
 
     self_row = next((row for row in rows if row["pid"] == self_pid), None)
     return {
@@ -339,14 +494,19 @@ def build_snapshot() -> dict[str, Any]:
         "processes": rows,
         "groups": groups,
         "totals": totals,
+        "plugins": plugins,
     }
 
 
 @router.get("/api/resources/snapshot")
-def get_resources_snapshot() -> dict[str, Any]:
+def get_resources_snapshot(
+    services: Annotated[AppServices | None, Depends(get_optional_app_services)],
+) -> dict[str, Any]:
     """Local CPU/memory and process tree for the resource manager panel.
 
     Declared ``def`` (not ``async def``) so FastAPI runs the small blocking
-    sample interval in its worker pool instead of on the event loop.
+    sample interval in its worker pool instead of on the event loop. The plugin
+    runtime is read from this request's ``AppServices``; standalone mounts
+    without a container still answer, just without plugin attribution.
     """
-    return build_snapshot()
+    return build_snapshot(plugin_runtime=getattr(services, "plugin_runtime", None))

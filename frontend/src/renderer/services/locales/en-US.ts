@@ -10500,4 +10500,7 @@ export const messages: Record<string, string> = {
   "GPU 进程": "GPU process",
   "Utility 进程": "Utility process",
   "Electron __U26_SLOT_0__ 个进程 · CPU __U26_SLOT_1__ · 内存 __U26_SLOT_2__": "Electron: __U26_SLOT_0__ processes · CPU __U26_SLOT_1__ · Memory __U26_SLOT_2__",
+  "插件 __U26_SLOT_0__": "Plugin __U26_SLOT_0__",
+  "MCP 插件": "MCP plugins",
+  "__U26_SLOT_0__ 个进程": "__U26_SLOT_0__ processes",
 };

@@ -12,18 +12,24 @@ application.py or server.py involvement.
 from __future__ import annotations
 
 import os
+import types
 from datetime import datetime
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from atlas.api import resources_router
+from atlas.api.app_services import AppServices
 from atlas.api.resources_router import (
     CMDLINE_LIMIT,
+    PLUGIN_NAME_LIMIT,
     ROLE_LABELS,
     ROLE_ORDER,
     SAMPLE_SECONDS,
+    aggregate_plugin_usage,
     classify_process_role,
+    plugin_mcp_owner_maps,
     router,
 )
 
@@ -62,12 +68,15 @@ def test_snapshot_top_level_shape(snapshot: dict) -> None:
     assert set(snapshot) >= {
         "schema_version", "generated_at", "sample_seconds", "scope",
         "remote_sampled", "system", "atlas", "processes", "groups", "totals",
+        "plugins",
     }
     assert snapshot["schema_version"] == 1
     assert snapshot["sample_seconds"] == SAMPLE_SECONDS > 0
     assert snapshot["scope"] == "local_process_tree"
     # The endpoint never reaches over SSH or another device.
     assert snapshot["remote_sampled"] is False
+    # A standalone mount has no plugin runtime: an empty summary, not an error.
+    assert snapshot["plugins"] == []
     datetime.fromisoformat(snapshot["generated_at"])
 
 
@@ -106,7 +115,8 @@ def test_process_rows_shape_and_roles(snapshot: dict) -> None:
 
     for row in processes:
         assert set(row) == {
-            "pid", "ppid", "name", "cmdline", "cpu_percent", "memory_rss", "role",
+            "pid", "ppid", "name", "cmdline", "cpu_percent", "memory_rss",
+            "role", "plugin",
         }
         assert isinstance(row["pid"], int) and row["pid"] > 0
         assert isinstance(row["ppid"], int) and row["ppid"] >= 0
@@ -114,6 +124,7 @@ def test_process_rows_shape_and_roles(snapshot: dict) -> None:
         assert isinstance(row["cmdline"], str)
         assert len(row["cmdline"]) <= CMDLINE_LIMIT
         assert row["role"] in ROLE_ORDER
+        assert row["plugin"] is None or isinstance(row["plugin"], str)
         if row["cpu_percent"] is not None:
             assert row["cpu_percent"] >= 0
         if row["memory_rss"] is not None:
@@ -191,3 +202,217 @@ def test_classify_process_role(name: str, cmdline: str, expected: str) -> None:
 
 def test_current_process_is_always_host() -> None:
     assert classify_process_role("bash", "bash -lc ls", pid=99, self_pid=99) == "host"
+
+
+# ---------------------------------------------------------------------------
+# Plugin attribution (fake runtime + synthetic rows; no real process needed)
+# ---------------------------------------------------------------------------
+class _FakePluginRuntime:
+    """Minimal stand-in for ``PluginRuntime.enabled_contributions``."""
+
+    def __init__(self, contributions=(), *, error: Exception | None = None) -> None:
+        self._contributions = list(contributions)
+        self._error = error
+        self.calls: list[object] = []
+
+    def enabled_contributions(self, workspace=None):
+        self.calls.append(workspace)
+        if self._error is not None:
+            raise self._error
+        return [dict(item) for item in self._contributions]
+
+
+class _FakeProcess:
+    """The two psutil reads ``build_snapshot`` performs on a sampled process."""
+
+    def __init__(self, cpu_percent: float, memory_rss: int) -> None:
+        self._cpu_percent = cpu_percent
+        self._memory_rss = memory_rss
+
+    def cpu_percent(self, interval=None) -> float:
+        return self._cpu_percent
+
+    def memory_info(self):
+        return types.SimpleNamespace(rss=self._memory_rss)
+
+
+def _fake_row(
+    pid: int,
+    name: str,
+    cmdline: str,
+    *,
+    role: str = "mcp",
+    cpu: float = 0.0,
+    rss: int = 0,
+) -> dict:
+    return {
+        "pid": pid, "ppid": 1, "name": name, "cmdline": cmdline,
+        "cpu_percent": cpu, "memory_rss": rss, "role": role, "plugin": None,
+    }
+
+
+def _patch_sample_rows(monkeypatch: pytest.MonkeyPatch, rows: list[dict]) -> None:
+    """Replace the psutil tree walk with fixed rows sampled by fake processes."""
+
+    def fake_sample_rows():
+        copied = [dict(row) for row in rows]
+        sampled = [
+            (row, _FakeProcess(float(row["cpu_percent"] or 0.0), int(row["memory_rss"] or 0)))
+            for row in copied
+        ]
+        return copied, sampled
+
+    monkeypatch.setattr(resources_router, "_sample_rows", fake_sample_rows)
+
+
+def _app_with_services(plugin_runtime) -> FastAPI:
+    app = FastAPI()
+    app.include_router(router)
+    app.state.services = AppServices(plugin_runtime=plugin_runtime)
+    return app
+
+
+def test_owner_maps_carry_plain_and_namespaced_server_names() -> None:
+    runtime = _FakePluginRuntime([
+        {
+            "name": "acme-tools",
+            "mcp_servers": {
+                "filesystem": {"command": "node"},
+                "plugin:acme-tools:search": {"command": "node"},
+            },
+        },
+        # No ``name``: the namespace in the server name is the only owner hint.
+        {"mcp_servers": {"plugin:gamma:svc": {"command": "python"}}},
+    ])
+    owners, keywords = plugin_mcp_owner_maps(runtime)
+
+    assert owners["filesystem"] == "acme-tools"
+    assert owners["plugin:acme-tools:search"] == "acme-tools"
+    assert owners["search"] == "acme-tools"
+    assert owners["svc"] == "gamma"
+    assert owners["plugin:gamma:svc"] == "gamma"
+    assert keywords["acme-tools"] == ["filesystem", "plugin:acme-tools:search", "search"]
+    assert keywords["gamma"] == ["plugin:gamma:svc", "svc"]
+
+
+def test_owner_matching_is_case_insensitive_and_longest_name_wins() -> None:
+    runtime = _FakePluginRuntime([
+        {"name": "short", "mcp_servers": {"fs": {"command": "node"}}},
+        {"name": "long", "mcp_servers": {"fs-proxy": {"command": "node"}}},
+    ])
+    owners, _ = plugin_mcp_owner_maps(runtime)
+
+    assert owners["fs-proxy"] == "long"
+    # The longer name wins during matching; the short prefix stays mapped to
+    # its own plugin for processes that only carry that name.
+    assert owners["fs"] == "short"
+
+    rows = [
+        _fake_row(9001, "node.exe", "node FS-PROXY/index.js"),
+        _fake_row(9002, "node.exe", "node fs/index.js"),
+        _fake_row(9003, "node.exe", "node other/index.js"),
+    ]
+    resources_router._attribute_plugin_owners(rows, owners)
+    assert [row["plugin"] for row in rows] == ["long", "short", None]
+
+
+def test_matching_rows_carry_plugin_and_summary_covers_every_role(monkeypatch) -> None:
+    runtime = _FakePluginRuntime([
+        {
+            "name": "acme-tools",
+            "mcp_servers": {
+                "filesystem": {"command": "node"},
+                "plugin:acme-tools:search": {"command": "node"},
+            },
+        },
+        {"name": "beta", "mcp_servers": {"beta-db": {"command": "python"}}},
+    ])
+    rows = [
+        _fake_row(os.getpid(), "python.exe", "python -m uvicorn atlas.server:app",
+                  role="host", cpu=4.0, rss=1000),
+        _fake_row(5001, "node.exe", r"node C:\acme\FILESYSTEM-server\index.js",
+                  cpu=1.5, rss=200),
+        # Non-mcp role: still counted in the plugin summary.
+        _fake_row(5002, "node.exe", "node /acme/tools/search/index.js",
+                  role="other", cpu=0.5, rss=300),
+        _fake_row(5003, "python.exe", "python beta-db-runner.py --port 9",
+                  cpu=2.0, rss=400),
+        _fake_row(5004, "node.exe", "node unrelated-helper.js", cpu=3.0, rss=500),
+    ]
+    _patch_sample_rows(monkeypatch, rows)
+
+    with TestClient(_app_with_services(runtime)) as client:
+        snapshot = client.get("/api/resources/snapshot").json()
+
+    by_pid = {row["pid"]: row for row in snapshot["processes"]}
+    assert by_pid[5001]["plugin"] == "acme-tools"
+    assert by_pid[5002]["plugin"] == "acme-tools"
+    assert by_pid[5003]["plugin"] == "beta"
+    assert by_pid[5004]["plugin"] is None
+    assert by_pid[os.getpid()]["plugin"] is None
+    assert runtime.calls == [None]
+
+    assert snapshot["plugins"] == [
+        {"name": "acme-tools", "count": 2, "cpu_percent": 2.0, "memory_rss": 500},
+        {"name": "beta", "count": 1, "cpu_percent": 2.0, "memory_rss": 400},
+    ]
+    # Role grouping and totals are unchanged by attribution.
+    mcp_group = next(group for group in snapshot["groups"] if group["role"] == "mcp")
+    assert mcp_group["count"] == 3
+    assert snapshot["totals"]["count"] == len(snapshot["processes"])
+
+
+@pytest.mark.parametrize(
+    "runtime",
+    [object(), _FakePluginRuntime(error=RuntimeError("contributions unavailable"))],
+    ids=["no-enabled-contributions", "raising-runtime"],
+)
+def test_unusable_runtime_keeps_every_row_unattributed(monkeypatch, runtime) -> None:
+    rows = [
+        _fake_row(os.getpid(), "python.exe", "python -m uvicorn atlas.server:app", role="host"),
+        _fake_row(7001, "node.exe", "node filesystem/index.js", cpu=1.0, rss=100),
+    ]
+    _patch_sample_rows(monkeypatch, rows)
+
+    with TestClient(_app_with_services(runtime)) as client:
+        response = client.get("/api/resources/snapshot")
+
+    assert response.status_code == 200
+    result = response.json()
+    assert all(row["plugin"] is None for row in result["processes"])
+    assert result["plugins"] == []
+
+
+def test_plugin_name_is_truncated_in_rows_and_summary(monkeypatch) -> None:
+    long_name = "p" * (PLUGIN_NAME_LIMIT + 30)
+    runtime = _FakePluginRuntime(
+        [{"name": long_name, "mcp_servers": {"longserver": {"command": "node"}}}]
+    )
+    rows = [
+        _fake_row(os.getpid(), "python.exe", "python -m uvicorn atlas.server:app", role="host"),
+        _fake_row(8001, "node.exe", "node longserver/index.js", cpu=1.0, rss=100),
+    ]
+    _patch_sample_rows(monkeypatch, rows)
+
+    with TestClient(_app_with_services(runtime)) as client:
+        result = client.get("/api/resources/snapshot").json()
+
+    owned = next(row for row in result["processes"] if row["pid"] == 8001)
+    assert owned["plugin"] == long_name[:PLUGIN_NAME_LIMIT]
+    assert len(owned["plugin"]) == PLUGIN_NAME_LIMIT
+    assert result["plugins"][0]["name"] == long_name[:PLUGIN_NAME_LIMIT]
+
+
+def test_aggregate_plugin_usage_is_sorted_and_rounded() -> None:
+    rows = [
+        {"plugin": "zeta", "cpu_percent": 0.04, "memory_rss": 10, "role": "mcp"},
+        {"plugin": "alpha", "cpu_percent": 1.23, "memory_rss": 20, "role": "mcp"},
+        {"plugin": "alpha", "cpu_percent": 0.5, "memory_rss": 30, "role": "task"},
+        {"plugin": None, "cpu_percent": 9.0, "memory_rss": 99, "role": "other"},
+    ]
+    assert aggregate_plugin_usage(rows) == [
+        {"name": "alpha", "count": 2, "cpu_percent": 1.7, "memory_rss": 50},
+        {"name": "zeta", "count": 1, "cpu_percent": 0.0, "memory_rss": 10},
+    ]
+
+
