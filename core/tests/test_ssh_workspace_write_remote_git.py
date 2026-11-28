@@ -29,12 +29,14 @@ from atlas.api.workspace_router import (
     GitPathsRequest,
     commit_git_changes,
     get_git_status,
+    get_git_history,
     get_git_workspace,
     get_workspace_git_diff,
     git_branches,
     save_workspace_file,
     stage_git_paths,
     unstage_git_paths,
+    update_git_branch,
     WorkspaceFileSave,
 )
 from atlas.ssh import (
@@ -268,6 +270,7 @@ class _FakeGitTransport:
         self.fail_exit = 1
         self.fail_stderr = "fatal: synthetic failure"
         self.transport_error = False
+        self.current_branch = "main"
 
     async def remote_os(self, host: str) -> str:
         return self.remote_os_name
@@ -301,9 +304,9 @@ class _FakeGitTransport:
         if name == "rev-parse" and sub[1] == "--short":
             return {"exit_code": 0, "stdout": "abc1234\n", "stderr": ""}
         if name == "branch" and sub[1] == "--show-current":
-            return {"exit_code": 0, "stdout": "main\n", "stderr": ""}
+            return {"exit_code": 0, "stdout": self.current_branch + "\n", "stderr": ""}
         if name == "branch" and sub[1] == "--list":
-            return {"exit_code": 0, "stdout": "main\ndev\n", "stderr": ""}
+            return {"exit_code": 0, "stdout": "\n".join(dict.fromkeys([self.current_branch, "main", "dev"])) + "\n", "stderr": ""}
         if name == "status" and "-z" in sub:
             return {"exit_code": 0, "stdout": self._status_z(), "stderr": ""}
         if name == "status":
@@ -324,6 +327,16 @@ class _FakeGitTransport:
         if name == "rm":
             for path in sub[sub.index("--") + 1:]:
                 self.staged.discard(path)
+            return {"exit_code": 0, "stdout": "", "stderr": ""}
+        if name == "log":
+            if "--graph" in sub:
+                return {"exit_code": 0, "stdout": "* abc1234 (HEAD -> main) First commit\n", "stderr": ""}
+            return {"exit_code": 0, "stdout": "abc1234\x1f\x1fFirst commit\x1fAda\x1f2026-01-01\n", "stderr": ""}
+        if name == "check-ref-format":
+            return {"exit_code": 0, "stdout": "", "stderr": ""}
+        if name == "switch":
+            target = sub[-1]
+            self.current_branch = target
             return {"exit_code": 0, "stdout": "", "stderr": ""}
         if name == "commit":
             self.commit_message = sub[sub.index("-m") + 1]
@@ -574,3 +587,28 @@ def test_remote_watch_sse_route_ready_and_cleanup(monkeypatch):
     while workspace_router._remote_watch_sessions and time.monotonic() < deadline:
         time.sleep(0.05)
     assert workspace_router._remote_watch_sessions == {}
+
+async def test_remote_git_history_and_branch_switch(monkeypatch):
+    transport = _FakeGitTransport()
+    _use_transport(monkeypatch, transport)
+
+    history = await get_git_history(AppServices(), ROOT, limit=10, skip=0, source="all")
+    assert history["commits"][0]["subject"] == "First commit"
+    assert history["commits"][0]["author"] == "Ada"
+    assert history["nodes"] and history["nodes"][0]["hash"] == "abc1234"
+    assert history["source"] == "all" and history["limit"] == 10
+    assert any("--all" in args for args in transport.commands if "log" in args)
+
+    switched = await update_git_branch(
+        AppServices(), {"root": ROOT, "name": "dev", "create": False},
+    )
+    assert switched["current"] == "dev"
+    assert "dev" in switched["branches"]
+    assert any(args[3:5] == ["switch", "dev"] for args in transport.commands)
+
+    created = await update_git_branch(
+        AppServices(), {"root": ROOT, "name": "feature/x", "create": True},
+    )
+    assert created["current"] == "feature/x"
+    assert any(args[3:5] == ["switch", "-c"] and args[5] == "feature/x"
+               for args in transport.commands)

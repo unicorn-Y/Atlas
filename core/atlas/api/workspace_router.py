@@ -1670,6 +1670,11 @@ async def update_git_branch(services: Annotated[AppServices, Depends(get_app_ser
         raise HTTPException(status_code=422, detail="branch name is required")
     # Reject `-x` before it reaches `git switch` (which would parse it as an option).
     name = _validate_branch_name(name)
+    if root.startswith("ssh://"):
+        return await _remote_git_switch_branch(
+            root, name=name, create=create,
+            stage_changes=req.get("stage_changes") is True,
+        )
 
     def _switch() -> dict[str, Any]:
         base = _git_workspace(root)
@@ -1743,6 +1748,8 @@ async def get_git_history(
     limit: int = Query(default=80, ge=1, le=200), skip: int = Query(default=0, ge=0, le=1000000),
     source: str = Query(default="all", pattern="^(all|current)$"),
 ) -> dict[str, Any]:
+    if root.startswith("ssh://"):
+        return await _remote_git_history(root, limit=limit, skip=skip, source=source)
     def _history() -> dict[str, Any]:
         base = _git_workspace(root)
         requested = limit + 1
@@ -3518,6 +3525,41 @@ async def _remote_git_worktree_diff(workspace: str) -> dict[str, Any]:
     return await _await_remote_git(
         ssh_git.worktree_diff(ssh_workspaces, workspace)
     )
+
+
+async def _remote_git_history(
+    root: str, *, limit: int, skip: int, source: str,
+) -> dict[str, Any]:
+    async def _history() -> dict[str, Any]:
+        target = await ssh_git.resolve_target(ssh_workspaces, root)
+        raw = await ssh_git.history_raw(
+            ssh_workspaces, target, limit=limit, skip=skip, source=source,
+        )
+        nodes = _parse_git_graph(raw["graph"], raw["commits"])
+        return {
+            "graph": raw["graph"],
+            "commits": raw["commits"],
+            "nodes": nodes,
+            "skip": skip,
+            "limit": limit,
+            "has_more": raw["has_more"],
+            "source": source,
+        }
+
+    return await _await_remote_git(_history())
+
+
+async def _remote_git_switch_branch(
+    root: str, *, name: str, create: bool, stage_changes: bool,
+) -> dict[str, Any]:
+    async def _switch() -> dict[str, Any]:
+        target = await ssh_git.resolve_target(ssh_workspaces, root)
+        return await ssh_git.switch_branch(
+            ssh_workspaces, target, name=name, create=create,
+            stage_changes=stage_changes,
+        )
+
+    return await _await_remote_git(_switch())
 
 
 @router.get("/api/git/status")

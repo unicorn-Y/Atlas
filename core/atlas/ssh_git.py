@@ -545,3 +545,106 @@ async def worktree_diff(transport: Any, workspace: str) -> dict[str, Any]:
         "untracked": rows,
         "untracked_truncated": untracked_truncated,
     }
+
+async def history_raw(
+    transport: Any,
+    target: GitTarget,
+    *,
+    limit: int = 80,
+    skip: int = 0,
+    source: str = "all",
+    timeout: float = DEFAULT_TIMEOUT_SECONDS,
+) -> dict[str, Any]:
+    """Return the same graph/commit inputs the local history route uses."""
+    await ensure_repository(transport, target)
+    requested = int(limit) + 1
+    refs = ("--all",) if str(source) == "all" else ()
+    graph_result = await execute(
+        transport, target,
+        ["log", "--graph", "--decorate", *refs, "--date-order", "--oneline",
+         f"-n{requested}", f"--skip={int(skip)}"],
+        timeout=timeout,
+    )
+    if graph_result.truncated:
+        raise RemoteGitError("remote git graph output exceeded the size limit",
+                             code="output-too-large")
+    _require_success(graph_result, "log")
+    formatted = await execute(
+        transport, target,
+        ["log", *refs, "--date-order", "--format=%H%x1f%P%x1f%s%x1f%an%x1f%ad",
+         "--date=short", f"-n{requested}", f"--skip={int(skip)}"],
+        timeout=timeout,
+    )
+    if formatted.truncated:
+        raise RemoteGitError("remote git history output exceeded the size limit",
+                             code="output-too-large")
+    _require_success(formatted, "log")
+    commits: list[dict[str, Any]] = []
+    for line in formatted.stdout.splitlines():
+        fields = line.split("\x1f", 4)
+        if len(fields) == 5:
+            commits.append({
+                "hash": fields[0],
+                "parents": fields[1].split(),
+                "subject": fields[2],
+                "author": fields[3],
+                "date": fields[4],
+            })
+    has_more = len(commits) > int(limit)
+    return {
+        "graph": graph_result.stdout.splitlines(),
+        "commits": commits[: int(limit)],
+        "has_more": has_more,
+    }
+
+
+async def switch_branch(
+    transport: Any,
+    target: GitTarget,
+    *,
+    name: str,
+    create: bool = False,
+    stage_changes: bool = False,
+    timeout: float = STAGE_TIMEOUT_SECONDS,
+) -> dict[str, Any]:
+    """Switch/create one branch on the remote host with the local response shape."""
+    await ensure_repository(transport, target)
+    checked = await execute(
+        transport, target, ["check-ref-format", "--branch", name],
+        timeout=PROBE_TIMEOUT_SECONDS, max_bytes=4096,
+    )
+    _require_success(checked, "check-ref-format")
+    if stage_changes:
+        _current, records = await status_snapshot(transport, target)
+        paths = [
+            str(record.get("path") or "")
+            for record in records
+            if isinstance(record, dict) and record.get("path")
+        ]
+        if paths:
+            added = await execute(
+                transport, target, ["add", "--", *paths], timeout=timeout,
+            )
+            _require_success(added, "add")
+    switched = await execute(
+        transport, target,
+        ["switch", *( ["-c", name] if create else [name] )],
+        timeout=timeout,
+    )
+    _require_success(switched, "switch")
+    current_result = await execute(
+        transport, target, ["branch", "--show-current"], timeout=timeout, max_bytes=4096,
+    )
+    current = _require_success(current_result, "branch")
+    list_result = await execute(
+        transport, target, ["branch", "--list", "--format=%(refname:short)"],
+        timeout=timeout, max_bytes=MAX_STATUS_BYTES,
+    )
+    if list_result.truncated:
+        raise RemoteGitError("remote git branch list exceeded the size limit",
+                             code="output-too-large")
+    branches = [
+        line for line in _require_success(list_result, "branch").splitlines() if line.strip()
+    ]
+    _current, records = await status_snapshot(transport, target)
+    return {"current": current, "branches": branches, "status": records}
