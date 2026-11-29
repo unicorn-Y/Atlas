@@ -63,6 +63,21 @@ class ApprovalDecideRequest(BaseModel):
     )
     reason: str | None = Field(default=None, max_length=2000)
     actor: str = Field(default="user", max_length=120)
+    # DSH PermissionPort decision contract: the client may replace the tool
+    # arguments before execution and attach permission-rule updates.
+    modified_input: dict[str, Any] | None = Field(
+        default=None, description="Replacement arguments for this one allowed call",
+    )
+    input_adjustments: list[dict[str, Any]] | None = Field(
+        default=None,
+        description="[{path, value}] patches applied to the tool arguments",
+    )
+    permission_updates: list[dict[str, Any]] | None = Field(
+        default=None, description="Durable permission rules to retain",
+    )
+    session_permission_updates: list[dict[str, Any]] | None = Field(
+        default=None, description="Session-scoped permission rules to retain",
+    )
 
 
 def _server() -> Any:
@@ -419,20 +434,39 @@ async def decide_approval(
         outcome = await service.decide(
             effective_id, mapped, actor=payload.actor, source="http",
             reason=payload.reason,
+            modified_input=payload.modified_input,
+            input_adjustments=payload.input_adjustments,
+            permission_updates=payload.permission_updates,
+            session_permission_updates=payload.session_permission_updates,
         )
     except UnknownApprovalRequestError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     if pending_request is not None:
         await _publish_run_response(
             services, pending_request, outcome, mapped, payload.reason,
         )
-    return {
+    settlement = service.settlement_of(effective_id)
+    response: dict[str, Any] = {
         "request_id": request_id,
         "settled_request_id": effective_id,
         "decision": mapped,
         "outcome": str(outcome),
         "allowed": outcome is ApprovalOutcome.ALLOWED_ONCE,
     }
+    if settlement is not None:
+        response["modified_input"] = settlement.modified_input
+        response["input_adjustments"] = [
+            {"path": list(item.path), "value": item.value}
+            for item in settlement.input_adjustments
+        ]
+        response["permission_updates"] = list(settlement.permission_updates)
+        response["session_permission_updates"] = list(settlement.session_permission_updates)
+    effective = service.effective_arguments_of(effective_id)
+    if effective is not None:
+        response["effective_arguments"] = effective
+    return response
 
 
 @router.delete("/grants")

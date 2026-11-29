@@ -369,11 +369,57 @@ def _part_to_blocks(part) -> list[dict]:
         return [block]
     if part_type == "redacted_thinking":
         return [copy.deepcopy(part)]
+    if part_type in {"document", "file"}:
+        return _document_blocks(part, cache_control)
     if part_type == "tool_use":
         return [copy.deepcopy(part)]
     if part_type == "tool_result":
         return [copy.deepcopy(part)]
     return []
+
+
+def _document_blocks(part: dict, cache_control: dict | None) -> list[dict]:
+    """Convert a tool-result PDF part to an Anthropic ``document`` block.
+
+    The projection layer emits ``{"type": "document", "source": {...}}`` for a
+    native PDF route; an OpenAI-style ``file`` part is accepted too so a
+    ``read_file`` PDF envelope can share the same code. A source Atlas cannot
+    express (plain path, unsupported media type) becomes a visible text notice
+    rather than a block the provider would reject.
+    """
+    if str(part.get("type") or "") == "document":
+        source = part.get("source")
+        if isinstance(source, dict) and source.get("type") in {"base64", "url"}:
+            block = {"type": "document", "source": copy.deepcopy(source)}
+            if cache_control is not None:
+                block["cache_control"] = copy.deepcopy(cache_control)
+            return [block]
+    raw_file = part.get("file")
+    file = raw_file if isinstance(raw_file, dict) else part
+    url = str(
+        file.get("url") or file.get("file_url") or file.get("file_data") or file.get("data") or ""
+    )
+    if url.startswith("data:"):
+        header, _, data = url.partition(",")
+        media_type = header[5:].split(";", 1)[0].strip().lower()
+        if ";base64" in header.lower() and data and media_type in {
+            "application/pdf", "application/x-pdf",
+        }:
+            block = {
+                "type": "document",
+                "source": {
+                    "type": "base64", "media_type": "application/pdf", "data": data,
+                },
+            }
+            if cache_control is not None:
+                block["cache_control"] = copy.deepcopy(cache_control)
+            return [block]
+    elif url.startswith(("https://", "http://")):
+        block = {"type": "document", "source": {"type": "url", "url": url}}
+        if cache_control is not None:
+            block["cache_control"] = copy.deepcopy(cache_control)
+        return [block]
+    return [_text_block("[PDF tool result omitted: unsupported document source]", cache_control)]
 
 
 def _image_blocks(raw, cache_control: dict | None) -> list[dict]:
@@ -524,7 +570,7 @@ def _convert_messages(messages: list[dict]) -> tuple[list[dict], list[dict]]:
     return system, converted
 
 
-def _convert_tools(tools) -> list[dict]:
+def _convert_tools(tools, *, provider: str | None = None, base_url: str | None = None) -> list[dict]:
     converted: list[dict] = []
     seen: set[str] = set()
     for tool in tools or []:
@@ -545,6 +591,11 @@ def _convert_tools(tools) -> list[dict]:
         }
         if isinstance(tool.get("cache_control"), dict):
             entry["cache_control"] = copy.deepcopy(tool["cache_control"])
+        # First-party Anthropic accepts strict:true only for its JSON-Schema
+        # subset; other tools/routes stay untouched (SUP-H04).
+        from atlas.models.strict_tool_schema import prepare_anthropic_tool
+
+        entry = prepare_anthropic_tool(entry, provider=provider, base_url=base_url)
         converted.append(entry)
     return converted
 
@@ -666,7 +717,9 @@ def build_anthropic_payload(
     if system:
         payload["system"] = system
     tool_list = tools if tools is not None else options.get("tools")
-    converted_tools = _convert_tools(tool_list)
+    converted_tools = _convert_tools(
+        tool_list, provider=provider, base_url=str(options.get("base_url") or "") or None,
+    )
     choice = _tool_choice(options.get("tool_choice"))
     if choice is None:
         converted_tools = []

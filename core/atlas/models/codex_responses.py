@@ -39,6 +39,7 @@ _HARMONY_CONTROL_RE = re.compile(r"<\|([^|\n]{0,64})\|>")
 _FULLWIDTH_PIPE = "\uff5c"
 _TEXT_PART_TYPES = frozenset({"text", "input_text", "output_text"})
 _IMAGE_PART_TYPES = frozenset({"image_url", "input_image"})
+_FILE_PART_TYPES = frozenset({"file", "input_file", "document", "pdf"})
 _VIDEO_PART_TYPES = frozenset({"video", "video_url", "input_video"})
 _EFFORT_MAP = {
     "minimal": "minimal",
@@ -228,6 +229,45 @@ def _image_part(raw, *, role: str) -> dict | None:
     return {"type": "input_text", "text": IMAGE_URL_OMITTED_PLACEHOLDER}
 
 
+def _file_part(raw, *, role: str) -> dict | None:
+    """Responses ``input_file`` part for a PDF/document payload.
+
+    The Responses wire accepts a base64 ``file_data`` data URL or a remote
+    ``file_url``; an assistant replay has no file part, so it becomes a short
+    text placeholder. Anything that is not a PDF data URL / http(s) URL is
+    omitted as text rather than forwarded as a block the API would reject.
+    """
+    if role == "assistant":
+        return {"type": "output_text", "text": "[file omitted: replayed as text]"}
+    if not isinstance(raw, dict):
+        return None
+    file = raw.get("file") if isinstance(raw.get("file"), dict) else raw
+    filename = str(
+        raw.get("filename") or raw.get("name") or file.get("filename")
+        or file.get("name") or "document.pdf"
+    )
+    file_data = str(file.get("file_data") or "")
+    file_url = str(file.get("file_url") or file.get("url") or "")
+    if file_url.startswith("data:") and not file_data:
+        file_data, file_url = file_url, ""
+    if not file_data and not file_url:
+        candidate = file.get("url") or file.get("data") or file.get("path") or ""
+        if not isinstance(candidate, str):
+            candidate = ""
+        if candidate.startswith("data:"):
+            file_data = candidate
+        elif candidate.startswith(("https://", "http://")):
+            file_url = candidate
+    if file_data:
+        media_type = _data_url_media_type(file_data)
+        if media_type not in {"application/pdf", "application/x-pdf"} or "," not in file_data:
+            return {"type": "input_text", "text": "[file omitted: unsupported data URL]"}
+        return {"type": "input_file", "filename": filename, "file_data": file_data}
+    if file_url.startswith(("https://", "http://")):
+        return {"type": "input_file", "filename": filename, "file_url": file_url}
+    return {"type": "input_text", "text": "[file omitted: unsupported file URL]"}
+
+
 def content_to_parts(content, *, role: str) -> list[dict]:
     """Convert chat-style content to typed Responses parts (always a list, never a string)."""
     text_type = "output_text" if role == "assistant" else "input_text"
@@ -253,6 +293,10 @@ def content_to_parts(content, *, role: str) -> list[dict]:
                 image = _image_part(part.get("image_url", part), role=role)
                 if image is not None:
                     parts.append(image)
+            elif part_type in _FILE_PART_TYPES:
+                document = _file_part(part, role=role)
+                if document is not None:
+                    parts.append(document)
             elif part_type in _VIDEO_PART_TYPES:
                 parts.append(
                     {"type": text_type, "text": f"[{part_type} omitted: unsupported content type]"}
@@ -470,6 +514,22 @@ def build_codex_payload(
     for key in ("temperature", "top_p"):
         if options.get(key) is not None:
             payload[key] = options[key]
+    response_format = options.get("response_format")
+    if isinstance(response_format, dict):
+        fmt_type = str(response_format.get("type") or "")
+        if fmt_type == "json_schema":
+            spec = response_format.get("json_schema")
+            spec = spec if isinstance(spec, dict) else {}
+            payload["text"] = {
+                "format": {
+                    "type": "json_schema",
+                    "name": str(spec.get("name") or "atlas_response"),
+                    "schema": spec.get("schema") if isinstance(spec.get("schema"), dict) else {},
+                    "strict": bool(spec.get("strict", True)),
+                }
+            }
+        elif fmt_type == "json_object":
+            payload["text"] = {"format": {"type": "json_object"}}
     if options.get("stream") is True:
         payload["stream"] = True
     return payload
@@ -659,7 +719,7 @@ def parse_codex_response(
 class CodexStreamEvent:
     """One decoded Responses SSE event."""
 
-    kind: str = "ignored"  # text_delta | text_done | item_done | completed | incomplete | failed
+    kind: str = "ignored"  # text_delta | text_done | item_started | item_done | completed | incomplete | failed
     text: str = ""
     item: dict = field(default_factory=dict)
     usage: dict = field(default_factory=dict)
@@ -678,6 +738,9 @@ def parse_codex_stream_event(event) -> CodexStreamEvent:
     if event_type == "response.output_text.done":
         text = event.get("text")
         return CodexStreamEvent(kind="text_done", text=text if isinstance(text, str) else "")
+    if event_type == "response.output_item.added":
+        item = event.get("item")
+        return CodexStreamEvent(kind="item_started", item=item if isinstance(item, dict) else {})
     if event_type == "response.output_item.done":
         item = event.get("item")
         return CodexStreamEvent(kind="item_done", item=item if isinstance(item, dict) else {})

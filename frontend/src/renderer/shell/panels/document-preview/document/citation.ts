@@ -32,18 +32,24 @@ export function formatDocumentCitation(citation: DocumentCitation): string {
   switch (citation.kind) {
     case 'pdf-page':
       return t(`${head} · 第 ${citation.page ?? 1} 页（${name}）`);
-    case 'office-slide':
-      return t(`${head} · 第 ${citation.page ?? 1} 张幻灯片${citation.slideElementId ? ` · 元素 ${citation.slideElementId}` : ''}${citation.fingerprint ? ` · 内容指纹 ${citation.fingerprint}` : ''}${selection ? `：\n\n${selection.split('\n').map((line) => `> ${line}`).join('\n')}` : ''}（${name}）`);
+    case 'office-slide': {
+      const element = citation.slideElementId !== undefined ? ` · 元素 ${citation.slideElementId}`
+        : citation.anchor === undefined ? '' : ` · ${citation.anchor}`;
+      const cell = citation.tableCell === undefined ? '' : ` · 表格单元格 R${citation.tableCell.row}C${citation.tableCell.column}`;
+      return t(`${head} · 第 ${citation.page ?? 1} 张幻灯片${element}${cell}${citation.fingerprint ? ` · 内容指纹 ${citation.fingerprint}` : ''}${selection ? `：\n\n${selection.split('\n').map((line) => `> ${line}`).join('\n')}` : ''}（${name}）`);
+    }
     case 'excel-sheet': {
       const where = [`工作表「${citation.sheet ?? 'Sheet1'}」`];
       if (citation.rows !== undefined) where.push(lines(citation.rows));
       if (citation.columns !== undefined) where.push(`列 ${citation.columns[0] + 1}–${citation.columns[1] + 1}`);
       return `${head} · ${where.join(' · ')}（${name}）`;
     }
-    case 'text-selection':
+    case 'text-selection': {
+      const where = citation.anchor === undefined ? '' : ` · ${citation.anchor}`;
       return selection === undefined || selection.length === 0
-        ? `${head} 的选中文本（${name}）`
-        : `${head} 的选中文本（${name}）：\n\n${selection.split('\n').map((line) => `> ${line}`).join('\n')}`;
+        ? `${head}${where} 的选中文本（${name}）`
+        : `${head}${where} 的选中文本（${name}）：\n\n${selection.split('\n').map((line) => `> ${line}`).join('\n')}`;
+    }
     case 'text-lines':
       return citation.lines === undefined
         ? `${head}（${name}）`

@@ -9,11 +9,13 @@ import { classifyMarkdownLink, safeMarkdownImageSource, splitMarkdownDestination
 // 图片排在最前：`![alt](src)` 不能先被链接分支吃掉。
 const INLINE_PATTERN = /(!\[[^\]]*\]\([^)]+\)|`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|\[[^\]]+\]\([^)]+\))/g;
 
+export type AnnotatedImageAttach = (pngDataUrl: string) => void | boolean;
+
 function splitTableRow(line: string): string[] {
   return line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((cell) => cell.trim());
 }
 
-function MarkdownTable({ rows }: { rows: string[][] }) {
+function MarkdownTable({ rows, onAttachAnnotatedImage }: { rows: string[][]; onAttachAnnotatedImage?: AnnotatedImageAttach }) {
   const [open, setOpen] = useState(false);
   const [status, setStatus] = useState('');
   const copy = async (format: 'markdown' | 'tsv') => {
@@ -34,8 +36,8 @@ function MarkdownTable({ rows }: { rows: string[][] }) {
     anchor.href = url; anchor.download = 'markdown-table.csv'; anchor.rel = 'noopener';
     document.body.append(anchor); anchor.click(); anchor.remove(); window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
-  const table = <table className="min-w-full border-collapse text-left text-[13px]"><thead><tr>{rows[0].map((cell, index) => <th key={index} scope="col" className="border-b border-line bg-sunken px-3 py-2 font-semibold text-heading">{inline(cell)}</th>)}</tr></thead>
-    <tbody>{rows.slice(1).map((row, rowIndex) => <tr key={rowIndex} className="border-b border-line last:border-0">{rows[0].map((_, colIndex) => <td key={colIndex} className="px-3 py-2 align-top text-fg-2">{inline(row[colIndex] ?? '')}</td>)}</tr>)}</tbody></table>;
+  const table = <table className="min-w-full border-collapse text-left text-[13px]"><thead><tr>{rows[0].map((cell, index) => <th key={index} scope="col" className="border-b border-line bg-sunken px-3 py-2 font-semibold text-heading">{inline(cell, onAttachAnnotatedImage)}</th>)}</tr></thead>
+    <tbody>{rows.slice(1).map((row, rowIndex) => <tr key={rowIndex} className="border-b border-line last:border-0">{rows[0].map((_, colIndex) => <td key={colIndex} className="px-3 py-2 align-top text-fg-2">{inline(row[colIndex] ?? '', onAttachAnnotatedImage)}</td>)}</tr>)}</tbody></table>;
   return <div className="my-3 min-w-0">
     <div className="mb-1 flex flex-wrap items-center justify-end gap-1">
       <button type="button" onClick={() => void copy('markdown')} className="rounded-md px-2 py-1 text-[11.5px] text-fg-3 hover:bg-hover hover:text-fg">{t(`复制 Markdown`)}</button>
@@ -54,7 +56,7 @@ function MarkdownTable({ rows }: { rows: string[][] }) {
   </div>;
 }
 
-function inline(text: string): ReactNode[] {
+function inline(text: string, onAttachAnnotatedImage?: AnnotatedImageAttach): ReactNode[] {
   const nodes: ReactNode[] = [];
   let cursor = 0;
   for (const match of text.matchAll(INLINE_PATTERN)) {
@@ -68,7 +70,7 @@ function inline(text: string): ReactNode[] {
       const image = /^!\[([^\]]*)\]\(([^)]+)\)$/.exec(token);
       const source = image ? safeMarkdownImageSource(image[2]) : null;
       // 非绝对 HTTP(S) 的图片不进入 DOM；保留 alt 文本，和 DSH markdown 契约一致。
-      if (image && source) nodes.push(<ImagePreview key={start} src={source} alt={image[1]} title={splitMarkdownDestination(image[2]).title} />);
+      if (image && source) nodes.push(<ImagePreview key={start} src={source} alt={image[1]} title={splitMarkdownDestination(image[2]).title} onAttachAnnotatedImage={onAttachAnnotatedImage} />);
       else nodes.push(image?.[1] || '图片');
     } else {
       const link = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(token);
@@ -87,8 +89,9 @@ function inline(text: string): ReactNode[] {
   return nodes;
 }
 
-export function renderMarkdown(source: string): ReactNode[] {
+export function renderMarkdown(source: string, options: { onAttachAnnotatedImage?: AnnotatedImageAttach } = {}): ReactNode[] {
   const lines = source.replace(/\r\n?/g, '\n').split('\n');
+  const renderInline = (value: string) => inline(value, options.onAttachAnnotatedImage);
   const blocks: ReactNode[] = [];
   let paragraph: string[] = [];
   let list: string[] = [];
@@ -100,12 +103,12 @@ export function renderMarkdown(source: string): ReactNode[] {
     return cells.length > 1 && cells.every((cell) => /^:?-{3,}:?$/.test(cell));
   };
   const flushParagraph = () => {
-    if (paragraph.length) blocks.push(<p key={`p-${blocks.length}`}>{inline(paragraph.join(' '))}</p>);
+    if (paragraph.length) blocks.push(<p key={`p-${blocks.length}`}>{renderInline(paragraph.join(' '))}</p>);
     paragraph = [];
   };
   const flushList = () => {
     if (!list.length) return;
-    const Items = list.map((item, index) => <li key={index}>{inline(item)}</li>);
+    const Items = list.map((item, index) => <li key={index}>{renderInline(item)}</li>);
     blocks.push(ordered ? <ol key={`l-${blocks.length}`}>{Items}</ol> : <ul key={`l-${blocks.length}`}>{Items}</ul>);
     list = [];
   };
@@ -133,7 +136,7 @@ export function renderMarkdown(source: string): ReactNode[] {
         tableRows.push(splitTableRow(lines[rowIndex]));
         rowIndex += 1;
       }
-      blocks.push(<MarkdownTable key={`t-${blocks.length}`} rows={tableRows} />);
+      blocks.push(<MarkdownTable key={`t-${blocks.length}`} rows={tableRows} onAttachAnnotatedImage={options.onAttachAnnotatedImage} />);
       lineIndex = rowIndex - 1;
       continue;
     }
@@ -143,7 +146,7 @@ export function renderMarkdown(source: string): ReactNode[] {
       flushParagraph(); flushList();
       const level = heading[1].length;
       const Heading = `h${level}` as keyof JSX.IntrinsicElements;
-      blocks.push(<Heading key={`h-${blocks.length}`}>{inline(heading[2])}</Heading>);
+      blocks.push(<Heading key={`h-${blocks.length}`}>{renderInline(heading[2])}</Heading>);
       continue;
     }
     const item = /^(\s*)([-*+]\s+|\d+[.)]\s+)(.+)$/.exec(line);
@@ -162,6 +165,6 @@ export function renderMarkdown(source: string): ReactNode[] {
   return blocks;
 }
 
-export default function MarkdownContent({ content }: { content: string }) {
-  return <div className={styles.markdownContent}>{renderMarkdown(content)}</div>;
+export default function MarkdownContent({ content, onAttachAnnotatedImage }: { content: string; onAttachAnnotatedImage?: AnnotatedImageAttach }) {
+  return <div className={styles.markdownContent}>{renderMarkdown(content, { onAttachAnnotatedImage })}</div>;
 }

@@ -84,6 +84,12 @@ export type PluginUiPageProps = {
   visible?: boolean;
   /** Conversation/session this page belongs to; gates streamed tool notifications. */
   sessionId?: string;
+  /**
+   * One live page handle inside a session. Session-scoped surfaces may have
+   * several instances (e.g. two tool calls opening two documents); the id is
+   * part of the widget-state key and of the host's `zcode/surface` context.
+   */
+  instanceId?: string;
   /** Display modes this host accepts. Defaults to inline/side/fullscreen. */
   displayModes?: readonly PluginUiDisplayMode[];
   /** Caller-pushed tool lifecycle events (used alongside runtime subscriptions). */
@@ -150,13 +156,21 @@ export const PLUGIN_UI_HOST_CAPABILITIES = {
 } as const;
 
 /** Per-surface capabilities: a ZCode page discovers its panel id here. */
-export function pluginUiHostCapabilities(surfaceId?: string, stateKey?: string): Record<string, unknown> {
+export function pluginUiHostCapabilities(
+  surfaceId?: string, stateKey?: string, instanceId?: string,
+): Record<string, unknown> {
   return {
     ...PLUGIN_UI_HOST_CAPABILITIES,
     experimental: {
       ...PLUGIN_UI_HOST_CAPABILITIES.experimental,
       ...(surfaceId
-        ? { 'zcode/surface': { id: surfaceId, ...(stateKey ? { stateKey } : {}) } }
+        ? {
+          'zcode/surface': {
+            id: surfaceId,
+            ...(stateKey ? { stateKey } : {}),
+            ...(instanceId ? { instanceId } : {}),
+          },
+        }
         : {}),
     },
   };
@@ -752,8 +766,10 @@ export function pluginUiLogLevelVisible(level: PluginUiLogLevel, threshold: Plug
 
 export function pluginUiWidgetStateKey(
   plugin: string | undefined, surfaceId: string | undefined, servers: string[],
+  instanceId?: string,
 ): string {
-  return `${PLUGIN_UI_WIDGET_STATE_PREFIX}${plugin || 'plugin'}:${surfaceId || 'surface'}:${servers.join(',')}`;
+  const scope = instanceId ? `:instance=${instanceId}` : '';
+  return `${PLUGIN_UI_WIDGET_STATE_PREFIX}${plugin || 'plugin'}:${surfaceId || 'surface'}:${servers.join(',')}${scope}`;
 }
 
 export function loadPluginUiWidgetState(key: string): unknown {
@@ -1260,6 +1276,7 @@ export function PluginUiPage({
   onRefresh,
   visible = true,
   sessionId,
+  instanceId,
   displayModes,
   toolEvents,
 }: PluginUiPageProps) {
@@ -1275,8 +1292,8 @@ export function PluginUiPage({
   );
   const declaredToolNamesRef = useRef(declaredToolNames);
   const widgetStateKey = useMemo(
-    () => pluginUiWidgetStateKey(plugin, surfaceId, boundServers),
-    [plugin, surfaceId, boundServers],
+    () => pluginUiWidgetStateKey(plugin, surfaceId, boundServers, instanceId),
+    [plugin, surfaceId, boundServers, instanceId],
   );
   const widgetStateKeyRef = useRef(widgetStateKey);
   const [widgetState, setWidgetState] = useState<unknown>(() => loadPluginUiWidgetState(widgetStateKey));
@@ -1449,6 +1466,16 @@ export function PluginUiPage({
     releaseWidgetSession();
     onClose?.();
   }, [onClose, releaseSubscriptions, releaseWidgetSession, requestPageTeardown]);
+
+  // Lifecycle: a session-scoped page instance also tears down when its host
+  // pane unmounts (conversation switch, tab close) without calling `onClose`.
+  // The iframe leaves the DOM either way; this lets the page release server
+  // resources/subscriptions first, bounded by the same 1s teardown timeout.
+  useEffect(() => () => {
+    const frameWindow = frameRef.current?.contentWindow;
+    if (!frameWindow) return;
+    void requestPageTeardown(frameWindow, 'unmounted').catch(() => undefined);
+  }, [requestPageTeardown]);
 
   const decideSampling = useCallback(async (allow: boolean) => {
     const active = samplingApprovalRef.current;
@@ -1739,11 +1766,12 @@ export function PluginUiPage({
           result: {
             protocolVersion: requestedVersion,
             hostInfo: PLUGIN_UI_HOST_INFO,
-            hostCapabilities: pluginUiHostCapabilities(surfaceId),
+            hostCapabilities: pluginUiHostCapabilities(surfaceId, undefined, instanceId),
             hostContext: {
               ...mcpAppHostContext(displayModeRef.current, displayModesRef.current, widgetStateRef.current),
               ...(plugin ? { plugin } : {}),
               ...(surfaceId ? { surfaceId } : {}),
+              ...(instanceId ? { instanceId } : {}),
               title,
               servers: boundServers,
               visible,
@@ -1794,6 +1822,7 @@ export function PluginUiPage({
         sendHostNotification('ui/notifications/host-context-changed', {
           ...(plugin ? { plugin } : {}),
           ...(surfaceId ? { surfaceId } : {}),
+          ...(instanceId ? { instanceId } : {}),
           title,
           servers: boundServers,
           visible,
@@ -2271,6 +2300,7 @@ export function PluginUiPage({
     <section
       hidden={!visible && !displayModeIsFullscreen}
       data-display-mode={displayMode}
+      data-instance-id={instanceId || undefined}
       className={displayModeIsFullscreen
         ? 'fixed inset-0 z-[100] grid grid-rows-[auto_minmax(0,1fr)] gap-2 bg-canvas p-3 shadow-2xl'
         : 'grid gap-2 rounded-xl bg-sunken p-3 shadow-[inset_0_0_0_1px_var(--line)]'}

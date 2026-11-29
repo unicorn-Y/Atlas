@@ -37,6 +37,8 @@ class TestParsing:
         ]
 
         assert skill_files
+        names = {path.parent.name for path in skill_files}
+        assert {"docx-viewer", "pdf-viewer", "pptx-viewer", "xlsx-viewer"} <= names
         assert all(_parse_skill_md(path) is not None for path in skill_files)
 
     def test_coding_discipline_content_is_utf8(self) -> None:

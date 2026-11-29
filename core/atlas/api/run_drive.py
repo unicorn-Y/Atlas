@@ -153,6 +153,65 @@ def _server() -> Any:
     return atlas.server
 
 
+#: Process-wide bot-origin delivery ledger/service.  The ledger is durable
+#: (one row per automation run) and the service injects the channel manager's
+#: send path, so an automation created in a bot conversation pushes its
+#: terminal result back exactly once.
+_bot_delivery_ledger: Any = None
+_bot_delivery_service: Any = None
+
+
+def set_bot_delivery_service(service: Any) -> None:
+    """Wire a custom bot delivery service (server lifespan / tests)."""
+    global _bot_delivery_service
+    _bot_delivery_service = service
+
+
+def _bot_delivery() -> Any:
+    """Return the bot delivery service, creating the durable default lazily."""
+    global _bot_delivery_ledger, _bot_delivery_service
+    if _bot_delivery_service is not None:
+        return _bot_delivery_service
+    from atlas.channels.bot_delivery import BotDeliveryLedger, BotDeliveryService
+
+    if _bot_delivery_ledger is None:
+        _bot_delivery_ledger = BotDeliveryLedger(get_config().db_path.parent / "bot-delivery.sqlite")
+    try:
+        from atlas.api.channel_router import get_bot_store
+
+        bots = get_bot_store()
+    except Exception:  # bot store is optional for a standalone engine mount
+        bots = None
+    _bot_delivery_service = BotDeliveryService(
+        _bot_delivery_ledger, sender=_bot_delivery_sender(), bots=bots,
+    )
+    return _bot_delivery_service
+
+
+def _bot_delivery_sender() -> Any:
+    """Sender adapter that enqueues through the running channel manager."""
+    async def sender(
+        channel: str, chat_id: str, text: str, *, thread_id: str = "",
+        bot_id: str = "", account: str = "", key: str = "",
+    ) -> Any:
+        manager = _server().channel_manager
+        if manager is None:
+            raise RuntimeError("no-channel")
+        # ZCode calls the Lark variant ``lark``; Atlas registers one Feishu
+        # adapter that serves both domains.
+        channel_name = "feishu" if channel == "lark" else channel
+        if channel_name not in getattr(manager, "registry", {}):
+            raise RuntimeError(f"channel-not-registered:{channel_name}")
+        return await manager.send(
+            channel_name, chat_id, text,
+            account=bot_id or account,
+            reply_to=thread_id,
+            key=key or None,
+        )
+
+    return sender
+
+
 def _task_store(kind: str) -> TomlRecordStore:
     return TomlRecordStore(get_config().db_path.parent, kind)
 
@@ -632,41 +691,18 @@ def _agent_service() -> PersistentAgentService:
 
 
 def _atlas_goal_judge(model_manager: Any):
-    """Return a conservative goal judge backed by Atlas' routed model API."""
-    if model_manager is None or getattr(model_manager, "model_router", None) is None:
-        # No model wiring yet (e.g. before lifespan, or in an isolated test app).
-        # Returning None makes this an explicitly unwired judge, so the goal layer
-        # reports "judge_unavailable" instead of dying on an AttributeError.
-        return None
+    """Return a conservative goal judge backed by Atlas' routed model API.
 
-    def judge(goal: str, response: str, state: Any) -> tuple[str, str]:
-        contract = state.contract.render_block() if state.has_contract() else "(no completion contract)"
-        prompt = (
-            "Determine whether the user's goal is fully complete based only on the assistant's "
-            "latest turn and the completion contract. Return one JSON object with keys verdict "
-            "(done, continue, or blocked) and reason. Use done only when the requested outcome "
-            "is demonstrably achieved; use blocked only for a real blocker; otherwise use continue.\n\n"
-            f"GOAL:\n{goal[:4000]}\n\nCONTRACT:\n{contract[:4000]}\n\n"
-            f"LATEST TURN:\n{response[-10000:]}"
-        )
-        result = asyncio.run(model_manager.model_router.complete_for(
-            model_manager.current_model, "goal_judge",
-            [{"role": "user", "content": prompt}], max_tokens=300,
-        ))
-        text = str(result.text or "")
-        start, end = text.find("{"), text.rfind("}")
-        if start < 0 or end <= start:
-            return "continue", "Goal judge returned no valid JSON verdict."
-        try:
-            verdict_data = json.loads(text[start:end + 1])
-        except (TypeError, ValueError):
-            return "continue", "Goal judge returned malformed JSON."
-        verdict = str(verdict_data.get("verdict") or "").strip().lower()
-        if verdict not in {"done", "continue", "blocked"}:
-            return "continue", "Goal judge returned an unknown verdict."
-        return verdict, str(verdict_data.get("reason") or "")[:1000]
+    Delegates to :func:`atlas.automation.goal_judge.build_model_judge` so the
+    legacy scheduled-goal path and the Wave 8 goal cycle share one judge.  That
+    judge reads multi-turn session evidence (prior turns, tool calls/results,
+    file targets) instead of looking only at the latest assistant response.
+    """
+    from atlas.automation.goal_judge import build_model_judge
 
-    return judge
+    # No model wiring yet (e.g. before lifespan, or in an isolated test app):
+    # build_model_judge returns None and the goal layer reports judge_unavailable.
+    return build_model_judge(model_manager)
 
 
 def _resolve_agent_for_run(agent_id: str) -> dict[str, Any] | None:
@@ -891,12 +927,21 @@ async def _automation_dispatch_turn(payload: dict[str, Any]) -> dict[str, str]:
 
 
 async def _automation_deliver(record: dict[str, Any], outcome: dict[str, Any]) -> bool:
-    """Automation delivery: owner → apprise, channel → gateway (§4 delivery spec)."""
+    """Automation delivery: bot → its conversation, owner → apprise, channel → gateway."""
+    delivery = record.get("delivery") or {}
+    mode = str(delivery.get("mode") or "").strip().lower()
+    if mode == "bot" or str(delivery.get("bot_id") or "").strip():
+        result = await _bot_delivery().deliver_outcome(
+            record, outcome, sender=_bot_delivery_sender(),
+        )
+        status = str(result.get("status") or "")
+        # ``duplicate`` means the first terminal event already pushed this run;
+        # reporting it as delivered keeps the settle outcome truthful.
+        return status in {"sent", "queued", "duplicate"}
     result = outcome.get("result")
     text = str((result.get("text") or "") if isinstance(result, dict) else result or "").strip()
     if not text:
         return False
-    delivery = record.get("delivery") or {}
     channel = str(delivery.get("channel") or "").strip()
     target = str(delivery.get("target") or "").strip()
     if channel in ("", "owner", "notification"):
@@ -2060,7 +2105,9 @@ async def _handle_run_start_inner(
         permission_mode = "full_access"
     if permission_mode == "plan":
         effective_mode = "plan"
-    if permission_mode not in {"full_access", "ask_each", "ask_writes", "auto_file", "plan", "read_only"}:
+    from atlas.permission_modes import is_valid_permission_mode
+
+    if not is_valid_permission_mode(permission_mode):
         invalid = RunState(run_id, str(data.get("conversation_id", "")), "")
         await manager.send(conn_id, invalid.next_envelope("run.failed", {
             "category": "validation", "detail": "invalid permission_mode or allowed_paths",
@@ -2369,6 +2416,81 @@ async def _handle_run_start_inner(
         conversation = await memory.get_conversation(conv_id)
     if not workspace and conversation:
         workspace = conversation.get("workspace")
+    # Remote workspace scope: ``remoteSessionId`` + ``generation`` identify the
+    # host attachment that owns a remote workspace. They travel with the run so
+    # the same workspace cannot be silently driven by another/stale host.
+    requested_session = str(
+        data.get("remote_session_id") or data.get("remoteSessionId") or ""
+    ).strip() or None
+    requested_generation = data.get("generation")
+    stored_scope: dict[str, Any] = {}
+    if conversation:
+        raw_metadata = conversation.get("metadata")
+        if isinstance(raw_metadata, dict):
+            stored_scope = raw_metadata
+        elif isinstance(raw_metadata, str) and raw_metadata.strip():
+            try:
+                decoded = json.loads(raw_metadata)
+                stored_scope = decoded if isinstance(decoded, dict) else {}
+            except (TypeError, ValueError):
+                stored_scope = {}
+    stored_session = str(
+        stored_scope.get("remoteSessionId")
+        or stored_scope.get("remote_session_id")
+        or ""
+    ).strip() or None
+    stored_generation = stored_scope.get("generation") or 0
+    stored_scope_key = str(
+        stored_scope.get("scopeKey") or stored_scope.get("scope_key") or ""
+    ).strip() or None
+    run_remote_scope = None
+    if workspace:
+        remote_workspace_value = str(workspace).casefold().startswith(
+            ("ssh://", "wsl://", "docker://", "server://")
+        )
+        inherited_session = requested_session or (
+            stored_session if remote_workspace_value else None
+        )
+        inherited_generation = (
+            requested_generation
+            if requested_generation not in (None, "")
+            else (stored_generation if remote_workspace_value else 0)
+        )
+        if inherited_session:
+            from atlas.remote.workspace import (
+                WorkspaceScopeError,
+                require_compatible_scope,
+                workspace_scope,
+            )
+            from atlas.workspace_identity import workspace_key as _workspace_key
+
+            try:
+                candidate_scope = workspace_scope(
+                    str(workspace),
+                    remote_session_id=inherited_session,
+                    generation=inherited_generation,
+                )
+                require_compatible_scope(
+                    candidate_scope,
+                    stored_workspace_key=_workspace_key(
+                        str((conversation or {}).get("workspace") or "")
+                    ),
+                    stored_remote_session_id=stored_session,
+                    stored_generation=stored_generation,
+                    stored_scope_key=stored_scope_key,
+                )
+            except WorkspaceScopeError as exc:
+                invalid_run = RunState(run_id, str(conv_id), str(model_id or ""))
+                await manager.send(conn_id, invalid_run.next_envelope("run.failed", {
+                    "category": "workspace-scope",
+                    "detail": str(exc),
+                    "reason": getattr(exc, "reason", None),
+                }))
+                return
+            run_remote_scope = candidate_scope
+            run.remote_session_id = candidate_scope.remote_session_id
+            run.generation = candidate_scope.generation
+            run.scope_key = candidate_scope.scope_key
     run.extra_roots = list(extra_roots if extra_roots is not None
                            else (conversation or {}).get("extra_roots") or [])
     if conversation:
@@ -2695,6 +2817,25 @@ async def _handle_run_start_inner(
             return
         active_skill_instructions = [*resolved_skills, *active_skill_instructions]
         skills_resolved = True
+    # Persist the remote address with the conversation so the next run can
+    # compare generations instead of guessing from a stale session id. A local
+    # workspace clears the pair rather than leaving a remote session attached.
+    if memory is not None and not run.ephemeral and conversation is not None:
+        merged_metadata = dict(stored_scope)
+        if run.remote_session_id:
+            merged_metadata.update({
+                "remoteSessionId": run.remote_session_id,
+                "generation": run.generation,
+                "scopeKey": run.scope_key,
+            })
+        else:
+            for key in ("remoteSessionId", "remote_session_id", "generation", "scopeKey", "scope_key"):
+                merged_metadata.pop(key, None)
+        if merged_metadata != stored_scope:
+            try:
+                await memory.update_conversation(conv_id, metadata=merged_metadata)
+            except (OSError, ValueError, RuntimeError) as exc:
+                log.warning("run.remote_scope_persist_failed", conversation_id=conv_id, error=str(exc))
     if context_files and not run.workspace:
         invalid_run = RunState(run_id, conv_id, model_id or model_mgr.current_model)
         await manager.send(conn_id, invalid_run.next_envelope("run.failed", {
@@ -2856,6 +2997,21 @@ async def _handle_run_start_inner(
     # blank — every blank one was workspace-less). Bind it after the ephemeral
     # rewrite so the persisted text matches what the model actually received.
     run.user_input = content
+    user_message_metadata: dict[str, Any] | None = None
+    if not run.ephemeral:
+        try:
+            composer_context = _build_user_composer_context(
+                data, conv_id,
+                context_files=context_files,
+                context_conversations=context_conversations,
+            )
+        except (ValueError, TypeError, KeyError, OSError) as exc:
+            # Editing context is a convenience; losing it must never block the
+            # user's actual run.
+            log.warning("composer_context.build_failed", run_id=run_id, error=str(exc))
+            composer_context = None
+        if composer_context:
+            user_message_metadata = {"composer_context": composer_context}
     await manager.send(conn_id, run.next_envelope("run.context.sources", {
         "sources": [
             *[{"kind": "context_file", "path": str(path), "loaded": True} for path in context_files],
@@ -2930,6 +3086,7 @@ async def _handle_run_start_inner(
                 mode=run.mode,
                 manager=manager,
                 resume_from=resume_from if isinstance(resume_from, str) else None,
+                user_message_metadata=user_message_metadata,
             )
         execution = _server()._execute_after_rule_trust(run, execute) if run.trust_future else execute
         if agent_profile is not None:
@@ -3575,6 +3732,112 @@ def _validated_image_attachments(value: Any) -> list[str]:
     return media["image_attachments"]
 
 
+def _composer_mentions(value: Any) -> list[dict[str, str]]:
+    """Sanitize the renderer's mention chips for durable message metadata."""
+    if not isinstance(value, list):
+        return []
+    result: list[dict[str, str]] = []
+    for item in value[:50]:
+        if not isinstance(item, dict):
+            continue
+        kind = str(item.get("kind") or "")
+        if kind not in {"file", "conversation", "resource", "element", "quote"}:
+            continue
+        mention_id = str(item.get("id") or "").strip()
+        label = str(item.get("label") or "").strip()
+        if not mention_id or not label:
+            continue
+        row = {"kind": kind, "id": mention_id[:1000], "label": label[:300]}
+        hint = str(item.get("hint") or "").strip()
+        if hint:
+            row["hint"] = hint[:300]
+        result.append(row)
+    return result
+
+
+def _build_user_composer_context(
+    data: dict[str, Any],
+    conversation_id: str,
+    *,
+    context_files: list[Any],
+    context_conversations: list[Any],
+) -> dict[str, Any] | None:
+    """Persist what the user actually composed, for later historical-message edits.
+
+    The transcript normally keeps only rendered model content: file names are
+    generic, file bytes live only in the workspace side copy, and @/quote
+    references are flattened into prompt text.  Recording the raw composer
+    text, mention chips and content-addressed copies of attachment bytes makes
+    an edit able to repopulate the original composer state exactly.
+    """
+    from atlas.config import DATA_ROOT
+    from atlas.engine.session_sync import store_session_attachment_bytes
+
+    context: dict[str, Any] = {}
+    composer_text = data.get("composer_text")
+    if isinstance(composer_text, str):
+        context["text"] = composer_text[:200_000]
+    mentions = _composer_mentions(data.get("composer_mentions"))
+    if mentions:
+        context["mentions"] = mentions
+    refs: dict[str, list[str]] = {}
+    if context_files:
+        refs["files"] = [str(item)[:1000] for item in context_files if str(item).strip()][:50]
+    if context_conversations:
+        refs["conversations"] = [
+            str(item)[:200] for item in context_conversations if str(item).strip()
+        ][:10]
+    quoted = data.get("quoted_message_ids")
+    if isinstance(quoted, list) and quoted:
+        refs["quotes"] = [str(item)[:200] for item in quoted if str(item).strip()][:50]
+    if refs:
+        context["refs"] = refs
+
+    def persist_descriptor(payload: bytes, **fields: Any) -> dict[str, Any] | None:
+        try:
+            digest = store_session_attachment_bytes(DATA_ROOT / "engine", payload)
+        except (OSError, ValueError, TypeError) as exc:
+            log.warning("composer_context.attachment_store_failed", error=str(exc))
+            return None
+        return {"digest": digest, "size": len(payload), **fields}
+
+    attachment_entries: list[dict[str, Any]] = []
+    for item in data.get("attachments") or []:
+        try:
+            url = _attachment_data_url(item)
+            match = _ATTACHMENT_DATA_URL.fullmatch(url)
+            if match is None:
+                continue
+            payload = base64.b64decode(match.group("data"), validate=True)
+        except (ValueError, TypeError):
+            continue
+        descriptor = persist_descriptor(payload, mime=match.group("mime").lower())
+        if descriptor:
+            attachment_entries.append(descriptor)
+    if attachment_entries:
+        context["attachments"] = attachment_entries
+
+    file_entries: list[dict[str, Any]] = []
+    for item in data.get("files") or []:
+        if not isinstance(item, dict):
+            continue
+        try:
+            payload = base64.b64decode(str(item.get("data_base64") or ""), validate=True)
+        except (ValueError, TypeError):
+            continue
+        name = Path(str(item.get("name") or "attachment")).name[:255]
+        descriptor = persist_descriptor(
+            payload,
+            name=name,
+            mime=str(item.get("mime") or "application/octet-stream")[:200],
+        )
+        if descriptor:
+            file_entries.append(descriptor)
+    if file_entries:
+        context["files"] = file_entries
+    return context or None
+
+
 async def _execute_run(
     conn_id: str,
     run: RunState,
@@ -3592,6 +3855,7 @@ async def _execute_run(
     manager: RuntimeManager | None = None,
     resume_from: str | None = None,
     continuation_gate: Any = None,
+    user_message_metadata: dict[str, Any] | None = None,
 ) -> None:
     """Execute agent run, emitting Runtime Event envelopes."""
     if continuation_gate is None:
@@ -3921,6 +4185,12 @@ async def _execute_run(
         if not continuation:
             started_data = {
                 "status": "running", "phase": "planning", "content": content,
+                "workspace": run.workspace,
+                "workspaceIdentity": {
+                    "remoteSessionId": run.remote_session_id,
+                    "generation": run.generation,
+                    "scopeKey": run.scope_key,
+                },
             }
             await emit("run.started", started_data)
             if recovered_working_directory:
@@ -4075,18 +4345,23 @@ async def _execute_run(
         # Build approval callback that emits approval.required and waits for response
         async def approval_callback(
             approval_event_id: str, tool_name: str, tool_args: dict[str, Any]
-        ) -> str:
+        ) -> str | dict[str, Any]:
             """Emit approval.required and wait for client response."""
             approval_policy = getattr(run, "approval_policy", None)
-            if approval_policy == "never":
+            forced_workflow_ask = bool(tool_args.get("_approval_force"))
+            if approval_policy == "never" and not forced_workflow_ask:
                 return "rejected" if "sandbox_permissions" in tool_args else "allowed-once"
-            if (approval_policy != "ask" and
+            # ZCode's confirmation is mandatory in every interactive mode, but
+            # headless runs answer without a window.
+            if forced_workflow_ask and getattr(run, "ephemeral", False):
+                return "allow"
+            if (not forced_workflow_ask and approval_policy != "ask" and
                     str(getattr(run, "permission_mode", "") or "").lower() in {"full_access", "yolo"}):
                 return "allow"
             public_input = {key: value for key, value in tool_args.items()
                             if key not in {"subtask_id", "_reviewer_reason", "_approval_reason",
                                            "_approval_scope", "_approval_resource",
-                                           "_approval_no_always"}}
+                                           "_approval_no_always", "_approval_force"}}
             resource = tool_args.get("_approval_resource") or tool_args.get("resource")
             permission = None if run.ephemeral or tool_args.get("_approval_no_always") else approval_permission_scope(
                 run.workspace, tool_name, public_input,
@@ -4108,6 +4383,8 @@ async def _execute_run(
                 approval_payload["reviewer_reason"] = str(tool_args["_reviewer_reason"])
             if tool_args.get("subtask_id"):
                 approval_payload["subtask_id"] = tool_args["subtask_id"]
+            if isinstance(tool_args.get("workflow_preview"), dict):
+                approval_payload["workflow"] = tool_args["workflow_preview"]
 
             # ApprovalService is the production source of truth for this ask.
             # The legacy future/gateway/telegram paths below stay as transport
@@ -4159,6 +4436,13 @@ async def _execute_run(
                     "description": approval_payload["description"],
                     "permission_scope": permission,
                 })
+
+            workflow_ask = tool_name in {"CreateWorkflow", "AmendWorkflow"} and (
+                forced_workflow_ask or isinstance(tool_args.get("workflow_preview"), dict)
+            )
+
+            def shaped(outcome: str, reason: str = "") -> Any:
+                return {"outcome": outcome, "reason": reason} if workflow_ask else outcome
 
             if permission is not None:
                 approval_payload["permission_scope"] = permission
@@ -4257,9 +4541,9 @@ async def _execute_run(
                         log.warning("approval.service_early_failed", exc_info=True)
                         early = None
                     if early is not None:
-                        return await record_decision(
+                        return shaped(await record_decision(
                             _service_decision(early), "approval_service",
-                        )
+                        ))
             else:
                 approval_future = run.approval_futures.get(approval_event_id)
                 if approval_future is None:
@@ -4298,7 +4582,7 @@ async def _execute_run(
                         if telegram_future in done:
                             answer = telegram_future.result()
                             await _settle_service(answer, "telegram")
-                            return await record_decision(answer, "telegram")
+                            return shaped(await record_decision(answer, "telegram"))
                         if approval_future is not None and not approval_future.done():
                             approval_future.set_result("unavailable")
                         await _settle_service("unavailable", "telegram")
@@ -4321,11 +4605,24 @@ async def _execute_run(
                             if str(outcome) == "cancelled" and not run.cancel_event.is_set():
                                 # The service's own timeout is "never answered",
                                 # not a user refusal.
-                                return await record_decision("unavailable", "timeout")
-                            return await record_decision(
+                                return shaped(await record_decision("unavailable", "timeout"))
+                            recorded = await record_decision(
                                 _service_decision(outcome),
                                 "cancel" if run.cancel_event.is_set() else "user",
                             )
+                            if workflow_ask and approval_service is not None and service_request_id:
+                                settlement = approval_service.settlement_of(service_request_id)
+                                reason = str(getattr(settlement, "reason", "") or "")
+                            else:
+                                reason = ""
+                            if recorded == "allowed-once" and approval_service is not None and service_request_id:
+                                try:
+                                    effective = approval_service.effective_arguments_of(service_request_id)
+                                except Exception:  # noqa: BLE001 - settlement lookup must not fail the call
+                                    effective = None
+                                if isinstance(effective, dict) and effective:
+                                    return {"outcome": recorded, "modified_input": effective, "reason": reason}
+                            return shaped(recorded, reason)
                         await approval_service.cancel_session(service_session)
                         outcome = await service_task
                         cancelled = run.cancel_event.is_set()
@@ -4343,7 +4640,10 @@ async def _execute_run(
                         return_when=asyncio.FIRST_COMPLETED,
                     )
                     if approval_future in done:
-                        return await record_decision(approval_future.result(), "user")
+                        raw_answer = str(approval_future.result())
+                        feedback = raw_answer.split("deny:", 1)[1] if raw_answer.startswith("deny:") else ""
+                        normalized_answer = "deny" if raw_answer.startswith("deny:") else raw_answer
+                        return shaped(await record_decision(normalized_answer, "user"), feedback)
                     if not approval_future.done():
                         approval_future.set_result("cancelled" if run.cancel_event.is_set() else "unavailable")
                     outcome = "cancelled" if run.cancel_event.is_set() else "unavailable"
@@ -4681,6 +4981,8 @@ async def _execute_run(
                 call_args["sandbox_permissions"] = run.sandbox_mode or "workspace-write"
             return await sandbox_manager.call_tool(run_id, name, call_args)
 
+        from atlas.permission_modes import runtime_permission_mode
+
         orchestrator_events = orchestrator.run(
             message=content,
             conversation_id=run.conversation_id,
@@ -4713,7 +5015,7 @@ async def _execute_run(
             tool_allow=run.tool_allow,
             tool_deny=run.tool_deny,
             read_only=run.read_only or run.ephemeral,
-            permission_mode=run.permission_mode,
+            permission_mode=runtime_permission_mode(run.permission_mode),
             allowed_paths=run.allowed_paths,
             user_hook_callback=user_hook,
             ssh_tool_callback=ssh_tool,
@@ -4731,6 +5033,7 @@ async def _execute_run(
             force_plan=(mode == "plan"),
             ephemeral=run.ephemeral,
             bypass_prompt_cache=run.bypass_prompt_cache,
+            user_message_metadata=user_message_metadata,
         )
         from atlas.project_context import project_scoped_events
 

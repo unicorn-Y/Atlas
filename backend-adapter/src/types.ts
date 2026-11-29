@@ -248,6 +248,13 @@ export interface ToolListResponse {
   tools: ToolInfo[];
 }
 
+export interface ComposerMention {
+  kind: 'file' | 'conversation' | 'resource' | 'element' | 'quote';
+  id: string;
+  label: string;
+  hint?: string;
+}
+
 export interface RunStartRequest {
   type: 'run.start';
   run_id: string;
@@ -256,6 +263,10 @@ export interface RunStartRequest {
   model?: string;
   attachments?: string[];
   active_skills?: string[];
+  /** Raw composer text before @/quote context is serialized into `content`. */
+  composer_text?: string;
+  /** Composer mention chips; persisted with the user message so editing can restore them. */
+  composer_mentions?: ComposerMention[];
   /** `plan` explores read-only and waits for run.plan.approve before acting. */
   mode?: 'act' | 'plan';
   /** Absolute working directory for local tools; remembered per conversation. */
@@ -650,3 +661,77 @@ export interface RunDiagnostics { files: RunDiagnosticsFile[] }
 /** GET /api/lsp/status 的一个服务条目：本机是否装了某个语言服务。 */
 export interface LspServerStatus { id: string; languages: string[]; available: boolean; hint?: string | null }
 export interface LspStatus { servers: LspServerStatus[] }
+
+/**
+ * One row of `GET /api/task-index/tasks` (the independent task index).
+ * The index is a derived store: `workspace_identity` is the readable workspace
+ * path/URI and `snippet` is a bounded excerpt of the indexed title+preview.
+ */
+export interface TaskIndexTask {
+  task_id: string;
+  title: string;
+  workspace_key?: string;
+  workspace_identity?: string;
+  created_at?: string;
+  updated_at?: string;
+  pinned?: boolean;
+  archived?: boolean;
+  unread?: boolean;
+  message_count?: number;
+  preview?: string;
+  searchable_text?: string;
+  /** Present when `snippet=1` was requested (or always on search). */
+  snippet?: string | null;
+  provider?: string;
+  mode?: string;
+  model?: string;
+  migration_source?: string;
+  forked_from_task_id?: string;
+  task_status?: string;
+  root_path?: string;
+  worktree_root?: string;
+  cron_automation_id?: string;
+  off_peak_task_id?: string;
+  remote_session_id?: string;
+  generation?: number;
+  scope_key?: string;
+  [key: string]: unknown;
+}
+
+/** One page of the task index, including the unpaged match total. */
+export interface TaskIndexPage {
+  items: TaskIndexTask[];
+  next_cursor: string | null;
+  total: number;
+  has_more: boolean;
+  sort_by: 'updated' | 'created';
+  kind: 'all' | 'pinned' | 'archived';
+  workspace_key?: string | null;
+}
+
+/** One task group stored in the same database as the index. */
+export interface TaskIndexGroup {
+  group_id: string;
+  name: string;
+  workspace_key: string;
+  position: number;
+  created_at?: string;
+  updated_at?: string;
+  members: string[];
+  member_count: number;
+}
+
+export interface TaskIndexGroupList { items: TaskIndexGroup[]; workspace_key?: string | null }
+
+/** List-view query surface of the task index. */
+export interface TaskIndexQuery {
+  q?: string;
+  sortBy?: 'updated' | 'created';
+  kind?: 'all' | 'pinned' | 'archived';
+  snippet?: boolean;
+  limit?: number;
+  cursor?: string;
+  workspace?: string;
+  archived?: boolean;
+  pinned?: boolean;
+}

@@ -7,6 +7,7 @@ conversation request must still succeed. Failures are logged and swallowed.
 
 from __future__ import annotations
 
+import json
 import logging
 import sqlite3
 from typing import Any
@@ -74,6 +75,42 @@ def _text(value: Any) -> str | None:
     return value if isinstance(value, str) else None
 
 
+def _metadata(data: dict[str, Any]) -> dict[str, Any]:
+    """Parse the conversation metadata JSON; malformed/absent becomes empty."""
+    value = data.get("metadata")
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str) and value.strip():
+        try:
+            decoded = json.loads(value)
+        except (TypeError, ValueError):
+            return {}
+        return decoded if isinstance(decoded, dict) else {}
+    return {}
+
+
+def _first_text(data: dict[str, Any], metadata: dict[str, Any], *keys: str) -> str | None:
+    for source in (data, metadata):
+        for key in keys:
+            value = source.get(key)
+            if isinstance(value, str) and value.strip():
+                return value
+    return None
+
+
+def _first_int(data: dict[str, Any], metadata: dict[str, Any], *keys: str) -> int | None:
+    for source in (data, metadata):
+        for key in keys:
+            value = source.get(key)
+            if isinstance(value, bool):
+                continue
+            if isinstance(value, int):
+                return value
+            if isinstance(value, str) and value.strip().isdigit():
+                return int(value.strip())
+    return None
+
+
 def sync_task_index(
     services: Any, conversation: Any, *, deleted: bool = False
 ) -> bool:
@@ -100,6 +137,11 @@ def sync_task_index(
         message_count = data.get("message_count")
         if isinstance(message_count, bool) or not isinstance(message_count, int):
             message_count = None
+        metadata = _metadata(data)
+        archived = data.get("archived") if isinstance(data.get("archived"), bool) else None
+        task_status = _first_text(data, metadata, "task_status")
+        if task_status is None:
+            task_status = "archived" if archived else "active"
         repo.upsert_task(
             task_id,
             title=_text(data.get("title")),
@@ -109,8 +151,25 @@ def sync_task_index(
             message_count=message_count,
             preview=_text(data.get("preview")),
             pinned=data.get("pinned") if isinstance(data.get("pinned"), bool) else None,
-            archived=data.get("archived") if isinstance(data.get("archived"), bool) else None,
+            archived=archived,
             unread=data.get("unread") if isinstance(data.get("unread"), bool) else None,
+            provider=_first_text(data, metadata, "provider", "billing_provider"),
+            mode=_first_text(data, metadata, "mode", "permission_mode"),
+            model=_first_text(data, metadata, "model"),
+            migration_source=_first_text(data, metadata, "migration_source"),
+            forked_from_task_id=_first_text(
+                data, metadata, "forked_from_task_id", "parent_conversation_id",
+            ),
+            task_status=task_status,
+            root_path=_first_text(data, metadata, "root_path", "workspace"),
+            worktree_root=_first_text(data, metadata, "worktree_root", "worktree_path"),
+            cron_automation_id=_first_text(data, metadata, "cron_automation_id"),
+            off_peak_task_id=_first_text(data, metadata, "off_peak_task_id"),
+            remote_session_id=_first_text(
+                data, metadata, "remoteSessionId", "remote_session_id",
+            ),
+            generation=_first_int(data, metadata, "generation"),
+            scope_key=_first_text(data, metadata, "scopeKey", "scope_key"),
         )
         return True
     except SYNC_ERRORS as exc:

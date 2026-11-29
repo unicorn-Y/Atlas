@@ -427,6 +427,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             services.task_index = build_task_index_repo(get_config())
     except (ImportError, OSError, ValueError, RuntimeError) as exc:
         log.warning("task_index.init_failed", error=str(exc))
+    # Backend-authoritative product snapshots have no external dependency to
+    # open; keep the app-local projector explicit in the composition root so a
+    # bare AppServices and the production lifespan agree on who owns revisions.
+    if getattr(services, "product_projection", None) is None:
+        from atlas.api.product_projection import ProductProjection
+
+        services.product_projection = ProductProjection()
     for component_name in COMPONENT_NAMES:
         startup.mark(component_name, "starting")
 
@@ -533,9 +540,21 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # must exist in production even when no signed helper binary is
         # installed, otherwise every helper route answers "broker unavailable".
         try:
+            from atlas.config import DATA_ROOT
             from atlas.cua.broker import HelperBroker
+            from atlas.cua.helper_lifecycle import HelperLifecycle
+            from atlas.cua.process_tokens import (
+                lifecycle_env_provider,
+                set_trusted_process_env_provider,
+            )
 
-            computer_use.cua.attach_helper_broker(HelperBroker())
+            broker = HelperBroker()
+            lifecycle = HelperLifecycle(archive_root=DATA_ROOT, broker=broker)
+            computer_use.cua.attach_helper_broker(broker)
+            # The router and the trusted-process token provider must share the
+            # same lifecycle (and broker) as the service route gate.
+            app.state.cua_helper_lifecycle = lifecycle
+            set_trusted_process_env_provider(lifecycle_env_provider(lifecycle))
         except (ImportError, OSError, RuntimeError, ValueError):
             log.warning("cua.helper_broker_unavailable", exc_info=True)
         capability_bus = CapabilityBus(dict(cfg.raw.get("integrations", {})))
@@ -1312,18 +1331,49 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 except (OSError, ValueError, TypeError, KeyError, AttributeError):
                     return 0
 
+            def settle_task_ticket(task_id: str, outcome: str) -> None:
+                """Settle the task's open ticket when its run reaches a terminal state."""
+                try:
+                    from atlas.offpeak_ticket import OffpeakTicketStore, TicketError
+                    ticket_store = OffpeakTicketStore(cfg.db_path.parent / "offpeak-tickets.sqlite")
+                    for row in ticket_store.list(task_id=task_id):
+                        if row.get("state") in {"ready", "active", "paused"}:
+                            try:
+                                ticket_store.settle(str(row["id"]), outcome=outcome)
+                            except TicketError:
+                                continue
+                except (OSError, ValueError, sqlite3.Error):
+                    log.warning("idle_queue.ticket_settle_skipped", task_id=task_id)
+
             async def start_item(item: dict[str, Any]) -> None:
                 task_id = str(item["id"])
-                conversation_id = str(__import__("uuid").uuid4())
+                conversation_id = str(item.get("conversation_id") or "").strip() or str(__import__("uuid").uuid4())
+                if not str(item.get("conversation_id") or "").strip():
+                    queue.bind_conversation(task_id, conversation_id)
                 run_id = str(__import__("uuid").uuid4())
                 queue.attach_run(task_id, run_id)
-                await memory.save_conversation_metadata(conversation_id, title_hint=str(item["prompt"])[:100])
+                # Claim the off-peak ticket (when the task has one); ticket
+                # absence never blocks the local queue.
+                try:
+                    from atlas.offpeak_ticket import OffpeakTicketStore
+                    ticket_store = OffpeakTicketStore(cfg.db_path.parent / "offpeak-tickets.sqlite")
+                    open_tickets = [row for row in ticket_store.list(task_id=task_id)
+                                    if row.get("state") in {"ready", "active"}]
+                    if open_tickets and open_tickets[0]["state"] == "ready":
+                        ticket_store.activate(str(open_tickets[0]["id"]))
+                except (OSError, ValueError, sqlite3.Error):
+                    log.warning("idle_queue.ticket_activate_skipped", task_id=task_id)
+                await memory.save_conversation_metadata(
+                    conversation_id,
+                    title_hint=str(item.get("title") or item["prompt"])[:100],
+                )
                 try:
                     await _handle_run_start("idle-task", {
                         "run_id": run_id, "conversation_id": conversation_id,
                         "content": str(item["prompt"]), "workspace": str(item.get("workspace") or "") or None,
                         "model": str(item.get("execution_model") or "").strip() or None,
                         "reasoning_effort": str(item.get("execution_reasoning_effort") or "").strip() or None,
+                        "permission_preset": str(item.get("permission_preset") or "ask"),
                         "source": "idle-queue",
                     }, manager)
                 except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, AttributeError,
@@ -1353,6 +1403,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                                 }):
                             run.cancel_event.set()
                             queue.finish(task_id, "failed", "运行超过 24 小时，已停止并保留队列位置")
+                            settle_task_ticket(task_id, "failed")
                             keep_awake_notified.pop(task_id, None)
                             continue
                         resident_seconds = (
@@ -1369,6 +1420,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                         try:
                             if action == "fail":
                                 queue.finish(task_id, "failed", str(outcome.get("error") or "运行未启动或已丢失"))
+                                settle_task_ticket(task_id, "failed")
                                 keep_awake_notified.pop(task_id, None)
                             elif action == "pause":
                                 queue.mark_paused(task_id, run_id)
@@ -1378,6 +1430,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                                     task_id, str(outcome.get("status") or "completed"),
                                     str(outcome.get("error") or ""),
                                 )
+                                settle_task_ticket(task_id, str(outcome.get("status") or "completed"))
                                 keep_awake_notified.pop(task_id, None)
                             elif action == "resident":
                                 if not item.get("resident"):

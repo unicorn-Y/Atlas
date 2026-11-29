@@ -367,6 +367,10 @@ def open_application(
     guard: Callable[[], None] | None = None,
     launcher: Callable[[str, Sequence[str], str | None], Any] | None = None,
     window_resolver: Callable[[int], list[dict[str, Any]]] | None = None,
+    focus_window: Callable[[int], Any] | None = None,
+    activate: bool = False,
+    new_instance: bool = False,
+    urls: Iterable[str] | None = None,
     wait_seconds: float = 2.0,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
@@ -378,7 +382,20 @@ def open_application(
     missing window is reported as ``window_found: false`` (the process was
     still launched); a launcher failure raises ``CUA_APP_LAUNCH_FAILED`` and a
     policy violation raises ``CUA_APP_LAUNCH_DENIED``.
+
+    ``activate`` focuses the resolved window through ``focus_window`` and
+    reports ``activated``; ``new_instance`` documents that this launches a
+    separate process (the historical behaviour); ``urls`` is refused because
+    handing a URL to the OS opener is a shell-adjacent escape hatch -- callers
+    must navigate inside the application instead.
     """
+    if urls:
+        raise CuaError(
+            CUA_APP_LAUNCH_DENIED,
+            "Launching with urls is not allowlisted; open the application and "
+            "navigate inside it with Computer Use input instead.",
+            details={"urls": [str(item) for item in list(urls)[:8]]},
+        )
     resolved_policy = policy or ApplicationLaunchPolicy()
     if resolved_policy.platform != "nt":
         raise CuaError(
@@ -449,6 +466,19 @@ def open_application(
             break
         sleep(0.1)
 
+    activated = False
+    focus_error = ""
+    if activate and window is not None:
+        if focus_window is None:
+            focus_error = "No focus delegate is available for this driver."
+        else:
+            try:
+                if guard is not None:
+                    guard()
+                focus_window(int(window.get("window_id") or 0))
+                activated = True
+            except (OSError, RuntimeError, ValueError, CuaError) as exc:
+                focus_error = str(getattr(exc, "message", exc))
     return {
         "action": "open_application",
         "application": name,
@@ -459,6 +489,10 @@ def open_application(
         "windows": windows,
         "window_found": window is not None,
         "launch_method": launch_method,
+        "new_instance": bool(new_instance),
+        "activate_requested": bool(activate),
+        "activated": activated,
+        "focus_error": focus_error,
         "waited_seconds": round(max(0.0, clock() - start), 3),
     }
 

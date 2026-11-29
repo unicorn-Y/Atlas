@@ -151,9 +151,14 @@ def _normalize(name: str, raw: dict[str, Any], source: str, path: Path | None,
         warnings.append("invalid model; using inherit")
         model = "inherit"
     permission_mode = raw.get("permission_mode")
-    if permission_mode is not None and permission_mode not in {"full_access", "ask_each", "ask_writes", "auto_file", "plan", "read_only"}:
-        warnings.append("invalid permission_mode; ignored")
-        permission_mode = None
+    if permission_mode is not None:
+        from atlas.permission_modes import is_valid_permission_mode, normalize_permission_mode
+
+        if not is_valid_permission_mode(permission_mode):
+            warnings.append("invalid permission_mode; ignored")
+            permission_mode = None
+        else:
+            permission_mode = normalize_permission_mode(permission_mode)
     prompt = str(raw.get("prompt", raw.get("developer_instructions", "")))
     return {"name": candidate, "description": description, "tools": tools,
             "model": model, "role": role,

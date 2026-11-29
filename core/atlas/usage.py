@@ -12,11 +12,12 @@ import sqlite3
 import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import aiosqlite
 
@@ -32,8 +33,47 @@ logger = logging.getLogger(__name__)
 
 #: Turn/tool/approval facts are high-volume operational data: keep one rolling month.
 USAGE_FACT_RETENTION_DAYS = 30
+#: Canonical per-request ``model_usage`` rows are the app-usage analytics source;
+#: like ZCode v4.0.0 they are retained indefinitely (the query window only filters).
+MODEL_USAGE_RETENTION_DAYS = 0
 _FACT_DB_TIMEOUT_S = 2.0
 _FACT_BUSY_TIMEOUT_MS = 1500
+
+#: Environment overrides for the two retention classes. Facts default to one
+#: rolling month (high volume); canonical per-request rows default to permanent
+#: (the App Usage analytics source). ``0`` explicitly means "keep forever".
+_USAGE_FACT_RETENTION_ENV = "ATLAS_USAGE_FACT_RETENTION_DAYS"
+_MODEL_USAGE_RETENTION_ENV = "ATLAS_MODEL_USAGE_RETENTION_DAYS"
+
+
+def _retention_days_from_env(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    if raw in (None, ""):
+        return default
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return default
+    return max(0, min(3650, value))
+
+
+def usage_retention_policy() -> dict[str, Any]:
+    """Current retention policy for usage facts and canonical request rows."""
+    fact_days = _retention_days_from_env(
+        _USAGE_FACT_RETENTION_ENV, USAGE_FACT_RETENTION_DAYS)
+    model_days = _retention_days_from_env(
+        _MODEL_USAGE_RETENTION_ENV, MODEL_USAGE_RETENTION_DAYS)
+    return {
+        "factDays": fact_days,
+        "modelDays": model_days,
+        "factsPermanent": fact_days == 0,
+        "modelPermanent": model_days == 0,
+        "source": "env",
+        "env": {
+            "facts": _USAGE_FACT_RETENTION_ENV,
+            "model": _MODEL_USAGE_RETENTION_ENV,
+        },
+    }
 
 
 _RUN_USAGE_SUM_FIELDS = (
@@ -51,9 +91,64 @@ _RUN_USAGE_SUM_FIELDS = (
 # a tool call, or an approval answer.
 # ---------------------------------------------------------------------------
 
-_FACT_TABLES = ("turn_usage", "tool_usage", "approval_usage")
+_FACT_TABLES = ("model_usage", "turn_usage", "tool_usage", "approval_usage")
+#: Only the legacy high-volume facts are age-pruned; model_usage is permanent.
+_PRUNED_FACT_TABLES = ("turn_usage", "tool_usage", "approval_usage")
 
 _FACTS_SCHEMA: tuple[str, ...] = (
+    """
+    CREATE TABLE IF NOT EXISTS model_usage (
+        id TEXT PRIMARY KEY,
+        logical_request_id TEXT NOT NULL DEFAULT '',
+        attempt_index INTEGER NOT NULL DEFAULT 0,
+        session_id TEXT NOT NULL DEFAULT '',
+        turn_id TEXT NOT NULL DEFAULT '',
+        trace_id TEXT NOT NULL DEFAULT '',
+        span_id TEXT NOT NULL DEFAULT '',
+        assistant_message_id TEXT NOT NULL DEFAULT '',
+        parent_user_message_id TEXT NOT NULL DEFAULT '',
+        query_source TEXT NOT NULL DEFAULT 'conversation',
+        provider_id TEXT NOT NULL DEFAULT '',
+        model_id TEXT NOT NULL DEFAULT '',
+        variant TEXT NOT NULL DEFAULT '',
+        agent TEXT NOT NULL DEFAULT '',
+        mode TEXT NOT NULL DEFAULT '',
+        task_type TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'completed',
+        started_at TEXT NOT NULL,
+        first_token_at TEXT NOT NULL DEFAULT '',
+        completed_at TEXT NOT NULL DEFAULT '',
+        duration_ms INTEGER NOT NULL DEFAULT 0,
+        time_to_first_token_ms INTEGER,
+        finish_reason TEXT NOT NULL DEFAULT '',
+        tool_call_count INTEGER NOT NULL DEFAULT 0,
+        input_tokens INTEGER NOT NULL DEFAULT 0,
+        output_tokens INTEGER NOT NULL DEFAULT 0,
+        reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_creation_input_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_read_input_tokens INTEGER NOT NULL DEFAULT 0,
+        provider_total_tokens INTEGER,
+        computed_total_tokens INTEGER NOT NULL DEFAULT 0,
+        retry_count INTEGER NOT NULL DEFAULT 0,
+        retryable INTEGER NOT NULL DEFAULT 0,
+        cancelled_by_user INTEGER NOT NULL DEFAULT 0,
+        context_exceeded INTEGER NOT NULL DEFAULT 0,
+        error_type TEXT NOT NULL DEFAULT '',
+        error_code TEXT NOT NULL DEFAULT '',
+        error_message TEXT NOT NULL DEFAULT '',
+        raw_usage_json TEXT NOT NULL DEFAULT '{}',
+        provider_metadata_json TEXT NOT NULL DEFAULT '{}',
+        ttft_stage_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_model_usage_started ON model_usage(started_at)",
+    "CREATE INDEX IF NOT EXISTS idx_model_usage_started_model "
+    "ON model_usage(started_at, provider_id, model_id)",
+    "CREATE INDEX IF NOT EXISTS idx_model_usage_session_turn "
+    "ON model_usage(session_id, turn_id)",
+    "CREATE INDEX IF NOT EXISTS idx_model_usage_query_source ON model_usage(query_source)",
+    "CREATE INDEX IF NOT EXISTS idx_model_usage_trace ON model_usage(trace_id)",
     """
     CREATE TABLE IF NOT EXISTS turn_usage (
         turn_id TEXT PRIMARY KEY,
@@ -93,6 +188,66 @@ _FACTS_SCHEMA: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS idx_approval_usage_created ON approval_usage(created_at)",
     "CREATE INDEX IF NOT EXISTS idx_approval_usage_turn ON approval_usage(turn_id)",
 )
+
+_MODEL_USAGE_STATUSES = frozenset({"running", "completed", "error", "cancelled"})
+
+_MODEL_USAGE_UPSERT = """
+INSERT INTO model_usage (
+    id, logical_request_id, attempt_index, session_id, turn_id, trace_id, span_id,
+    assistant_message_id, parent_user_message_id,
+    query_source, provider_id, model_id, variant, agent, mode, task_type, status,
+    started_at, first_token_at, completed_at, duration_ms, time_to_first_token_ms,
+    finish_reason, tool_call_count, input_tokens, output_tokens, reasoning_tokens,
+    cache_creation_input_tokens, cache_read_input_tokens, provider_total_tokens,
+    computed_total_tokens, retry_count, retryable, cancelled_by_user, context_exceeded,
+    error_type, error_code, error_message, raw_usage_json, provider_metadata_json,
+    ttft_stage_json, created_at
+) VALUES (
+    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+)
+ON CONFLICT(id) DO UPDATE SET
+    logical_request_id = excluded.logical_request_id,
+    attempt_index = excluded.attempt_index,
+    session_id = excluded.session_id,
+    turn_id = excluded.turn_id,
+    trace_id = excluded.trace_id,
+    span_id = excluded.span_id,
+    assistant_message_id = excluded.assistant_message_id,
+    parent_user_message_id = excluded.parent_user_message_id,
+    query_source = excluded.query_source,
+    provider_id = excluded.provider_id,
+    model_id = excluded.model_id,
+    variant = excluded.variant,
+    agent = excluded.agent,
+    mode = excluded.mode,
+    task_type = excluded.task_type,
+    status = excluded.status,
+    started_at = excluded.started_at,
+    first_token_at = excluded.first_token_at,
+    completed_at = excluded.completed_at,
+    duration_ms = excluded.duration_ms,
+    time_to_first_token_ms = excluded.time_to_first_token_ms,
+    finish_reason = excluded.finish_reason,
+    tool_call_count = excluded.tool_call_count,
+    input_tokens = excluded.input_tokens,
+    output_tokens = excluded.output_tokens,
+    reasoning_tokens = excluded.reasoning_tokens,
+    cache_creation_input_tokens = excluded.cache_creation_input_tokens,
+    cache_read_input_tokens = excluded.cache_read_input_tokens,
+    provider_total_tokens = excluded.provider_total_tokens,
+    computed_total_tokens = excluded.computed_total_tokens,
+    retry_count = excluded.retry_count,
+    retryable = excluded.retryable,
+    cancelled_by_user = excluded.cancelled_by_user,
+    context_exceeded = excluded.context_exceeded,
+    error_type = excluded.error_type,
+    error_code = excluded.error_code,
+    error_message = excluded.error_message,
+    raw_usage_json = excluded.raw_usage_json,
+    provider_metadata_json = excluded.provider_metadata_json,
+    ttft_stage_json = excluded.ttft_stage_json
+"""
 
 _TURN_UPSERT = """
 INSERT INTO turn_usage
@@ -145,16 +300,67 @@ def _clean_ms(value: Any) -> int:
         return 0
 
 
+def _clean_bool(value: Any) -> int:
+    return 1 if bool(value) else 0
+
+
+def _json_text(value: Any, *, limit: int = 32_768) -> str:
+    """Bounded JSON text for raw provider facts; never raises."""
+    if value is None:
+        return "{}"
+    if isinstance(value, str):
+        candidate = value.strip()
+        if candidate.startswith(("{", "[")):
+            try:
+                value = json.loads(candidate)
+            except ValueError:
+                pass
+    try:
+        text = json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
+    except (TypeError, ValueError):
+        return "{}"
+    return text[:limit]
+
+
+def _iso_or_empty(value: Any) -> str:
+    return _clean_text(value)
+
+
+def _computed_total_tokens(
+    input_tokens: int, output_tokens: int, provider_total_tokens: int | None = None,
+) -> int:
+    """Computed total = input side + output.
+
+    ``input_tokens`` is the total prompt count in the usage meter (cache read /
+    write are a breakdown, not extra buckets), so they are never added again.
+    """
+    input_side = max(0, int(input_tokens or 0))
+    output = max(0, int(output_tokens or 0))
+    if input_side or output:
+        return input_side + output
+    return max(0, int(provider_total_tokens or 0))
+
+
 def _fact_timestamp(value: Any = None) -> str:
     text = _clean_text(value)
     return text or datetime.now(UTC).isoformat(timespec="seconds")
 
 
-def _retention_day_cutoff(days: int = USAGE_FACT_RETENTION_DAYS) -> str:
+def _retention_day_cutoff(days: int | None = None) -> str:
     """Oldest allowed ``created_at``; rows before it are pruned."""
+    if days is None:
+        days = _retention_days_from_env(
+            _USAGE_FACT_RETENTION_ENV, USAGE_FACT_RETENTION_DAYS)
     return (
         datetime.now(UTC) - timedelta(days=max(1, int(days)))
     ).isoformat(timespec="seconds")
+
+
+def _model_retention_cutoff() -> str | None:
+    """Cutoff for ``model_usage``; ``None`` means the rows are kept forever."""
+    days = _retention_days_from_env(
+        _MODEL_USAGE_RETENTION_ENV, MODEL_USAGE_RETENTION_DAYS)
+    return None if days <= 0 else _retention_day_cutoff(days)
 
 
 def _usage_date_window(days: int, now: datetime | None = None) -> tuple[str, str, list[str]]:
@@ -167,6 +373,153 @@ def _usage_date_window(days: int, now: datetime | None = None) -> tuple[str, str
     start = today - timedelta(days=count - 1)
     dates = [(start + timedelta(days=index)).isoformat() for index in range(count)]
     return dates[0], dates[-1], dates
+
+
+def _resolve_time_zone(name: str | None):
+    """Return a usable tzinfo plus the canonical name; unknown names fall back to UTC."""
+    candidate = _clean_text(name or "UTC")
+    try:
+        return ZoneInfo(candidate), candidate
+    except Exception:  # noqa: BLE001 - missing tzdata/unknown zone is never fatal
+        return UTC, "UTC"
+
+
+def _local_date_key(value: Any, tz) -> str:
+    """Bucket one ISO timestamp by the caller's timezone into ``YYYY-MM-DD``."""
+    text = _clean_text(value)
+    if not text:
+        return ""
+    try:
+        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return text[:10] if len(text) >= 10 else ""
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    try:
+        return moment.astimezone(tz).date().isoformat()
+    except (OverflowError, ValueError):
+        return text[:10]
+
+
+def _date_range(
+    days: int, *, now: datetime | None = None, tz=UTC, start_date: str | None = None,
+) -> tuple[str, str, list[str]]:
+    """Inclusive local-date window; ``days<=0`` means "all" from ``start_date``."""
+    moment = now or datetime.now(UTC)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    end = moment.astimezone(tz).date()
+    if days <= 0:
+        try:
+            first = datetime.fromisoformat(str(start_date)).date() if start_date else end
+        except (TypeError, ValueError):
+            first = end
+        first = min(first, end)
+        # Bound the "all" window to ten years so a corrupt timestamp cannot
+        # allocate an unbounded date list; real retention is permanent.
+        if (end - first).days > 3659:
+            first = end - timedelta(days=3659)
+    else:
+        first = end - timedelta(days=max(1, int(days)) - 1)
+    count = max(1, (end - first).days + 1)
+    dates = [(first + timedelta(days=index)).isoformat() for index in range(count)]
+    return dates[0], dates[-1], dates
+
+
+def _percentile(values: list[int], fraction: float) -> int | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    index = int(round((len(ordered) - 1) * max(0.0, min(1.0, fraction))))
+    return int(ordered[index])
+
+
+def _stage_summary(values: list[int]) -> dict[str, Any]:
+    return {
+        "samples": len(values),
+        "avg_ms": round(sum(values) / len(values)) if values else None,
+        "p50_ms": _percentile(values, 0.50),
+        "p95_ms": _percentile(values, 0.95),
+    }
+
+
+def aggregate_ttft(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Summarize TTFT and its queued/network/first-content/decode stages."""
+    values = [
+        int(row["time_to_first_token_ms"])
+        for row in rows
+        if row.get("time_to_first_token_ms") is not None
+    ]
+    stages: dict[str, list[int]] = {
+        "queued": [], "network": [], "first_content": [], "decode": [],
+    }
+    stage_aliases = {
+        "queued": ("queued_ms", "queue_ms"),
+        "network": ("network_ms", "request_ms", "send_ms"),
+        "first_content": ("first_content_ms", "ttft_ms"),
+        "decode": ("decode_ms",),
+    }
+    for row in rows:
+        stage_data = row.get("ttft_stage")
+        if not isinstance(stage_data, dict):
+            continue
+        for stage, aliases in stage_aliases.items():
+            for alias in aliases:
+                value = stage_data.get(alias)
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    stages[stage].append(max(0, int(value)))
+                    break
+    return {
+        **_stage_summary(values),
+        "stages": {stage: _stage_summary(item) for stage, item in stages.items()},
+    }
+
+
+def _empty_summary() -> dict[str, Any]:
+    return {
+        "totalTokens": 0, "inputTokens": 0, "outputTokens": 0,
+        "reasoningTokens": 0, "cacheCreationTokens": 0, "cacheReadTokens": 0,
+        "cacheHitRate": 0.0, "totalSessions": 0, "totalTurns": 0,
+        "modelRequestCount": 0, "toolCallCount": 0, "toolErrorRate": 0.0, "modelErrorRate": 0.0,
+        "avgTimeToFirstTokenMs": None, "avgTurnDurationMs": None,
+        "activeDays": 0, "currentStreakDays": 0, "longestSessionMs": 0,
+        "longestStreakDays": 0, "peakDayTokens": 0, "favoriteModel": None,
+    }
+
+
+def _build_heatmap(
+    dates: list[str], daily: dict[str, dict[str, int]], max_tokens: int,
+) -> dict[str, Any]:
+    """ZCode AppUsageHeatmap: consecutive seven-day weeks, padded with nulls."""
+    weeks: list[dict[str, Any]] = []
+    week: list[dict[str, Any] | None] = []
+    for date in dates:
+        bucket = daily.get(date, {})
+        tokens = max(0, int(bucket.get("totalTokens") or 0))
+        ratio = tokens / max_tokens if max_tokens > 0 else 0
+        level = 0 if tokens <= 0 or max_tokens <= 0 else (
+            4 if ratio > 0.75 else 3 if ratio > 0.5 else 2 if ratio > 0.25 else 1
+        )
+        week.append({
+            "date": date,
+            "level": level,
+            "totalTokens": tokens,
+            "turnCount": max(0, int(bucket.get("turnCount") or 0)),
+            "toolCallCount": max(0, int(bucket.get("toolCallCount") or 0)),
+        })
+        if len(week) == 7:
+            weeks.append({"weekIndex": len(weeks), "days": week})
+            week = []
+    if week:
+        while len(week) < 7:
+            week.append(None)
+        weeks.append({"weekIndex": len(weeks), "days": week})
+    return {
+        "startDate": dates[0] if dates else None,
+        "endDate": dates[-1] if dates else None,
+        "maxTokens": max_tokens,
+        "weeks": weeks,
+    }
 
 
 def usage_fact_db_path() -> Path:
@@ -184,6 +537,12 @@ def _open_fact_db(path: Path) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(str(path), timeout=_FACT_DB_TIMEOUT_S)
     connection.execute(f"PRAGMA busy_timeout = {_FACT_BUSY_TIMEOUT_MS}")
+    try:
+        connection.execute("PRAGMA journal_mode = WAL")
+    except sqlite3.Error:
+        # A read-only or exclusively locked file still accepts a best-effort
+        # fact write through the default journal; never fail the caller.
+        pass
     for statement in _FACTS_SCHEMA:
         connection.execute(statement)
     return connection
@@ -191,8 +550,11 @@ def _open_fact_db(path: Path) -> sqlite3.Connection:
 
 def _prune_facts_sqlite(connection: sqlite3.Connection) -> None:
     cutoff = _retention_day_cutoff()
-    for table in _FACT_TABLES:
+    for table in _PRUNED_FACT_TABLES:
         connection.execute(f"DELETE FROM {table} WHERE created_at < ?", (cutoff,))
+    model_cutoff = _model_retention_cutoff()
+    if model_cutoff is not None:
+        connection.execute("DELETE FROM model_usage WHERE started_at < ?", (model_cutoff,))
 
 
 def _write_fact(
@@ -256,6 +618,118 @@ def record_approval_usage(
     ), db_path)
 
 
+def _resolve_model_usage_id(
+    usage_id: str, query_source: str, logical_request_id: str, attempt_index: int,
+) -> str:
+    explicit = _clean_text(usage_id)
+    if explicit:
+        return explicit
+    logical = _clean_text(logical_request_id) or uuid4().hex
+    return f"usage_model_{_clean_text(query_source) or 'conversation'}_{logical}_{max(0, attempt_index)}"
+
+
+def _elapsed_ms_between(started_at: str, finished_at: str) -> int | None:
+    """Milliseconds between two ISO timestamps; ``None`` when either cannot parse."""
+    if not started_at or not finished_at:
+        return None
+    try:
+        start = datetime.fromisoformat(str(started_at).replace("Z", "+00:00"))
+        end = datetime.fromisoformat(str(finished_at).replace("Z", "+00:00"))
+        if start.tzinfo is None:
+            start = start.replace(tzinfo=UTC)
+        if end.tzinfo is None:
+            end = end.replace(tzinfo=UTC)
+        return max(0, int((end - start).total_seconds() * 1000))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _first_token_timestamp(started_at: str, time_to_first_token_ms: int | None) -> str:
+    """Derive ``first_token_at`` from the start mark when only TTFT is known."""
+    if time_to_first_token_ms is None:
+        return ""
+    try:
+        start = datetime.fromisoformat(str(started_at).replace("Z", "+00:00"))
+        if start.tzinfo is None:
+            start = start.replace(tzinfo=UTC)
+        return (start + timedelta(milliseconds=max(0, int(time_to_first_token_ms)))).isoformat(
+            timespec="milliseconds")
+    except (TypeError, ValueError, OverflowError):
+        return ""
+
+
+def record_model_usage(
+    *, usage_id: str = "", model_usage_id: str = "", logical_request_id: str = "",
+    attempt_index: int = 0, session_id: str = "", turn_id: str = "",
+    trace_id: str = "", span_id: str = "", assistant_message_id: str = "",
+    parent_user_message_id: str = "", query_source: str = "conversation",
+    provider_id: str = "", model_id: str = "", variant: str = "", agent: str = "",
+    mode: str = "", task_type: str = "", status: str = "completed",
+    started_at: str | None = None, first_token_at: str | None = None,
+    completed_at: str | None = None, duration_ms: int = 0,
+    time_to_first_token_ms: int | None = None, finish_reason: str = "",
+    tool_call_count: int = 0, input_tokens: int = 0, output_tokens: int = 0,
+    reasoning_tokens: int = 0, cache_creation_input_tokens: int = 0,
+    cache_read_input_tokens: int = 0, provider_total_tokens: int | None = None,
+    computed_total_tokens: int | None = None, retry_count: int = 0,
+    retryable: bool = False, cancelled_by_user: bool = False,
+    context_exceeded: bool = False, error_type: str = "", error_code: str = "",
+    error_message: str = "", raw_usage: Any = None, provider_metadata: Any = None,
+    stage_timings: Any = None, created_at: str | None = None,
+    db_path: str | Path | None = None,
+) -> bool:
+    """Upsert one canonical per-request ``model_usage`` fact, never raising.
+
+    One row is one logical request attempt (attempt index included) and is the
+    source for App Usage aggregation: provider/model, status, TTFT stages,
+    retries and token buckets all live here instead of being inferred from the
+    run-level ``usage_records`` or the turn-dominant summary.
+    """
+    normalized_status = _clean_text(status).lower()
+    if normalized_status not in _MODEL_USAGE_STATUSES:
+        normalized_status = "completed"
+    started = _fact_timestamp(started_at)
+    first_token = _iso_or_empty(first_token_at)
+    completed = _iso_or_empty(completed_at)
+    if not completed and normalized_status != "running":
+        completed = _fact_timestamp()
+    ttft_ms = time_to_first_token_ms
+    if ttft_ms is None:
+        ttft_ms = _elapsed_ms_between(started, first_token)
+    if not first_token and ttft_ms is not None:
+        first_token = _first_token_timestamp(started, ttft_ms)
+    provider_total = (
+        None if provider_total_tokens is None else _clean_ms(provider_total_tokens)
+    )
+    computed_total = (
+        _clean_ms(computed_total_tokens)
+        if computed_total_tokens is not None
+        else _computed_total_tokens(input_tokens, output_tokens, provider_total)
+    )
+    resolved_id = _resolve_model_usage_id(
+        usage_id or model_usage_id, query_source, logical_request_id, attempt_index,
+    )
+    return _write_fact(_MODEL_USAGE_UPSERT, (
+        resolved_id, _clean_text(logical_request_id) or resolved_id,
+        max(0, int(attempt_index or 0)), _clean_text(session_id), _clean_text(turn_id),
+        _clean_text(trace_id), _clean_text(span_id),
+        _clean_text(assistant_message_id), _clean_text(parent_user_message_id),
+        _clean_text(query_source) or "conversation", _clean_text(provider_id),
+        _clean_text(model_id), _clean_text(variant), _clean_text(agent),
+        _clean_text(mode), _clean_text(task_type), normalized_status,
+        started, first_token, completed, _clean_ms(duration_ms),
+        None if ttft_ms is None else _clean_ms(ttft_ms), _clean_text(finish_reason),
+        _clean_ms(tool_call_count), _clean_ms(input_tokens), _clean_ms(output_tokens),
+        _clean_ms(reasoning_tokens), _clean_ms(cache_creation_input_tokens),
+        _clean_ms(cache_read_input_tokens), provider_total, computed_total,
+        _clean_ms(retry_count), _clean_bool(retryable), _clean_bool(cancelled_by_user),
+        _clean_bool(context_exceeded), _clean_text(error_type), _clean_text(error_code),
+        _clean_text(error_message)[:1200], _json_text(raw_usage),
+        _json_text(provider_metadata), _json_text(stage_timings),
+        _fact_timestamp(created_at or started),
+    ), db_path)
+
+
 def _estimate_fact_cost(model: str, input_tokens: int, output_tokens: int) -> float | None:
     """USD estimate for one grouped fact row; ``None`` when the model is unpriced."""
     estimate = estimate_cost(
@@ -265,19 +739,33 @@ def _estimate_fact_cost(model: str, input_tokens: int, output_tokens: int) -> fl
     return float(estimate) if estimate is not None else None
 
 
-def empty_usage_stats(days: int = 7, now: datetime | None = None) -> dict[str, Any]:
+def empty_usage_stats(
+    days: int = 7, now: datetime | None = None, *,
+    range_key: str = "", time_zone: str = "UTC",
+) -> dict[str, Any]:
     """The zero snapshot, used before the ledger exists or an old DB is empty."""
-    start, end, dates = _usage_date_window(days, now=now)
+    tz, tz_name = _resolve_time_zone(time_zone)
+    requested_range = _clean_text(range_key).lower()
+    effective_days = (
+        7 if requested_range == "7d" else 30 if requested_range == "30d"
+        else max(1, int(days or 7))
+    )
+    start, end, dates = _date_range(effective_days, now=now, tz=tz)
     return {
         "source": "agent-db",
         "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "range": {"days": len(dates), "start": start, "end": end},
+        "rangeKey": range_key or f"{len(dates)}d",
+        "timeZone": tz_name,
         "totals": {
             "input_tokens": 0, "output_tokens": 0, "tokens": 0, "cost": 0.0,
             "known_cost": 0.0, "turns": 0, "tools": 0, "tool_errors": 0,
             "tool_duration_ms": 0, "approvals": 0, "approval_wait_ms": 0,
             "approvals_allowed": 0, "approvals_rejected": 0,
-            "avg_turn_latency_ms": 0,
+            "avg_turn_latency_ms": 0, "requests": 0, "model_errors": 0,
+            "avg_ttft_ms": None, "cache_read_tokens": 0, "cache_write_tokens": 0,
+            "reasoning_tokens": 0, "active_days": 0, "current_streak_days": 0,
+            "longest_streak_days": 0, "peak_day_tokens": 0,
         },
         "daily": [{
             "date": date, "models": {},
@@ -286,8 +774,22 @@ def empty_usage_stats(days: int = 7, now: datetime | None = None) -> dict[str, A
                 "turns": 0, "cost": 0.0,
             },
         } for date in dates],
+        "dailyModelUsage": [{"date": date, "models": []} for date in dates],
+        "dailySourceUsage": [{"date": date, "sources": []} for date in dates],
         "models": [],
+        "sources": [],
+        "providers": [],
+        "retention": usage_retention_policy(),
         "tools": [],
+        "summary": _empty_summary(),
+        "heatmap": _build_heatmap(dates, {}, 0),
+        "ttft": {
+            "samples": 0, "avg_ms": None, "p50_ms": None, "p95_ms": None,
+            "stages": {
+                stage: {"samples": 0, "avg_ms": None, "p50_ms": None, "p95_ms": None}
+                for stage in ("queued", "network", "first_content", "decode")
+            },
+        },
         "approvals": {
             "by_decision": [], "allowed": 0, "rejected": 0,
             "cancelled": 0, "unavailable": 0, "wait_ms": 0,
@@ -652,6 +1154,10 @@ class UsageLedger:
             timeout=_DB_INIT_TIMEOUT_S,
         )
         await self._db.execute(f"PRAGMA busy_timeout = {_DB_BUSY_TIMEOUT_MS}")
+        try:
+            await self._db.execute("PRAGMA journal_mode = WAL")
+        except Exception:  # noqa: BLE001 - a read-only test file may reject WAL
+            logger.debug("usage.journal_mode_wal_unavailable", exc_info=True)
         await self._db.execute("""
             CREATE TABLE IF NOT EXISTS usage_records (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -689,15 +1195,19 @@ class UsageLedger:
             await self._db.execute(statement)
         await self._db.commit()
 
-    async def _prune_facts(self, *, retention_days: int = USAGE_FACT_RETENTION_DAYS) -> None:
-        """Idempotent 30-day cleanup; failures are logged, never raised."""
+    async def _prune_facts(self, *, retention_days: int | None = None) -> None:
+        """Idempotent cleanup for legacy facts; model_usage follows its policy."""
         if self._db is None:
             return
         cutoff = _retention_day_cutoff(retention_days)
         try:
-            for table in _FACT_TABLES:
+            for table in _PRUNED_FACT_TABLES:
                 await self._db.execute(
                     f"DELETE FROM {table} WHERE created_at < ?", (cutoff,))
+            model_cutoff = _model_retention_cutoff()
+            if model_cutoff is not None:
+                await self._db.execute(
+                    "DELETE FROM model_usage WHERE started_at < ?", (model_cutoff,))
             await self._db.commit()
         except Exception:  # noqa: BLE001 - retention is opportunistic
             logger.warning("usage.fact_prune_failed", exc_info=True)
@@ -794,181 +1304,665 @@ class UsageLedger:
         except Exception:  # noqa: BLE001
             logger.warning("usage.approval_fact_write_failed", exc_info=True)
 
+    async def record_model_usage(
+        self, *, usage_id: str = "", model_usage_id: str = "",
+        logical_request_id: str = "", attempt_index: int = 0, session_id: str = "",
+        turn_id: str = "", trace_id: str = "", span_id: str = "",
+        assistant_message_id: str = "", parent_user_message_id: str = "",
+        query_source: str = "conversation", provider_id: str = "", model_id: str = "",
+        variant: str = "", agent: str = "", mode: str = "", task_type: str = "",
+        status: str = "completed", started_at: str | None = None,
+        first_token_at: str | None = None, completed_at: str | None = None,
+        duration_ms: int = 0, time_to_first_token_ms: int | None = None,
+        finish_reason: str = "", tool_call_count: int = 0, input_tokens: int = 0,
+        output_tokens: int = 0, reasoning_tokens: int = 0,
+        cache_creation_input_tokens: int = 0, cache_read_input_tokens: int = 0,
+        provider_total_tokens: int | None = None, computed_total_tokens: int | None = None,
+        retry_count: int = 0, retryable: bool = False, cancelled_by_user: bool = False,
+        context_exceeded: bool = False, error_type: str = "", error_code: str = "",
+        error_message: str = "", raw_usage: Any = None, provider_metadata: Any = None,
+        stage_timings: Any = None, created_at: str | None = None,
+    ) -> None:
+        """Upsert one canonical per-request fact; never raises into the kernel."""
+        if self._db is None:
+            return
+        normalized_status = _clean_text(status).lower()
+        if normalized_status not in _MODEL_USAGE_STATUSES:
+            normalized_status = "completed"
+        started = _fact_timestamp(started_at)
+        first_token = _iso_or_empty(first_token_at)
+        completed = _iso_or_empty(completed_at)
+        if not completed and normalized_status != "running":
+            completed = _fact_timestamp()
+        ttft_ms = time_to_first_token_ms
+        if ttft_ms is None:
+            ttft_ms = _elapsed_ms_between(started, first_token)
+        if not first_token and ttft_ms is not None:
+            first_token = _first_token_timestamp(started, ttft_ms)
+        provider_total = (
+            None if provider_total_tokens is None else _clean_ms(provider_total_tokens)
+        )
+        computed_total = (
+            _clean_ms(computed_total_tokens)
+            if computed_total_tokens is not None
+            else _computed_total_tokens(input_tokens, output_tokens, provider_total)
+        )
+        resolved_id = _resolve_model_usage_id(
+            usage_id or model_usage_id, query_source, logical_request_id, attempt_index,
+        )
+        try:
+            await self._db.execute(_MODEL_USAGE_UPSERT, (
+                resolved_id, _clean_text(logical_request_id) or resolved_id,
+                max(0, int(attempt_index or 0)), _clean_text(session_id), _clean_text(turn_id),
+                _clean_text(trace_id), _clean_text(span_id),
+                _clean_text(assistant_message_id), _clean_text(parent_user_message_id),
+                _clean_text(query_source) or "conversation", _clean_text(provider_id),
+                _clean_text(model_id), _clean_text(variant), _clean_text(agent),
+                _clean_text(mode), _clean_text(task_type), normalized_status,
+                started, first_token, completed, _clean_ms(duration_ms),
+                None if ttft_ms is None else _clean_ms(ttft_ms), _clean_text(finish_reason),
+                _clean_ms(tool_call_count), _clean_ms(input_tokens), _clean_ms(output_tokens),
+                _clean_ms(reasoning_tokens), _clean_ms(cache_creation_input_tokens),
+                _clean_ms(cache_read_input_tokens), provider_total, computed_total,
+                _clean_ms(retry_count), _clean_bool(retryable), _clean_bool(cancelled_by_user),
+                _clean_bool(context_exceeded), _clean_text(error_type), _clean_text(error_code),
+                _clean_text(error_message)[:1200], _json_text(raw_usage),
+                _json_text(provider_metadata), _json_text(stage_timings),
+                _fact_timestamp(created_at or started),
+            ))
+            await self._db.commit()
+        except Exception:  # noqa: BLE001 - a fact write never fails the caller
+            logger.warning("usage.model_usage_write_failed", exc_info=True)
+
+    async def model_usage_rows(
+        self, *, days: int | None = 30, model: str | None = None,
+        status: str | None = None, limit: int = 200, newest_first: bool = True,
+    ) -> list[dict[str, Any]]:
+        """Read canonical per-request facts for diagnostics/export (bounded)."""
+        if self._db is None:
+            return []
+        await self._ensure_facts_schema()
+        where: list[str] = []
+        params: list[Any] = []
+        if days is not None and int(days) > 0:
+            where.append("substr(started_at, 1, 10) >= ?")
+            params.append((datetime.now(UTC) - timedelta(days=max(1, int(days)))).date().isoformat())
+        if _clean_text(model):
+            where.append("model_id = ?")
+            params.append(_clean_text(model))
+        if _clean_text(status):
+            where.append("status = ?")
+            params.append(_clean_text(status).lower())
+        sql = "SELECT * FROM model_usage"
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        sql += " ORDER BY started_at " + ("DESC" if newest_first else "ASC")
+        sql += " LIMIT ?"
+        params.append(max(1, min(1000, int(limit))))
+        async with self._db.execute(sql, params) as cursor:
+            rows = [
+                dict(zip((column[0] for column in cursor.description), row))
+                async for row in cursor
+            ]
+        for row in rows:
+            for key in ("raw_usage_json", "provider_metadata_json", "ttft_stage_json"):
+                try:
+                    row[key.removesuffix("_json")] = json.loads(row.get(key) or "{}")
+                except (TypeError, ValueError):
+                    row[key.removesuffix("_json")] = {}
+        return rows
+
     async def stats(
         self, *, days: int = 7, model: str | None = None,
-        now: datetime | None = None,
+        now: datetime | None = None, range_key: str = "", time_zone: str = "UTC",
     ) -> dict[str, Any]:
-        """Snapshot turns, tools and approvals for one short window."""
+        """App Usage snapshot from canonical model_usage plus turn/tool facts.
+
+        ``range_key='all'`` selects every retained model_usage row. The legacy
+        ``days`` argument still defines a relative window and both shapes stay
+        present for older clients.
+        """
+        tz, tz_name = _resolve_time_zone(time_zone)
+        requested_range = _clean_text(range_key).lower()
+        effective_days = (
+            0 if requested_range == "all"
+            else 7 if requested_range == "7d"
+            else 30 if requested_range == "30d"
+            else max(1, int(days or 7))
+        )
         if self._db is None:
-            return empty_usage_stats(days, now=now)
+            return empty_usage_stats(
+                effective_days or 7, now=now,
+                range_key=requested_range or f"{effective_days or 7}d",
+                time_zone=tz_name,
+            )
         await self._ensure_facts_schema()
         await self._prune_facts()
-        start, end, dates = _usage_date_window(days, now=now)
         model_filter = _clean_text(model)
 
-        turn_where = ["substr(created_at, 1, 10) >= ?", "substr(created_at, 1, 10) <= ?"]
-        turn_params: list[Any] = [start, end]
+        earliest = ""
+        if effective_days <= 0:
+            for table, column in (("model_usage", "started_at"), ("turn_usage", "created_at")):
+                clauses = [f"{column} != ''"]
+                params: list[Any] = []
+                if table == "model_usage" and model_filter:
+                    clauses.append("model_id = ?")
+                    params.append(model_filter)
+                if table == "turn_usage" and model_filter:
+                    clauses.append("model = ?")
+                    params.append(model_filter)
+                async with self._db.execute(
+                    f"SELECT MIN({column}) FROM {table} WHERE "
+                    + " AND ".join(clauses), params,
+                ) as cursor:
+                    row = await cursor.fetchone()
+                value = _local_date_key(row[0], tz) if row else ""
+                if value and (not earliest or value < earliest):
+                    earliest = value
+        start, end, dates = _date_range(
+            effective_days, now=now, tz=tz, start_date=earliest or None,
+        )
+        query_end = (datetime.fromisoformat(end).date() + timedelta(days=1)).isoformat()
+        query_start = (datetime.fromisoformat(start).date() - timedelta(days=1)).isoformat()
+
+        turn_where = ["substr(created_at, 1, 10) <= ?"]
+        turn_params: list[Any] = [query_end]
+        if query_start:
+            turn_where.append("substr(created_at, 1, 10) >= ?")
+            turn_params.append(query_start)
         if model_filter:
             turn_where.append("model = ?")
             turn_params.append(model_filter)
-        turn_sql = (
+        async with self._db.execute(
             "SELECT turn_id, conversation_id, model, input_tokens, output_tokens, "
             "latency_ms, status, created_at FROM turn_usage WHERE "
-            + " AND ".join(turn_where)
-        )
-        async with self._db.execute(turn_sql, turn_params) as cursor:
-            turn_rows = [
+            + " AND ".join(turn_where), turn_params,
+        ) as cursor:
+            turn_rows_all = [
                 dict(zip((column[0] for column in cursor.description), row))
                 async for row in cursor
             ]
+        turn_rows = [
+            row for row in turn_rows_all
+            if start <= _local_date_key(row.get("created_at"), tz) <= end
+        ]
 
-        # Tools/approvals inherit a model filter through their parent turn; rows
-        # written without a turn id stay visible when no filter is applied.
-        scoped_turn_clause = "turn_id IN (SELECT turn_id FROM turn_usage WHERE model = ?)"
-        tool_where = ["substr(created_at, 1, 10) >= ?", "substr(created_at, 1, 10) <= ?"]
-        tool_params: list[Any] = [start, end]
+        model_where = ["substr(started_at, 1, 10) <= ?"]
+        model_params: list[Any] = [query_end]
+        if query_start:
+            model_where.append("substr(started_at, 1, 10) >= ?")
+            model_params.append(query_start)
         if model_filter:
-            tool_where.append(scoped_turn_clause)
-            tool_params.append(model_filter)
+            model_where.append("model_id = ?")
+            model_params.append(model_filter)
         async with self._db.execute(
-            "SELECT tool_name, COUNT(*) AS count, SUM(duration_ms) AS duration_ms, "
-            "SUM(CASE WHEN status != 'completed' THEN 1 ELSE 0 END) AS errors "
-            "FROM tool_usage WHERE " + " AND ".join(tool_where)
-            + " GROUP BY tool_name ORDER BY count DESC, tool_name ASC",
+            "SELECT * FROM model_usage WHERE " + " AND ".join(model_where)
+            + " ORDER BY started_at ASC", model_params,
+        ) as cursor:
+            model_rows_all = [
+                dict(zip((column[0] for column in cursor.description), row))
+                async for row in cursor
+            ]
+        model_rows_raw = [
+            row for row in model_rows_all
+            if start <= _local_date_key(row.get("started_at"), tz) <= end
+        ]
+        for row in model_rows_raw:
+            for key in ("raw_usage_json", "provider_metadata_json", "ttft_stage_json"):
+                try:
+                    row[key.removesuffix("_json")] = json.loads(row.get(key) or "{}")
+                except (TypeError, ValueError):
+                    row[key.removesuffix("_json")] = {}
+
+        scoped_turn_ids = {str(row.get("turn_id") or "") for row in turn_rows}
+        tool_where = ["substr(created_at, 1, 10) <= ?"]
+        tool_params: list[Any] = [query_end]
+        if query_start:
+            tool_where.append("substr(created_at, 1, 10) >= ?")
+            tool_params.append(query_start)
+        async with self._db.execute(
+            "SELECT call_id, turn_id, tool_name, duration_ms, status, error_kind, "
+            "created_at FROM tool_usage WHERE " + " AND ".join(tool_where),
             tool_params,
         ) as cursor:
-            raw_tools = [
+            tool_rows_all = [
                 dict(zip((column[0] for column in cursor.description), row))
                 async for row in cursor
             ]
+        tool_rows_raw = [
+            row for row in tool_rows_all
+            if start <= _local_date_key(row.get("created_at"), tz) <= end
+            and (not model_filter or str(row.get("turn_id") or "") in scoped_turn_ids)
+        ]
 
-        approval_where = ["substr(created_at, 1, 10) >= ?", "substr(created_at, 1, 10) <= ?"]
-        approval_params: list[Any] = [start, end]
-        if model_filter:
-            approval_where.append(scoped_turn_clause)
-            approval_params.append(model_filter)
+        approval_where = ["substr(created_at, 1, 10) <= ?"]
+        approval_params: list[Any] = [query_end]
+        if query_start:
+            approval_where.append("substr(created_at, 1, 10) >= ?")
+            approval_params.append(query_start)
         async with self._db.execute(
-            "SELECT decision, COUNT(*) AS count, SUM(wait_ms) AS wait_ms "
-            "FROM approval_usage WHERE " + " AND ".join(approval_where)
-            + " GROUP BY decision ORDER BY count DESC, decision ASC",
+            "SELECT approval_id, turn_id, tool_name, decision, wait_ms, created_at "
+            "FROM approval_usage WHERE " + " AND ".join(approval_where),
             approval_params,
         ) as cursor:
-            raw_approvals = [
+            approval_rows_all = [
                 dict(zip((column[0] for column in cursor.description), row))
                 async for row in cursor
             ]
+        approval_rows_raw = [
+            row for row in approval_rows_all
+            if start <= _local_date_key(row.get("created_at"), tz) <= end
+            and (not model_filter or str(row.get("turn_id") or "") in scoped_turn_ids)
+        ]
 
         daily_models: dict[str, dict[str, dict[str, Any]]] = {}
+        daily_model_requests: dict[str, dict[str, dict[str, Any]]] = {}
         model_totals: dict[str, dict[str, Any]] = {}
-        turn_input = turn_output = latency_total = 0
+        daily_turns: dict[str, int] = {}
+        daily_tool_counts: dict[str, int] = {}
+        turn_input = turn_output = latency_total = completed_latency = 0
+        turn_daily: dict[str, dict[str, int]] = {}
         for row in turn_rows:
             row_input = _clean_ms(row.get("input_tokens"))
             row_output = _clean_ms(row.get("output_tokens"))
             row_model = _clean_text(row.get("model")) or "(unknown)"
-            row_date = str(row.get("created_at") or "")[:10]
+            row_date = _local_date_key(row.get("created_at"), tz)
+            row_latency = _clean_ms(row.get("latency_ms"))
             turn_input += row_input
             turn_output += row_output
-            latency_total += _clean_ms(row.get("latency_ms"))
+            latency_total += row_latency
+            if str(row.get("status") or "") == "completed":
+                completed_latency += row_latency
+            daily_turns[row_date] = daily_turns.get(row_date, 0) + 1
             bucket = daily_models.setdefault(row_date, {}).setdefault(
                 row_model, {"input_tokens": 0, "output_tokens": 0, "turns": 0})
             bucket["input_tokens"] += row_input
             bucket["output_tokens"] += row_output
             bucket["turns"] += 1
             total = model_totals.setdefault(
-                row_model, {"input_tokens": 0, "output_tokens": 0, "turns": 0})
+                row_model, {
+                    "input_tokens": 0, "output_tokens": 0, "turns": 0,
+                    "requests": 0, "reasoning_tokens": 0,
+                    "cache_read_tokens": 0, "cache_write_tokens": 0,
+                    "total_tokens": 0, "turn_ids": set(),
+                })
             total["input_tokens"] += row_input
             total["output_tokens"] += row_output
             total["turns"] += 1
+            if str(row.get("turn_id") or ""):
+                total["turn_ids"].add(str(row.get("turn_id")))
+            turn_daily.setdefault(row_date, {})
+            turn_daily[row_date][row_model] = (
+                turn_daily[row_date].get(row_model, 0) + 1)
+
+        has_model_usage = bool(model_rows_raw)
+        fallback_model_totals = model_totals
+        if has_model_usage:
+            # The per-request rows are authoritative; the turn loop only fed
+            # the fallback path and per-day turn counts above.
+            model_totals = {}
+        model_input = model_output = model_reasoning = 0
+        model_cache_read = model_cache_write = model_total = 0
+        # App Usage "source" = the query_source that asked for the request
+        # (conversation/subagent/automation/...). Provider is the endpoint
+        # identity. Both are per-request facts, so this breakdown is exact.
+        source_totals: dict[str, dict[str, Any]] = {}
+        provider_totals: dict[str, dict[str, Any]] = {}
+        daily_source_requests: dict[str, dict[str, dict[str, int]]] = {}
+        for row in model_rows_raw:
+            row_model = _clean_text(row.get("model_id")) or "(unknown)"
+            row_date = _local_date_key(row.get("started_at"), tz)
+            row_input = _clean_ms(row.get("input_tokens"))
+            row_output = _clean_ms(row.get("output_tokens"))
+            row_total = _clean_ms(row.get("computed_total_tokens"))
+            if not row_total:
+                row_total = row_input + row_output
+            model_input += row_input
+            model_output += row_output
+            model_reasoning += _clean_ms(row.get("reasoning_tokens"))
+            model_cache_read += _clean_ms(row.get("cache_read_input_tokens"))
+            model_cache_write += _clean_ms(row.get("cache_creation_input_tokens"))
+            model_total += row_total
+            total = model_totals.setdefault(
+                row_model, {
+                    "input_tokens": 0, "output_tokens": 0, "turns": 0,
+                    "requests": 0, "reasoning_tokens": 0,
+                    "cache_read_tokens": 0, "cache_write_tokens": 0,
+                    "total_tokens": 0, "turn_ids": set(), "errors": 0,
+                })
+            total["input_tokens"] += row_input
+            total["output_tokens"] += row_output
+            total["tokens"] = total.get("tokens", 0) + row_total
+            total["total_tokens"] += row_total
+            total["requests"] += 1
+            total["reasoning_tokens"] += _clean_ms(row.get("reasoning_tokens"))
+            total["cache_read_tokens"] += _clean_ms(row.get("cache_read_input_tokens"))
+            total["cache_write_tokens"] += _clean_ms(row.get("cache_creation_input_tokens"))
+            if str(row.get("turn_id") or ""):
+                total["turn_ids"].add(str(row.get("turn_id")))
+            if str(row.get("status") or "") == "error":
+                total["errors"] += 1
+            requests = daily_model_requests.setdefault(row_date, {}).setdefault(
+                row_model, {"totalTokens": 0, "requests": 0, "input_tokens": 0,
+                            "output_tokens": 0})
+            requests["totalTokens"] += row_total
+            requests["requests"] += 1
+            requests["input_tokens"] += row_input
+            requests["output_tokens"] += row_output
+            row_source = _clean_text(row.get("query_source")) or "conversation"
+            row_provider = _clean_text(row.get("provider_id")) or "(unknown)"
+            for bucket, name in ((source_totals, row_source), (provider_totals, row_provider)):
+                item = bucket.setdefault(name, {
+                    "tokens": 0, "input_tokens": 0, "output_tokens": 0,
+                    "requests": 0, "errors": 0,
+                })
+                item["tokens"] += row_total
+                item["input_tokens"] += row_input
+                item["output_tokens"] += row_output
+                item["requests"] += 1
+                if str(row.get("status") or "") == "error":
+                    item["errors"] += 1
+            day_source = daily_source_requests.setdefault(row_date, {}).setdefault(
+                row_source, {"totalTokens": 0, "requests": 0})
+            day_source["totalTokens"] += row_total
+            day_source["requests"] += 1
+
+        if has_model_usage:
+            for name, values in fallback_model_totals.items():
+                if name not in model_totals:
+                    model_totals[name] = values
+
+        for row in tool_rows_raw:
+            row_date = _local_date_key(row.get("created_at"), tz)
+            daily_tool_counts[row_date] = daily_tool_counts.get(row_date, 0) + 1
 
         daily: list[dict[str, Any]] = []
+        heatmap_daily: dict[str, dict[str, int]] = {}
         for date in dates:
             entries = daily_models.get(date, {})
-            day_input = day_output = 0
-            day_turns = 0
+            rendered_models: dict[str, dict[str, Any]] = {}
+            day_input = day_output = day_turns = 0
             day_known_cost = 0.0
             day_unpriced = False
-            rendered_models: dict[str, dict[str, Any]] = {}
-            for entry_model in sorted(entries):
-                values = entries[entry_model]
-                cost = _estimate_fact_cost(
-                    entry_model, values["input_tokens"], values["output_tokens"])
-                rendered = {
-                    "input_tokens": values["input_tokens"],
-                    "output_tokens": values["output_tokens"],
-                    "tokens": values["input_tokens"] + values["output_tokens"],
-                    "turns": values["turns"],
+            model_day = daily_model_requests.get(date, {})
+            for entry_model in sorted(set(entries) | set(model_day)):
+                if has_model_usage and entry_model in model_day:
+                    values = model_day[entry_model]
+                    input_tokens = values["input_tokens"]
+                    output_tokens = values["output_tokens"]
+                    tokens = values["totalTokens"]
+                    requests = values["requests"]
+                    turns = turn_daily.get(date, {}).get(entry_model, 0)
+                else:
+                    values = entries.get(entry_model, {"input_tokens": 0, "output_tokens": 0, "turns": 0})
+                    input_tokens = values["input_tokens"]
+                    output_tokens = values["output_tokens"]
+                    tokens = input_tokens + output_tokens
+                    requests = 0
+                    turns = values["turns"]
+                cost = _estimate_fact_cost(entry_model, input_tokens, output_tokens)
+                rendered_models[entry_model] = {
+                    "input_tokens": input_tokens,
+                    "output_tokens": output_tokens,
+                    "tokens": tokens,
+                    "turns": turns,
+                    "requests": requests,
                     "cost": cost,
                 }
                 if cost is None:
                     day_unpriced = True
                 else:
                     day_known_cost += cost
-                rendered_models[entry_model] = rendered
-                day_input += values["input_tokens"]
-                day_output += values["output_tokens"]
-                day_turns += values["turns"]
+                day_input += input_tokens
+                day_output += output_tokens
+                day_turns += turns
+            day_tokens = sum(item["tokens"] for item in rendered_models.values())
             daily.append({
                 "date": date,
                 "models": rendered_models,
                 "totals": {
                     "input_tokens": day_input,
                     "output_tokens": day_output,
-                    "tokens": day_input + day_output,
+                    "tokens": day_tokens,
                     "turns": day_turns,
                     "cost": None if day_unpriced else round(day_known_cost, 6),
                 },
             })
+            heatmap_daily[date] = {
+                "totalTokens": day_tokens,
+                "turnCount": daily_turns.get(date, 0),
+                "toolCallCount": daily_tool_counts.get(date, 0),
+            }
 
         model_rows: list[dict[str, Any]] = []
         total_known_cost = 0.0
         total_unpriced = False
         for entry_model in sorted(
-            model_totals, key=lambda name: -(model_totals[name]["input_tokens"]
-                                           + model_totals[name]["output_tokens"]),
+            model_totals, key=lambda name: -int(model_totals[name].get("total_tokens", 0)),
         ):
             values = model_totals[entry_model]
+            input_tokens = values["input_tokens"]
+            output_tokens = values["output_tokens"]
+            tokens = values.get("total_tokens") or input_tokens + output_tokens
             cost = _estimate_fact_cost(
-                entry_model, values["input_tokens"], values["output_tokens"])
+                entry_model, input_tokens, output_tokens)
             if cost is None:
                 total_unpriced = True
             else:
                 total_known_cost += cost
             model_rows.append({
                 "model": entry_model,
-                "input_tokens": values["input_tokens"],
-                "output_tokens": values["output_tokens"],
-                "tokens": values["input_tokens"] + values["output_tokens"],
-                "turns": values["turns"],
+                "modelId": entry_model,
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+                "tokens": tokens,
+                "totalTokens": tokens,
+                "turns": values["turns"] or len(values.get("turn_ids") or ()),
+                "requests": values["requests"],
+                "requestCount": values["requests"],
+                "errors": values.get("errors", 0),
+                "errorRate": (
+                    values.get("errors", 0) / values["requests"]
+                    if values["requests"] else 0.0),
+                "errorCount": values.get("errors", 0),
+                "reasoning_tokens": values["reasoning_tokens"],
+                "cache_read_tokens": values["cache_read_tokens"],
+                "cache_write_tokens": values["cache_write_tokens"],
                 "cost": cost,
             })
+        model_total_tokens = sum(int(row["totalTokens"]) for row in model_rows)
+        for row in model_rows:
+            row["share"] = (
+                row["totalTokens"] / model_total_tokens if model_total_tokens else 0.0
+            )
 
+        source_rows: list[dict[str, Any]] = []
+        for name, values in sorted(
+            source_totals.items(), key=lambda pair: (-pair[1]["tokens"], pair[0]),
+        ):
+            source_rows.append({
+                "source": name,
+                "tokens": values["tokens"],
+                "input_tokens": values["input_tokens"],
+                "output_tokens": values["output_tokens"],
+                "requests": values["requests"],
+                "errors": values["errors"],
+                "share": (values["tokens"] / model_total_tokens
+                          if model_total_tokens else 0.0),
+            })
+        provider_rows: list[dict[str, Any]] = []
+        for name, values in sorted(
+            provider_totals.items(), key=lambda pair: (-pair[1]["tokens"], pair[0]),
+        ):
+            provider_rows.append({
+                "provider": name,
+                "tokens": values["tokens"],
+                "input_tokens": values["input_tokens"],
+                "output_tokens": values["output_tokens"],
+                "requests": values["requests"],
+                "errors": values["errors"],
+                "share": (values["tokens"] / model_total_tokens
+                          if model_total_tokens else 0.0),
+            })
+        daily_source_usage = [
+            {
+                "date": date,
+                "sources": [
+                    {"source": source, **values}
+                    for source, values in sorted(
+                        daily_source_requests.get(date, {}).items(),
+                        key=lambda pair: (-pair[1]["totalTokens"], pair[0]),
+                    )
+                ],
+            }
+            for date in dates
+        ]
+
+        tool_totals: dict[str, dict[str, Any]] = {}
+        for row in tool_rows_raw:
+            name = str(row.get("tool_name") or "(unknown)")
+            item = tool_totals.setdefault(name, {"count": 0, "duration_ms": 0, "errors": 0})
+            item["count"] += 1
+            item["duration_ms"] += _clean_ms(row.get("duration_ms"))
+            if str(row.get("status") or "") != "completed":
+                item["errors"] += 1
         tool_rows = []
-        for row in raw_tools:
-            count = int(row.get("count") or 0)
-            duration = _clean_ms(row.get("duration_ms"))
+        for name, item in sorted(
+            tool_totals.items(), key=lambda entry: (-entry[1]["count"], entry[0]),
+        ):
+            count = item["count"]
+            duration = item["duration_ms"]
             tool_rows.append({
-                "tool_name": str(row.get("tool_name") or "(unknown)"),
+                "tool_name": name,
+                "toolName": name,
                 "count": count,
+                "callCount": count,
                 "duration_ms": duration,
                 "avg_duration_ms": round(duration / count) if count else 0,
-                "errors": int(row.get("errors") or 0),
+                "avgDurationMs": round(duration / count) if count else None,
+                "errors": item["errors"],
+                "errorCount": item["errors"],
+                "errorRate": item["errors"] / count if count else 0.0,
             })
 
-        approval_rows = [{
-            "decision": str(row.get("decision") or "(unknown)"),
-            "count": int(row.get("count") or 0),
-            "wait_ms": _clean_ms(row.get("wait_ms")),
-        } for row in raw_approvals]
+        approval_rows: list[dict[str, Any]] = []
+        for row in approval_rows_raw:
+            decision = str(row.get("decision") or "(unknown)")
+            existing = next(
+                (item for item in approval_rows if item["decision"] == decision), None)
+            if existing is None:
+                existing = {"decision": decision, "count": 0, "wait_ms": 0}
+                approval_rows.append(existing)
+            existing["count"] += 1
+            existing["wait_ms"] += _clean_ms(row.get("wait_ms"))
+        approval_rows.sort(key=lambda item: (-item["count"], item["decision"]))
         approval_by_decision = {row["decision"]: row["count"] for row in approval_rows}
+
+        summary_tokens = model_total if has_model_usage else turn_input + turn_output
+        summary_input = model_input if has_model_usage else turn_input
+        summary_output = model_output if has_model_usage else turn_output
+        cache_denominator = summary_input if summary_input > 0 else (
+            model_cache_read + model_cache_write)
+        active_days = sum(
+            1 for bucket in heatmap_daily.values() if bucket["totalTokens"] > 0)
+        current_streak = longest_streak = 0
+        running = 0
+        broken = False
+        for date in reversed(dates):
+            if heatmap_daily.get(date, {}).get("totalTokens", 0) > 0:
+                running += 1
+                longest_streak = max(longest_streak, running)
+                if not broken:
+                    current_streak += 1
+            else:
+                if not broken:
+                    broken = True
+                running = 0
+        session_latency: dict[str, int] = {}
+        for row in turn_rows:
+            if str(row.get("status") or "") != "completed":
+                continue
+            conversation = str(row.get("conversation_id") or "")
+            session_latency[conversation] = (
+                session_latency.get(conversation, 0) + _clean_ms(row.get("latency_ms")))
+        ttft = aggregate_ttft(model_rows_raw)
+        favorite = model_rows[0] if model_rows else None
+        summary = {
+            "totalTokens": summary_tokens,
+            "inputTokens": summary_input,
+            "outputTokens": summary_output,
+            "reasoningTokens": model_reasoning,
+            "cacheCreationTokens": model_cache_write,
+            "cacheReadTokens": model_cache_read,
+            "cacheHitRate": (
+                model_cache_read / cache_denominator if cache_denominator > 0 else 0.0
+            ),
+            "totalSessions": len({
+                str(row.get("conversation_id") or "") for row in turn_rows
+            } - {""}) if turn_rows else len({
+                str(row.get("session_id") or "") for row in model_rows_raw
+            } - {""}),
+            "totalTurns": len(turn_rows) if turn_rows else len({
+                (str(row.get("session_id") or ""), str(row.get("turn_id") or ""))
+                for row in model_rows_raw
+            }),
+            "toolCallCount": sum(row["count"] for row in tool_rows),
+            "toolErrorRate": (
+                sum(row["errors"] for row in tool_rows) / sum(row["count"] for row in tool_rows)
+                if sum(row["count"] for row in tool_rows) else 0.0
+            ),
+            "modelErrorRate": (
+                sum(1 for row in model_rows_raw if str(row.get("status")) == "error")
+                / len(model_rows_raw) if model_rows_raw else 0.0
+            ),
+            "modelRequestCount": len(model_rows_raw),
+            "avgTimeToFirstTokenMs": ttft["avg_ms"],
+            "avgTurnDurationMs": (
+                round(completed_latency / max(1, sum(
+                    1 for row in turn_rows if str(row.get("status")) == "completed")))
+                if any(str(row.get("status")) == "completed" for row in turn_rows) else None
+            ),
+            "activeDays": active_days,
+            "currentStreakDays": current_streak,
+            "longestSessionMs": max(session_latency.values(), default=0),
+            "longestStreakDays": longest_streak,
+            "peakDayTokens": max(
+                (bucket["totalTokens"] for bucket in heatmap_daily.values()), default=0),
+            "favoriteModel": (
+                {
+                    "modelId": favorite["modelId"],
+                    "totalTokens": favorite["totalTokens"],
+                    "share": favorite["share"],
+                } if favorite else None
+            ),
+        }
+
+        daily_model_usage = []
+        for index, date in enumerate(dates):
+            if has_model_usage:
+                model_day = daily_model_requests.get(date, {})
+                entries = [
+                    {"modelId": model, "totalTokens": values["totalTokens"]}
+                    for model, values in model_day.items()
+                ]
+            else:
+                entries = [
+                    {"modelId": model, "totalTokens": item["tokens"]}
+                    for model, item in (daily[index].get("models") or {}).items()
+                ]
+            entries.sort(key=lambda item: -int(item["totalTokens"]))
+            daily_model_usage.append({"date": date, "models": entries})
 
         return {
             "source": "agent-db",
             "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
             "range": {"days": len(dates), "start": start, "end": end},
+            "rangeKey": requested_range or f"{len(dates)}d",
+            "timeZone": tz_name,
             "totals": {
-                "input_tokens": turn_input,
-                "output_tokens": turn_output,
-                "tokens": turn_input + turn_output,
+                "input_tokens": summary_input,
+                "output_tokens": summary_output,
+                "tokens": summary_tokens,
                 "cost": None if total_unpriced else round(total_known_cost, 6),
                 "known_cost": round(total_known_cost, 6),
                 "turns": len(turn_rows),
@@ -981,10 +1975,32 @@ class UsageLedger:
                 "approvals_rejected": approval_by_decision.get("rejected", 0),
                 "avg_turn_latency_ms": (
                     round(latency_total / len(turn_rows)) if turn_rows else 0),
+                "requests": len(model_rows_raw),
+                "model_errors": sum(
+                    1 for row in model_rows_raw if str(row.get("status")) == "error"),
+                "avg_ttft_ms": ttft["avg_ms"],
+                "cache_read_tokens": model_cache_read,
+                "cache_write_tokens": model_cache_write,
+                "reasoning_tokens": model_reasoning,
+                "active_days": active_days,
+                "current_streak_days": current_streak,
+                "longest_streak_days": longest_streak,
+                "peak_day_tokens": summary["peakDayTokens"],
             },
             "daily": daily,
+            "dailyModelUsage": daily_model_usage,
+            "dailySourceUsage": daily_source_usage,
             "models": model_rows,
+            "sources": source_rows,
+            "providers": provider_rows,
+            "retention": usage_retention_policy(),
             "tools": tool_rows,
+            "summary": summary,
+            "heatmap": _build_heatmap(
+                dates, heatmap_daily,
+                max((bucket["totalTokens"] for bucket in heatmap_daily.values()), default=0),
+            ),
+            "ttft": ttft,
             "approvals": {
                 "by_decision": approval_rows,
                 "allowed": approval_by_decision.get("allowed-once", 0),

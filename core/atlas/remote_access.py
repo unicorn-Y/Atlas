@@ -197,6 +197,7 @@ def create_remote_session(
     principal: Principal | Mapping[str, Any] | None = None,
     grants: Iterable[Mapping[str, Any]] | None = None,
     label: str | None = None,
+    client_mode: str = "mobile-replayable",
 ) -> dict[str, Any]:
     """Mint one bearer session.
 
@@ -208,9 +209,16 @@ def create_remote_session(
 
     if not 60 <= ttl_seconds <= 24 * 60 * 60:
         raise ValueError("Remote access lifetime must be between 1 minute and 24 hours")
+    from atlas.remote.delivery import DeliveryProfileError, normalize_client_mode
+
+    try:
+        mode = normalize_client_mode(client_mode)
+    except DeliveryProfileError as exc:
+        raise ValueError(str(exc)) from exc
     token = secrets.token_urlsafe(32)
     session_id = secrets.token_hex(12)
-    expires_at = int(time.time()) + ttl_seconds
+    now = int(time.time())
+    expires_at = now + ttl_seconds
     normalized_grants = _normalize_grants(grants)
     if principal is None:
         principal_value = (
@@ -224,6 +232,9 @@ def create_remote_session(
         "token_hash": hashlib.sha256(token.encode()).hexdigest(),
         "expires_at": expires_at,
         "principal": principal_value.as_dict(),
+        "created_at": now,
+        "generation": 1,
+        "client_mode": mode,
     }
     if normalized_grants:
         row["grants"] = normalized_grants
@@ -245,6 +256,10 @@ def create_remote_session(
         "expires_at": expires_at,
         "principal": principal_value.as_dict(),
         "grants": normalized_grants,
+        "created_at": now,
+        "generation": 1,
+        "client_mode": mode,
+        "label": row.get("label"),
     }
 
 
@@ -334,6 +349,74 @@ def is_remote_session_token(token: str | None) -> bool:
         )
 
 
+def session_id_for_token(token: str | None) -> str | None:
+    """Return the persisted session id behind one bearer, or ``None``.
+
+    This distinguishes a legacy owner-principal mobile bearer from the desktop
+    API token: the former still has a session row and therefore a generation.
+    """
+
+    if not token or len(token) > 256:
+        return None
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    now = int(time.time())
+    with _LOCK:
+        sessions = _read().get("sessions", {})
+        for session_id, row in sessions.items():
+            if not isinstance(row, dict) or int(row.get("expires_at", 0)) <= now:
+                continue
+            if secrets.compare_digest(str(row.get("token_hash", "")), digest):
+                return str(session_id)
+    return None
+
+
+def session_generation(session_id: str | None) -> int:
+    row = _session_record(session_id)
+    if row is None:
+        return 0
+    try:
+        return max(1, int(row.get("generation", 1)))
+    except (TypeError, ValueError):
+        return 1
+
+
+def _session_public(session_id: str, row: Mapping[str, Any]) -> dict[str, Any]:
+    principal = row.get("principal") or {"kind": OWNER_KIND}
+    grants = row.get("grants") or []
+    try:
+        generation = max(1, int(row.get("generation", 1)))
+    except (TypeError, ValueError):
+        generation = 1
+    return {
+        "session_id": str(session_id),
+        "remoteSessionId": str(session_id),
+        "principal": dict(principal) if isinstance(principal, Mapping) else {"kind": OWNER_KIND},
+        "label": str(row.get("label") or "") or None,
+        "created_at": int(row.get("created_at", 0) or 0),
+        "expires_at": int(row.get("expires_at", 0) or 0),
+        "generation": generation,
+        "client_mode": str(row.get("client_mode") or "mobile-replayable"),
+        "clientMode": str(row.get("client_mode") or "mobile-replayable"),
+        "grants_count": len(grants) if isinstance(grants, list) else 0,
+        "limited": (principal or {}).get("kind", OWNER_KIND) != OWNER_KIND,
+    }
+
+
+def list_remote_sessions() -> list[dict[str, Any]]:
+    """Sanitized view of every live bearer session (never the token/hash)."""
+
+    now = int(time.time())
+    with _LOCK:
+        sessions = _read().get("sessions", {})
+        rows = [
+            (str(session_id), row)
+            for session_id, row in sessions.items()
+            if isinstance(row, dict) and int(row.get("expires_at", 0)) > now
+        ]
+    rows.sort(key=lambda item: (int(item[1].get("created_at", 0) or 0), item[0]))
+    return [_session_public(session_id, row) for session_id, row in rows]
+
+
 def _session_record(session_id: str | None) -> dict[str, Any] | None:
     if not session_id:
         return None
@@ -372,6 +455,11 @@ def update_session_grants(
         if not isinstance(row, dict) or int(row.get("expires_at", 0)) <= int(time.time()):
             return False
         row["grants"] = normalized
+        try:
+            row["generation"] = max(1, int(row.get("generation", 1))) + 1
+        except (TypeError, ValueError):
+            row["generation"] = 2
+        row["updated_at"] = int(time.time())
         data["sessions"][str(session_id)] = row
         _write(data)
         principal = _principal(row.get("principal") or {"kind": OWNER_KIND})
@@ -416,6 +504,7 @@ def remote_access_status() -> dict[str, Any]:
         "active_sessions": len(active),
         "limited_sessions": len(limited),
         "latest_expiry": max((int(row["expires_at"]) for row in active), default=None),
+        "sessions": list_remote_sessions(),
     }
 
 
@@ -900,11 +989,12 @@ async def follow(
 # answers with a snapshot (and the page reloads the stored transcript) instead
 # of pretending it can replay history it no longer holds.
 
-REPLAY_MAX_EVENTS = 256
+REPLAY_MAX_EVENTS = 2000
 REPLAY_MAX_BYTES = 1_000_000
 REPLAY_MAX_CONVERSATIONS = 512
 REPLAY_IDLE_TTL = 30 * 60.0
 REPLAY_SUBSCRIBER_QUEUE = 512
+REPLAY_DELIVERY_PROFILE = "mobile-replayable"
 
 
 @dataclass(slots=True)
@@ -919,6 +1009,8 @@ class _ConversationReplay:
     next_sequence: int = 1
     bytes: int = 0
     last_active: float = 0.0
+    #: Producer event id → sequence, for idempotent retries and duplicate fan-out.
+    event_sequences: dict[str, int] = field(default_factory=dict)
 
 
 class ReplayFollower:
@@ -999,10 +1091,12 @@ class ReplayLog:
     # -- append ---------------------------------------------------------
     def append(
         self, conversation_id: str, event: str, data: Mapping[str, Any] | None = None,
+        event_id: str | None = None,
     ) -> dict[str, Any]:
         cid = str(conversation_id or "").strip()[:256]
         if not cid:
             raise ValueError("replay event needs a conversation id")
+        identifier = str(event_id or "").strip()[:256] or None
         now = self.clock()
         with self._lock:
             self._prune_locked(now)
@@ -1011,17 +1105,31 @@ class ReplayLog:
                 entry = _ConversationReplay(last_active=now)
                 self._entries[cid] = entry
                 self._evict_conversations_locked()
+            if identifier is not None:
+                duplicate_sequence = entry.event_sequences.get(identifier)
+                if duplicate_sequence is not None:
+                    original = next(
+                        (item.frame for item in entry.frames
+                         if int(item.frame.get("sequence") or 0) == duplicate_sequence),
+                        None,
+                    )
+                    if original is not None:
+                        return {**original, "duplicate": True}
             sequence = entry.next_sequence
             entry.next_sequence += 1
             frame: dict[str, Any] = {
                 "type": "event",
                 "mode": "replayable",
+                "delivery_profile": REPLAY_DELIVERY_PROFILE,
                 "conversation_id": cid,
                 "event": str(event),
                 "data": dict(data or {}),
                 "sequence": sequence,
                 "timestamp": now,
             }
+            if identifier is not None:
+                frame["event_id"] = identifier
+                entry.event_sequences[identifier] = sequence
             size = _frame_bytes(frame)
             entry.frames.append(_BufferedEvent(frame, size))
             entry.bytes += size
@@ -1031,6 +1139,9 @@ class ReplayLog:
             ):
                 evicted = entry.frames.popleft()
                 entry.bytes = max(0, entry.bytes - evicted.size)
+                evicted_id = str(evicted.frame.get("event_id") or "")
+                if evicted_id:
+                    entry.event_sequences.pop(evicted_id, None)
                 if not entry.frames:
                     break
             followers = tuple(self._subscribers.get(cid, ()))
@@ -1067,6 +1178,7 @@ class ReplayLog:
                 return {
                     "type": "snapshot",
                     "mode": "replayable",
+                    "delivery_profile": REPLAY_DELIVERY_PROFILE,
                     "conversation_id": cid,
                     "watermark": 0,
                     "oldest_sequence": 0,
@@ -1105,6 +1217,7 @@ class ReplayLog:
             return {
                 "type": "replay",
                 "mode": "replayable",
+                "delivery_profile": REPLAY_DELIVERY_PROFILE,
                 "conversation_id": cid,
                 "from_sequence": effective,
                 "next_sequence": (
@@ -1115,6 +1228,7 @@ class ReplayLog:
                 "events": selected,
                 "gap": False,
                 "has_more": has_more,
+                "tail_window_rows": len(selected),
                 "generated_at": now,
             }
 
@@ -1129,6 +1243,7 @@ class ReplayLog:
                 return {
                     "type": "snapshot",
                     "mode": "replayable",
+                    "delivery_profile": REPLAY_DELIVERY_PROFILE,
                     "conversation_id": cid,
                     "watermark": 0,
                     "oldest_sequence": 0,
@@ -1163,6 +1278,7 @@ class ReplayLog:
         return {
             "type": "snapshot",
             "mode": "replayable",
+            "delivery_profile": REPLAY_DELIVERY_PROFILE,
             "conversation_id": cid,
             "watermark": latest,
             "oldest_sequence": oldest,
@@ -1172,6 +1288,7 @@ class ReplayLog:
             "requested_after": after,
             "reset": bool(reset),
             "has_more": False,
+            "tail_window_rows": len(tail),
             "generated_at": now,
         }
 
@@ -1285,10 +1402,16 @@ _REPLAY = ReplayLog()
 
 def replay_append(
     conversation_id: str, event: str, data: Mapping[str, Any] | None = None,
+    event_id: str | None = None,
 ) -> dict[str, Any]:
-    """Append one redacted run event to its conversation tail."""
+    """Append one redacted run event to its conversation tail.
 
-    return _REPLAY.append(conversation_id, event, data)
+    A repeated producer ``event_id`` returns the original sequence-numbered
+    frame with ``duplicate=True`` instead of appending a second copy, so a
+    client retry/relay redelivery cannot show one run event twice.
+    """
+
+    return _REPLAY.append(conversation_id, event, data, event_id)
 
 
 def replay_resume(
@@ -1382,6 +1505,14 @@ def _reset_state_for_tests() -> None:
         _REPORTED.clear()
         _FOLLOWERS.clear()
     _ensure_session_policy()
+    try:
+        from atlas.remote import attachments as _attachments
+        from atlas.remote import connections as _connections
+
+        _connections.registry.clear()
+        _attachments.registry.clear()
+    except ImportError:  # pragma: no cover - remote package is always available
+        pass
 
 
 _ensure_session_policy()

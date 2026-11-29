@@ -5,8 +5,9 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 
-from atlas.remote_tasks import RemoteTaskStore
 from atlas.api.wsl_policy_router import parse_managed_workspace, probe_managed_workspace
+from atlas.remote.workspace import workspace_scope
+from atlas.remote_tasks import RemoteTaskStore
 
 router = APIRouter(prefix="/api/remote-tasks", tags=["remote-tasks"])
 _store = RemoteTaskStore()
@@ -27,6 +28,19 @@ def _offline_error(exc: BaseException) -> HTTPException:
     return HTTPException(status_code=503, detail={
         "code": "remote-workspace/offline", "message": str(exc), "retryable": True,
     })
+
+
+def _task_scope(workspace: str, body: dict[str, Any]) -> dict[str, Any]:
+    """Optional remoteSessionId/generation for a task's workspace address."""
+
+    try:
+        return workspace_scope(
+            workspace,
+            remote_session_id=body.get("remote_session_id") or body.get("remoteSessionId"),
+            generation=body.get("generation", 0),
+        ).as_dict()
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 def start_remote_tasks() -> None:
@@ -107,9 +121,20 @@ async def create_task(body: dict[str, Any]) -> dict[str, Any]:
                 identity = await _workspace_identity(str(environment["workspace"]), verify_online=True)
             except (ConnectionError, OSError, RuntimeError, ValueError) as exc:
                 raise _offline_error(exc) from exc
+            scope = _task_scope(str(environment["workspace"]), body)
+            identity = {
+                **(identity or {}),
+                "remoteSessionId": scope["remoteSessionId"],
+                "generation": scope["generation"],
+                "scopeKey": scope["scopeKey"],
+            }
         else:
             identity = None
-        return {"task": await _store.create_task(body), "workspaceIdentity": identity}
+        return {
+            "task": await _store.create_task(body),
+            "workspaceIdentity": identity,
+            "workspaceScope": scope if environment and environment.get("workspace") else None,
+        }
     except HTTPException:
         raise
     except ValueError as exc:

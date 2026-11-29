@@ -6,6 +6,7 @@ import type { Artifact } from '../../../types/artifact';
 type Site = { id: string; title: string; version: number; published_version?: number | null; share_url?: string; local_url?: string; pages?: string[]; source_path: string; runtime?: { running: boolean; port: number; url: string } | null };
 type Hosting = { adapter: string; target_root: string; public_base_url: string; terms_title: string; terms_text: string; terms_url: string; terms_version: string };
 type SiteVersion = { version: number; current: boolean; published: boolean; created_at: string; files: number };
+type DeployStatus = { local_version: number; published_version: number | null; deployed: boolean; in_sync: boolean; share_url?: string | null; published_at?: string | null; hosted_files: number; runtime?: { running: boolean; port: number; url: string } | null };
 
 function siteUrl(base: string, path: string) { return `${base.replace(/\/$/, '')}${path}`; }
 
@@ -23,6 +24,7 @@ export default function ArtifactSitesPanel({ apiBaseUrl, workspace, artifact, on
   const [termsRead, setTermsRead] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [versionsBySite, setVersionsBySite] = useState<Record<string, SiteVersion[]>>({});
+  const [statusBySite, setStatusBySite] = useState<Record<string, DeployStatus>>({});
   const [historySite, setHistorySite] = useState('');
   const requestGeneration = useRef(0);
 
@@ -98,6 +100,24 @@ export default function ArtifactSitesPanel({ apiBaseUrl, workspace, artifact, on
     });
     await refresh(); setPublishSite(null); setTermsRead(false); onToast(t(`站点已发布：${value.share_url}`));
   });
+  const loadStatus = (site: Site) => run(async () => {
+    const value = await api<DeployStatus>(apiBaseUrl, `/api/artifact-sites/${site.id}/status`);
+    setStatusBySite((current) => ({ ...current, [site.id]: value }));
+    onToast(value.deployed
+      ? t(`已部署 v${String(value.published_version).padStart(4, '0')}，托管 ${value.hosted_files} 个文件${value.in_sync ? '' : '（本地有更新）'}`)
+      : t(`仅本地版本 v${String(value.local_version).padStart(4, '0')}，尚未部署`));
+  });
+  const unpublish = (site: Site) => run(async () => {
+    if (!window.confirm(t(`下线「${site.title}」会删除托管目录中的副本，本地版本保留。继续？`))) return;
+    const value = await api<{ unpublished_version: number | null; removed: boolean }>(
+      apiBaseUrl, `/api/artifact-sites/${site.id}/unpublish`, { method: 'POST', json: { confirmed: true } },
+    );
+    setStatusBySite((current) => { const next = { ...current }; delete next[site.id]; return next; });
+    await refresh();
+    onToast(value.unpublished_version
+      ? t(`已下线 v${String(value.unpublished_version).padStart(4, '0')}${value.removed ? '，托管副本已删除' : ''}`)
+      : t("该站点当前没有已部署版本"));
+  });
   const webArtifact = Boolean(artifact?.path && /\.(html?|svg)$/i.test(artifact.path));
 
   return <section aria-label={t("网页产物站点")} className="mt-4 grid gap-3 rounded-xl border border-line p-3.5">
@@ -114,8 +134,15 @@ export default function ArtifactSitesPanel({ apiBaseUrl, workspace, artifact, on
         {artifact?.path && <button type="button" disabled={busy || !workspace} onClick={() => updateVersion(site)} className="rounded-md border border-line px-2 py-1 text-[11px] text-fg disabled:opacity-45">{t(`用当前产物更新`)}</button>}
         <button type="button" onClick={() => { setPageSite(pageSite === site.id ? '' : site.id); setPageSlug(''); setPageTitle(''); setPageContent(''); }} className="rounded-md border border-line px-2 py-1 text-[11px] text-fg">{t(`添加子页面`)}</button>
         <button type="button" disabled={busy || !hosting.target_root || !hosting.public_base_url || !hosting.terms_text.trim()} onClick={() => { setPublishSite(site); setTermsRead(false); }} className="rounded-md border border-line px-2 py-1 text-[11px] text-fg disabled:opacity-45">{t(`预览条款并发布`)}</button>
+        <button type="button" disabled={busy} onClick={() => loadStatus(site)} className="rounded-md border border-line px-2 py-1 text-[11px] text-fg disabled:opacity-45">{t(`部署状态`)}</button>
+        {site.published_version && <button type="button" disabled={busy} onClick={() => unpublish(site)} className="rounded-md border border-line px-2 py-1 text-[11px] text-danger disabled:opacity-45">{t(`下线`)}</button>}
         {site.share_url && <button type="button" onClick={() => onPreview(site.share_url!)} className="rounded-md border border-line px-2 py-1 text-[11px] text-brand">{t(`打开分享链接`)}</button>}
       </div>
+      {statusBySite[site.id] && <div className="mt-2 rounded-md bg-panel px-2.5 py-2 text-[10.5px] leading-5 text-fg-3" aria-label={t("部署状态")}>
+        <span>{statusBySite[site.id].deployed ? t(`托管 v${String(statusBySite[site.id].published_version).padStart(4, '0')} · ${statusBySite[site.id].hosted_files} 个文件`) : t("尚未部署到托管目录")}</span>
+        <span> · {statusBySite[site.id].in_sync ? t("与本地当前版本一致") : t("本地有新版本待发布")}</span>
+        {statusBySite[site.id].runtime?.running && <span> · {t(`本地运行端口 ${statusBySite[site.id].runtime!.port}`)}</span>}
+      </div>}
       {historySite === site.id && <div className="mt-3 grid gap-1 border-t border-line pt-2" aria-label={t("历史版本列表")}>{(versionsBySite[site.id] ?? []).map((version) => <div key={version.version} className="flex items-center gap-2 text-[10.5px] text-fg-3"><span className="flex-1">{t(`v${version.version.toString().padStart(4, '0')} · ${version.files} 个文件${version.current ? ' · 当前' : ''}${version.published ? ' · 已发布' : ''}`)}</span>{!version.current && <button type="button" disabled={busy} onClick={() => rollback(site, version.version)} className="rounded border border-line px-2 py-1 text-fg disabled:opacity-45">{t(`回滚到此版本`)}</button>}</div>)}</div>}
       {pageSite === site.id && <div className="mt-3 grid gap-2 border-t border-line pt-3">
         <input aria-label={t("子页面路径")} value={pageSlug} onChange={(event) => setPageSlug(event.target.value)} placeholder={t("页面路径，如 overview")} className="rounded-md border border-line bg-surface px-2 py-1.5 text-[12px] text-fg" />

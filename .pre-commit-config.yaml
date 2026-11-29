@@ -1,15 +1,19 @@
-# Local gate that mirrors CI. Install once with:  pip install pre-commit && pre-commit install
+# Local gate that mirrors the fast CI checks. Install once with:
+#   pip install pre-commit && pre-commit install
 #
 # Deliberately short. A pre-commit hook that is slow or noisy gets disabled, and a
-# disabled hook protects nothing. These four checks are cheap and each one catches a
-# class of defect that has actually reached this repository:
+# disabled hook protects nothing. Each hook here is cheap and catches a class of
+# defect that has actually reached this repository:
 #
 #   trailing-whitespace / end-of-file   -> diff noise that hides real changes
 #   ruff                                -> the repo's own configured linter
 #   check-added-large-files             -> data/ and build output must never be committed
+#   sqlite-schema / architecture        -> fast static gates mirrored from CI
 #
-# Tests are NOT run here on purpose: the suite takes minutes, and the same tests run
-# in CI. Blocking a commit on a 5-minute suite is how people learn to use --no-verify.
+# Tests are NOT run here on purpose: the suite takes minutes. CI runs frontend
+# vitest + typecheck immediately, while backend pytest is phased in through
+# scripts/ci/README.md (the full suite is not green yet). Blocking a commit on a
+# 5-minute suite is how people learn to use --no-verify.
 default_language_version:
   python: python3.11
 
@@ -50,3 +54,18 @@ repos:
       # time anyone commits — hundreds of unrelated files in one diff, which is
       # exactly how a real change becomes unreviewable. Reformatting is a separate,
       # whole-repository decision, not a side effect of installing a hook.
+
+  - repo: local
+    hooks:
+      - id: sqlite-schema
+        name: sqlite schema contract
+        entry: python scripts/ci/check_sqlite_schema.py
+        language: system
+        files: ^core/atlas/engine/state/.*\.py$
+        pass_filenames: false
+      - id: architecture-boundaries
+        name: architecture import boundaries
+        entry: python scripts/ci/architecture_check.py
+        language: system
+        files: ^core/atlas/.*\.py$
+        pass_filenames: false

@@ -1,10 +1,10 @@
 import { localizeTable, t } from '../services/i18n';
 import { isImeComposing, isSubmitEnter } from '../ui/inputModality';
 // Ported from zai-org/ZCode@aac4755666d09fdcd70272fcf063c077a639015c: packages/ui/src/TaskListItemContextMenu.tsx, packages/ui/src/TaskActionMenuContent.tsx, packages/ui/src/workspace-grouped-tasks/task-context-menu-content.tsx, packages/ui/src/workspace-grouped-tasks/WorkspaceGroupedTasksSection.tsx (Apache-2.0)
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import {
   Archive, ArchiveRestore, ArrowDown, ArrowUp, ArrowUpDown, AppWindow, Blocks, BookOpen, Bot, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Code2, Columns2, Copy, CopyPlus, Download,
-  Folder, FolderOpen, GitBranch, GripVertical, Home, Info, KanbanSquare, MessageSquare, MonitorSmartphone, Moon, MoreHorizontal, PanelLeft,
+  Folder, FolderOpen, GitBranch, GripVertical, Home, Info, KanbanSquare, MessageSquare, MonitorSmartphone, Moon, MoreHorizontal, PanelLeft, Palette,
   Library, ListTodo, Pause, Pencil, Pin, PinOff, Play, Plus, Repeat, Search, Settings, Sparkles, Square, SquarePen, Sun, Trash2, Users, X, Wand2, ZoomIn, type LucideIcon,
 } from 'lucide-react';
 import type { ConversationSummary } from '@atlas/backend-adapter';
@@ -30,6 +30,11 @@ import {
   ActiveTasksBar, SESSION_SEARCH_DEBOUNCE_MS, SESSION_STATUS_LABELS, SessionList, primarySessionBadge, relativeSessionTime, sessionMatches,
   searchSessions, switchableWorkspaceOptions, workspaceFilterOptions, type ActiveTaskKind, type SessionStatusFilter,
 } from './SessionList';
+import {
+  SESSION_GROUP_PAGE_SIZE, SESSION_LIST_FOOTER_HEIGHT, SESSION_ROW_HEIGHT, SESSION_SECTION_HEADER_HEIGHT,
+  computeVirtualEntryWindow, effectiveGroupLimit, groupArchivedByWorkspace, nextGroupLimit, readSessionScroll,
+  rememberSessionScroll, shouldVirtualizeSessionList,
+} from './sidebar/sessionListWindow';
 
 export type View = 'home' | 'chat' | 'groups' | 'agents' | 'board' | 'code' | 'create' | 'auto' | 'memory' | 'skills' | 'devices' | 'evolution' | 'workbench' | 'library' | 'user-page' | 'annual-review';
 export type SidebarZoom = 'compact' | 'default' | 'wide';
@@ -65,16 +70,39 @@ const LABELS = localizeTable([
 ] as const);
 type LabelDefinition = { id: string; name: string; color: string };
 const normalizeLabels = (value: unknown): Record<string, string[]> => Object.fromEntries(Object.entries((value && typeof value === 'object' ? value : {}) as Record<string, unknown>).map(([id, raw]) => [id, Array.isArray(raw) ? raw.filter((item): item is string => typeof item === 'string') : typeof raw === 'string' && raw ? [raw] : []]));
+/** Colors a custom session group may carry; independent from conversation labels. */
+export const CUSTOM_GROUP_COLORS = ['#7c8ca3', '#e5484d', '#f76b15', '#e2a336', '#30a46c', '#3e63dd', '#8e4ec6'] as const;
+const normalizeCustomGroups = (value: unknown): CustomGroup[] => Array.isArray(value)
+  ? value.flatMap((item) => {
+    if (!item || typeof item !== 'object') return [];
+    const record = item as Record<string, unknown>;
+    const id = typeof record.id === 'string' ? record.id : '';
+    const name = typeof record.name === 'string' ? record.name : '';
+    if (!id || !name) return [];
+    const color = typeof record.color === 'string' && /^#[0-9a-f]{6}$/i.test(record.color) ? record.color : '';
+    return [{ id, name, ...(color ? { color } : {}) }];
+  })
+  : [];
 const normalizeDefinitions = (value: unknown): LabelDefinition[] => {
   const items = Array.isArray(value) ? value : LABELS.map((item) => ({ ...item }));
   return items.flatMap((item) => item && typeof item === 'object' && typeof (item as LabelDefinition).id === 'string' && typeof (item as LabelDefinition).name === 'string' && /^#[0-9a-f]{6}$/i.test((item as LabelDefinition).color) ? [item as LabelDefinition] : []);
 };
 type Arrange = 'time' | 'project' | 'workspace' | 'custom' | 'label' | 'name';
 type StatusFilter = SessionStatusFilter;
-type CustomGroup = { id: string; name: string };
+type CustomGroup = { id: string; name: string; color?: string };
 type Project = { project_id: string; name: string; color?: string; icon?: string; workspace_path?: string; status?: string; pinned?: boolean; default_model?: string; default_preset_id?: string; conversation_ids?: string[] };
 type Section = { id: string; label: string; items: ConversationSummary[]; custom?: boolean };
 type Dragged = { kind: 'conversation' | 'section'; id: string; groupId?: string };
+type HistoryEntry =
+  | { key: string; kind: 'pinned-header'; count: number }
+  | { key: string; kind: 'section-header'; section: Section }
+  | { key: string; kind: 'row'; conversation: ConversationSummary; groupId: string }
+  | { key: string; kind: 'more'; sectionId: string; total: number; limit: number }
+  | { key: string; kind: 'empty'; sectionId: string; text: string }
+  | { key: string; kind: 'archive-header'; count: number; open: boolean }
+  | { key: string; kind: 'archive-workspace'; groupId: string; label: string; count: number }
+  | { key: string; kind: 'archive-actions'; count: number }
+  | { key: string; kind: 'archive-empty' };
 type ConversationActivity = { conversation_id: string; status: string; updated_at?: string; waiting_for?: string };
 type ConversationActivityEvent = { event_id: string; run_id: string; conversation_id: string; timestamp: string; event: string; status: string; waiting_for?: string; detail?: unknown };
 type SidebarShortcut = 'sidebar.search' | 'sidebar.project-picker' | 'sidebar.next-group' | 'sidebar.previous-group';
@@ -231,9 +259,14 @@ export default function Sidebar(props: SidebarProps) {
   const [mode, setMode] = useState<Arrange>(() => readJson<Arrange>(STORE_KEYS.arrange, 'time'));
   const [manualOrder, setManualOrder] = useState<string[]>(() => readJson(STORE_KEYS.manualOrder, []));
   const [sectionOrder, setSectionOrder] = useState<string[]>(() => readJson(STORE_KEYS.sectionOrder, []));
-  const [customGroups, setCustomGroups] = useState<CustomGroup[]>(() => readJson(STORE_KEYS.groups, []));
+  const [customGroups, setCustomGroups] = useState<CustomGroup[]>(() => normalizeCustomGroups(readJson(STORE_KEYS.groups, [])));
   const [customMembers, setCustomMembers] = useState<Record<string, string>>(() => readJson(STORE_KEYS.members, {}));
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() => readJson(STORE_KEYS.collapsed, {}));
+  const [groupLimits, setGroupLimits] = useState<Record<string, number>>({});
+  const [scrollMetrics, setScrollMetrics] = useState({ top: 0, height: 0, listTop: 0 });
+  const historyScrollRef = useRef<HTMLDivElement>(null);
+  const historyListRef = useRef<HTMLDivElement>(null);
+  const scrollRestorePending = useRef(false);
   const [projects, setProjects] = useState<Project[]>([]);
   const [activityById, setActivityById] = useState<Record<string, ConversationActivity>>({});
   const [activityEvents, setActivityEvents] = useState<ConversationActivityEvent[]>([]);
@@ -259,7 +292,7 @@ export default function Sidebar(props: SidebarProps) {
   const [clearingArchived, setClearingArchived] = useState(false);
   const [confirmProjectArchive, setConfirmProjectArchive] = useState('');
   const [details, setDetails] = useState<ConversationSummary | null>(null);
-  const [groupEditor, setGroupEditor] = useState<{ id: string | null; name: string } | null>(null);
+  const [groupEditor, setGroupEditor] = useState<{ id: string | null; name: string; color: string } | null>(null);
   const groupEditorInputRef = useRef<HTMLInputElement>(null);
   const [userPageEditor, setUserPageEditor] = useState<{ id: string | null; title: string } | null>(null);
   const [userPageDelete, setUserPageDelete] = useState<UserSidebarPageDefinition | null>(null);
@@ -300,7 +333,7 @@ export default function Sidebar(props: SidebarProps) {
       if (value(STORE_KEYS.arrange)) setMode(value(STORE_KEYS.arrange) as Arrange);
       if (value(STORE_KEYS.manualOrder)) setManualOrder(value(STORE_KEYS.manualOrder) as string[]);
       if (value(STORE_KEYS.sectionOrder)) setSectionOrder(value(STORE_KEYS.sectionOrder) as string[]);
-      if (value(STORE_KEYS.groups)) setCustomGroups(value(STORE_KEYS.groups) as CustomGroup[]);
+      if (value(STORE_KEYS.groups)) setCustomGroups(normalizeCustomGroups(value(STORE_KEYS.groups)));
       if (value(STORE_KEYS.members)) setCustomMembers(value(STORE_KEYS.members) as Record<string, string>);
       if (remote['atlas.sidebar.label-filter']) setLabelFilter(String(remote['atlas.sidebar.label-filter']));
       setMetadataReady(true);
@@ -317,6 +350,41 @@ export default function Sidebar(props: SidebarProps) {
     return () => window.clearTimeout(timer);
   }, [metadataReady, labels, labelDefs, manualUnread, labelFilter, mode, manualOrder, sectionOrder, customGroups, customMembers]);
   useEffect(() => writeJson(STORE_KEYS.collapsed, collapsed), [collapsed]);
+  // Keep the history scroll offset across remounts and grouping/filter switches.
+  useLayoutEffect(() => {
+    const node = historyScrollRef.current;
+    if (!node) return;
+    node.scrollTop = readSessionScroll();
+    let frame = 0;
+    const measure = () => {
+      frame = 0;
+      const list = historyListRef.current;
+      const listTop = list
+        ? list.getBoundingClientRect().top - node.getBoundingClientRect().top + node.scrollTop
+        : 0;
+      rememberSessionScroll(node.scrollTop);
+      setScrollMetrics({ top: node.scrollTop, height: node.clientHeight, listTop });
+    };
+    const onScroll = () => { if (!frame) frame = window.requestAnimationFrame(measure); };
+    measure();
+    node.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('resize', measure);
+    return () => {
+      rememberSessionScroll(node.scrollTop);
+      node.removeEventListener('scroll', onScroll);
+      window.removeEventListener('resize', measure);
+      if (frame) window.cancelAnimationFrame(frame);
+    };
+  }, [mini]);
+  useEffect(() => { scrollRestorePending.current = true; }, [mode, statusFilter, workspaceFilter, filterText]);
+  useLayoutEffect(() => {
+    if (!scrollRestorePending.current) return;
+    scrollRestorePending.current = false;
+    const node = historyScrollRef.current;
+    if (!node) return;
+    const remembered = readSessionScroll();
+    node.scrollTop = Math.max(0, Math.min(remembered, Math.max(0, node.scrollHeight - node.clientHeight)));
+  }, [mode, statusFilter, workspaceFilter, filterText, groupLimits]);
   useEffect(() => {
     if (props.activeConversationId) {
       setManualUnread((current) => current.filter((id) => id !== props.activeConversationId));
@@ -407,13 +475,13 @@ export default function Sidebar(props: SidebarProps) {
     ? Boolean(activityById[conversation.id].waiting_for || ['waiting', 'waiting_for_input', 'awaiting_approval'].includes(activityStatus(conversation.id)))
     : Boolean(props.waiting?.includes(conversation.id) || waitingConversation(conversation));
   const query = filterText.trim().toLocaleLowerCase();
-  const matches = (conversation: ConversationSummary) => {
+  const matches = (conversation: ConversationSummary, statusOverride?: StatusFilter) => {
     const relatedProjects = projects.filter((project) => (project.conversation_ids ?? []).includes(conversation.id)).map((project) => project.name);
     const selectedLabels = labels[conversation.id] ?? [];
     const labelNames = selectedLabels.map((id) => labelDefs.find((label) => label.id === id)?.name ?? id);
     const status = activityStatus(conversation.id);
     return sessionMatches(conversation, {
-      query, contentMatches, status: statusFilter, workspace: workspaceFilter || undefined,
+      query, contentMatches, status: statusOverride ?? statusFilter, workspace: workspaceFilter || undefined,
       labels: selectedLabels, labelFilter, extraText: [...labelNames, ...relatedProjects],
     }, {
       archived: props.archived.includes(conversation.id),
@@ -435,9 +503,10 @@ export default function Sidebar(props: SidebarProps) {
     });
   };
 
-  const allMatched = props.conversations.filter(matches);
+  const allMatched = props.conversations.filter((item) => matches(item));
   const pinnedItems = sortedItems(allMatched.filter((item) => props.pinned.includes(item.id) && !props.archived.includes(item.id)));
-  const archivedItems = sortedItems(allMatched.filter((item) => props.archived.includes(item.id)));
+  const archivedItems = sortedItems(props.conversations.filter((item) => props.archived.includes(item.id) && matches(item, 'archived')));
+  const archivedWorkspaceGroups = groupArchivedByWorkspace(archivedItems, (item) => item.workspace || item.worktree_path || '', t('无工作区'));
   const allArchivedIds = props.conversations.filter((item) => props.archived.includes(item.id) && !props.pinned.includes(item.id)).map((item) => item.id);
   const activeItems = sortedItems(allMatched.filter((item) => !props.pinned.includes(item.id) && !props.archived.includes(item.id)));
   const activeProjects = projects.filter((project) => project.status !== 'archived').sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
@@ -732,8 +801,9 @@ export default function Sidebar(props: SidebarProps) {
     const editor = groupEditor;
     const name = editor?.name.trim();
     if (!editor || !name) return;
-    if (editor.id) setCustomGroups((current) => current.map((group) => group.id === editor.id ? { ...group, name } : group));
-    else setCustomGroups((current) => [...current, { id: crypto.randomUUID(), name }]);
+    const color = /^#[0-9a-f]{6}$/i.test(editor.color) ? editor.color : CUSTOM_GROUP_COLORS[customGroups.length % CUSTOM_GROUP_COLORS.length];
+    if (editor.id) setCustomGroups((current) => current.map((group) => group.id === editor.id ? { ...group, name, color } : group));
+    else setCustomGroups((current) => [...current, { id: crypto.randomUUID(), name, color }]);
     setMode('custom');
     setGroupEditor(null);
   };
@@ -784,6 +854,7 @@ export default function Sidebar(props: SidebarProps) {
     }} onContextMenu={(event) => openContext(event, key)} onKeyDown={(event) => openContextFromKeyboard(event, key)}
       onPointerDown={(event) => startLongPress(event, key)} onPointerMove={moveLongPress}
       onPointerUp={clearLongPress} onPointerCancel={clearLongPress} onPointerLeave={clearLongPress}
+      data-session-row={conversation.id} style={{ height: SESSION_ROW_HEIGHT }}
       className={cn('group relative flex cursor-grab items-center rounded-md', current ? 'bg-selected' : 'hover:bg-hover')} data-current={current || undefined}>
       {selectionMode && <input type="checkbox" aria-label={'选择 ' + conversation.title} checked={selectedIds.includes(conversation.id)}
         onChange={() => toggleSelected(conversation.id)} className="ml-2 accent-[var(--brand)]" />}
@@ -901,31 +972,48 @@ export default function Sidebar(props: SidebarProps) {
     </div>;
   };
 
-  const renderSection = (section: Section) => {
+  const toggleSection = (id: string) => {
+    const willCollapse = !collapsed[id];
+    setCollapsed((current) => ({ ...current, [id]: willCollapse }));
+    if (willCollapse) setGroupLimits((current) => {
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
+  };
+  const showMoreInGroup = (sectionId: string, total: number) => {
+    setGroupLimits((current) => ({ ...current, [sectionId]: nextGroupLimit(current[sectionId] ?? SESSION_GROUP_PAGE_SIZE, total) }));
+  };
+  const sectionLimit = (section: Section) => {
+    const activeIndex = section.items.findIndex((item) => item.id === props.activeConversationId && props.view === 'chat');
+    return effectiveGroupLimit(section.items.length, groupLimits[section.id] ?? SESSION_GROUP_PAGE_SIZE, activeIndex, Boolean(query));
+  };
+  const renderSectionHeader = (section: Section) => {
     const project = section.id.startsWith('project:') ? projects.find((item) => `project:${item.project_id}` === section.id) : undefined;
+    const customGroup = section.custom ? customGroups.find((group) => `custom:${group.id}` === section.id) : undefined;
     const archiveableProjectConversations = project
       ? props.conversations.filter((item) => (project.conversation_ids ?? []).includes(item.id) && !props.archived.includes(item.id))
       : [];
-    return <section key={section.id} onDragOver={(event) => { if (canDropOn(section.id)) event.preventDefault(); }}
-    onDrop={(event) => { event.preventDefault(); dropConversation(section.id); }} className="mb-3">
-    <div draggable onDragStart={(event) => {
+    return <div draggable onDragStart={(event) => {
       dragged.current = { kind: 'section', id: section.id };
       event.dataTransfer.setData('text/plain', 'section:' + section.id);
       event.dataTransfer.effectAllowed = 'move';
     }} onDragEnd={() => { dragged.current = null; }}
     className="group/section flex items-center gap-1 rounded-md px-1">
       <button ref={(node) => { if (node) sectionRefs.current.set(section.id, node); else sectionRefs.current.delete(section.id); }}
-        aria-expanded={!collapsed[section.id]} onClick={() => setCollapsed((current) => ({ ...current, [section.id]: !current[section.id] }))}
+        aria-expanded={!collapsed[section.id]} onClick={() => toggleSection(section.id)}
         className="flex min-w-0 flex-1 items-center gap-1.5 py-1 text-left text-[11.5px] font-semibold text-fg-2 hover:text-fg">
         <ChevronRight size={13} className={cn('shrink-0 transition-transform duration-150 ease-[var(--ease-out)]', !collapsed[section.id] && 'rotate-90')} aria-hidden="true" />
         {project && <ProjectIcon icon={project.icon} color={project.color || undefined} size={13} />}
+        {customGroup?.color && <i data-group-color={customGroup.color} aria-hidden="true" className="size-2 shrink-0 rounded-full ring-1 ring-inset ring-black/10" style={{ background: customGroup.color }} />}
         <span title={section.label} className="truncate">{section.label}</span><span className="shrink-0 tabular-nums">{section.items.length}</span>
       </button>
       <GripVertical size={13} className="shrink-0 text-fg-3 opacity-0 group-hover/section:opacity-100" aria-hidden="true" />
       {section.custom && section.id !== 'custom:unassigned' && <Menu>
         <MenuTrigger asChild><button aria-label={section.label + ' 分组操作'} className="grid size-6 place-items-center rounded text-fg-3 hover:bg-hover hover:text-fg"><MoreHorizontal size={14} /></button></MenuTrigger>
         <MenuContent align="end">
-          <MenuItem onSelect={() => setGroupEditor({ id: section.id.slice('custom:'.length), name: section.label })}><Pencil />{t("重命名分组")}</MenuItem>
+          <MenuItem onSelect={() => setGroupEditor({ id: section.id.slice('custom:'.length), name: section.label, color: customGroup?.color ?? '' })}><Pencil />{t("重命名分组")}</MenuItem>
+          <MenuItem onSelect={() => setGroupEditor({ id: section.id.slice('custom:'.length), name: section.label, color: customGroup?.color ?? '' })}><Palette />{t("更改分组颜色")}</MenuItem>
           <MenuItem onSelect={() => removeCustomGroup(section.id.slice('custom:'.length))}><Trash2 />{t("删除分组")}</MenuItem>
         </MenuContent>
       </Menu>}
@@ -968,18 +1056,95 @@ export default function Sidebar(props: SidebarProps) {
             : t(`归档项目会话 (${archiveableProjectConversations.length})`)}</MenuItem>
         </MenuContent>
       </Menu>}
-    </div>
-    {!collapsed[section.id] && <div onDragOver={(event) => { if (canDropOn(section.id)) event.preventDefault(); }} onDrop={(event) => { event.preventDefault(); dropConversation(section.id); }}>
-      {section.items.map((item) => row(item, section.id))}
-      {!section.items.length && <div className="rounded-lg px-3 py-2 text-[11px] text-fg-3">{t(`将会话拖到这里`)}</div>}
-    </div>}
-  </section>;
+    </div>;
   };
 
-  const filteredSelectedCount = new Set(selectedIds.filter((id) => allMatched.some((item) => item.id === id))).size;
+  const selectableItems = [...allMatched, ...archivedItems.filter((item) => !allMatched.some((matchedItem) => matchedItem.id === item.id))];
+  const filteredSelectedCount = new Set(selectedIds.filter((id) => selectableItems.some((item) => item.id === id))).size;
   const visibleProjects = activeProjects.filter((project) => project.name.toLocaleLowerCase().includes(projectPickerQuery.trim().toLocaleLowerCase()));
   const selectedActivityEvents = activityEvents.filter((item) => item.conversation_id === activityConversation?.id).reverse();
   const selectedGroup = groups.find((group) => group.id === focusSectionId) ?? groups[0];
+  const archiveOpen = showArchived || statusFilter === 'archived';
+  const historyEntries: HistoryEntry[] = [];
+  const appendSectionRows = (sectionId: string, items: ConversationSummary[], groupId: string, limit: number) => {
+    items.slice(0, limit).forEach((item) => historyEntries.push({ key: `${groupId}:${item.id}`, kind: 'row', conversation: item, groupId }));
+    if (limit < items.length) historyEntries.push({ key: `${sectionId}:more`, kind: 'more', sectionId, total: items.length, limit });
+  };
+  if (pinnedItems.length > 0 || draggingConversation) {
+    historyEntries.push({ key: 'pinned:header', kind: 'pinned-header', count: pinnedItems.length });
+    const pinnedLimit = effectiveGroupLimit(pinnedItems.length, groupLimits.pinned ?? (pinnedItems.length > 20 ? 20 : pinnedItems.length), -1, Boolean(query));
+    appendSectionRows('pinned', pinnedItems, 'pinned', pinnedLimit);
+    if (!pinnedItems.length) historyEntries.push({ key: 'pinned:empty', kind: 'empty', sectionId: 'pinned', text: t('拖到这里置顶') });
+  }
+  for (const section of groups) {
+    historyEntries.push({ key: `section:${section.id}`, kind: 'section-header', section });
+    if (collapsed[section.id]) continue;
+    appendSectionRows(section.id, section.items, section.id, sectionLimit(section));
+    if (!section.items.length) historyEntries.push({ key: `${section.id}:empty`, kind: 'empty', sectionId: section.id, text: t('将会话拖到这里') });
+  }
+  if (archivedItems.length > 0 || draggingConversation) {
+    historyEntries.push({ key: 'archive:header', kind: 'archive-header', count: archivedItems.length, open: archiveOpen });
+    if (archiveOpen) {
+      for (const group of archivedWorkspaceGroups) {
+        historyEntries.push({ key: `archive:workspace:${group.id}`, kind: 'archive-workspace', groupId: group.id, label: group.label, count: group.items.length });
+        const limitKey = `archive:${group.id}`;
+        const limit = effectiveGroupLimit(group.items.length, groupLimits[limitKey] ?? SESSION_GROUP_PAGE_SIZE, -1, Boolean(query));
+        group.items.slice(0, limit).forEach((item) => historyEntries.push({ key: `archived:${group.id}:${item.id}`, kind: 'row', conversation: item, groupId: 'archived' }));
+        if (limit < group.items.length) historyEntries.push({ key: `${limitKey}:more`, kind: 'more', sectionId: limitKey, total: group.items.length, limit });
+      }
+      historyEntries.push({ key: 'archive:actions', kind: 'archive-actions', count: allArchivedIds.length });
+    } else if (!archivedItems.length) {
+      historyEntries.push({ key: 'archive:empty', kind: 'archive-empty' });
+    }
+  }
+  const historyEntryHeight = (entry: HistoryEntry) => entry.kind === 'row'
+    ? SESSION_ROW_HEIGHT
+    : ['section-header', 'pinned-header', 'archive-header', 'archive-workspace'].includes(entry.kind)
+      ? SESSION_SECTION_HEADER_HEIGHT
+      : SESSION_LIST_FOOTER_HEIGHT;
+  const historyHeights = historyEntries.map(historyEntryHeight);
+  const historyVirtualized = shouldVirtualizeSessionList(props.conversations.length) || historyEntries.length > 80;
+  const historyWindow = historyVirtualized
+    ? computeVirtualEntryWindow(historyHeights, scrollMetrics.top, scrollMetrics.height || 640, undefined, scrollMetrics.listTop)
+    : { start: 0, end: historyEntries.length, topSpacer: 0, bottomSpacer: 0 };
+  const renderHistoryEntry = (entry: HistoryEntry) => {
+    if (entry.kind === 'pinned-header') return <h3 className="m-0 px-2.5 pb-1 text-[11.5px] font-medium text-fg-3">{t("置顶")} <span className="tabular-nums">{entry.count}</span></h3>;
+    if (entry.kind === 'section-header') {
+      const section = entry.section;
+      return <div onDragOver={(event) => { if (canDropOn(section.id)) event.preventDefault(); }} onDrop={(event) => { event.preventDefault(); dropConversation(section.id); }} className="mb-1">
+        {renderSectionHeader(section)}
+      </div>;
+    }
+    if (entry.kind === 'row') return row(entry.conversation, entry.groupId);
+    if (entry.kind === 'more') return <button type="button" data-session-show-more={entry.sectionId} onClick={() => showMoreInGroup(entry.sectionId, entry.total)}
+      className="w-full rounded-md px-2.5 py-1 text-left text-[11.5px] text-fg-3 hover:bg-hover hover:text-fg">
+      {t(`显示更多（还有 ${entry.total - entry.limit} 条）`)}
+    </button>;
+    if (entry.kind === 'empty') return <div onDragOver={(event) => { if (canDropOn(entry.sectionId)) event.preventDefault(); }} onDrop={(event) => { event.preventDefault(); dropConversation(entry.sectionId); }} className="rounded-lg px-3 py-2 text-[11px] text-fg-3">{entry.text}</div>;
+    if (entry.kind === 'archive-header') return <button onClick={() => setShowArchived((value) => !value)} aria-expanded={entry.open}
+      className="flex w-full items-center gap-1 px-2.5 pb-1 text-left text-[11.5px] font-medium text-fg-3 hover:text-fg">
+      <ChevronRight size={13} className={cn('transition-transform duration-150 ease-[var(--ease-out)]', entry.open && 'rotate-90')} aria-hidden="true" />{t("已归档")} <span className="tabular-nums">{entry.count}</span>
+    </button>;
+    if (entry.kind === 'archive-workspace') {
+      const group = archivedWorkspaceGroups.find((item) => item.id === entry.groupId);
+      return <div data-archive-workspace={entry.groupId} className="group/archive flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-fg-3">
+        <Folder size={12} className="shrink-0" aria-hidden="true" />
+        <span className="min-w-0 flex-1 truncate" title={entry.label}>{entry.label}</span>
+        <span className="shrink-0 tabular-nums">{entry.count}</span>
+        {group && <button type="button" aria-label={t(`恢复 ${entry.label} 的 ${entry.count} 个归档会话`)} title={t("恢复此工作区的全部归档")}
+          onClick={() => group.items.forEach((item) => props.onToggleArchived(item.id))}
+          className="hidden shrink-0 rounded p-0.5 text-fg-3 hover:bg-hover hover:text-fg group-hover/archive:grid"><ArchiveRestore size={12} /></button>}
+      </div>;
+    }
+    if (entry.kind === 'archive-actions') return <div className="flex items-center justify-between gap-2 px-2.5 pt-1">
+      <span className="text-[11.5px] text-fg-3">{t("可删除")} <span className="tabular-nums">{entry.count}</span> 个</span>
+      <button type="button" disabled={clearingArchived} aria-label={t(`${confirmClearArchived ? '确认删除全部归档' : '删除全部归档'}，${entry.count} 个会话`)}
+        onClick={() => void clearArchived()} className="rounded px-2 py-1 text-[11.5px] text-danger hover:bg-danger/10 disabled:opacity-50">
+        {clearingArchived ? t("正在删除…") : confirmClearArchived ? t(`确认删除 ${entry.count} 个`) : t(`删除全部归档 (${entry.count})`)}
+      </button>
+    </div>;
+    return <p className="m-0 px-2.5 py-1 text-[11px] text-fg-3">{t('拖到这里归档')}</p>;
+  };
   // One floating panel: the drag width from Layout is the base, and the zoom choice moves it ±.
   const baseWidth = props.panelWidth && props.panelWidth > 0 ? props.panelWidth : 256;
   const zoomWidths: Record<SidebarZoom, number> = {
@@ -1175,7 +1340,7 @@ export default function Sidebar(props: SidebarProps) {
           }}>{ARRANGE[key]}</MenuItem>)}
           <MenuSeparator />
           <MenuItem checked={selectionMode} onSelect={() => { setSelectionMode((value) => !value); setSelectedIds([]); setConfirmBulkDelete(false); setConfirmBulkArchive(false); }}><Check />{t("批量选择")}</MenuItem>
-          <MenuItem onSelect={() => setGroupEditor({ id: null, name: '' })}><Plus />{t("新建自定义分组")}</MenuItem>
+          <MenuItem onSelect={() => setGroupEditor({ id: null, name: '', color: CUSTOM_GROUP_COLORS[customGroups.length % CUSTOM_GROUP_COLORS.length] })}><Plus />{t("新建自定义分组")}</MenuItem>
         </MenuContent>
       </Menu>
     </div>
@@ -1211,7 +1376,7 @@ export default function Sidebar(props: SidebarProps) {
       </ul>}
     </section>
     <div className="mt-2 flex min-h-0 flex-1 flex-col" aria-label={t("历史任务")}>
-      <div className="scroll-contain flex min-h-0 flex-1 flex-col overflow-auto pr-0.5" aria-label={t("历史会话")}>
+      <div ref={historyScrollRef} className="scroll-contain flex min-h-0 flex-1 flex-col overflow-auto pr-0.5" aria-label={t("历史会话")}>
       {(workspaceFilter || statusFilter !== 'all') && <div className="mb-1 flex shrink-0 items-center gap-1 px-1 text-[10.5px] text-fg-3" aria-label={t("当前会话筛选")}>
         <span className="shrink-0">{t(`筛选`)}</span>
         {statusFilter !== 'all' && <button type="button" onClick={() => setStatusFilter('all')} className="inline-flex items-center gap-1 rounded bg-selected px-1.5 py-0.5 text-fg-2 hover:text-fg" aria-label={t(`清除状态筛选：${STATUS_FILTERS[statusFilter]}`)}>{STATUS_FILTERS[statusFilter]}<X size={10} /></button>}
@@ -1230,7 +1395,7 @@ export default function Sidebar(props: SidebarProps) {
       {selectionMode && <div className="mb-2 grid shrink-0 gap-1 rounded-lg border border-line bg-sunken p-1.5">
         <div className="flex items-center justify-between px-1 text-[11px] text-fg-2"><span className="tabular-nums">{t(`已选 ${filteredSelectedCount} 项`)}</span>
           <span className="flex items-center gap-2">
-            <button onClick={() => setSelectedIds([...new Set(allMatched.map((item) => item.id))])} className="text-brand hover:underline">{t(`全选`)}</button>
+            <button onClick={() => setSelectedIds([...new Set(selectableItems.map((item) => item.id))])} className="text-brand hover:underline">{t(`全选`)}</button>
             <button aria-label={t("退出批量选择")} onClick={() => { setSelectionMode(false); setSelectedIds([]); setConfirmBulkDelete(false); setConfirmBulkArchive(false); }}
               className="grid size-5 place-items-center rounded text-fg-3 hover:bg-hover hover:text-fg"><X size={12} /></button>
           </span>
@@ -1244,33 +1409,11 @@ export default function Sidebar(props: SidebarProps) {
           <button onClick={() => bulk('delete')} disabled={!selectedIds.length} className="rounded-md px-1 py-1 text-[10.5px] text-danger hover:bg-danger/10 disabled:opacity-40">{confirmBulkDelete ? t("确认删除") : t("删除")}</button>
         </div>
       </div>}
-      <div className="min-h-0 flex-1">
-        {(pinnedItems.length > 0 || draggingConversation) && <section className="mb-3"
-          onDragOver={(event) => { if (canDropOn('pinned')) event.preventDefault(); }}
-          onDrop={(event) => { event.preventDefault(); dropConversation('pinned'); }}>
-          <h3 className="m-0 px-2.5 pb-1 text-[11.5px] font-medium text-fg-3">{t("置顶")} <span className="tabular-nums">{pinnedItems.length}</span></h3>
-          {pinnedItems.map((item) => row(item, 'pinned'))}
-          {!pinnedItems.length && <p className="m-0 px-2.5 py-1 text-[11px] text-fg-3">{t(`拖到这里置顶`)}</p>}
-        </section>}
-        {groups.map(renderSection)}
-        {(archivedItems.length > 0 || draggingConversation) && <section className="mb-3"
-          onDragOver={(event) => { if (canDropOn('archived')) event.preventDefault(); }}
-          onDrop={(event) => { event.preventDefault(); dropConversation('archived'); }}>
-          <button onClick={() => setShowArchived((value) => !value)} aria-expanded={showArchived || statusFilter === 'archived'}
-            className="flex w-full items-center gap-1 px-2.5 pb-1 text-left text-[11.5px] font-medium text-fg-3 hover:text-fg">
-            <ChevronRight size={13} className={cn('transition-transform duration-150 ease-[var(--ease-out)]', (showArchived || statusFilter === 'archived') && 'rotate-90')} aria-hidden="true" />{t("已归档")} <span className="tabular-nums">{archivedItems.length}</span>
-          </button>
-          {(showArchived || statusFilter === 'archived') && archivedItems.map((item) => row(item, 'archived'))}
-          {(showArchived || statusFilter === 'archived') && archivedItems.length > 0 && <div className="flex items-center justify-between gap-2 px-2.5 pt-1">
-            <span className="text-[11.5px] text-fg-3">{t("可删除")} <span className="tabular-nums">{allArchivedIds.length}</span> 个</span>
-            <button type="button" disabled={clearingArchived} aria-label={t(`${confirmClearArchived ? '确认删除全部归档' : '删除全部归档'}，${allArchivedIds.length} 个会话`)}
-              onClick={() => void clearArchived()} className="rounded px-2 py-1 text-[11.5px] text-danger hover:bg-danger/10 disabled:opacity-50">
-              {clearingArchived ? t("正在删除…") : confirmClearArchived ? t(`确认删除 ${allArchivedIds.length} 个`) : t(`删除全部归档 (${allArchivedIds.length})`)}
-            </button>
-          </div>}
-          {!archivedItems.length && <p className="m-0 px-2.5 py-1 text-[11px] text-fg-3">{t(`拖到这里归档`)}</p>}
-        </section>}
-        {!allMatched.length && <p className="px-2.5 text-[12.5px] text-fg-3">{props.conversationsLoading ? t("正在加载…") : filterText || statusFilter !== 'all' || workspaceFilter ? t("没有符合条件的会话。") : t("还没有任务。点「新任务」开始。")}</p>}
+      <div ref={historyListRef} className="min-h-0 flex-1" data-session-virtualized={historyVirtualized ? 'true' : undefined}>
+        {historyVirtualized && historyWindow.topSpacer > 0 && <div aria-hidden="true" style={{ height: historyWindow.topSpacer }} />}
+        {historyEntries.slice(historyWindow.start, historyWindow.end).map((entry) => <div key={entry.key}>{renderHistoryEntry(entry)}</div>)}
+        {historyVirtualized && historyWindow.bottomSpacer > 0 && <div aria-hidden="true" style={{ height: historyWindow.bottomSpacer }} />}
+        {!allMatched.length && !archivedItems.length && <p className="px-2.5 text-[12.5px] text-fg-3">{props.conversationsLoading ? t("正在加载…") : filterText || statusFilter !== 'all' || workspaceFilter ? t("没有符合条件的会话。") : t("还没有任务。点「新任务」开始。")}</p>}
         {feedback && <p role="status" aria-live="polite" className="px-2.5 py-1 text-[11px] text-fg-3">{feedback}</p>}
       </div>
       </div>
@@ -1371,6 +1514,18 @@ export default function Sidebar(props: SidebarProps) {
           <input ref={groupEditorInputRef} required maxLength={48} value={groupEditor?.name ?? ''} onChange={(event) => setGroupEditor((current) => current ? { ...current, name: event.target.value } : current)}
             className="h-9 rounded-lg bg-sunken px-3 text-[13px] text-fg outline-none focus-visible:ring-1 focus-visible:ring-brand" />
         </label>
+        <div className="mt-3 grid gap-1.5 text-[12px] text-fg-2">
+          <span>{t("分组颜色")}</span>
+          <div role="group" aria-label={t("分组颜色")} className="flex flex-wrap items-center gap-1.5">
+            {CUSTOM_GROUP_COLORS.map((color) => <button key={color} type="button" aria-label={t(`分组颜色 ${color}`)} aria-pressed={groupEditor?.color === color}
+              onClick={() => setGroupEditor((current) => current ? { ...current, color } : current)}
+              className={cn('grid size-6 place-items-center rounded-full ring-offset-1 ring-offset-[var(--overlay)] hover:ring-2 hover:ring-line-strong focus-visible:ring-2 focus-visible:ring-brand', groupEditor?.color === color && 'ring-2 ring-brand')}
+              style={{ background: color }}>{groupEditor?.color === color && <Check size={12} className="text-white" strokeWidth={3} />}</button>)}
+            <button type="button" aria-label={t("不使用分组颜色")} aria-pressed={!groupEditor?.color}
+              onClick={() => setGroupEditor((current) => current ? { ...current, color: '' } : current)}
+              className={cn('grid h-6 place-items-center rounded-full border border-line px-2 text-[10.5px] text-fg-3 hover:bg-hover', !groupEditor?.color && 'ring-2 ring-brand')}>{t("无")}</button>
+          </div>
+        </div>
         <div className="mt-4 flex justify-end gap-2">
           <button type="button" onClick={() => setGroupEditor(null)} className="rounded-lg px-3 py-2 text-[12px] text-fg-2 hover:bg-hover">{t(`取消`)}</button>
           <button type="submit" className="rounded-lg bg-brand px-3 py-2 text-[12px] font-medium text-on-primary">{groupEditor?.id ? t("保存") : t("创建分组")}</button>

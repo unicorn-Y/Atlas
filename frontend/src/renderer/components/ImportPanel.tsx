@@ -6,13 +6,27 @@ import { backend, useAtlasStore } from '../store/useAtlasStore';
 import { cn } from '../ui/cn';
 import { api } from '../services/api';
 import styles from '../App.module.css';
+import MigrationCandidatesCard from './settings/MigrationCandidatesCard';
 
-type ImportSource = 'claude' | 'codex' | 'openclaw';
+type ImportSource = 'claude' | 'codex' | 'openclaw' | 'windsurf' | 'continue' | 'goose' | 'qwen' | 'opencode' | 'trae' | 'kiro' | 'roo' | 'augment' | 'codebuddy';
+
+/** Only these scanners expose transcript history; the rest import extensions only. */
+const HISTORY_SOURCES = new Set<ImportSource>(['claude', 'codex', 'openclaw']);
 
 const SOURCE_META: Record<ImportSource, { label: string; hint: string }> = localizeTable({
   claude: { label: t("从 Claude Code 导入"), hint: t("读取 Claude Code 的配置：MCP 服务、Hooks、CLAUDE.md 等规则文件、技能、子 Agent 定义、自定义命令和模型偏好；历史会话可在下方逐条预览后选择导入。不会改动 Claude Code 的文件。") },
   codex: { label: t("从 Codex 导入"), hint: t("读取 Codex 的配置；历史会话可在下方逐条预览后选择导入。不会改动 Codex 的文件。") },
   openclaw: { label: t("从 OpenClaw 导入"), hint: t("扫描 OpenClaw 的 MCP、工作区说明、技能和子 Agent；历史会话会逐条预览后选择导入。只读源文件，不导入源凭据。") },
+  windsurf: { label: t("从 Windsurf 导入"), hint: t("扫描 Windsurf 的 MCP 配置、全局规则、技能与工作流；只读源文件。") },
+  continue: { label: t("从 Continue 导入"), hint: t("扫描 Continue 的 MCP 配置、规则、提示词与子 Agent；只读源文件。") },
+  goose: { label: t("从 Goose 导入"), hint: t("扫描 Goose 的 MCP/扩展配置和规则说明；只读源文件。") },
+  qwen: { label: t("从 Qwen Code 导入"), hint: t("扫描 Qwen Code 的 MCP、QWEN.md 规则、技能和命令；只读源文件。") },
+  opencode: { label: t("从 OpenCode 导入"), hint: t("扫描 OpenCode 的 MCP、AGENTS.md、命令和 Agent 定义；只读源文件。") },
+  trae: { label: t("从 Trae 导入"), hint: t("扫描 Trae 的 MCP、规则、技能和命令；只读源文件。") },
+  kiro: { label: t("从 Kiro 导入"), hint: t("扫描 Kiro 的 MCP 与 steering 规则；只读源文件。") },
+  roo: { label: t("从 Roo Code 导入"), hint: t("扫描 Roo Code 的 MCP、规则和命令；只读源文件。") },
+  augment: { label: t("从 Augment 导入"), hint: t("扫描 Augment 的 MCP、指南和技能；只读源文件。") },
+  codebuddy: { label: t("从 CodeBuddy 导入"), hint: t("扫描 CodeBuddy 的 MCP、规则、技能和命令；只读源文件。") },
 });
 
 const KIND_LABEL: Record<string, string> = localizeTable({
@@ -35,6 +49,8 @@ type HistorySession = {
   message_count: number;
   preview: string;
   imported: boolean;
+  workspace?: string;
+  device?: string;
 };
 
 type ExternalHistoryScan = {
@@ -55,11 +71,6 @@ type JsonlPreview = {
   preview: Array<{ role: string; content: string; timestamp?: string }>;
 };
 
-function formatHistoryTime(value: string): string {
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? '' : date.toLocaleString();
-}
-
 /** Scan Claude Code / Codex / OpenClaw, review entries, then import selected files and sessions. */
 export default function ImportPanel({ workspace }: { workspace?: string }) {
   const apiBaseUrl = useAtlasStore((state) => state.apiBaseUrl);
@@ -77,6 +88,7 @@ export default function ImportPanel({ workspace }: { workspace?: string }) {
   const [historyScanning, setHistoryScanning] = useState(false);
   const [historyImporting, setHistoryImporting] = useState(false);
   const [historyDays, setHistoryDays] = useState<7 | 30 | 90 | null>(null);
+  const [historyLimit, setHistoryLimit] = useState(50);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [historyNotice, setHistoryNotice] = useState<string | null>(null);
   const [jsonlFile, setJsonlFile] = useState<{ name: string; content: string } | null>(null);
@@ -121,7 +133,7 @@ export default function ImportPanel({ workspace }: { workspace?: string }) {
     setHistoryChecked(new Set());
     try {
       const result = await api<ExternalHistoryScan & { source: ImportSource }>(
-        apiBaseUrl, `/api/import/external/history?source=${source}${days ? `&days=${days}` : ''}`,
+        apiBaseUrl, `/api/import/external/history?source=${source}${days ? `&days=${days}` : ''}${workspace ? `&workspace=${encodeURIComponent(workspace)}` : ''}`,
       );
       setHistory(result);
     } catch (exc) {
@@ -207,7 +219,7 @@ export default function ImportPanel({ workspace }: { workspace?: string }) {
 
   return <section className={styles.settingsCard} aria-label={t("从其他工具导入")}>
     <h2>{t(`导入其他工具的配置`)}</h2>
-    <p style={{ marginBottom: 12 }}>{t(`把 Claude Code、Codex 或 OpenClaw 里已有的内容搬进 Atlas。导入前先扫描列出清单，勾选之后才会真正导入。`)}</p>
+    <p style={{ marginBottom: 12 }}>{t(`把 Claude Code、Codex、OpenClaw、Windsurf、Continue、Qwen Code、OpenCode 等工具里已有的内容搬进 Atlas。导入前先扫描列出清单，勾选之后才会真正导入。`)}</p>
     <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
       {(Object.keys(SOURCE_META) as ImportSource[]).map((key) => (
         <button key={key} className={source === key ? styles.settingsAction : styles.settingsActionSecondary} disabled={scanning || importing}
@@ -259,7 +271,7 @@ export default function ImportPanel({ workspace }: { workspace?: string }) {
     </div>}
     {source && !scanning && items.length === 0 && !error && <p style={{ margin: '10px 0 0', fontSize: 13, color: 'var(--fg-3)' }}>{t(`没有扫描到可以导入的内容。`)}</p>}
 
-    {source && <div style={{ marginTop: 20, paddingTop: 16, borderTop: '1px solid var(--line)' }}>
+    {source && HISTORY_SOURCES.has(source) && <div style={{ marginTop: 20, paddingTop: 16, borderTop: '1px solid var(--line)' }}>
       <div style={{ display: 'flex', gap: 10, alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
         <div>
           <h3 style={{ margin: 0, fontSize: 14 }}>{t(`导入历史会话`)}</h3>
@@ -299,32 +311,28 @@ export default function ImportPanel({ workspace }: { workspace?: string }) {
           </button>
         </div>
         {history.sessions.length === 0 ? <p style={{ margin: '8px 0', fontSize: 13, color: 'var(--fg-3)' }}>{t(`没有找到包含可显示文本的历史会话。`)}</p> :
-          <ul className={styles.integrationList}>
-            {history.sessions.map((session) => {
-              const checkedOn = historyChecked.has(session.key);
-              return <li key={session.key} style={{ listStyle: 'none', padding: '9px 12px', borderRadius: 10, background: 'var(--sunken)' }}>
-                <label style={{ display: 'flex', gap: 10, alignItems: 'flex-start', cursor: session.imported ? 'default' : 'pointer' }}>
-                  <input type="checkbox" checked={checkedOn} disabled={session.imported || historyImporting} onChange={(event) => {
-                    setHistoryChecked((previous) => {
-                      const next = new Set(previous);
-                      if (event.target.checked) next.add(session.key); else next.delete(session.key);
-                      return next;
-                    });
-                  }} style={{ marginTop: 3 }} />
-                  <span style={{ minWidth: 0, flex: 1 }}>
-                    <span style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 13.5 }}>
-                      {checkedOn ? <CheckSquare size={13} className="text-brand" /> : <Square size={13} className="text-fg-3" />}
-                      <strong style={{ color: 'var(--fg)' }}>{session.title}</strong>
-                      <span style={{ fontSize: 11.5, color: 'var(--fg-3)' }}>{t(`${session.message_count} 条文本消息`)}</span>
-                      {formatHistoryTime(session.modified_at) && <span style={{ fontSize: 11.5, color: 'var(--fg-3)' }}>{formatHistoryTime(session.modified_at)}</span>}
-                      {session.imported && <span style={{ fontSize: 11, padding: '1px 6px', borderRadius: 6, background: 'var(--ok-soft)', color: 'var(--ok)' }}>{t(`已导入`)}</span>}
-                    </span>
-                    <span className="block whitespace-pre-wrap" style={{ marginTop: 5, fontSize: 12, color: 'var(--fg-2)' }}>{session.preview}</span>
-                  </span>
-                </label>
-              </li>;
-            })}
-          </ul>}
+          <MigrationCandidatesCard
+            sessions={history.sessions}
+            checked={historyChecked}
+            busy={historyImporting}
+            limit={historyLimit}
+            onLimitChange={setHistoryLimit}
+            sourceLabel={SOURCE_META[source].label}
+            onToggle={(key, checked) => {
+              setHistoryChecked((previous) => {
+                const next = new Set(previous);
+                if (checked) next.add(key); else next.delete(key);
+                return next;
+              });
+            }}
+            onToggleAll={(keys, checked) => {
+              setHistoryChecked((previous) => {
+                const next = new Set(previous);
+                for (const key of keys) { if (checked) next.add(key); else next.delete(key); }
+                return next;
+              });
+            }}
+          />}
       </>}
     </div>}
     <div style={{ marginTop: 20, paddingTop: 16, borderTop: '1px solid var(--line)' }}>

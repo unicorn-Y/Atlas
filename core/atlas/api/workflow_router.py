@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 from typing import Any
@@ -16,6 +17,13 @@ from atlas.config import get_config
 from atlas.task_artifacts import TomlRecordStore
 from atlas.workflow.graph import graph_to_dict
 from atlas.workflow.journal import WorkflowJournal
+from atlas.workflow.saved import (
+    SavedWorkflowError,
+    delete_saved_workflow,
+    list_saved_workflows,
+    load_saved_workflow,
+    save_saved_workflow,
+)
 
 router = APIRouter(prefix="/api/workflows")
 log = logging.getLogger(__name__)
@@ -113,6 +121,63 @@ def _validate_blueprint(value: dict[str, Any]) -> dict[str, Any]:
                            "acceptance": [item.strip() for item in acceptance]})
         seen.add(step_id)
     return {"id": str(value.get("id") or "") or None, "name": name, "goal": goal, "steps": normalized}
+
+
+@router.get("/saved")
+async def list_saved(workspace_path: str, scope: str | None = None) -> dict[str, Any]:
+    """List named ``.dwf.ts`` definitions visible from a workspace."""
+    try:
+        return await asyncio.to_thread(list_saved_workflows, workspace_path, scope=scope)
+    except SavedWorkflowError as exc:
+        raise HTTPException(status_code=422, detail={"code": exc.code, "message": str(exc)}) from exc
+
+
+@router.get("/saved/{name}")
+async def get_saved(
+    name: str, workspace_path: str, scope: str | None = None, args: str | None = None,
+) -> dict[str, Any]:
+    """Read one definition (with its body) after argument validation."""
+    parsed_args: dict[str, Any] | None = None
+    if args:
+        try:
+            parsed_args = json.loads(args)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="args must be valid JSON") from exc
+    try:
+        return {"workflow": await asyncio.to_thread(
+            load_saved_workflow, workspace_path, name, scope=scope, args=parsed_args,
+        )}
+    except SavedWorkflowError as exc:
+        status = 404 if exc.code == "not_found" else 422
+        raise HTTPException(status_code=status, detail={"code": exc.code, "message": str(exc)}) from exc
+
+
+@router.post("/saved", status_code=201)
+async def create_saved(body: dict[str, Any]) -> dict[str, Any]:
+    """Write a definition; the UI saves an already-reviewed run script."""
+    try:
+        return {"workflow": await asyncio.to_thread(
+            save_saved_workflow,
+            body.get("workspace_path"),
+            name=str(body.get("name") or ""),
+            description=str(body.get("description") or ""),
+            script=str(body.get("script") or ""),
+            scope=str(body.get("scope") or ""),
+            when_to_use=str(body.get("when_to_use") or body.get("whenToUse") or "") or None,
+            args=body.get("args") if isinstance(body.get("args"), dict) else None,
+            overwrite=bool(body.get("overwrite", True)),
+        )}
+    except SavedWorkflowError as exc:
+        raise HTTPException(status_code=422, detail={"code": exc.code, "message": str(exc)}) from exc
+
+
+@router.delete("/saved/{name}")
+async def remove_saved(name: str, workspace_path: str, scope: str = "project") -> dict[str, Any]:
+    try:
+        return await asyncio.to_thread(delete_saved_workflow, workspace_path, name, scope=scope)
+    except SavedWorkflowError as exc:
+        status = 404 if exc.code == "not_found" else 422
+        raise HTTPException(status_code=status, detail={"code": exc.code, "message": str(exc)}) from exc
 
 
 @router.get("/runs")
@@ -224,6 +289,220 @@ async def get_run_lineage(workflow_id: str) -> dict[str, Any]:
         return await asyncio.to_thread(read)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Workflow run not found") from exc
+
+
+def _epilogue_start(text: str) -> int | None:
+    """Where a workflow engine epilogue begins inside a subagent prompt."""
+
+    markers = ("Standard for this result:", "Return ONLY one JSON value", "workflow engine")
+    for marker in markers:
+        index = text.find(marker)
+        if index < 0:
+            continue
+        boundary = text.rfind("\n---", 0, index)
+        if boundary < 0:
+            boundary = index
+        elif boundary > 0:
+            boundary += 1  # keep the newline out of the folded body
+        return max(0, boundary)
+    return None
+
+
+@router.get("/runs/{workflow_id}/transcript")
+async def get_run_transcript(
+    workflow_id: str, node_id: str, max_messages: int = 200,
+) -> dict[str, Any]:
+    """One subagent's transcript for the run pane.
+
+    The node's durable commit records the child session id. Reading it is
+    read-only and bounded; a node that never started returns an empty
+    transcript instead of a fault, so the panel can render an honest empty
+    state.
+    """
+    from atlas.config import DATA_ROOT
+    from atlas.engine.state.atlas_state import SessionDB
+
+    journal = WorkflowJournal()
+    try:
+        graph = await asyncio.to_thread(journal.load_graph, workflow_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Workflow run not found") from exc
+    node = next((item for item in graph.nodes if item.id == node_id), None)
+    if node is None:
+        raise HTTPException(status_code=404, detail="Workflow node not found")
+    metadata = node.metadata if isinstance(node.metadata, dict) else {}
+    session_id = str(metadata.get("session_id") or "").strip()
+    commit = await asyncio.to_thread(journal.node_commit, workflow_id, node_id)
+    if not session_id:
+        return {
+            "workflow_id": workflow_id, "node_id": node_id, "session_id": None,
+            "messages": [], "output": node.output, "commit": commit,
+            "available": False, "reason": "This node has not produced a child session.",
+        }
+    bounded = max(1, min(int(max_messages), 500))
+
+    def read() -> list[dict[str, Any]]:
+        with SessionDB(db_path=DATA_ROOT / "engine" / "state.db") as db:
+            rows = db.get_messages(session_id, include_inactive=True, include_compacted=True)
+        messages: list[dict[str, Any]] = []
+        for row in rows[-bounded:]:
+            content = row.get("content")
+            if not isinstance(content, str):
+                try:
+                    content = json.dumps(content, ensure_ascii=False)
+                except (TypeError, ValueError):
+                    content = str(content)
+            text = content[:120_000]
+            messages.append({
+                "role": str(row.get("role") or ""),
+                "content": text,
+                "timestamp": row.get("timestamp") or row.get("created_at"),
+                "message_id": row.get("message_id") or row.get("id"),
+                "epilogue_start": _epilogue_start(text),
+            })
+        return messages
+
+    try:
+        messages = await asyncio.to_thread(read)
+    except (OSError, ValueError, RuntimeError):
+        messages = []
+    return {
+        "workflow_id": workflow_id,
+        "node_id": node_id,
+        "session_id": session_id,
+        "messages": messages,
+        "output": commit.get("output") if isinstance(commit, dict) else node.output,
+        "commit": commit,
+        "available": True,
+        "truncated": len(messages) >= bounded,
+    }
+
+
+@router.post("/runs/{workflow_id}/save", status_code=201)
+async def save_run_as_workflow(workflow_id: str, body: dict[str, Any]) -> dict[str, Any]:
+    """Save the script of one run as ``<name>.dwf.ts`` (the completion-card shortcut)."""
+    journal = WorkflowJournal()
+    try:
+        graph = await asyncio.to_thread(journal.load_graph, workflow_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Workflow run not found") from exc
+    script = str(graph.args.get("script") or "")
+    if not script:
+        raise HTTPException(status_code=422, detail="This run has no stored script to save")
+    try:
+        return {"workflow": await asyncio.to_thread(
+            save_saved_workflow,
+            body.get("workspace_path") or str(graph.workspace),
+            name=str(body.get("name") or ""),
+            description=str(body.get("description") or ""),
+            script=script,
+            scope=str(body.get("scope") or "project"),
+            when_to_use=str(body.get("when_to_use") or body.get("whenToUse") or "") or None,
+            args=body.get("args") if isinstance(body.get("args"), dict) else None,
+            overwrite=bool(body.get("overwrite", True)),
+        )}
+    except SavedWorkflowError as exc:
+        raise HTTPException(status_code=422, detail={"code": exc.code, "message": str(exc)}) from exc
+
+
+@router.post("/runs/{workflow_id}/amend", status_code=202)
+async def request_run_amend(
+    workflow_id: str,
+    body: dict[str, Any] | None = None,
+    services: AppServices = Depends(get_app_services),
+) -> dict[str, Any]:
+    """Amend a TypeScript run in the background; the tool is the authority."""
+    journal = WorkflowJournal()
+    try:
+        predecessor = await asyncio.to_thread(journal.load_graph, workflow_id)
+        status = await asyncio.to_thread(journal.status, workflow_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Workflow run not found") from exc
+    if str(predecessor.args.get("scriptLanguage") or "").lower() != "typescript":
+        raise HTTPException(status_code=422, detail="AmendWorkflow supports TypeScript runs only")
+    orchestrator = getattr(services, "orchestrator", None)
+    if orchestrator is None:
+        raise HTTPException(status_code=503, detail="Workflow runtime is not ready")
+    payload = dict(body or {})
+    payload["run_id"] = workflow_id
+    payload["_workflow_confirmed"] = True
+
+    async def run_amend() -> None:
+        from atlas.engine.kernel.workflow_tool import execute_amend_workflow_tool
+
+        runtime = AgentRunContext(
+            workspace=str(predecessor.workspace), cancel_event=asyncio.Event(),
+            pause_event=asyncio.Event(), model=predecessor.model,
+        )
+        try:
+            await execute_amend_workflow_tool(orchestrator, runtime, payload)
+        except Exception:  # noqa: BLE001 - background failures stay in the journal/log
+            log.exception("workflow.amend_failed", extra={"workflow_id": workflow_id})
+
+    task = asyncio.create_task(run_amend(), name=f"atlas-workflow-amend:{workflow_id}")
+    _RESUME_TASKS[workflow_id] = task
+
+    def settled(completed: asyncio.Task[Any]) -> None:
+        if _RESUME_TASKS.get(workflow_id) is completed:
+            _RESUME_TASKS.pop(workflow_id, None)
+
+    task.add_done_callback(settled)
+    return {
+        "workflow_id": workflow_id,
+        "predecessor_status": status,
+        "accepted": True,
+        "running": True,
+    }
+
+
+@router.get("/runs/{workflow_id}/analysis")
+async def get_run_analysis(workflow_id: str) -> dict[str, Any]:
+    """Four static projections (sites/causality/control-flow/hand-off).
+
+    ZCode shows these before and during a run; they are derived from the
+    durable graph snapshot so a paused run exposes exactly the same structure.
+    """
+    from atlas.workflow.analysis import analyze_workflow_graph
+
+    journal = WorkflowJournal()
+    try:
+        graph = await asyncio.to_thread(journal.load_graph, workflow_id)
+        status = await asyncio.to_thread(journal.status, workflow_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Workflow run not found") from exc
+    return {
+        "workflow_id": workflow_id,
+        "status": status,
+        **analyze_workflow_graph(graph),
+    }
+
+
+@router.post("/runs/{workflow_id}/pause")
+async def request_run_pause(workflow_id: str) -> dict[str, Any]:
+    """Ask a running workflow to stop at the next node boundary."""
+    journal = WorkflowJournal()
+    try:
+        status = await asyncio.to_thread(journal.status, workflow_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Workflow run not found") from exc
+    if status in {"completed", "failed", "cancelled"}:
+        raise HTTPException(status_code=409, detail=f"Workflow run is {status}; it cannot pause")
+    await asyncio.to_thread(journal.request_pause, workflow_id)
+    return {"workflow_id": workflow_id, "status": status, "pause_requested": True}
+
+
+@router.post("/runs/{workflow_id}/cancel")
+async def request_run_cancel(workflow_id: str) -> dict[str, Any]:
+    """Cancel a run and its outstanding nodes; committed nodes stay recorded."""
+    journal = WorkflowJournal()
+    try:
+        status = await asyncio.to_thread(journal.status, workflow_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Workflow run not found") from exc
+    if status in {"completed", "failed", "cancelled"}:
+        raise HTTPException(status_code=409, detail=f"Workflow run is already {status}")
+    await asyncio.to_thread(journal.request_cancel, workflow_id)
+    return {"workflow_id": workflow_id, "status": status, "cancel_requested": True}
 
 
 async def _resume_workflow_in_background(

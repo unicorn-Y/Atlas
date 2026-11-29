@@ -47,6 +47,7 @@ cancelled caller from hanging while it waits for a lock it can no longer take.
 from __future__ import annotations
 
 import asyncio
+import copy
 import os
 import time
 import uuid
@@ -61,12 +62,14 @@ __all__ = [
     "ApprovalDecision",
     "ApprovalError",
     "ApprovalGrant",
+    "ApprovalInputAdjustment",
     "ApprovalOutcome",
     "ApprovalPolicy",
     "ApprovalRequest",
     "ApprovalRequestId",
     "ApprovalRisk",
     "ApprovalService",
+    "ApprovalSettlement",
     "InvalidApprovalDecisionError",
     "InvalidApprovalPolicyError",
     "UnknownApprovalRequestError",
@@ -212,6 +215,41 @@ class ApprovalGrant:
     request_id: ApprovalRequestId
 
 
+@dataclass(frozen=True, slots=True)
+class ApprovalInputAdjustment:
+    """One client-side patch to a tool call's arguments before execution.
+
+    Mirrors DSH's ``inputAdjustments`` contract: ``path`` addresses one value
+    (a key or a list of keys/indexes) and ``value`` replaces it. The service
+    never executes a tool; it only persists the requested replacement so the
+    gate that owns execution can apply :meth:`ApprovalService.effective_arguments_of`.
+    """
+
+    path: tuple[str | int, ...]
+    value: Any = None
+
+
+@dataclass(frozen=True, slots=True)
+class ApprovalSettlement:
+    """The retained decision detail for one settled ask.
+
+    ``ApprovalOutcome`` is the closed allow/deny vocabulary; this record keeps
+    the richer DSH decision contract beside it (reason, modified input,
+    input adjustments and permission updates) so duplicate decisions and late
+    readers see exactly the same payload.
+    """
+
+    request_id: ApprovalRequestId
+    outcome: ApprovalOutcome
+    decision: ApprovalDecision | None = None
+    reason: str | None = None
+    modified_input: dict[str, Any] | None = None
+    input_adjustments: tuple[ApprovalInputAdjustment, ...] = ()
+    permission_updates: tuple[dict[str, Any], ...] = ()
+    session_permission_updates: tuple[dict[str, Any], ...] = ()
+    settled_at: float = 0.0
+
+
 @dataclass(slots=True)
 class _Pending:
     """A registered request plus the private future that wakes its waiter."""
@@ -344,7 +382,11 @@ def _is_outside(path: str, workspace: str | None) -> bool:
     if not workspace:
         return False
     try:
-        candidate = Path(path).expanduser().resolve(strict=False)
+        candidate = Path(path).expanduser()
+        if not candidate.is_absolute():
+            # Relative tool paths address the workspace, not the server's cwd.
+            candidate = Path(workspace).expanduser() / candidate
+        candidate = candidate.resolve(strict=False)
     except (OSError, ValueError):
         return True
     try:
@@ -472,6 +514,102 @@ def _path_matches(grant: str | None, asked: str | None) -> bool:
     return candidate.startswith(granted.rstrip(separator) + separator)
 
 
+def _coerce_modified_input(value: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """Validate a full replacement of a tool's arguments."""
+    if value is None:
+        return None
+    if not isinstance(value, Mapping):
+        raise ValueError("modified_input must be a mapping or None")
+    return dict(value)
+
+
+def _coerce_input_adjustments(
+    values: object,
+) -> tuple[ApprovalInputAdjustment, ...]:
+    """Normalize DSH ``inputAdjustments`` entries (``{path, value}``).
+
+    ``path`` is either one key/index or a sequence of them. The normalized
+    record keeps the path as a tuple so duplicate decisions replay the same
+    value and a later reader cannot mutate the retained settlement.
+    """
+    if values is None:
+        return ()
+    if isinstance(values, (str, bytes, Mapping)) or not hasattr(values, "__iter__"):
+        raise ValueError("input_adjustments must be an iterable of mappings")
+    adjustments: list[ApprovalInputAdjustment] = []
+    for item in values:
+        if not isinstance(item, Mapping):
+            raise ValueError("input_adjustments entries must be mappings")
+        raw_path = item.get("path")
+        if isinstance(raw_path, (str, int)) and not isinstance(raw_path, bool):
+            path: tuple[str | int, ...] = (raw_path,)
+        elif isinstance(raw_path, (list, tuple)) and raw_path:
+            path = tuple(raw_path)
+        else:
+            raise ValueError("input_adjustments.path must be a key or a non-empty sequence")
+        if any(
+            not isinstance(part, (str, int)) or isinstance(part, bool)
+            for part in path
+        ):
+            raise ValueError("input_adjustments.path entries must be strings or integers")
+        adjustments.append(
+            ApprovalInputAdjustment(path=path, value=item.get("value")),
+        )
+    return tuple(adjustments)
+
+
+def _coerce_permission_updates(
+    values: object,
+    *,
+    field: str,
+) -> tuple[dict[str, Any], ...]:
+    """Normalize ``permissionUpdates`` / ``sessionPermissionUpdates`` entries."""
+    if values is None:
+        return ()
+    if isinstance(values, (str, bytes, Mapping)) or not hasattr(values, "__iter__"):
+        raise ValueError(f"{field} must be an iterable of mappings")
+    updates: list[dict[str, Any]] = []
+    for item in values:
+        if not isinstance(item, Mapping):
+            raise ValueError(f"{field} entries must be mappings")
+        update = dict(item)
+        tool = update.get("tool") or update.get("tool_name")
+        if tool is not None and (not isinstance(tool, str) or not tool.strip()):
+            raise ValueError(f"{field}.tool must be a non-empty string")
+        updates.append(update)
+    return tuple(updates)
+
+
+def _apply_input_adjustments(
+    arguments: Mapping[str, Any],
+    adjustments: tuple[ApprovalInputAdjustment, ...],
+) -> dict[str, Any]:
+    """Apply normalized adjustments to a deep copy of ``arguments``."""
+    result: dict[str, Any] = copy.deepcopy(dict(arguments))
+    for adjustment in adjustments:
+        path = adjustment.path
+        target: Any = result
+        for part in path[:-1]:
+            if isinstance(part, int):
+                if not isinstance(target, list) or not 0 <= part < len(target):
+                    raise ValueError("input_adjustments path does not exist")
+                target = target[part]
+            else:
+                if not isinstance(target, dict) or part not in target:
+                    raise ValueError("input_adjustments path does not exist")
+                target = target[part]
+        final = path[-1]
+        if isinstance(final, int):
+            if not isinstance(target, list) or not 0 <= final < len(target):
+                raise ValueError("input_adjustments path does not exist")
+            target[final] = adjustment.value
+        else:
+            if not isinstance(target, dict) or final not in target:
+                raise ValueError("input_adjustments path does not exist")
+            target[final] = adjustment.value
+    return result
+
+
 class ApprovalService:
     """Per-session approval policy and one-shot settlement of pending asks."""
 
@@ -501,6 +639,12 @@ class ApprovalService:
         self._pending: dict[ApprovalRequestId, _Pending] = {}
         # Ordered so trimming drops the oldest settlement first.
         self._outcomes: OrderedDict[ApprovalRequestId, ApprovalOutcome] = OrderedDict()
+        # Rich DSH decision payloads (reason / modified input / adjustments /
+        # permission updates) retained with the same lifetime as the outcome.
+        self._settlements: OrderedDict[ApprovalRequestId, ApprovalSettlement] = OrderedDict()
+        # Original ask retained beside a settlement so a late reader can still
+        # rebuild the effective arguments after the pending entry is gone.
+        self._settled_requests: OrderedDict[ApprovalRequestId, ApprovalRequest] = OrderedDict()
         # Human reason attached to a rejection, retained beside the outcome so
         # a tool gate can show it without widening the closed outcome enum.
         self._reasons: OrderedDict[ApprovalRequestId, str] = OrderedDict()
@@ -508,6 +652,13 @@ class ApprovalService:
         # Grants are keyed by (session, tool, normalized path prefix). Nothing
         # is persisted: a session's grants die with the service process.
         self._grants: dict[tuple[str, str, str], ApprovalGrant] = {}
+        # Session-scoped permission updates supplied with an allow decision.
+        # They are the durable half of DSH's ``sessionPermissionUpdates``: a
+        # later ask in the same session sees the recorded rule and can skip the
+        # prompt. Plain ``permissionUpdates`` are retained per session too so
+        # the owner of the durable grant store can apply them out of band.
+        self._permission_updates: dict[str, list[dict[str, Any]]] = {}
+        self._session_permission_updates: dict[str, list[dict[str, Any]]] = {}
         self._subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
 
     @property
@@ -601,6 +752,72 @@ class ApprovalService:
         except UnknownApprovalRequestError:
             return None
         return self._reasons.get(key)
+
+    def settlement_of(self, request_id: ApprovalRequestId | str) -> ApprovalSettlement | None:
+        """The richer retained settlement (modified input, updates, reason).
+
+        Returns ``None`` while the ask is still pending or after history
+        trimming. A denied ask still has a settlement, so callers can read the
+        reason and any session permission updates from one place.
+        """
+        try:
+            key = self._request_key(request_id)
+        except UnknownApprovalRequestError:
+            return None
+        return self._settlements.get(key)
+
+    def effective_arguments_of(
+        self, request_id: ApprovalRequestId | str,
+    ) -> dict[str, Any] | None:
+        """The tool arguments to execute after an allowed modified-input decision.
+
+        ``None`` means no replacement was requested, or the ask was not
+        allowed. The service never mutates the caller's dict; a new dict is
+        built from the original request's arguments before applying the
+        recorded ``modified_input`` / ``input_adjustments``.
+        """
+        settlement = self.settlement_of(request_id)
+        if settlement is None or settlement.outcome is not ApprovalOutcome.ALLOWED_ONCE:
+            return None
+        if settlement.modified_input is None and not settlement.input_adjustments:
+            return None
+        key = self._request_key(request_id)
+        pending_request = self._request_for(key)
+        base = dict(pending_request.arguments) if pending_request is not None else {}
+        if settlement.modified_input is not None:
+            base = copy.deepcopy(dict(settlement.modified_input))
+        return _apply_input_adjustments(base, settlement.input_adjustments)
+
+    def permission_updates(self, session_id: str | None = None) -> tuple[dict[str, Any], ...]:
+        """Retained non-session permission updates (newest last)."""
+        if session_id is None:
+            return tuple(
+                update
+                for updates in self._permission_updates.values()
+                for update in updates
+            )
+        session = _require_text(session_id, "session_id")
+        return tuple(self._permission_updates.get(session, ()))
+
+    def session_permission_updates(
+        self, session_id: str | None = None,
+    ) -> tuple[dict[str, Any], ...]:
+        """Retained session-scoped permission updates (newest last)."""
+        if session_id is None:
+            return tuple(
+                update
+                for updates in self._session_permission_updates.values()
+                for update in updates
+            )
+        session = _require_text(session_id, "session_id")
+        return tuple(self._session_permission_updates.get(session, ()))
+
+    def _request_for(self, request_id: ApprovalRequestId) -> ApprovalRequest | None:
+        """The pending request or its retained settlement's original ask."""
+        pending = self._pending.get(request_id)
+        if pending is not None:
+            return pending.request
+        return self._settled_requests.get(request_id)
 
     def grants(self, session_id: str | None = None) -> tuple[ApprovalGrant, ...]:
         """Session grants in creation order (all sessions when omitted)."""
@@ -722,6 +939,7 @@ class ApprovalService:
                     future: asyncio.Future = loop.create_future()
                     self._pending[request.id] = _Pending(request=request, future=future)
         if auto_outcome is not None:
+            self._record_auto_settlement(request, auto_outcome)
             self._audit_event(
                 auto_source, request, outcome=auto_outcome, source=auto_source,
                 actor="policy",
@@ -806,6 +1024,7 @@ class ApprovalService:
                 )
                 outcome = None
         if outcome is not None:
+            self._record_auto_settlement(request, outcome)
             self._audit_event(
                 "policy_denied", request, outcome=outcome,
                 source="policy_denied", actor="policy",
@@ -822,6 +1041,10 @@ class ApprovalService:
         actor: str = "user",
         source: str = "api",
         reason: str | None = None,
+        modified_input: Mapping[str, Any] | None = None,
+        input_adjustments: object = None,
+        permission_updates: object = None,
+        session_permission_updates: object = None,
     ) -> ApprovalOutcome:
         """Settle a pending ask exactly once with an interactive decision.
 
@@ -835,17 +1058,42 @@ class ApprovalService:
         tool and path prefix. A ``critical`` ask never creates such a grant:
         the session answer only allows that one call.
 
+        ``modified_input`` replaces the tool arguments for this one call;
+        ``input_adjustments`` patches individual values (DSH
+        ``inputAdjustments``). Both are only valid on an allowing decision.
+        ``session_permission_updates`` may also carry allow rules that become
+        session grants for the named tool/path scope.
+
         :param request_id: id issued for the ask.
         :param decision: ``'allow'``, ``'allow-session'`` or ``'deny'``.
         :param actor: who decided (``user`` / ``gateway`` / ``telegram``).
         :param source: transport that carried the decision.
+        :param reason: optional human-readable decision reason.
+        :param modified_input: full replacement of the ask's arguments.
+        :param input_adjustments: iterable of ``{path, value}`` patches.
+        :param permission_updates: iterable of durable permission-rule updates.
+        :param session_permission_updates: iterable of session-scoped updates.
         :returns: the outcome that settled the ask (possibly an earlier one).
         :raises UnknownApprovalRequestError: when no pending or retained ask has the
             id.
         :raises InvalidApprovalDecisionError: when ``decision`` is outside the enum.
+        :raises ValueError: when modified input/adjustments are malformed or
+            supplied with a denying decision.
         """
         verdict = _coerce_decision(decision)
         key = self._request_key(request_id)
+        replacement = _coerce_modified_input(modified_input)
+        adjustments = _coerce_input_adjustments(input_adjustments)
+        durable_updates = _coerce_permission_updates(
+            permission_updates, field="permission_updates",
+        )
+        session_updates = _coerce_permission_updates(
+            session_permission_updates, field="session_permission_updates",
+        )
+        if verdict is ApprovalDecision.DENY and (
+            replacement is not None or adjustments
+        ):
+            raise ValueError("modified_input/input_adjustments require an allowing decision")
         async with self._lock:
             settled = self._outcomes.get(key)
             if settled is not None:
@@ -853,11 +1101,25 @@ class ApprovalService:
             pending = self._pending.get(key)
             if pending is None:
                 raise UnknownApprovalRequestError(key)
+            if replacement is not None or adjustments:
+                base = replacement if replacement is not None else dict(pending.request.arguments)
+                # Fail at decision time: an adjustment that addresses a missing
+                # path must not leave a "successful" allow that later cannot run.
+                _apply_input_adjustments(base, adjustments)
             if verdict is ApprovalDecision.ALLOW_SESSION:
                 self._grant_locked(pending.request)
+            if session_updates:
+                self._apply_session_permission_updates_locked(pending.request, session_updates)
+            self._remember_permission_updates_locked(
+                pending.request.session_id, durable_updates, session_updates,
+            )
             return self._settle(
                 key, verdict.outcome, source=source, actor=actor,
                 decision=verdict.value, reason=reason,
+                modified_input=replacement,
+                input_adjustments=adjustments,
+                permission_updates=durable_updates,
+                session_permission_updates=session_updates,
             )
 
     async def decide_by_call_id(
@@ -994,28 +1256,108 @@ class ApprovalService:
             # standing session scope: credentials and sandbox escapes are
             # exactly the calls a blind replay must not authorize.
             return None
-        prefix = request.path_prefix
-        key = (request.session_id, request.tool_name, self._prefix_key(prefix))
-        grant = ApprovalGrant(
+        return self._record_grant_locked(
             session_id=request.session_id,
             tool_name=request.tool_name,
-            path_prefix=prefix,
+            path_prefix=request.path_prefix,
             risk=request.risk,
-            created_at=time.time(),
             request_id=request.id,
+            request=request,
+        )
+
+    def _record_grant_locked(
+        self,
+        *,
+        session_id: str,
+        tool_name: str,
+        path_prefix: str | None,
+        risk: ApprovalRisk,
+        request_id: ApprovalRequestId,
+        request: ApprovalRequest | None = None,
+    ) -> ApprovalGrant | None:
+        """Create one session grant from an explicit scope, deduplicating by key."""
+        if risk is ApprovalRisk.CRITICAL:
+            return None
+        prefix = self._normalize_prefix(path_prefix)
+        key = (session_id, tool_name, self._prefix_key(prefix))
+        existing = self._grants.get(key)
+        if existing is not None:
+            return existing
+        grant = ApprovalGrant(
+            session_id=session_id,
+            tool_name=tool_name,
+            path_prefix=prefix,
+            risk=risk,
+            created_at=time.time(),
+            request_id=request_id,
         )
         self._grants[key] = grant
-        self._audit_event(
-            "grant_created", request, outcome=ApprovalOutcome.ALLOWED_ONCE,
-            source="session_grant", actor="user",
-            extra={"grant": {
-                "session_id": grant.session_id,
-                "tool": grant.tool_name,
-                "path_prefix": grant.path_prefix,
-                "risk": grant.risk.value,
-            }},
-        )
+        if request is not None:
+            self._audit_event(
+                "grant_created", request, outcome=ApprovalOutcome.ALLOWED_ONCE,
+                source="session_grant", actor="user",
+                extra={"grant": {
+                    "session_id": grant.session_id,
+                    "tool": grant.tool_name,
+                    "path_prefix": grant.path_prefix,
+                    "risk": grant.risk.value,
+                }},
+            )
         return grant
+
+    def _apply_session_permission_updates_locked(
+        self,
+        request: ApprovalRequest,
+        updates: tuple[dict[str, Any], ...],
+    ) -> None:
+        """Turn ``sessionPermissionUpdates`` allow rules into session grants.
+
+        The contract is intentionally narrow: only an allow-like behavior with
+        a concrete ``tool`` name creates a grant. ``ask``/``deny`` updates are
+        retained (the caller owns their lasting effect) but never widened into
+        an auto-allow here.
+        """
+        allow_behaviors = {"allow", "allow-session", "allow_session", "always", "allow_always"}
+        for update in updates:
+            behavior = str(update.get("behavior") or update.get("decision") or "").lower()
+            if behavior not in allow_behaviors:
+                continue
+            tool = update.get("tool") or update.get("tool_name")
+            if not isinstance(tool, str) or not tool.strip():
+                continue
+            scope = (
+                update.get("path_prefix") if "path_prefix" in update
+                else update.get("pathPrefix")
+            )
+            prefix = (
+                self._normalize_prefix(scope)
+                if isinstance(scope, str) and scope.strip()
+                else request.path_prefix if tool == request.tool_name else None
+            )
+            self._record_grant_locked(
+                session_id=request.session_id,
+                tool_name=tool.strip(),
+                path_prefix=prefix,
+                risk=request.risk,
+                request_id=request.id,
+                request=request,
+            )
+
+    def _remember_permission_updates_locked(
+        self,
+        session_id: str,
+        permission_updates: tuple[dict[str, Any], ...],
+        session_permission_updates: tuple[dict[str, Any], ...],
+    ) -> None:
+        """Retain both update lists for the session in decision order."""
+        if permission_updates:
+            self._permission_updates.setdefault(session_id, []).extend(
+                copy.deepcopy(dict(item)) for item in permission_updates
+            )
+        if session_permission_updates:
+            self._session_permission_updates.setdefault(session_id, []).extend(
+                copy.deepcopy(dict(item)) for item in session_permission_updates
+            )
 
     def _policy_for(self, session_id: str) -> ApprovalPolicy:
         """Effective policy while the caller holds the lock."""
@@ -1030,6 +1372,10 @@ class ApprovalService:
         actor: str = "system",
         decision: str | None = None,
         reason: str | None = None,
+        modified_input: dict[str, Any] | None = None,
+        input_adjustments: tuple[ApprovalInputAdjustment, ...] = (),
+        permission_updates: tuple[dict[str, Any], ...] = (),
+        session_permission_updates: tuple[dict[str, Any], ...] = (),
     ) -> ApprovalOutcome:
         """Resolve one ask, first settlement wins.
 
@@ -1045,15 +1391,42 @@ class ApprovalService:
         if pending is not None and not pending.future.done():
             pending.future.set_result(outcome)
         self._record_outcome(request_id, outcome)
+        if pending is not None:
+            self._settled_requests[request_id] = pending.request
+            self._settlements[request_id] = ApprovalSettlement(
+                request_id=request_id,
+                outcome=outcome,
+                decision=ApprovalDecision(decision) if decision is not None else None,
+                reason=str(reason)[:1000] if reason else None,
+                modified_input=copy.deepcopy(modified_input),
+                input_adjustments=input_adjustments,
+                permission_updates=permission_updates,
+                session_permission_updates=session_permission_updates,
+                settled_at=time.time(),
+            )
         if reason:
             self._reasons[request_id] = str(reason)[:1000]
             while len(self._reasons) > self._history_limit:
                 self._reasons.popitem(last=False)
         if pending is not None:
+            extra: dict[str, Any] = {}
+            if modified_input is not None:
+                extra["modified_input"] = copy.deepcopy(modified_input)
+            if input_adjustments:
+                extra["input_adjustments"] = [
+                    {"path": list(item.path), "value": copy.deepcopy(item.value)}
+                    for item in input_adjustments
+                ]
+            if permission_updates:
+                extra["permission_updates"] = copy.deepcopy(list(permission_updates))
+            if session_permission_updates:
+                extra["session_permission_updates"] = copy.deepcopy(
+                    list(session_permission_updates)
+                )
             self._audit_event(
                 "decided" if decision is not None else "cancelled",
                 pending.request, outcome=outcome, source=source, actor=actor,
-                decision=decision, reason=reason,
+                decision=decision, reason=reason, extra=extra or None,
             )
             if pending.on_settled is not None:
                 try:
@@ -1064,10 +1437,24 @@ class ApprovalService:
                     pass
         return outcome
 
+    def _record_auto_settlement(
+        self, request: ApprovalRequest, outcome: ApprovalOutcome,
+    ) -> None:
+        """Retain the ask + no-prompt settlement for an automatic decision."""
+        self._settled_requests[request.id] = request
+        self._settlements[request.id] = ApprovalSettlement(
+            request_id=request.id,
+            outcome=outcome,
+            settled_at=time.time(),
+        )
+
     def _record_outcome(self, request_id: ApprovalRequestId, outcome: ApprovalOutcome) -> None:
         self._outcomes[request_id] = outcome
         while len(self._outcomes) > self._history_limit:
-            self._outcomes.popitem(last=False)
+            oldest, _ = self._outcomes.popitem(last=False)
+            self._settlements.pop(oldest, None)
+            self._settled_requests.pop(oldest, None)
+            self._reasons.pop(oldest, None)
 
     def _audit_event(
         self,

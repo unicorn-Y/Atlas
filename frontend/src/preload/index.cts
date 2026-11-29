@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
-import type { AtlasDeepLink, AtlasDesktopApi, BackendLifecycleEvent, BackendStartupProgress, BrowserHostApi, BrowserHostBounds, BrowserHostCreateInput, BrowserHostEvent, BrowserHostFindOptions, BrowserHostFindStopAction, ClipboardImageResult, CuaOverlayContent, ElectronAppMetric, FileDragValidationRequest, FileDragValidationResult, PlatformEditorId, ReleaseUpdateStatus, TitlebarAppearance, TitlebarAppearanceState, UpdateChannel, UpdateChannelChangeResult, UpdateChannelState } from '../shared/ipc.js';
+import type { AtlasDeepLink, AtlasDesktopApi, BackendLifecycleEvent, BackendStartupProgress, BrowserCdpApi, BrowserCdpSnapshotOptions, BrowserCdpTypeOptions, BrowserHostApi, BrowserHostBounds, BrowserHostCreateInput, BrowserHostEvent, BrowserHostFindOptions, BrowserHostFindStopAction, BrowserHostPdfOptions, BrowserPageExportOptions, ClipboardImageResult, CuaOverlayContent, ElectronAppMetric, FileDragValidationRequest, FileDragValidationResult, PlatformEditorId, ReleaseUpdateStatus, TitlebarAppearance, TitlebarAppearanceState, UpdateChannel, UpdateChannelChangeResult, UpdateChannelState } from '../shared/ipc.js';
 
 const BACKEND_STARTUP_CHANNEL = 'backend:startup-progress';
 const UPDATE_CHANNEL_CHANNEL = 'update-channel:changed';
@@ -26,6 +26,8 @@ const browserHost: BrowserHostApi = {
   list: () => ipcRenderer.invoke('browser-host:list'),
   execute: (id: string, code: string) => ipcRenderer.invoke('browser-host:execute', id, code),
   capture: (id: string) => ipcRenderer.invoke('browser-host:capture', id),
+  printPdf: (id: string, options?: BrowserHostPdfOptions) => ipcRenderer.invoke('browser-host:print-pdf', id, options),
+  exportPage: (id: string, options: BrowserPageExportOptions) => ipcRenderer.invoke('browser-host:export-page', id, options),
   find: (id: string, query: string, options?: BrowserHostFindOptions) => ipcRenderer.invoke('browser-host:find', id, query, options),
   stopFind: (id: string, action: BrowserHostFindStopAction) => ipcRenderer.invoke('browser-host:stop-find', id, action),
   openDevTools: (id: string) => ipcRenderer.invoke('browser-host:open-devtools', id),
@@ -35,6 +37,17 @@ const browserHost: BrowserHostApi = {
     ipcRenderer.on(BROWSER_HOST_EVENT_CHANNEL, listener);
     return () => ipcRenderer.removeListener(BROWSER_HOST_EVENT_CHANNEL, listener);
   },
+};
+
+const browserCdp: BrowserCdpApi = {
+  attach: (id: string) => ipcRenderer.invoke('browser-cdp:attach', id),
+  detach: (id: string) => ipcRenderer.invoke('browser-cdp:detach', id),
+  snapshot: (id: string, options?: BrowserCdpSnapshotOptions) => ipcRenderer.invoke('browser-cdp:snapshot', id, options),
+  click: (id: string, ref: string) => ipcRenderer.invoke('browser-cdp:click', id, ref),
+  type: (id: string, ref: string, text: string, options?: BrowserCdpTypeOptions) => ipcRenderer.invoke('browser-cdp:type', id, ref, text, options),
+  setViewport: (id: string, width: number, height: number) => ipcRenderer.invoke('browser-cdp:viewport', id, width, height),
+  resetViewport: (id: string) => ipcRenderer.invoke('browser-cdp:viewport-reset', id),
+  state: (id: string) => ipcRenderer.invoke('browser-cdp:state', id),
 };
 
 const desktopApi: AtlasDesktopApi = {
@@ -128,6 +141,7 @@ const desktopApi: AtlasDesktopApi = {
   setRuntimeState: (state) => ipcRenderer.send('runtime:set-state', state),
   showCuaOverlay: (content: CuaOverlayContent) => ipcRenderer.send(CUA_OVERLAY_SHOW_CHANNEL, content),
   hideCuaOverlay: () => ipcRenderer.send(CUA_OVERLAY_HIDE_CHANNEL),
+  onCuaFocusSession: (callback) => { const listener = (_event: Electron.IpcRendererEvent, request: { sessionId?: string; conversationId?: string }) => callback(request); ipcRenderer.on('atlas:cua-focus-session', listener); return () => ipcRenderer.removeListener('atlas:cua-focus-session', listener); },
   toggleTaskHud: () => ipcRenderer.invoke('task-hud:toggle') as Promise<boolean>,
   updateTaskHud: (data) => ipcRenderer.send('task-hud:update', data),
   setTaskHudClickThrough: (enabled) => ipcRenderer.send('task-hud:click-through', enabled),
@@ -186,8 +200,8 @@ const desktopApi: AtlasDesktopApi = {
     ipcRenderer.on('floating-composer:deliver', listener);
     return () => ipcRenderer.removeListener('floating-composer:deliver', listener);
   },
-  openFileInEditor: (editor: PlatformEditorId, workspacePath: string, filePath: string) =>
-    ipcRenderer.invoke('platform:open-file-in-editor', editor, workspacePath, filePath),
+  openFileInEditor: (editor: PlatformEditorId, workspacePath: string, filePath: string, remoteUri?: string) =>
+    ipcRenderer.invoke('platform:open-file-in-editor', editor, workspacePath, filePath, remoteUri),
   onDeepLink: (callback: (route: AtlasDeepLink) => void) => {
     let active = true;
     const seen = new Set<string>();
@@ -240,6 +254,7 @@ const desktopApi: AtlasDesktopApi = {
   setBrowserAddressShortcutWebContents: (webContentsId) => ipcRenderer.send('browser:address-shortcut-target', webContentsId),
   onBrowserAddressShortcut: (callback) => { const listener = () => callback(); ipcRenderer.on('browser:focus-address', listener); return () => ipcRenderer.removeListener('browser:focus-address', listener); },
   browserHost,
+  browserCdp,
 };
 
 contextBridge.exposeInMainWorld('atlasDesktop', desktopApi);
@@ -247,4 +262,32 @@ contextBridge.exposeInMainWorld('atlasBrowserDesktop', {
   getSitePermissions: (origin: string) => ipcRenderer.invoke('browser:site-permissions:get', origin),
   setSitePermission: (origin: string, permission: string, enabled: boolean) =>
     ipcRenderer.invoke('browser:site-permissions:set', origin, permission, enabled),
+  onSitePermissionRequest: (callback: (prompt: import('../shared/ipc.js').BrowserSitePermissionPrompt) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, prompt: import('../shared/ipc.js').BrowserSitePermissionPrompt) => callback(prompt);
+    ipcRenderer.on('browser:site-permission-request', listener);
+    return () => ipcRenderer.removeListener('browser:site-permission-request', listener);
+  },
+  respondSitePermission: (reply: import('../shared/ipc.js').BrowserSitePermissionReply) =>
+    ipcRenderer.invoke('browser:site-permissions:respond', reply),
+  readLocalFile: (path: string) => ipcRenderer.invoke('browser-host:local-file-read', path),
+  watchLocalFile: (path: string, callback: (change: { path: string; eventType: string }) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, change: { path: string; eventType: string }) => {
+      if (change?.path === path) callback(change);
+    };
+    ipcRenderer.on('browser:local-file-change', listener);
+    void ipcRenderer.invoke('browser-host:local-file-watch', path);
+    return () => {
+      ipcRenderer.removeListener('browser:local-file-change', listener);
+      void ipcRenderer.invoke('browser-host:local-file-unwatch', path);
+    };
+  },
+  getBrowserDataProfiles: () => ipcRenderer.invoke('browser-host:data-profiles'),
+  importBrowserData: (selection: { browser: string; profile: string }) =>
+    ipcRenderer.invoke('browser-host:data-import', selection),
+  clearBrowserData: (options?: Record<string, boolean>) =>
+    ipcRenderer.invoke('browser-host:data-clear', options),
+  startBrowserRecording: (tabId: string, options?: Record<string, unknown>) =>
+    ipcRenderer.invoke('browser-host:record-start', tabId, options),
+  stopBrowserRecording: () => ipcRenderer.invoke('browser-host:record-stop'),
+  browserRecordingStatus: () => ipcRenderer.invoke('browser-host:record-status'),
 });

@@ -4,7 +4,12 @@ import type { UsageGroup, UsageReport, UsageRow } from '@atlas/backend-adapter';
 import { backend, useAtlasStore } from '../store/useAtlasStore';
 import { cn } from '../ui/cn';
 import { api } from '../services/api';
-import { getCachedUsage, modelTokenSlices, usageRhythm } from '../components/stats/stats-usage';
+import {
+  appUsageRange, getCachedUsage,
+  usageRhythm, usageRhythmFromHeatmap, type AppUsageHeatmap, type AppUsageSnapshot,
+} from '../components/stats/stats-usage';
+import UsageHeatmap from '../components/stats/UsageHeatmap';
+import UsageModelPie, { MODEL_COLORS } from '../components/stats/UsageModelPie';
 import styles from '../App.module.css';
 
 const RANGES: Array<[string, number | null]> = localizeTable([['近 7 天', 7], ['近 30 天', 30], ['全部', null]]);
@@ -108,6 +113,8 @@ export default function UsagePanel({ username, onSaveUsername, apiBaseUrl = '', 
   const [providerAccountLoading, setProviderAccountLoading] = useState(false);
   const [providerAccountError, setProviderAccountError] = useState<string | null>(null);
   const [stats, setStats] = useState<UsageStatsSnapshot | null>(null);
+  const [appStats, setAppStats] = useState<AppUsageSnapshot | null>(null);
+  const [appHeatmap, setAppHeatmap] = useState<AppUsageHeatmap | null>(null);
 
   // Kernel facts come from the additive /api/usage/stats snapshot (agent-db);
   // any failure leaves stats null so the legacy /api/usage chart stays visible.
@@ -124,6 +131,39 @@ export default function UsagePanel({ username, onSaveUsername, apiBaseUrl = '', 
       .catch(() => { if (live) setStats(null); });
     return () => { live = false; };
   }, [apiBaseUrl, days, selectedModel]);
+
+  // ZCode-shaped AppUsageSnapshot: canonical model_usage aggregation, including
+  // the 52-week heatmap, per-day model trend and TTFT/summary KPIs.
+  useEffect(() => {
+    let live = true;
+    const range = appUsageRange(days);
+    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    void getCachedUsage(`usage:app:${range}:${timeZone}`, () =>
+      api<AppUsageSnapshot>(apiBaseUrl,
+        `/api/usage/app-stats?range=${range}&timeZone=${encodeURIComponent(timeZone)}`))
+      .then((value) => {
+        if (!live) return;
+        setAppStats(value && value.source === 'agent-db' && value.heatmap ? value : null);
+      })
+      .catch(() => { if (live) setAppStats(null); });
+    return () => { live = false; };
+  }, [apiBaseUrl, days]);
+
+  // The annual heatmap stays on range=all so the 52-week grid is comparable
+  // regardless of the summary range selected above.
+  useEffect(() => {
+    let live = true;
+    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    void getCachedUsage(`usage:app:all:${timeZone}`, () =>
+      api<AppUsageSnapshot>(apiBaseUrl,
+        `/api/usage/app-stats?range=all&timeZone=${encodeURIComponent(timeZone)}`))
+      .then((value) => {
+        if (!live) return;
+        setAppHeatmap(value && value.source === 'agent-db' ? value.heatmap : null);
+      })
+      .catch(() => { if (live) setAppHeatmap(null); });
+    return () => { live = false; };
+  }, [apiBaseUrl]);
 
   useEffect(() => {
     if (!apiBaseUrl) return;
@@ -191,14 +231,47 @@ export default function UsagePanel({ username, onSaveUsername, apiBaseUrl = '', 
   const modelOptions = useMemo(() => {
     const names = [...(report?.models ?? [])];
     for (const row of stats?.models ?? []) if (!names.includes(row.model)) names.push(row.model);
+    for (const row of appStats?.models ?? []) {
+      const name = row.modelId ?? '';
+      if (name && !names.includes(name)) names.push(name);
+    }
     return names;
-  }, [report?.models, stats]);
+  }, [report?.models, stats, appStats]);
   const label = (row: UsageRow) => group === 'conversation' ? titles.get(row.key) ?? '已删除的对话' : group === 'model' ? row.key.replace(/^[a-z]+\//, '') : row.key.slice(5);
   const rows = report?.rows ?? [];
   const totals = report?.totals;
   const noUsage = totals !== undefined && totals.input_tokens + totals.output_tokens === 0;
   const averageTokens = totals && totals.runs > 0 ? Math.round((totals.input_tokens + totals.output_tokens) / totals.runs) : 0;
-  const rhythm = usageRhythm(heat?.rows ?? []);
+  const rhythm = appHeatmap
+    ? usageRhythmFromHeatmap(appHeatmap)
+    : appStats ? usageRhythmFromHeatmap(appStats.heatmap) : usageRhythm(heat?.rows ?? []);
+  const appModelRows: UsageRow[] = (appStats?.models ?? []).map((item) => ({
+    key: item.modelId ?? '(unknown)',
+    label: item.modelId ?? '(unknown)',
+    runs: item.requestCount,
+    input_tokens: item.inputTokens,
+    output_tokens: item.outputTokens,
+    cached_input_tokens: 0,
+    cache_hit_rate: null,
+    est_cost: null,
+  }));
+  const appDaily = useMemo<UsageStatsDaily[] | null>(() => {
+    if (!appStats) return null;
+    return appStats.dailyModelUsage.map((day) => {
+      const models: Record<string, UsageStatsDailyModel> = {};
+      for (const model of day.models) {
+        models[model.modelId ?? '(unknown)'] = {
+          input_tokens: 0, output_tokens: 0, tokens: model.totalTokens, turns: 0, cost: null,
+        };
+      }
+      const total = day.models.reduce((sum, model) => sum + model.totalTokens, 0);
+      return {
+        date: day.date,
+        models,
+        totals: { input_tokens: 0, output_tokens: 0, tokens: total, turns: 0, cost: null },
+      };
+    });
+  }, [appStats]);
 
   useEffect(() => { if (username !== undefined) setDisplayName(username); }, [username]);
 
@@ -274,6 +347,8 @@ export default function UsagePanel({ username, onSaveUsername, apiBaseUrl = '', 
 
     {error && <p role="alert" className="m-0 rounded-lg bg-danger-soft px-3 py-2 text-danger [overflow-wrap:anywhere]">{t(`没能读取用量：${error}`)}</p>}
 
+    {appStats && <AppUsageSummaryPanel app={appStats} />}
+
     {stats && <UsageFactsSummary stats={stats} />}
 
     {totals && <><h4 className="m-0 text-[13.5px] font-medium text-heading">{t(`Atlas 本机调用量`)}</h4><div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
@@ -294,8 +369,8 @@ export default function UsagePanel({ username, onSaveUsername, apiBaseUrl = '', 
 
     {noUsage && <p className="m-0 rounded-2xl card-surface px-4 py-3 text-fg-3">{t(`这段时间还没有用量记录。新的任务跑完后会出现在这里。`)}</p>}
 
-    {group === 'day' && <DailyUsageChart stats={stats} legacyRows={noUsage ? [] : days ? fillDays(rows, days) : rows} label={label} />}
-    {modelRows.length > 0 && !noUsage && <ModelDonut rows={modelRows} />}
+    {group === 'day' && <DailyUsageChart stats={stats} appDaily={appDaily} legacyRows={noUsage ? [] : days ? fillDays(rows, days) : rows} label={label} />}
+    {((appModelRows.length ? appModelRows : modelRows).length > 0) && (!noUsage || (appStats?.summary.totalTokens ?? 0) > 0) && <UsageModelPie rows={appModelRows.length ? appModelRows : modelRows} />}
     {providerRows.length > 0 && <section aria-label={t("按供应商用量")} className="rounded-2xl card-surface p-4">
       <h4 className="m-0 text-[13.5px] font-medium text-heading">{t(`按供应商汇总`)}</h4>
       <div className="mt-2 grid gap-2 sm:grid-cols-2">{providerRows.map((row) => <div key={row.key} className="flex items-center justify-between gap-3 rounded-lg bg-sunken px-3 py-2 text-[12px]">
@@ -303,7 +378,7 @@ export default function UsagePanel({ username, onSaveUsername, apiBaseUrl = '', 
       </div>)}</div>
       <p className="mb-0 mt-2 text-[10.5px] text-fg-3">{t(`供应商按模型标识中的前缀归类；未带前缀的模型列为“未标注供应商”。`)}</p>
     </section>}
-    <ActivityHeatmap rows={heat?.rows ?? []} />
+    <UsageHeatmap rows={heat?.rows ?? []} heatmap={appHeatmap ?? appStats?.heatmap} />
 
     {rows.length > 0 && !noUsage && <div className="overflow-hidden rounded-2xl card-surface">
       <table className="w-full border-collapse text-[12.5px]">
@@ -415,12 +490,37 @@ export function ModelDayBars({ daily }: { daily: UsageStatsDaily[] }) {
 }
 
 /** Stats when available; the legacy /api/usage rows remain the fallback path. */
-export function DailyUsageChart({ stats, legacyRows, label }: {
-  stats: UsageStatsSnapshot | null; legacyRows: UsageRow[]; label: (row: UsageRow) => string;
+export function DailyUsageChart({ stats, appDaily, legacyRows, label }: {
+  stats: UsageStatsSnapshot | null; appDaily?: UsageStatsDaily[] | null;
+  legacyRows: UsageRow[]; label: (row: UsageRow) => string;
 }) {
+  if (appDaily && appDaily.some((day) => (day.totals?.tokens ?? 0) > 0)) return <ModelDayBars daily={appDaily} />;
   if (stats && stats.daily.some((day) => (day.totals?.tokens ?? 0) > 0)) return <ModelDayBars daily={stats.daily} />;
   if (legacyRows.length > 0) return <DayBars rows={legacyRows} label={label} />;
   return null;
+}
+
+/** AppUsageSnapshot summary: model-request, TTFT and streak KPIs from model_usage. */
+export function AppUsageSummaryPanel({ app }: { app: AppUsageSnapshot }) {
+  const { summary } = app;
+  const favorite = summary.favoriteModel?.modelId ?? '—';
+  return <section aria-label={t("应用用量快照")} data-usage-app-summary className="rounded-2xl card-surface p-4">
+    <div className="flex flex-wrap items-baseline gap-2">
+      <h4 className="m-0 text-[13.5px] font-medium text-heading">{t(`应用用量总览`)}</h4>
+      <span className="rounded-full bg-sunken px-2 py-0.5 text-[10.5px] text-fg-3">{t(`来源：agent-db · model_usage`)}</span>
+      <span className="text-[11px] tabular-nums text-fg-3">{`${app.range} · ${app.timeZone}`}</span>
+    </div>
+    <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <Tile label={t("总 Token")} value={tokens(summary.totalTokens)} hint={t("model_usage 事实表输入 + 输出")} />
+      <Tile label={t("模型请求")} value={String(summary.modelRequestCount ?? '—')} hint={t("每次逻辑请求的 attempt 记一行")} />
+      <Tile label={t("轮次")} value={summary.totalTurns.toLocaleString()} hint={t("终结 turn 事实")} />
+      <Tile label={t("工具调用")} value={summary.toolCallCount.toLocaleString()} hint={`${t("失败率")} ${percent(summary.toolErrorRate)}`} />
+      <Tile label={t("平均 TTFT")} value={summary.avgTimeToFirstTokenMs === null ? '—' : duration(summary.avgTimeToFirstTokenMs)} hint={t("首个非空内容返回时间")} />
+      <Tile label={t("缓存命中")} value={percent(summary.cacheHitRate)} />
+      <Tile label={t("活跃天数")} value={String(summary.activeDays)} hint={`${t("当前连续")} ${summary.currentStreakDays} · ${t("最长连续")} ${summary.longestStreakDays}`} />
+      <Tile label={t("常用模型")} value={favorite.replace(/^[a-z]+\//, '')} hint={summary.favoriteModel ? `${tokens(summary.favoriteModel.totalTokens)} · ${Math.round(summary.favoriteModel.share * 100)}%` : undefined} />
+    </div>
+  </section>;
 }
 
 /** Turn / tool / approval roll-up plus the busiest tools from the agent db. */
@@ -468,111 +568,6 @@ function fillDays(rows: UsageRow[], days: number): UsageRow[] {
     const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
     return byDay.get(key) ?? { key, label: key, ...empty };
   });
-}
-
-/** Five discrete intensity levels mapped to --brand mixes; 0 tokens stays a flat empty cell. */
-const HEAT_LEVELS = [
-  'color-mix(in srgb, var(--brand) 14%, transparent)',
-  'color-mix(in srgb, var(--brand) 32%, transparent)',
-  'color-mix(in srgb, var(--brand) 54%, transparent)',
-  'color-mix(in srgb, var(--brand) 76%, transparent)',
-  'var(--brand)',
-];
-
-/** GitHub-style annual activity calendar with daily, weekly, and cumulative readings. */
-function ActivityHeatmap({ rows }: { rows: UsageRow[] }) {
-  const [mode, setMode] = useState<'daily' | 'weekly' | 'cumulative'>('daily');
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const monday = new Date(today);
-  monday.setDate(today.getDate() - ((today.getDay() + 6) % 7));
-  const start = new Date(monday);
-  start.setDate(monday.getDate() - 51 * 7);
-  const end = new Date(monday);
-  end.setDate(monday.getDate() + 6);
-
-  const byDay = new Map(rows.map((row) => [row.key, row]));
-  const days: Array<{ key: string; nice: string; date: Date; tokens: number; runs: number }> = [];
-  for (let cursor = new Date(start); cursor <= end; cursor.setDate(cursor.getDate() + 1)) {
-    const clone = new Date(cursor);
-    const key = `${clone.getFullYear()}-${String(clone.getMonth() + 1).padStart(2, '0')}-${String(clone.getDate()).padStart(2, '0')}`;
-    const row = byDay.get(key);
-    days.push({ key, nice: key.slice(5), date: clone, tokens: row ? row.input_tokens + row.output_tokens : 0, runs: row?.runs ?? 0 });
-  }
-  const cycle = days.filter((day) => day.date <= today);
-  const weeks: Array<typeof days> = [];
-  for (let index = 0; index < days.length; index += 7) weeks.push(days.slice(index, index + 7));
-  const visible = mode === 'daily' ? days : mode === 'weekly'
-    ? weeks.map((week) => {
-      const first = week[0];
-      return { ...first, key: `week-${first.key}`, nice: `周起 ${first.nice}`, tokens: week.reduce((sum, day) => sum + day.tokens, 0), runs: week.reduce((sum, day) => sum + day.runs, 0) };
-    })
-    : days.reduce<Array<(typeof days)[number]>>((result, day) => {
-      const previous = result[result.length - 1];
-      result.push({ ...day, tokens: (previous?.tokens ?? 0) + day.tokens, runs: (previous?.runs ?? 0) + day.runs });
-      return result;
-    }, []);
-  const max = Math.max(...visible.filter((day) => day.date <= today).map((day) => day.tokens), 0);
-  const level = (count: number) => (count <= 0 || max <= 0 ? 0 : Math.min(5, Math.ceil((count / max) * 5)));
-  const activeDays = cycle.filter((day) => day.tokens > 0).length;
-
-  return <figure className="m-0 rounded-2xl card-surface px-4 pt-3 pb-2">
-    <figcaption className="mb-3 flex flex-wrap items-baseline justify-between gap-2 text-[12px] text-fg-3">
-      <span>{t(`近 52 周活动（输入 + 输出 token）`)}</span>
-      <div className="flex items-center gap-1" role="group" aria-label={t("热力图统计方式")}>
-        {([['daily', '每日'], ['weekly', '每周'], ['cumulative', '累计']] as const).map(([value, caption]) => <button key={value} type="button" aria-pressed={mode === value} onClick={() => setMode(value)} className={cn('rounded px-1.5 py-0.5', mode === value ? 'bg-selected text-fg' : 'hover:bg-hover')}>{caption}</button>)}
-        <span className="ml-1 tabular-nums">{t(`活跃 ${activeDays} 天`)}</span>
-      </div>
-    </figcaption>
-    <div className="scroll-contain overflow-x-auto">
-      <div className={cn('grid grid-flow-col gap-[3px]', mode === 'weekly' ? 'grid-rows-1' : 'grid-rows-7')} style={{ gridAutoColumns: '12px' }}>
-        {visible.map((day) => day.date > today
-          ? <span key={day.key} className="size-3 rounded-[3px] opacity-0" aria-hidden />
-          : <span key={day.key} role="img" aria-label={t(`${day.nice}：${tokens(day.tokens)} token，${day.runs} 轮`)}
-            title={t(`${day.nice} · ${tokens(day.tokens)} token · ${day.runs} 轮`)}
-            className="size-3 rounded-[3px] border border-line"
-            style={{ background: level(day.tokens) ? HEAT_LEVELS[level(day.tokens) - 1] : undefined }} />)}
-      </div>
-    </div>
-    <div className="mt-2 flex items-center justify-end gap-1.5 text-[11px] text-fg-3">
-      <span>{t(`少`)}</span>{HEAT_LEVELS.map((color, index) => <span key={index} className="size-3 rounded-[3px] border border-line" style={{ background: color }} />)}<span>{t(`多`)}</span>
-    </div>
-  </figure>;
-}
-
-const MODEL_COLORS = ['var(--brand)', 'var(--ok)', 'var(--warn)', 'var(--danger)', 'var(--fg-2)', 'var(--fg-3)'];
-
-/** Token share per model as a donut plus a readable legend. */
-function ModelDonut({ rows }: { rows: UsageRow[] }) {
-  const slices = modelTokenSlices(rows, 5);
-  if (!slices.length) return null;
-  const radius = 48;
-  const circumference = 2 * Math.PI * radius;
-  let offset = 0;
-  return <figure className="m-0 rounded-2xl card-surface px-4 pt-3 pb-4">
-    <figcaption className="mb-3 text-[12px] text-fg-3">{t(`模型 Token 占比（输入 + 输出）`)}</figcaption>
-    <div className="flex flex-wrap items-center gap-6">
-      <svg viewBox="0 0 120 120" className="size-32 shrink-0" role="img" aria-label={t("模型 Token 占比")}>
-        <circle cx="60" cy="60" r={radius} fill="none" stroke="var(--sunken)" strokeWidth="16" />
-        {slices.map((slice, index) => {
-          const dash = slice.share * circumference;
-          const segment = <circle key={slice.key} cx="60" cy="60" r={radius} fill="none"
-            stroke={MODEL_COLORS[index % MODEL_COLORS.length]} strokeWidth="16"
-            strokeDasharray={`${dash} ${circumference - dash}`} strokeDashoffset={-offset}
-            transform="rotate(-90 60 60)" />;
-          offset += dash;
-          return segment;
-        })}
-      </svg>
-      <ul className="m-0 grid min-w-40 flex-1 list-none gap-1.5 p-0 text-[12px]">
-        {slices.map((slice, index) => <li key={slice.key} className="flex items-center gap-2">
-          <span className="size-2.5 shrink-0 rounded-full" style={{ background: MODEL_COLORS[index % MODEL_COLORS.length] }} />
-          <span className="min-w-0 flex-1 truncate text-fg" title={slice.key}>{slice.key.replace(/^[a-z]+\//, '')}</span>
-          <span className="shrink-0 tabular-nums text-fg-3">{tokens(slice.tokens)} · {Math.round(slice.share * 100)}%</span>
-        </li>)}
-      </ul>
-    </div>
-  </figure>;
 }
 
 function Tile({ label, value, hint }: { label: string; value: string; hint?: string }) {

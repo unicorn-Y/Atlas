@@ -64,6 +64,11 @@ EDIT_TOOLS = [
 ]
 EDIT_TOOL_NAMES = frozenset(item["function"]["name"] for item in EDIT_TOOLS)
 
+# SUP-G06: hydrate persisted read snapshots once per process/session, before
+# the first edit of a cold-resumed run can ask for a redundant re-read.
+_HYDRATED_EDIT_SESSIONS: set[tuple[str, str]] = set()
+_HYDRATED_EDIT_LOCK = threading.Lock()
+
 
 def _digest(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
@@ -414,6 +419,73 @@ class EditManager:
         self.encoding = encoding
         self.reads: dict[str, ReadSnapshot] = {}
         self._lock = threading.RLock()
+        self._restore_session_reads()
+
+    def _restore_session_reads(self) -> None:
+        """Warm read snapshots from the active session's persisted history.
+
+        Never raises and never makes a fresh session depend on SessionDB: the
+        hydration is a resume optimization only.  Failures leave the editor in
+        exactly the old ``READ_REQUIRED`` behaviour.
+        """
+        try:
+            from atlas.project_context import current_session_id
+
+            session_id = current_session_id()
+        except Exception:  # noqa: BLE001 - context lookup is optional
+            return
+        if not session_id:
+            return
+        key = (str(session_id), os.path.normcase(str(self.workspace)))
+        with _HYDRATED_EDIT_LOCK:
+            if key in _HYDRATED_EDIT_SESSIONS:
+                return
+        try:
+            from atlas.config import DATA_ROOT
+            from atlas.engine.session_sync import hydrate_read_file_state_from_session
+
+            hydrate_read_file_state_from_session(
+                DATA_ROOT / "engine", str(session_id), self, workspace=str(self.workspace),
+            )
+        except Exception:  # noqa: BLE001 - hydration must never block editing
+            pass
+        finally:
+            with _HYDRATED_EDIT_LOCK:
+                _HYDRATED_EDIT_SESSIONS.add(key)
+
+    def restore_read_state(
+        self, path: str | Path, version: Any, *, encoding: str | None = None,
+    ) -> bool:
+        """Restore one persisted read snapshot when the live file still matches.
+
+        ``version`` is the durable token written by
+        :mod:`atlas.fs.observation_policy`.  A changed/absent file returns
+        ``False`` and stays unread, so the existing stale-write guard still
+        asks the model to re-read instead of editing over an external change.
+        """
+        from atlas.fs.observation_policy import FileVersion, file_version
+
+        try:
+            expected = FileVersion.from_value(version)
+        except (TypeError, ValueError, AttributeError):
+            return False
+        if not expected.exists or not expected.is_file:
+            return False
+        with self._lock:
+            resolved = self._path(path)
+            current = file_version(resolved)
+            if current != expected:
+                return False
+            try:
+                snapshot = self._snapshot(resolved, encoding)
+            except (OSError, UnicodeError, ValueError):
+                return False
+            if snapshot.mtime_ns != expected.mtime_ns or len(snapshot.raw) != expected.size:
+                return False
+            if expected.sha256 and hashlib.sha256(snapshot.raw).hexdigest() != expected.sha256:
+                return False
+            self.reads[self._key(resolved)] = snapshot
+            return True
 
     def get_tools_for_llm(self) -> list[dict[str, Any]]:
         import copy
@@ -465,11 +537,41 @@ class EditManager:
         text, codec, bom = _decode(raw, encoding or self.encoding)
         return ReadSnapshot(raw, text, codec, bom, after.st_mtime_ns, stat.S_IMODE(after.st_mode), complete)
 
+    def _record_session_observation(self, path: Path, snapshot: ReadSnapshot) -> None:
+        """Persist the read version token so a cold resume can restore this read.
+
+        Only complete reads count as "read before edit".  The write is best
+        effort: a missing/foreign session must never break a plain editor read.
+        """
+        if not snapshot.complete:
+            return
+        try:
+            from atlas.project_context import current_session_id
+
+            session_id = current_session_id()
+            if not session_id:
+                return
+            from atlas.config import DATA_ROOT
+            from atlas.engine.session_sync import record_file_observation
+
+            stat_result = path.stat()
+            record_file_observation(DATA_ROOT / "engine", str(session_id), str(path), {
+                "exists": True,
+                "is_file": True,
+                "mtime_ns": snapshot.mtime_ns,
+                "size": len(snapshot.raw),
+                "inode": int(getattr(stat_result, "st_ino", 0) or 0),
+                "sha256": hashlib.sha256(snapshot.raw).hexdigest(),
+            })
+        except Exception:  # noqa: BLE001 - observation persistence is an optimization
+            pass
+
     def read_file(self, path: str | Path, *, encoding: str | None = None) -> str:
         with self._lock:
             resolved = self._path(path)
             snapshot = self._snapshot(resolved, encoding)
             self.reads[self._key(resolved)] = snapshot
+            self._record_session_observation(resolved, snapshot)
             return snapshot.text
 
     def read_file_page(
@@ -490,10 +592,13 @@ class EditManager:
             start = int(offset)
             end = len(lines) if limit is None else min(len(lines), start + int(limit))
             complete = start == 0 and end == len(lines)
-            self.reads[self._key(resolved)] = ReadSnapshot(
+            stored = ReadSnapshot(
                 snapshot.raw, snapshot.text, snapshot.encoding, snapshot.bom,
                 snapshot.mtime_ns, snapshot.mode, complete,
             )
+            self.reads[self._key(resolved)] = stored
+            if complete:
+                self._record_session_observation(resolved, stored)
             return "".join(lines[start:end])
 
     def note_read(self, path: str | Path, content: str | bytes | None = None, *,
@@ -509,6 +614,8 @@ class EditManager:
                 if actual != observed:
                     raise ValueError("Read content no longer matches the file; read it again")
             self.reads[self._key(resolved)] = snapshot
+            if complete:
+                self._record_session_observation(resolved, snapshot)
 
     def _existing(self, path: Path) -> ReadSnapshot:
         snapshot = self.reads.get(self._key(path))

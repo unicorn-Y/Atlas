@@ -27,14 +27,21 @@ Integration note for the owner of ``atlas/server.py``:
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
+import json
+import re
 import threading
 import time
 import uuid
 from collections import deque
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from atlas.api.app_services import AppServices
@@ -51,6 +58,17 @@ _USER_TAB_LOCK = threading.RLock()
 _USER_TABS: dict[str, dict[str, Any]] = {}
 _USER_TAB_COMMANDS: dict[str, dict[str, Any]] = {}
 _USER_TAB_COMMAND_QUEUES: dict[str, deque[str]] = {}
+# Panel-level commands (currently ``open``) have no claimed tab to target. They
+# let the production agent path ask the embedded browser panel to open a URL;
+# the panel creates it through the main-process host with ``source: "agent"`` so
+# same-origin reuse applies exactly as in ZCode's controlled browser.
+_PANEL_COMMANDS: dict[str, dict[str, Any]] = {}
+_PANEL_COMMAND_QUEUES: dict[str, deque[str]] = {}
+_MAX_PANEL_COMMANDS = 20
+# Tabs the agent handed back to the user with ``tab.markDeliverable`` /
+# ``tabs.finalize``. Bounded: one record per tab, replaced on re-delivery.
+_DELIVERABLES: dict[str, dict[str, Any]] = {}
+_MAX_DELIVERABLES = 100
 
 
 def _require_trusted_origin(request: Request) -> None:
@@ -77,20 +95,88 @@ def claim_user_tab(tab_id: str) -> dict[str, Any]:
         tab = _USER_TABS.get(tab_id)
         if tab is None:
             raise ValueError("Unknown user browser tab")
+        if tab.get("agent_claimed"):
+            raise ValueError("Browser tab is already claimed")
         tab["agent_claimed"] = True
         tab["claimed_at"] = time.time()
+        tab["lifecycle"] = "controlled"
+        tab["delivered"] = False
+        tab["delivered_at"] = None
+        _DELIVERABLES.pop(tab_id, None)
         return dict(tab)
 
 
-def release_user_tab(tab_id: str) -> dict[str, Any]:
+def release_user_tab(tab_id: str, *, reason: str = "User reclaimed browser tab") -> dict[str, Any]:
     with _USER_TAB_LOCK:
         tab = _USER_TABS.get(tab_id)
         if tab is None:
             raise ValueError("Unknown user browser tab")
         tab["agent_claimed"] = False
         tab["claimed_at"] = None
-        _cancel_user_tab_commands(tab_id, "User reclaimed browser tab")
+        tab["lifecycle"] = "active"
+        tab["delivered"] = False
+        tab["delivered_at"] = None
+        _DELIVERABLES.pop(tab_id, None)
+        _cancel_user_tab_commands(tab_id, reason)
         return dict(tab)
+
+
+def mark_user_tab_deliverable(tab_id: str, *, note: str = "") -> dict[str, Any]:
+    """Hand a claimed tab back to the user and remember the delivery.
+
+    The tab stays open: only ownership changes. This mirrors ZCode's
+    ``tab.markDeliverable`` / ``tabs.finalize({status: 'deliverable'})`` contract.
+    """
+    with _USER_TAB_LOCK:
+        tab = _USER_TABS.get(tab_id)
+        if tab is None:
+            raise ValueError("Unknown user browser tab")
+        now = time.time()
+        tab["agent_claimed"] = False
+        tab["claimed_at"] = None
+        tab["delivered"] = True
+        tab["delivered_at"] = now
+        tab["lifecycle"] = "deliverable"
+        _cancel_user_tab_commands(tab_id, "Browser tab delivered to the user")
+        record = {
+            "tab_id": tab_id,
+            "url": str(tab.get("url") or ""),
+            "title": str(tab.get("title") or ""),
+            "note": str(note or "")[:500],
+            "delivered_at": now,
+        }
+        _DELIVERABLES.pop(tab_id, None)
+        _DELIVERABLES[tab_id] = record
+        while len(_DELIVERABLES) > _MAX_DELIVERABLES:
+            _DELIVERABLES.pop(next(iter(_DELIVERABLES)), None)
+        return dict(tab)
+
+
+def mark_user_tab_handoff(tab_id: str) -> dict[str, Any]:
+    """Mark a claimed user tab as a human-handoff target without releasing it."""
+    with _USER_TAB_LOCK:
+        tab = _USER_TABS.get(tab_id)
+        if tab is None:
+            raise ValueError("Unknown user browser tab")
+        tab["lifecycle"] = "handoff"
+        tab["handoff_at"] = time.time()
+        return dict(tab)
+
+
+def list_deliverables() -> list[dict[str, Any]]:
+    with _USER_TAB_LOCK:
+        return [dict(item) for item in _DELIVERABLES.values()]
+
+
+def _reset_user_tab_state() -> None:
+    """Test helper: drop every registered tab, pending command and deliverable."""
+    with _USER_TAB_LOCK:
+        _USER_TABS.clear()
+        _USER_TAB_COMMANDS.clear()
+        _USER_TAB_COMMAND_QUEUES.clear()
+        _PANEL_COMMANDS.clear()
+        _PANEL_COMMAND_QUEUES.clear()
+        _DELIVERABLES.clear()
 
 
 def _cancel_user_tab_commands(tab_id: str, reason: str) -> None:
@@ -139,6 +225,74 @@ def run_user_tab_command(action: str, payload: dict[str, Any], timeout: float = 
     return item["result"] or {"success": False, "error": "The claimed browser tab returned no result"}
 
 
+def _normalize_agent_open_url(url: Any) -> str | None:
+    if not isinstance(url, str) or not url or len(url) > 8192:
+        return None
+    try:
+        parts = urlsplit(url.strip())
+    except ValueError:
+        return None
+    if parts.scheme not in {"http", "https"} or not parts.hostname:
+        return None
+    if parts.username or parts.password:
+        return None
+    return url.strip()
+
+
+def _registered_panel_ids() -> list[str]:
+    panels: list[str] = []
+    for tab_id in _USER_TABS:
+        panel_id = tab_id.split(":", 1)[0]
+        if panel_id and panel_id not in panels:
+            panels.append(panel_id)
+    return panels
+
+
+def run_agent_open_command(
+    url: str, *, panel_id: str | None = None, timeout: float = 25.0,
+) -> dict[str, Any]:
+    """Ask an embedded browser panel to open an agent-owned tab.
+
+    The renderer executes ``open`` through the main-process host with
+    ``source: "agent"``; that host reuses the existing same-origin tab instead
+    of stacking duplicates.  The command is panel-level because there is no
+    claimed tab required to open a new one.
+    """
+    normalized = _normalize_agent_open_url(url)
+    if normalized is None:
+        return {"success": False, "error": "Only bounded credential-free HTTP(S) URLs can be opened"}
+    with _USER_TAB_LOCK:
+        requested = str(panel_id or "").strip()
+        target = requested or (_registered_panel_ids() or [None])[0]
+        if not target:
+            return {"success": False, "error": "No browser panel is registered for agent tabs"}
+        queue = _PANEL_COMMAND_QUEUES.setdefault(target, deque())
+        if len(queue) >= 8 or len(_PANEL_COMMANDS) >= _MAX_PANEL_COMMANDS:
+            return {"success": False, "error": "The browser panel command queue is full"}
+        event = threading.Event()
+        command_id = uuid.uuid4().hex
+        item = {
+            "command_id": command_id,
+            "panel_id": target,
+            "tab_id": "",
+            "action": "open",
+            "payload": {"url": normalized},
+            "event": event,
+            "result": None,
+            "created_at": time.monotonic(),
+        }
+        _PANEL_COMMANDS[command_id] = item
+        queue.append(command_id)
+    if not event.wait(max(0.1, min(timeout, 30.0))):
+        with _USER_TAB_LOCK:
+            _PANEL_COMMANDS.pop(command_id, None)
+            pending_queue = _PANEL_COMMAND_QUEUES.get(target)
+            if pending_queue and command_id in pending_queue:
+                pending_queue.remove(command_id)
+        return {"success": False, "error": "Timed out waiting for the browser panel to open the tab"}
+    return item["result"] or {"success": False, "error": "The browser panel returned no result"}
+
+
 class UserTabRegistration(BaseModel):
     panel_id: str = Field(default="default", min_length=1, max_length=200)
     tab_id: str = Field(min_length=1, max_length=200)
@@ -169,6 +323,7 @@ async def register_user_tabs(req: list[UserTabRegistration]) -> dict[str, Any]:
         for tab_id in tuple(_USER_TABS):
             if any(tab_id.startswith(f"{panel}:") for panel in panels) and tab_id not in incoming:
                 _USER_TABS.pop(tab_id, None)
+                _DELIVERABLES.pop(tab_id, None)
                 _cancel_user_tab_commands(tab_id, "Browser tab closed")
         for key, item in incoming.items():
             tab_id = key
@@ -176,7 +331,11 @@ async def register_user_tabs(req: list[UserTabRegistration]) -> dict[str, Any]:
             _USER_TABS[tab_id] = {
                 "tab_id": tab_id, "url": item.url, "title": item.title,
                 "agent_claimed": bool(old.get("agent_claimed", False)),
-                "claimed_at": old.get("claimed_at"), "updated_at": now,
+                "claimed_at": old.get("claimed_at"),
+                "lifecycle": str(old.get("lifecycle") or "active"),
+                "delivered": bool(old.get("delivered", False)),
+                "delivered_at": old.get("delivered_at"),
+                "updated_at": now,
             }
         return {"tabs": [dict(tab) for tab in _USER_TABS.values()]}
 
@@ -193,7 +352,13 @@ async def unregister_user_tab_panel(panel_id: str) -> dict[str, Any]:
         removed = [key for key in _USER_TABS if key.startswith(prefix)]
         for key in removed:
             _USER_TABS.pop(key, None)
+            _DELIVERABLES.pop(key, None)
             _cancel_user_tab_commands(key, "Browser panel closed")
+        for command_id in tuple(_PANEL_COMMAND_QUEUES.pop(panel_id, ())):
+            command = _PANEL_COMMANDS.pop(command_id, None)
+            if command is not None:
+                command["result"] = {"success": False, "error": "Browser panel closed"}
+                command["event"].set()
     return {"removed": len(removed)}
 
 
@@ -201,6 +366,20 @@ async def unregister_user_tab_panel(panel_id: str) -> dict[str, Any]:
 async def next_user_tab_command(panel_id: str) -> dict[str, Any] | None:
     prefix = f"{panel_id}:"
     with _USER_TAB_LOCK:
+        # Panel-level agent opens are served before claimed-tab commands: they
+        # do not require a claim and target the panel itself.
+        panel_queue = _PANEL_COMMAND_QUEUES.get(panel_id)
+        while panel_queue:
+            command_id = panel_queue.popleft()
+            command = _PANEL_COMMANDS.get(command_id)
+            if not command:
+                continue
+            return {
+                "command_id": command_id,
+                "tab_id": "",
+                "action": command["action"],
+                "payload": command["payload"],
+            }
         for tab_id, queue in tuple(_USER_TAB_COMMAND_QUEUES.items()):
             if not tab_id.startswith(prefix):
                 continue
@@ -222,6 +401,20 @@ async def next_user_tab_command(panel_id: str) -> dict[str, Any] | None:
 @router.post("/user-tabs/commands/{command_id}/result", dependencies=[Depends(_require_trusted_origin)])
 async def complete_user_tab_command(command_id: str, req: UserTabCommandResult) -> dict[str, Any]:
     with _USER_TAB_LOCK:
+        panel_command = _PANEL_COMMANDS.get(command_id)
+        if panel_command is not None:
+            result = req.result if req.success else {"error": req.error or "Browser command failed"}
+            if len(str(result)) > 50_000:
+                result = {"error": "Browser result exceeded the size limit"}
+                req.success = False
+            panel_command["result"] = (
+                {"success": req.success, "result": result}
+                if req.success
+                else {"success": False, **result}
+            )
+            panel_command["event"].set()
+            _PANEL_COMMANDS.pop(command_id, None)
+            return {"accepted": True}
         command = _USER_TAB_COMMANDS.get(command_id)
         if command is None:
             raise HTTPException(status_code=404, detail="Command expired or was cancelled")
@@ -239,6 +432,24 @@ async def complete_user_tab_command(command_id: str, req: UserTabCommandResult) 
     return {"accepted": True}
 
 
+class AgentTabOpenRequest(BaseModel):
+    url: str = Field(min_length=1, max_length=8192)
+    panel_id: str | None = Field(default=None, max_length=200)
+
+
+@router.post("/user-tabs/open", dependencies=[Depends(_require_trusted_origin)])
+async def open_agent_tab(req: AgentTabOpenRequest) -> dict[str, Any]:
+    """Open a URL in the embedded browser as an agent tab (production path).
+
+    The renderer creates it through the main-process host with ``source:
+    "agent"``, so same-origin reuse applies; the tab stays user-visible after
+    the run and can be claimed or delivered like any user tab.
+    """
+    return await asyncio.to_thread(
+        run_agent_open_command, req.url, panel_id=req.panel_id,
+    )
+
+
 @router.post("/user-tabs/{tab_id}/claim", dependencies=[Depends(_require_trusted_origin)])
 async def claim_user_tab_endpoint(tab_id: str) -> dict[str, Any]:
     try:
@@ -253,6 +464,20 @@ async def release_user_tab_endpoint(tab_id: str) -> dict[str, Any]:
         return release_user_tab(tab_id)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/user-tabs/{tab_id}/deliverable", dependencies=[Depends(_require_trusted_origin)])
+async def mark_user_tab_deliverable_endpoint(tab_id: str, note: str = "") -> dict[str, Any]:
+    """Release a claimed tab back to its panel as a deliverable (stays open)."""
+    try:
+        return mark_user_tab_deliverable(tab_id, note=note)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get("/user-tabs/deliverables", dependencies=[Depends(_require_trusted_origin)])
+async def get_user_tab_deliverables() -> dict[str, Any]:
+    return {"deliverables": list_deliverables()}
 
 # Injectable credential-vault store (Hermes ``agent.vault_store.VaultStore`` by
 # default; tests install a fake).  The store protocol used here: add_item,
@@ -667,6 +892,122 @@ async def recording_to_skill(recording_id: str, req: ToSkillRequest) -> dict[str
 
 
 # ---------------------------------------------------------------------------
+# Browser operation videos (real WebM produced by the agent-browser recorder)
+# ---------------------------------------------------------------------------
+_VIDEO_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,180}\.webm$")
+_VIDEO_UPLOAD_MAX_BYTES = 256 * 1024 * 1024
+
+
+def _video_recordings_dir() -> Path:
+    from atlas.engine.atlas_constants import get_atlas_dir
+
+    return get_atlas_dir("cache/browser_recordings", "browser_recordings")
+
+
+def _video_metadata(path: Path) -> dict[str, Any]:
+    """Read the sidecar the compat recorder writes, tolerating older bare files."""
+    meta: dict[str, Any] = {}
+    try:
+        raw = path.with_suffix(".json").read_text(encoding="utf-8")
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict):
+            meta = parsed
+    except (OSError, ValueError, TypeError):
+        meta = {}
+    try:
+        stat = path.stat()
+    except OSError:
+        return {}
+    return {
+        "recording_id": str(meta.get("recording_id") or path.stem),
+        "session_id": str(meta.get("session_id") or ""),
+        "task_id": str(meta.get("task_id") or ""),
+        "status": str(meta.get("status") or "available"),
+        "name": path.name,
+        "path": str(path),
+        "size_bytes": stat.st_size,
+        "modified_at": stat.st_mtime,
+        "mime_type": "video/webm",
+    }
+
+
+@router.get("/video-recordings", dependencies=[Depends(_require_trusted_origin)])
+async def list_video_recordings(session_id: str = "") -> dict[str, Any]:
+    """List real browser operation videos, newest first, optionally by session."""
+    directory = _video_recordings_dir()
+    recordings: list[dict[str, Any]] = []
+    try:
+        candidates = sorted(directory.glob("*.webm"), key=lambda item: item.stat().st_mtime, reverse=True)
+    except OSError:
+        candidates = []
+    for path in candidates[:500]:
+        item = _video_metadata(path)
+        if not item:
+            continue
+        if session_id and item["session_id"] != session_id and item["task_id"] != session_id:
+            continue
+        recordings.append(item)
+    return {"recordings": recordings, "session_id": session_id}
+
+
+class BrowserVideoUploadRequest(BaseModel):
+    data_base64: str = Field(min_length=16, max_length=360_000_000)
+    name: str | None = Field(default=None, max_length=200)
+    session_id: str = Field(default="", max_length=200)
+    task_id: str = Field(default="", max_length=200)
+
+
+@router.post("/video-recordings", dependencies=[Depends(_require_trusted_origin)])
+async def upload_video_recording(req: BrowserVideoUploadRequest) -> dict[str, Any]:
+    """Persist a WebM produced by the embedded browser's MediaRecorder."""
+    try:
+        payload = base64.b64decode(req.data_base64, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=f"Invalid WebM payload: {exc}") from None
+    if len(payload) < 4 or len(payload) > _VIDEO_UPLOAD_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="WebM recording is empty or exceeds the size limit")
+    if not payload.startswith(b"\x1aE\xdf\xa3"):
+        raise HTTPException(status_code=422, detail="Payload is not a WebM (EBML) file")
+    directory = _video_recordings_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    stem = _safe_export_stem(req.name or "browser-recording")
+    name = f"{stem}-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:8]}.webm"
+    path = directory / name
+    await asyncio.to_thread(path.write_bytes, payload)
+    recording_id = path.stem
+    meta = {
+        "recording_id": recording_id,
+        "session_id": req.session_id,
+        "task_id": req.task_id,
+        "status": "available",
+        "started_at": None,
+        "stopped_at": time.time(),
+    }
+    await asyncio.to_thread(
+        path.with_suffix(".json").write_text,
+        json.dumps(meta, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    return {"ok": True, **_video_metadata(path)}
+
+
+@router.get("/video-recordings/{name}", dependencies=[Depends(_require_trusted_origin)])
+async def get_video_recording(name: str) -> FileResponse:
+    """Serve one WebM recording by file name (traversal-safe, .webm only)."""
+    if not _VIDEO_NAME_RE.match(name):
+        raise HTTPException(status_code=400, detail="Invalid browser video file name")
+    path = _video_recordings_dir() / name
+    try:
+        resolved = path.resolve()
+        resolved.relative_to(_video_recordings_dir().resolve())
+    except (OSError, ValueError):
+        raise HTTPException(status_code=400, detail="Invalid browser video file path") from None
+    if not resolved.is_file():
+        raise HTTPException(status_code=404, detail="Browser video recording was not found")
+    return FileResponse(resolved, media_type="video/webm", filename=name)
+
+
+# ---------------------------------------------------------------------------
 # Credential vault (handles only; passwords write-only)
 # ---------------------------------------------------------------------------
 class VaultNewEntry(BaseModel):
@@ -846,4 +1187,374 @@ async def rotate_vault_password(
     return {"updated": True}
 
 
-__all__ = ["router", "set_vault_store_factory"]
+# ---------------------------------------------------------------------------
+# Browser page export (PNG / PDF)
+#
+# The embedded browser captures PNG through `webContents.capturePage()` and PDF
+# through `webContents.printToPDF()` in the Electron main process.  The renderer
+# posts the bounded result here so exports also land in the workspace
+# `artifacts/browser/exports` folder (or the process data directory when no
+# workspace is active) and can be opened like any other Atlas artifact.
+# ---------------------------------------------------------------------------
+_EXPORT_LIMIT_BYTES = {"png": 25 * 1024 * 1024, "pdf": 64 * 1024 * 1024}
+_EXPORT_MAGIC = {"png": b"\x89PNG\r\n\x1a\n", "pdf": b"%PDF-"}
+_EXPORT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,180}\.(?:png|pdf)$")
+
+
+def browser_exports_dir() -> Path:
+    """Directory for exports that have no workspace of their own."""
+    from atlas.engine.atlas_constants import get_atlas_dir
+
+    return Path(get_atlas_dir("cache/browser_exports", "browser_exports"))
+
+
+def _safe_export_stem(value: str) -> str:
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "-", str(value or "")).strip("-._")[:96]
+    return stem or "browser-page"
+
+
+def _decode_export_payload(req: "BrowserPageExportRequest") -> bytes:
+    fmt = req.format.strip().lower()
+    if fmt not in _EXPORT_LIMIT_BYTES:
+        raise HTTPException(status_code=422, detail="format must be png or pdf")
+    raw = req.data_base64 or ""
+    if not raw and req.data_url:
+        if not req.data_url.lower().startswith(f"data:image/{'png' if fmt == 'png' else 'pdf'};base64,"):
+            # Some exporters use application/pdf rather than image/pdf.
+            prefix = f"data:application/pdf;base64," if fmt == "pdf" else ""
+            if not prefix or not req.data_url.lower().startswith(prefix):
+                raise HTTPException(status_code=422, detail="data_url is not a base64 export payload")
+        raw = req.data_url.split(",", 1)[1] if "," in req.data_url else ""
+    if not raw:
+        raise HTTPException(status_code=422, detail="data_base64 or data_url is required")
+    if len(raw) > (_EXPORT_LIMIT_BYTES[fmt] * 4 // 3) + 16:
+        raise HTTPException(status_code=413, detail="Browser export exceeds the size limit")
+    try:
+        payload = base64.b64decode(raw, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=f"Invalid base64 export payload: {exc}") from None
+    if not payload or len(payload) > _EXPORT_LIMIT_BYTES[fmt]:
+        raise HTTPException(status_code=413, detail="Browser export is empty or exceeds the size limit")
+    if not payload.startswith(_EXPORT_MAGIC[fmt]):
+        raise HTTPException(status_code=422, detail=f"Payload is not a valid {fmt.upper()} file")
+    return payload
+
+
+def _export_workspace_root(workspace: str | None) -> Path | None:
+    """Only local existing directories are accepted; SSH workspaces stay remote."""
+    raw = str(workspace or "").strip()
+    if not raw or raw.startswith("ssh://"):
+        return None
+    candidate = Path(raw).expanduser()
+    try:
+        resolved = candidate.resolve()
+    except OSError:
+        return None
+    return resolved if resolved.is_dir() else None
+
+
+class BrowserPageExportRequest(BaseModel):
+    format: str = "png"
+    data_base64: str | None = Field(default=None, max_length=90_000_000)
+    data_url: str | None = Field(default=None, max_length=90_000_000)
+    filename: str | None = Field(default=None, max_length=200)
+    workspace: str | None = Field(default=None, max_length=4096)
+
+
+@router.post("/page-export", dependencies=[Depends(_require_trusted_origin)])
+async def export_browser_page(req: BrowserPageExportRequest) -> dict[str, Any]:
+    """Persist one real PNG/PDF page capture and return its artifact location."""
+    fmt = req.format.strip().lower()
+    payload = await asyncio.to_thread(_decode_export_payload, req)
+    name = req.filename if req.filename and _EXPORT_NAME_RE.match(req.filename) else ""
+    if not name:
+        name = f"{_safe_export_stem(req.filename or 'browser-page')}-{time.strftime('%Y%m%d-%H%M%S')}.{fmt}"
+    if not name.lower().endswith(f".{fmt}"):
+        name = f"{name}.{fmt}"
+    workspace_root = _export_workspace_root(req.workspace)
+    if workspace_root is not None:
+        target_dir = workspace_root / "artifacts" / "browser" / "exports"
+        artifact_path = f"artifacts/browser/exports/{name}"
+    else:
+        target_dir = browser_exports_dir()
+        artifact_path = ""
+    target_dir.mkdir(parents=True, exist_ok=True)
+    target = target_dir / name
+    # A concurrent export with the same second-level name never overwrites an
+    # earlier artifact; the suffix stays inside the same directory.
+    if target.exists():
+        target = target_dir / f"{target.stem}-{uuid.uuid4().hex[:8]}{target.suffix}"
+        if artifact_path:
+            artifact_path = f"artifacts/browser/exports/{target.name}"
+    await asyncio.to_thread(target.write_bytes, payload)
+    return {
+        "ok": True,
+        "format": fmt,
+        "name": target.name,
+        "path": str(target),
+        "artifact_path": artifact_path,
+        "workspace": str(workspace_root) if workspace_root is not None else "",
+        "size_bytes": len(payload),
+        "mime_type": "image/png" if fmt == "png" else "application/pdf",
+    }
+
+
+@router.get("/page-exports/{name}", dependencies=[Depends(_require_trusted_origin)])
+async def get_browser_page_export(name: str) -> FileResponse:
+    """Serve one stored export (traversal-safe, .png/.pdf only)."""
+    if not _EXPORT_NAME_RE.match(name):
+        raise HTTPException(status_code=400, detail="Invalid browser export file name")
+    root = browser_exports_dir().resolve()
+    path = (root / name).resolve()
+    try:
+        path.relative_to(root)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid browser export path") from None
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Browser export was not found")
+    media = "image/png" if name.lower().endswith(".png") else "application/pdf"
+    return FileResponse(path, media_type=media, filename=name)
+
+
+class BrowserTurnScreenshotRequest(BaseModel):
+    task_id: str = Field(default="", max_length=200)
+    run_id: str = Field(default="", max_length=200)
+    turn_id: str = Field(default="", max_length=200)
+    max_bytes: int = Field(default=1_500_000, ge=64_000, le=8_000_000)
+    max_width: int = Field(default=1600, ge=320, le=4096)
+
+
+@router.post("/turn-screenshot", dependencies=[Depends(_require_trusted_origin)])
+async def browser_turn_final_screenshot(req: BrowserTurnScreenshotRequest) -> dict[str, Any]:
+    """Append the per-turn final browser screenshot (skipped when unused)."""
+    from atlas.tools.browser_use_compat import capture_browser_turn_screenshot
+
+    return await capture_browser_turn_screenshot(
+        task_id=req.task_id, run_id=req.run_id, turn_id=req.turn_id,
+        max_bytes=req.max_bytes, max_width=req.max_width,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Browser site-permission governance
+#
+# The Electron shell keeps its own permission store for the embedded
+# WebContentsView.  This store is the durable, origin-keyed policy surface for
+# the rest of Atlas (agent tools, remote clients and non-Electron fallbacks):
+# unknown origins and unknown permissions are denied.
+# ---------------------------------------------------------------------------
+SITE_PERMISSION_NAMES = frozenset({
+    "notifications", "geolocation", "clipboard-read", "clipboard-write",
+    "media", "display-capture", "midi", "midi-sysex", "idle-detection",
+    "speaker-selection", "window-management", "keyboard-lock",
+    "storage-access", "file-system", "fullscreen", "pointer-lock",
+})
+_SITE_PERMISSION_LOCK = threading.RLock()
+
+
+def normalize_site_origin(value: str) -> str:
+    """Return a canonical ``scheme://host[:port]`` origin or raise ValueError."""
+    raw = str(value or "").strip()
+    if not raw or len(raw) > 2048:
+        raise ValueError("origin is required")
+    parts = urlsplit(raw)
+    if parts.scheme not in {"http", "https"} or not parts.hostname:
+        raise ValueError("origin must be an http(s) URL")
+    if parts.username or parts.password:
+        raise ValueError("origin must not contain credentials")
+    if parts.path not in {"", "/"} or parts.query or parts.fragment:
+        raise ValueError("origin must not contain a path, query or fragment")
+    host = parts.hostname.lower()
+    try:
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError(f"invalid origin port: {exc}") from None
+    default_port = 443 if parts.scheme == "https" else 80
+    return f"{parts.scheme}://{host}" if port in {None, default_port} else f"{parts.scheme}://{host}:{port}"
+
+
+class BrowserSitePermissionStore:
+    """Durable origin-keyed permission policy with fail-closed defaults."""
+
+    def __init__(self, path: Path | None = None) -> None:
+        self.path = path
+        self._state: dict[str, dict[str, dict[str, Any]]] = {}
+        self._loaded = False
+
+    def _file(self) -> Path:
+        if self.path is not None:
+            return self.path
+        from atlas.config import DATA_ROOT
+
+        return Path(DATA_ROOT) / "browser_site_permissions.json"
+
+    def _load(self) -> None:
+        with _SITE_PERMISSION_LOCK:
+            if self._loaded:
+                return
+            self._loaded = True
+            try:
+                parsed = json.loads(self._file().read_text(encoding="utf-8"))
+            except (OSError, ValueError, TypeError):
+                self._state = {}
+                return
+            state: dict[str, dict[str, dict[str, Any]]] = {}
+            if isinstance(parsed, dict):
+                for raw_origin, permissions in parsed.items():
+                    try:
+                        origin = normalize_site_origin(str(raw_origin))
+                    except ValueError:
+                        continue
+                    if not isinstance(permissions, dict):
+                        continue
+                    record: dict[str, dict[str, Any]] = {}
+                    for permission, value in permissions.items():
+                        if permission not in SITE_PERMISSION_NAMES:
+                            continue
+                        if isinstance(value, dict):
+                            record[permission] = {
+                                "allowed": value.get("allowed") is True,
+                                "updated_at": float(value.get("updated_at") or 0.0),
+                            }
+                        else:
+                            record[permission] = {"allowed": value is True, "updated_at": 0.0}
+                    if record:
+                        state[origin] = record
+            self._state = state
+
+    def _save(self) -> None:
+        path = self._file()
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temp = path.with_suffix(f"{path.suffix}.{uuid.uuid4().hex}.tmp")
+            temp.write_text(json.dumps(self._state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            temp.replace(path)
+        except OSError:
+            # The in-memory policy is still authoritative for this process.
+            pass
+
+    def get(self, origin: str) -> dict[str, bool]:
+        canonical = normalize_site_origin(origin)
+        self._load()
+        with _SITE_PERMISSION_LOCK:
+            return {name: bool(value.get("allowed")) for name, value in self._state.get(canonical, {}).items()}
+
+    def check(self, origin: str, permission: str) -> bool:
+        if permission not in SITE_PERMISSION_NAMES:
+            return False
+        return self.get(origin).get(permission, False)
+
+    def set(self, origin: str, permission: str, allowed: bool) -> dict[str, bool]:
+        canonical = normalize_site_origin(origin)
+        if permission not in SITE_PERMISSION_NAMES:
+            raise ValueError(f"unsupported site permission: {permission}")
+        self._load()
+        with _SITE_PERMISSION_LOCK:
+            record = self._state.setdefault(canonical, {})
+            record[permission] = {"allowed": bool(allowed), "updated_at": time.time()}
+            self._save()
+            return {name: bool(value.get("allowed")) for name, value in record.items()}
+
+    def clear(self, origin: str | None = None) -> int:
+        self._load()
+        with _SITE_PERMISSION_LOCK:
+            if origin is None:
+                removed = len(self._state)
+                self._state = {}
+            else:
+                canonical = normalize_site_origin(origin)
+                removed = 1 if self._state.pop(canonical, None) is not None else 0
+            self._save()
+            return removed
+
+    def all(self) -> dict[str, dict[str, bool]]:
+        self._load()
+        with _SITE_PERMISSION_LOCK:
+            return {
+                origin: {name: bool(value.get("allowed")) for name, value in permissions.items()}
+                for origin, permissions in self._state.items()
+            }
+
+
+_site_permission_store: BrowserSitePermissionStore | None = None
+
+
+def get_site_permission_store() -> BrowserSitePermissionStore:
+    global _site_permission_store
+    with _SITE_PERMISSION_LOCK:
+        if _site_permission_store is None:
+            _site_permission_store = BrowserSitePermissionStore()
+        return _site_permission_store
+
+
+def set_site_permission_store(store: BrowserSitePermissionStore | None) -> None:
+    """Test/tooling override; ``None`` restores the process default."""
+    global _site_permission_store
+    with _SITE_PERMISSION_LOCK:
+        _site_permission_store = store
+
+
+class SitePermissionUpdate(BaseModel):
+    origin: str = Field(min_length=1, max_length=2048)
+    permission: str = Field(min_length=1, max_length=64)
+    allowed: bool
+
+
+class SitePermissionCheck(BaseModel):
+    origin: str = Field(min_length=1, max_length=2048)
+    permission: str = Field(min_length=1, max_length=64)
+
+
+@router.get("/site-permissions", dependencies=[Depends(_require_trusted_origin)])
+async def get_site_permissions(origin: str = Query(default="", max_length=2048)) -> dict[str, Any]:
+    store = get_site_permission_store()
+    if not origin:
+        return {"policy": "fail-closed", "origins": store.all(), "permissions": []}
+    try:
+        return {"policy": "fail-closed", "origin": normalize_site_origin(origin),
+                "permissions": store.get(origin), "names": sorted(SITE_PERMISSION_NAMES)}
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.put("/site-permissions", dependencies=[Depends(_require_trusted_origin)])
+async def update_site_permission(req: SitePermissionUpdate) -> dict[str, Any]:
+    store = get_site_permission_store()
+    try:
+        permissions = store.set(req.origin, req.permission, req.allowed)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"ok": True, "origin": normalize_site_origin(req.origin), "permissions": permissions}
+
+
+@router.delete("/site-permissions", dependencies=[Depends(_require_trusted_origin)])
+async def delete_site_permissions(origin: str = Query(default="", max_length=2048)) -> dict[str, Any]:
+    store = get_site_permission_store()
+    try:
+        removed = store.clear(origin or None)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"ok": True, "removed": removed}
+
+
+@router.post("/site-permissions/check", dependencies=[Depends(_require_trusted_origin)])
+async def check_site_permission(req: SitePermissionCheck) -> dict[str, Any]:
+    store = get_site_permission_store()
+    try:
+        allowed = store.check(req.origin, req.permission)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"origin": normalize_site_origin(req.origin), "permission": req.permission,
+            "allowed": allowed, "policy": "fail-closed"}
+
+
+__all__ = [
+    "router",
+    "set_vault_store_factory",
+    "browser_exports_dir",
+    "normalize_site_origin",
+    "run_agent_open_command",
+    "BrowserSitePermissionStore",
+    "get_site_permission_store",
+    "set_site_permission_store",
+]

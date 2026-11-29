@@ -46,10 +46,15 @@ class _History:
 
 
 class TopicCollaborationEngine:
-    """In-memory coordination state; callers persist cursors if durability is needed."""
+    """Topic coordination state; persists history when a store is configured."""
 
-    def __init__(self, *, clock: Callable[[], float] = time.time) -> None:
+    def __init__(
+        self, *, clock: Callable[[], float] = time.time,
+        store: Any = None, consumer_id: str = "default",
+    ) -> None:
         self._clock = clock
+        self._store = store
+        self._consumer_id = str(consumer_id or "default")
         self._history: dict[str, _History] = {}
         self._resources: dict[tuple[str, str], dict[str, Any]] = {}
         self._reads: dict[tuple[str, str], asyncio.Task[Any]] = {}
@@ -62,11 +67,15 @@ class TopicCollaborationEngine:
         event_id = str(message.get("event_id") or "").strip()
         if not event_id:
             return False
+        item = dict(message)
+        item["ts"] = float(item.get("ts") or self._clock())
+        if self._store is not None:
+            stored = self._store.record_message(key, item)
+            if not stored:
+                return False
         history = self._history.setdefault(key, _History())
         if any(str(item.get("event_id")) == event_id for item in history.messages):
             return False
-        item = dict(message)
-        item["ts"] = float(item.get("ts") or self._clock())
         history.messages.append(item)
         history.messages.sort(key=lambda value: (float(value.get("ts") or 0),
                                                   str(value.get("event_id") or "")))
@@ -74,6 +83,10 @@ class TopicCollaborationEngine:
 
     def prepare_history(self, key: str, *, limit: int = MAX_TOPIC_HISTORY) -> dict[str, Any]:
         """Build structured text attachment and a one-use ACK token without moving cursor."""
+        if self._store is not None:
+            return self._store.prepare_history(
+                key, consumer_id=self._consumer_id, limit=limit,
+            )
         history = self._history.setdefault(key, _History())
         cap = max(1, min(MAX_TOPIC_HISTORY, int(limit)))
         messages = [item for item in history.messages if float(item.get("ts") or 0) > history.cursor][:cap]
@@ -84,13 +97,18 @@ class TopicCollaborationEngine:
                   "sender_id": item.get("sender_id", ""), "sender_name": item.get("sender_name", ""),
                   "text": item.get("text", ""), "reply_to": item.get("reply_to_event_id", ""),
                   "attachments": item.get("attachments", [])} for item in messages]
-        return {"request_id": request_id, "cursor": history.cursor,
+        return {"request_id": request_id, "consumer_id": self._consumer_id,
+                "cursor": history.cursor,
                 "high_watermark": high_watermark, "count": len(lines),
                 "attachment": {"kind": "topic_history", "mime_type": "application/json",
                                "text": json.dumps(lines, ensure_ascii=False)}}
 
     def ack_history(self, key: str, request_id: str, *, consumed: bool) -> float:
         """Advance only after successful consumption; failed ACKs discard no messages."""
+        if self._store is not None:
+            return self._store.ack_history(
+                key, request_id, consumed=consumed, consumer_id=self._consumer_id,
+            )
         history = self._history.setdefault(key, _History())
         pending = history.pending.pop(str(request_id), None)
         if pending is None:
@@ -104,6 +122,8 @@ class TopicCollaborationEngine:
         """Index a resource already authorized by the channel ingress layer."""
         if not resource_id:
             raise ValueError("resource_id is required")
+        if self._store is not None:
+            self._store.index_resource(key, str(resource_id), metadata)
         self._resources[(key, str(resource_id))] = dict(metadata)
 
     async def read_resource(
@@ -114,6 +134,8 @@ class TopicCollaborationEngine:
         if not request_id or not task_id:
             raise ValueError("request_id and task_id are required")
         metadata = self._resources.get((topic, str(resource_id)))
+        if metadata is None and self._store is not None:
+            metadata = self._store.resource(topic, str(resource_id))
         if metadata is None:
             raise KeyError("resource is not indexed for this topic")
         key = (str(request_id), str(task_id))
@@ -188,9 +210,20 @@ class TopicCollaborationEngine:
 _default_engine = TopicCollaborationEngine()
 
 
+def configure_topic_history(path: Any, *, consumer_id: str = "default") -> TopicCollaborationEngine:
+    """Enable durable topic history for the process-wide engine."""
+    global _default_engine
+    from atlas.channels.topic_history import TopicHistoryStore
+
+    _default_engine = TopicCollaborationEngine(
+        store=TopicHistoryStore(path), consumer_id=consumer_id,
+    )
+    return _default_engine
+
+
 def get_topic_collaboration_engine() -> TopicCollaborationEngine:
     return _default_engine
 
 
-__all__ = ["MAX_TOPIC_HISTORY", "TopicCollaborationEngine", "get_topic_collaboration_engine",
-           "resolve_mention_candidates", "topic_key"]
+__all__ = ["MAX_TOPIC_HISTORY", "TopicCollaborationEngine", "configure_topic_history",
+           "get_topic_collaboration_engine", "resolve_mention_candidates", "topic_key"]

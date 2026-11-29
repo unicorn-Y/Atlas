@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
-import json
+import asyncio
 import importlib.util
+import json
 import os
 import re
+import secrets
+import shutil
 import sqlite3
 import sys
-import shutil
+import threading
 import time
 from datetime import datetime, timezone
 from typing import Annotated, Any
@@ -19,15 +22,20 @@ except ModuleNotFoundError:  # pragma: no cover - Python 3.10 compatibility
     import tomli as tomllib  # type: ignore[no-redef]
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 
 from atlas.api.app_services import AppServices
 from atlas.api.dependencies import get_app_services
+from atlas.api.model_trajectory_router import router as model_trajectory_router
 from atlas.api.schedule_compat import list_tasks
 from atlas.config import CONFIG_PATH, DATA_ROOT, USER_SETTINGS_PATH
-from atlas.diagnostic_alerts import record_alert, _read as read_alerts
+from atlas.diagnostic_alerts import _read as read_alerts
+from atlas.diagnostic_alerts import record_alert
 
 router = APIRouter()
+# Model trajectory has its own module (store + API); mounting it here keeps the
+# diagnostics router's single include point in application.py unchanged.
+router.include_router(model_trajectory_router)
 
 
 def _trace_redact(value: Any, key: str = "") -> Any:
@@ -68,6 +76,339 @@ async def get_model_trace_diagnostics(q: str = "", limit: int = 100) -> dict[str
         traces.append({**safe, "ttft_ms": ttft_ms, "total_duration_ms": row.get("duration_ms"), "retry_count": retries})
     return {"traces": traces, "local_only": True, "secrets_included": False}
 log = structlog.get_logger(__name__)
+
+_RENDERER_LOG_MAX_LINES = 200
+_RENDERER_LOG_MAX_BYTES = 8 * 1024 * 1024
+_STARTUP_FAILURE_MAX_MESSAGE = 700
+_RENDERER_LOG_LOCK = threading.Lock()
+_STARTUP_FAILURE_LOCK = threading.Lock()
+_SAFE_LEVELS = {"debug", "info", "warn", "warning", "error", "fatal"}
+
+
+def _diagnostics_log_dir() -> Any:
+    from atlas import config as atlas_config
+
+    return atlas_config.DATA_ROOT / "data" / "logs"
+
+
+def _startup_failures_for_report(limit: int = 5) -> list[dict[str, Any]]:
+    """Best-effort startup-failure rows; the report must never fail on these."""
+    try:
+        from atlas.diagnostics_bundle import read_startup_failures
+
+        return read_startup_failures(limit)
+    except (OSError, ValueError, TypeError, ImportError):
+        return []
+
+
+def _append_diagnostic_jsonl(path: Any, lines: list[str], *, max_bytes: int) -> int:
+    """Append pre-redacted JSON lines under a lock, rotating before growth."""
+    if not lines:
+        return 0
+    from atlas.log_rotation import rotate_log
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _RENDERER_LOG_LOCK:
+        try:
+            rotate_log(path, max_bytes=max_bytes)
+        except (OSError, ValueError, TypeError, RuntimeError):
+            pass
+        with path.open("a", encoding="utf-8") as stream:
+            for line in lines:
+                stream.write(line.rstrip("\n") + "\n")
+    return len(lines)
+
+
+def _renderer_record(value: Any) -> str | None:
+    """One bounded, redacted renderer log line; malformed input is dropped."""
+    if not isinstance(value, dict):
+        return None
+    from atlas.diagnostics_bundle import _redact
+
+    level = str(value.get("level") or "info").strip().lower()
+    if level not in _SAFE_LEVELS:
+        level = "info"
+    event = str(value.get("event") or "renderer.event").strip()[:120] or "renderer.event"
+    at = str(value.get("at") or datetime.now(timezone.utc).isoformat())[:40]
+    correlation = str(value.get("correlation_id") or "").strip()[:64]
+    raw_fields = value.get("fields")
+    fields = {
+        str(key)[:80]: item
+        for key, item in (raw_fields.items() if isinstance(raw_fields, dict) else ())
+        if isinstance(item, (str, int, float, bool, type(None)))
+    }
+    record = {
+        "at": at,
+        "level": level,
+        "event": event,
+        "correlation_id": correlation,
+        "fields": fields,
+        "process": "renderer",
+    }
+    encoded = json.dumps(record, ensure_ascii=False, default=str)
+    return _redact(encoded)[:4000]
+
+
+@router.post("/api/diagnostics/renderer-logs")
+async def ingest_renderer_logs(payload: dict[str, Any]) -> dict[str, Any]:
+    """Persist a bounded batch of renderer log records as redacted JSONL.
+
+    The renderer keeps its own in-memory ring and posts batches here; this sink
+    is what makes those lines survive a renderer restart and appear in the
+    diagnostics bundle (``renderer.log``). No prompt contents are accepted:
+    only level/event/time/correlation id and scalar fields.
+    """
+    raw_lines = payload.get("lines")
+    if not isinstance(raw_lines, list):
+        raise HTTPException(status_code=422, detail="lines must be a list")
+    if len(raw_lines) > _RENDERER_LOG_MAX_LINES:
+        raise HTTPException(
+            status_code=422, detail=f"at most {_RENDERER_LOG_MAX_LINES} lines per batch"
+        )
+    lines = [line for item in raw_lines if (line := _renderer_record(item)) is not None]
+    path = _diagnostics_log_dir() / "renderer.log"
+    accepted = await asyncio.to_thread(
+        _append_diagnostic_jsonl, path, lines, max_bytes=_RENDERER_LOG_MAX_BYTES
+    )
+    return {
+        "accepted": accepted,
+        "dropped": len(raw_lines) - accepted,
+        "path": "renderer.log",
+        "local_only": True,
+    }
+
+
+@router.post("/api/diagnostics/startup-failure")
+async def record_startup_failure(payload: dict[str, Any]) -> dict[str, Any]:
+    """Record one renderer/desktop boot failure with a stable diagnostic id.
+
+    The id is generated here when the caller omits it. Records are redacted and
+    bounded; the diagnostics panel reads them back and the next bundle embeds
+    them, so a user can quote one id instead of pasting a stack trace.
+    """
+    from atlas.diagnostics_bundle import _redact, startup_failure_path
+
+    code = str(payload.get("code") or "").strip()[:120]
+    if not code:
+        raise HTTPException(status_code=422, detail="code is required")
+    failure_id = str(payload.get("id") or "").strip()
+    if not failure_id or not re.fullmatch(r"[A-Za-z0-9._:-]{1,64}", failure_id):
+        failure_id = f"boot-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}-{secrets.token_hex(4)}"
+    app_info = payload.get("app") if isinstance(payload.get("app"), dict) else {}
+    record = {
+        "id": failure_id[:64],
+        "code": code,
+        "message": _redact(str(payload.get("message") or ""))[:_STARTUP_FAILURE_MAX_MESSAGE],
+        "path": _redact(str(payload.get("path") or ""))[:300],
+        "hint": _redact(str(payload.get("hint") or ""))[:300],
+        "occurred_at": str(payload.get("occurred_at") or datetime.now(timezone.utc).isoformat())[:40],
+        "source": str(payload.get("source") or "renderer")[:40],
+        "app": {
+            key: str(app_info.get(key) or "")[:160]
+            for key in ("platform", "electron", "chromium", "app_version", "user_agent")
+        },
+    }
+    line = _redact(json.dumps(record, ensure_ascii=False, default=str))[:4000]
+    path = startup_failure_path()
+
+    def write() -> int:
+        with _STARTUP_FAILURE_LOCK:
+            return _append_diagnostic_jsonl(
+                path, [line], max_bytes=_RENDERER_LOG_MAX_BYTES
+            )
+
+    await asyncio.to_thread(write)
+    return {"recorded": True, "id": record["id"], "local_only": True}
+
+
+@router.get("/api/diagnostics/startup-failures")
+async def list_startup_failures(limit: int = Query(default=10, ge=1, le=50)) -> dict[str, Any]:
+    """Newest recorded startup failures (redacted, local only)."""
+    from atlas.diagnostics_bundle import read_startup_failures
+
+    rows = await asyncio.to_thread(read_startup_failures, limit)
+    return {"failures": rows, "count": len(rows), "local_only": True}
+
+
+def _usage_ledger(services: AppServices) -> Any:
+    ledger = getattr(services, "usage_ledger", None)
+    if ledger is None:
+        from atlas import server as atlas_server
+
+        ledger = getattr(atlas_server, "usage_ledger", None)
+    return ledger
+
+
+def _public_usage_fact(row: dict[str, Any]) -> dict[str, Any]:
+    """One per-request fact with only aggregate token fields and scrubbed text."""
+    data = {
+        key: value for key, value in row.items()
+        if key not in {"raw_usage", "provider_metadata", "raw_usage_json",
+                       "provider_metadata_json"}
+    }
+    if data.get("error_message"):
+        data["error_message"] = _trace_redact(str(data["error_message"]), "error_message")
+    raw = row.get("raw_usage")
+    data["raw_usage"] = (
+        {
+            str(key): value for key, value in raw.items()
+            if isinstance(value, (int, float, bool))
+        }
+        if isinstance(raw, dict) else {}
+    )
+    data["secrets_included"] = False
+    return data
+
+
+async def _usage_fact_query(
+    ledger: Any, days: int, model: str | None, status: str | None, limit: int,
+) -> list[dict[str, Any]]:
+    if ledger is None:
+        return []
+    query = getattr(ledger, "model_usage_rows", None)
+    if not callable(query):
+        return []
+    rows = query(days=days, model=model, status=status, limit=limit)
+    if hasattr(rows, "__await__"):
+        rows = await rows
+    return rows if isinstance(rows, list) else []
+
+
+@router.get("/api/diagnostics/usage-facts")
+async def get_usage_facts_diagnostics(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    days: int = Query(default=30, ge=1, le=3650),
+    model: str | None = Query(default=None, max_length=256),
+    status: str | None = Query(default=None, pattern="^(running|completed|error|cancelled)$"),
+    limit: int = Query(default=200, ge=1, le=1000),
+) -> dict[str, Any]:
+    """Read canonical ``model_usage`` rows locally; no prompt or credential text."""
+    rows = await _usage_fact_query(
+        _usage_ledger(services), days, model, status, limit)
+    facts = [_public_usage_fact(row) for row in rows]
+    return {
+        "facts": facts,
+        "rows": facts,
+        "count": len(rows),
+        "days": days,
+        "local_only": True,
+        "secrets_included": False,
+    }
+
+
+@router.get("/api/diagnostics/usage-facts/export")
+async def export_usage_facts(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    days: int = Query(default=30, ge=1, le=3650),
+    model: str | None = Query(default=None, max_length=256),
+    status: str | None = Query(default=None, pattern="^(running|completed|error|cancelled)$"),
+    limit: int = Query(default=500, ge=1, le=1000),
+) -> Response:
+    """Download canonical per-request usage facts as local NDJSON."""
+    rows = await _usage_fact_query(
+        _usage_ledger(services), days, model, status, limit)
+    body = "".join(
+        json.dumps(_public_usage_fact(row), ensure_ascii=False, separators=(",", ":")) + "\n"
+        for row in rows
+    )
+    filename = f"atlas-usage-facts-{datetime.now(timezone.utc).strftime('%Y%m%d')}.jsonl"
+    return Response(
+        content=body,
+        media_type="application/x-ndjson",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "X-Atlas-Local-Only": "1",
+        },
+    )
+
+
+@router.get("/api/diagnostics/ttft")
+async def get_ttft_diagnostics(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    days: int = Query(default=7, ge=1, le=365),
+    limit: int = Query(default=100, ge=1, le=500),
+) -> dict[str, Any]:
+    """Bounded TTFT stage report from canonical model_usage rows."""
+    from atlas.usage import aggregate_ttft
+
+    ledger = _usage_ledger(services)
+    rows: list[dict[str, Any]] = []
+    if ledger is not None:
+        query = getattr(ledger, "model_usage_rows", None)
+        if callable(query):
+            rows = query(days=days, limit=limit)
+            if hasattr(rows, "__await__"):
+                rows = await rows
+    summary = aggregate_ttft(rows)
+    samples = [{
+        "id": row.get("id"),
+        "request_id": row.get("logical_request_id"),
+        "session_id": row.get("session_id"),
+        "turn_id": row.get("turn_id"),
+        "model": row.get("model_id"),
+        "provider": row.get("provider_id"),
+        "status": row.get("status"),
+        "started_at": row.get("started_at"),
+        "duration_ms": row.get("duration_ms"),
+        "ttft_ms": row.get("time_to_first_token_ms"),
+        "stages": row.get("ttft_stage") or {},
+    } for row in rows]
+    return {
+        "days": days,
+        "summary": {**summary, "avgTimeToFirstTokenMs": summary.get("avg_ms")},
+        "samples": samples,
+        "local_only": True,
+        "secrets_included": False,
+    }
+
+
+@router.get("/api/diagnostics/performance")
+async def get_performance_diagnostics(
+    days: int = Query(default=7, ge=1, le=365),
+) -> dict[str, Any]:
+    """Startup/session/tool/model latency, error rate and slow-operation alerts."""
+    from atlas.observability import performance
+
+    return await asyncio.to_thread(performance.performance_report, days=days)
+
+
+@router.post("/api/diagnostics/performance/events")
+async def record_performance_events(req: dict[str, Any]) -> dict[str, Any]:
+    """Accept a bounded batch of local performance samples (no network, no prompt text)."""
+    from atlas.observability import performance
+
+    events = req.get("events")
+    if not isinstance(events, list) or not events:
+        raise HTTPException(status_code=422, detail="events must be a non-empty list")
+    if len(events) > performance.MAX_BATCH_EVENTS:
+        raise HTTPException(status_code=422, detail=f"at most {performance.MAX_BATCH_EVENTS} events")
+    store = performance.PerformanceStore()
+    try:
+        accepted = await asyncio.to_thread(store.record, events)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except performance.PerformanceStoreError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return {
+        "accepted": accepted,
+        "kinds": sorted({str(event.get("kind")) for event in events if isinstance(event, dict)}),
+        "local_only": True,
+    }
+
+
+@router.get("/api/diagnostics/performance/events")
+async def list_performance_events(
+    days: int = Query(default=7, ge=1, le=365),
+    kind: str | None = Query(default=None),
+    limit: int = Query(default=200, ge=1, le=1000),
+) -> dict[str, Any]:
+    """Recent raw samples for the diagnostics panel's drill-down."""
+    from atlas.observability import performance
+
+    kinds = [kind] if kind else None
+    store = performance.PerformanceStore()
+    rows = await asyncio.to_thread(store.events, days=days, kinds=kinds, limit=limit)
+    return {"events": rows, "count": len(rows), "local_only": True}
 
 
 def _flatten(value: Any, prefix: str = "") -> dict[str, Any]:
@@ -552,6 +893,8 @@ async def get_diagnostics(
             "error_count": failed,
         },
         "checks": checks,
+        # Renderer/desktop boot failures recorded before the UI was usable.
+        "startup_failures": _startup_failures_for_report(),
         "privacy": {
             "local_only": True,
             "network_requests": 0,

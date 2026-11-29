@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from typing import Any
@@ -9,6 +10,7 @@ from typing import Any
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from atlas.api.access_log import AccessLogMiddleware
 from atlas.api.agent_backends_router import router as agent_backends_router
 from atlas.api.agent_skills_router import router as agent_skills_router
 from atlas.api.app_services import AppServices
@@ -38,6 +40,7 @@ from atlas.api.expert_mode_router import router as expert_mode_router
 from atlas.api.extension_packages_router import router as extension_packages_router
 from atlas.api.external_history_router import router as external_history_router
 from atlas.api.forge_router import router as forge_router
+from atlas.api.gen_ui_router import router as gen_ui_router
 from atlas.api.goal_loop_router import router as goal_loop_router
 from atlas.api.permissions_router import router as permissions_router
 from atlas.api.presets_router import router as presets_router
@@ -84,6 +87,7 @@ from atlas.api.remote_tasks_router import router as remote_tasks_router
 from atlas.api.resources_router import router as resources_router
 from atlas.api.task_index_router import router as task_index_router
 from atlas.api.inbox_router import router as inbox_router
+from atlas.api.product_projection import router as product_projection_router
 from atlas.api.remote_tasks_router import start_remote_tasks, stop_remote_tasks
 from atlas.api.run_limits_router import router as run_limits_router
 from atlas.api.run_replay_router import router as run_replay_router
@@ -135,6 +139,15 @@ def create_app(
 
         start_remote_tasks()
         await start_memory_services()
+        # Feedback submissions are a durable SQLite state machine; finish jobs
+        # interrupted by the previous process before the app reports ready.
+        # The helper never creates a database just to check and never raises.
+        try:
+            from atlas.feedback.tickets import resume_existing_submit_jobs
+
+            await asyncio.to_thread(resume_existing_submit_jobs, 10)
+        except (ImportError, OSError, RuntimeError, ValueError, TypeError):
+            pass
         try:
             async with lifespan(app):
                 yield
@@ -205,6 +218,12 @@ def create_app(
     # guard chain unchanged. The route performs signature, header, content-type
     # and body-size validation itself. Never pass this app as ``webhook_app``.
     app.add_middleware(WebhookIngressMiddleware)
+    # Added after the webhook ingress so it is the outermost layer: every
+    # request/WebSocket -- including guard rejections and signature failures --
+    # appears in the resource manager's live request list. It only observes:
+    # it echoes an X-Atlas-Request-Id response header and never rewrites the
+    # body or the routing decisions below.
+    app.add_middleware(AccessLogMiddleware)
 
     # Preserve registration order: literal skill routes must precede path params.
     for router in (
@@ -230,6 +249,7 @@ def create_app(
         conversations_router,
         task_index_router,
         inbox_router,
+        product_projection_router,
         side_question_router,
         deliverables_router,
         team_router,
@@ -314,6 +334,7 @@ def create_app(
     # The transport is in ``openai_compat_router``; this binds it to the app's
     # live orchestrator so external OpenAI clients can drive Atlas locally.
     app.include_router(build_openai_compat_router(services))
+    app.include_router(gen_ui_router)
     app.include_router(memory_library_router)
     app.include_router(scenario_bundles_router)
     app.include_router(standing_orders_router)

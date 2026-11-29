@@ -84,6 +84,21 @@ IDLE_INPUT_TAKEOVER_SECONDS = 2.0
 #: cannot keep the queue slot forever.
 IDLE_RESIDENT_MAX_SECONDS = 300.0
 
+#: Small built-in template catalog so the UI does not need a hard-coded list
+#: and the model can offer one-click idle tasks (ZCode idle templates).
+IDLE_TASK_TEMPLATES: tuple[dict[str, str], ...] = (
+    {"id": "repo-cleanup", "title": "仓库整理", "prompt": "检查当前工作区：汇总未提交改动、找出可删除的临时文件，并给出整理建议（不要直接删除）。"},
+    {"id": "test-triage", "title": "测试失败分析", "prompt": "运行项目测试，归纳失败用例的共同原因，按修复优先级列出建议并附上相关文件路径。"},
+    {"id": "dependency-audit", "title": "依赖审计", "prompt": "审查依赖清单中的过期或高风险依赖，列出升级顺序和可能的破坏性变更。"},
+    {"id": "doc-sync", "title": "文档同步", "prompt": "对照最近的代码改动检查文档是否过期，只修改确实不一致的段落，并列出修改清单。"},
+    {"id": "issue-triage", "title": "问题分诊", "prompt": "阅读仓库中的 issue/待办记录，按影响面和紧急度整理一份分诊清单。"},
+)
+
+
+def idle_task_templates() -> list[dict[str, str]]:
+    """Return JSON-safe copies of the built-in idle templates."""
+    return [dict(row) for row in IDLE_TASK_TEMPLATES]
+
 
 class IdleTaskNotFoundError(LookupError):
     """No idle task row with the requested id."""
@@ -146,6 +161,11 @@ class IdleTaskQueue:
         "resume_pending": "INTEGER NOT NULL DEFAULT 0",
         "workspace_key": "TEXT NOT NULL DEFAULT ''",
         "workspace_identity": "TEXT NOT NULL DEFAULT ''",
+        # G033: per-task frozen title/model/effort/permission selection.
+        "title": "TEXT NOT NULL DEFAULT ''",
+        "permission_preset": "TEXT NOT NULL DEFAULT 'ask'",
+        # G034: bind the idle task to an existing conversation/task.
+        "conversation_id": "TEXT NOT NULL DEFAULT ''",
     }
 
     def __init__(self, path: Path):
@@ -213,10 +233,53 @@ class IdleTaskQueue:
             row = db.execute("SELECT * FROM idle_tasks WHERE id=?", (task_id,)).fetchone()
             return None if row is None else _public_row(row)
 
+    def history(self, *, limit: int = 200) -> list[dict[str, Any]]:
+        """Terminal tasks shown in the History tab (newest first)."""
+        cap = max(1, min(500, int(limit)))
+        placeholders = ",".join("?" for _ in IDLE_TASK_TERMINAL_STATUSES)
+        with sqlite3.connect(self.path) as db:
+            db.row_factory = sqlite3.Row
+            rows = db.execute(
+                f"SELECT * FROM idle_tasks WHERE status IN ({placeholders}) "
+                "ORDER BY updated_at DESC LIMIT ?",
+                (*sorted(IDLE_TASK_TERMINAL_STATUSES), cap),
+            ).fetchall()
+        return [_public_row(row) for row in rows]
+
+    def active(self) -> list[dict[str, Any]]:
+        """Non-terminal tasks in queue order (the main queue card list)."""
+        placeholders = ",".join("?" for _ in IDLE_TASK_TERMINAL_STATUSES)
+        with sqlite3.connect(self.path) as db:
+            db.row_factory = sqlite3.Row
+            rows = db.execute(
+                f"SELECT * FROM idle_tasks WHERE status NOT IN ({placeholders}) "
+                "ORDER BY position,created_at",
+                tuple(sorted(IDLE_TASK_TERMINAL_STATUSES)),
+            ).fetchall()
+        return [_public_row(row) for row in rows]
+
+    def delete_history(self, task_id: str) -> bool:
+        """Delete one terminal task; active work is never deleted by history."""
+        with sqlite3.connect(self.path) as db:
+            cursor = db.execute(
+                "DELETE FROM idle_tasks WHERE id=? AND status IN ('completed','failed','cancelled')",
+                (task_id,),
+            )
+            return cursor.rowcount > 0
+
+    def clear_history(self) -> int:
+        with sqlite3.connect(self.path) as db:
+            cursor = db.execute(
+                "DELETE FROM idle_tasks WHERE status IN ('completed','failed','cancelled')",
+            )
+            return int(cursor.rowcount)
+
     # -- writes ------------------------------------------------------------
 
     def add(self, task_id: str, prompt: str, workspace: str = "", *,
-            execution_model: str = "", execution_reasoning_effort: str = "") -> dict[str, Any]:
+            execution_model: str = "", execution_reasoning_effort: str = "",
+            title: str = "", permission_preset: str = "ask",
+            conversation_id: str = "") -> dict[str, Any]:
         task_id = str(task_id or "").strip()
         prompt = str(prompt or "")
         if not task_id or not prompt.strip():
@@ -234,21 +297,45 @@ class IdleTaskQueue:
         model = str(execution_model or "").strip()
         if len(model) > 200:
             raise ValueError("execution_model must be at most 200 characters")
+        task_title = str(title or "").strip()
+        if len(task_title) > 200 or "\x00" in task_title:
+            raise ValueError("title must be at most 200 characters")
+        preset = str(permission_preset or "ask").strip()
+        if preset not in {"observe", "ask", "trusted", "free"}:
+            raise ValueError("permission_preset must be observe, ask, trusted, or free")
+        bound_conversation = str(conversation_id or "").strip()
+        if len(bound_conversation) > 200 or any(ord(char) < 32 for char in bound_conversation):
+            raise ValueError("conversation_id 无效")
         with sqlite3.connect(self.path) as db:
             pos = db.execute("SELECT COALESCE(MAX(position),0)+1 FROM idle_tasks").fetchone()[0]
             fields = workspace_fields(workspace)
             try:
                 db.execute(
-                    "INSERT INTO idle_tasks(id,prompt,workspace,workspace_key,workspace_identity,"
-                    "position,updated_at,execution_model,execution_reasoning_effort) "
-                    "VALUES(?,?,?,?,?,?,?,?,?)",
+                    "INSERT INTO idle_tasks(id,prompt,title,workspace,workspace_key,workspace_identity,"
+                    "position,updated_at,execution_model,execution_reasoning_effort,permission_preset,"
+                    "conversation_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
-                        task_id, prompt, workspace, fields["workspace_key"],
+                        task_id, prompt, task_title, workspace, fields["workspace_key"],
                         fields["workspace_identity"], pos, _stamp(), model, effort,
+                        preset, bound_conversation,
                     ),
                 )
             except sqlite3.IntegrityError as exc:
                 raise ValueError("an idle task with this id already exists") from exc
+        return next(row for row in self.list() if row["id"] == task_id)
+
+    def bind_conversation(self, task_id: str, conversation_id: str) -> dict[str, Any]:
+        """Attach the actual conversation id once a task starts (G034)."""
+        value = str(conversation_id or "").strip()
+        if not value:
+            raise ValueError("conversation_id is required")
+        with sqlite3.connect(self.path) as db:
+            cursor = db.execute(
+                "UPDATE idle_tasks SET conversation_id=?, updated_at=? WHERE id=?",
+                (value, _stamp(), task_id),
+            )
+            if cursor.rowcount != 1:
+                raise IdleTaskNotFoundError(task_id)
         return next(row for row in self.list() if row["id"] == task_id)
 
     def reorder(self, task_ids: list[str]) -> None:

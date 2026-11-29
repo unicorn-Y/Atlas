@@ -147,6 +147,7 @@ class ChannelManager:
         delivery_interval: float = 0.5,
         rng: random.Random | None = None,
     ) -> None:
+        self.db_path = Path(db_path)
         self.ingress = IngressQueue(db_path)
         # HPACK-16: a `sending` row whose lease expired is an unobserved outcome,
         # never a licence to resend; only an explicit operator resolve requeues it.
@@ -943,13 +944,33 @@ class ChannelManager:
         for name in self.registry:
             state = self._state(name)
             config = self.configs.get(name) or {}
+            adapter = self.registry.get(name)
+            available = True
+            capabilities: dict[str, Any] = {}
+            if adapter is not None:
+                try:
+                    available = bool(adapter.is_available())
+                except (TypeError, ValueError):
+                    available = False
+                try:
+                    capabilities = dict(adapter.capabilities())
+                except (AttributeError, TypeError, ValueError):
+                    capabilities = {}
             channels.append({
                 "name": name,
                 "policy": {**DEFAULT_POLICY, **(self.policies.get(name) or {})},
                 "enabled": state.enabled or bool(config.get("enabled", False)),
                 "running": state.running,
                 "paused": state.paused,
+                "available": available,
+                "capabilities": capabilities,
                 "last_error": state.last_error,
+                "health": {
+                    "running": state.running,
+                    "paused": state.paused,
+                    "last_error": state.last_error,
+                    "dead_targets": self.guards.dead_targets.stats(),
+                },
                 "counts": {
                     "received": state.received,
                     "delivered": state.delivered,

@@ -50,6 +50,11 @@ export async function readFileBytes(file: Blob, signal: AbortSignal, onProgress:
 
 export async function stageAttachment(file: File, kind: StagedAttachment['kind'], signal: AbortSignal, onProgress: (loaded: number, total: number) => void): Promise<StagedAttachment> {
   const bytes = await readFileBytes(file, signal, onProgress);
+  return storeStagedAttachment(file, bytes, kind, signal);
+}
+
+/** Persist already-read bytes; separated so the attachment queue can report read/write stages. */
+export async function storeStagedAttachment(file: File, bytes: Uint8Array, kind: StagedAttachment['kind'], signal: AbortSignal): Promise<StagedAttachment> {
   const id = await contentAddressedId(bytes);
   if (signal.aborted) throw new DOMException('Attachment staging cancelled', 'AbortError');
   const db = await openDatabase();

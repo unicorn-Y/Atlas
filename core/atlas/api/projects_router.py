@@ -307,6 +307,82 @@ async def recently_closed_projects(
     return {"projects": [project.to_dict() for project in await projects.list_projects("archived")]}
 
 
+@router.get("/api/projects/management")
+async def project_management(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    include_archived: bool = Query(True),
+) -> dict[str, Any]:
+    """Cross-device project list with usage, missing-directory and idle facts.
+
+    Deliberately a read-only projection: pin/status edits still go through
+    ``PUT /api/projects/{id}`` and deletion through the store's own delete path,
+    so the management view never becomes a second writer.
+    """
+    from atlas.projects.management import build_project_management_rows, summarize_management_rows
+
+    projects_service = _service("projects", services)
+    assert projects_service is not None
+    memory = services.memory or _server().memory
+    summaries: dict[str, Any] = {}
+    if memory is not None:
+        try:
+            for conversation in await memory.list_conversations(limit=None):
+                conversation_id = str(conversation.get("id") or "")
+                if conversation_id:
+                    summaries[conversation_id] = conversation
+        except (OSError, ValueError, TypeError, RuntimeError):
+            summaries = {}
+    projects: list[dict[str, Any]] = []
+    associations: dict[str, list[str]] = {}
+    for project in await projects_service.list_projects():
+        row = project.to_dict()
+        if not include_archived and row.get("status") == "archived":
+            continue
+        projects.append(row)
+        associations[str(row.get("project_id"))] = list(
+            await projects_service.list_conversations(project.project_id)
+        )
+    rows = build_project_management_rows(projects, associations, summaries)
+    return {
+        "projects": rows,
+        "summary": summarize_management_rows(rows),
+        "idle_days": 90,
+    }
+
+
+@router.post("/api/projects/bulk-delete")
+async def bulk_delete_projects(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    req: dict[str, Any],
+) -> dict[str, Any]:
+    """Delete selected projects in one user action; per-id failures are reported."""
+    projects_service = _service("projects", services)
+    assert projects_service is not None
+    raw_ids = req.get("project_ids")
+    if not isinstance(raw_ids, list):
+        raise HTTPException(status_code=422, detail="project_ids must be a list")
+    project_ids = list(dict.fromkeys(str(item).strip() for item in raw_ids if str(item).strip()))
+    if not project_ids:
+        raise HTTPException(status_code=422, detail="project_ids must not be empty")
+    memory_action = str(req.get("memory_action") or "archive")
+    if memory_action not in {"delete", "global", "archive"}:
+        raise HTTPException(status_code=422, detail="memory_action must be delete, global or archive")
+    deleted: list[str] = []
+    failed: list[dict[str, str]] = []
+    for project_id in project_ids:
+        try:
+            if await projects_service.get(project_id) is None:
+                failed.append({"project_id": project_id, "error": "not_found"})
+                continue
+            if await projects_service.delete_project(project_id, memory_action=memory_action):
+                deleted.append(project_id)
+            else:
+                failed.append({"project_id": project_id, "error": "not_deleted"})
+        except (OSError, ValueError, TypeError, RuntimeError, KeyError) as exc:
+            failed.append({"project_id": project_id, "error": str(exc)[:240]})
+    return {"deleted": deleted, "failed": failed}
+
+
 @router.get("/api/projects/{project_id}")
 async def get_project(
     services: Annotated[AppServices, Depends(get_app_services)],

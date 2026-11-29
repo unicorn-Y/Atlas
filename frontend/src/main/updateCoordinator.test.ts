@@ -360,3 +360,165 @@ describe('DesktopUpdateCoordinator lifecycle', () => {
     expect(published.length).toBe(before);
   });
 });
+
+describe('DesktopUpdateCoordinator rollback', () => {
+  const previous = {
+    version: '1.0.0',
+    installerPath: 'C:/updates/Atlas-1.0.0-Setup.exe',
+  };
+
+  it('returns to the last known-good release after a prepared install', async () => {
+    const journal = vi.fn();
+    const rollback = vi.fn(async () => undefined);
+    const { coordinator, published } = harness({
+      journal,
+      previousRelease: () => previous,
+      rollback,
+    });
+    await coordinator.check(true);
+    await coordinator.download('v2.0.0');
+    const state = await coordinator.rollback();
+    expect(state).toEqual({ phase: 'idle' });
+    expect(rollback).toHaveBeenCalledWith(previous);
+    expect(journal).toHaveBeenCalledWith('rollback-requested');
+    expect(journal).toHaveBeenCalledWith('rollback-complete');
+    expect(published.some((item) => item.phase === 'rolling-back' && item.version === '1.0.0'))
+      .toBe(true);
+    // The prepared target is gone so a stale confirmation cannot install it.
+    expect(coordinator.installerPath).toBe('');
+    await expect(coordinator.install('v2.0.0')).rejects.toThrow('确认的更新目标尚未就绪。');
+  });
+
+  it('publishes a rollback failure without pretending the install succeeded', async () => {
+    const { coordinator } = harness({
+      previousRelease: () => previous,
+      rollback: async () => { throw new Error('previous installer missing'); },
+    });
+    await coordinator.check(true);
+    await coordinator.download('v2.0.0');
+    await expect(coordinator.rollback()).resolves.toMatchObject({
+      phase: 'error', failedOperation: 'rollback', message: 'previous installer missing',
+    });
+  });
+
+  it('refuses a rollback with no previous release or before a download is ready', async () => {
+    const { coordinator } = harness();
+    await coordinator.check(true);
+    await expect(coordinator.rollback()).rejects.toThrow('没有可回滚的上一版本。');
+
+    const ready = harness({
+      previousRelease: () => previous,
+      rollback: vi.fn(),
+    });
+    await ready.coordinator.check(true);
+    await expect(ready.coordinator.rollback()).rejects.toThrow('当前没有可以回滚的安装。');
+  });
+
+  it('refuses a rollback while a download is still in flight', async () => {
+    const pending = deferred<string>();
+    const { coordinator } = harness({
+      download: vi.fn(() => pending.promise),
+      previousRelease: () => previous,
+      rollback: vi.fn(async () => undefined),
+    });
+    await coordinator.check(true);
+    const download = coordinator.download('v2.0.0');
+    await expect(coordinator.rollback()).rejects.toThrow('更新仍在进行中');
+    pending.resolve('C:/updates/Atlas-2.0.0-Setup.exe');
+    await download;
+  });
+});
+
+describe('DesktopUpdateCoordinator local release stub', () => {
+  it('runs check, verified download and handoff without a real release server', async () => {
+    const { mkdtempSync, writeFileSync, readFileSync } = await import('node:fs');
+    const { createHash } = await import('node:crypto');
+    const { tmpdir } = await import('node:os');
+    const path = await import('node:path');
+    const { compareSemver } = await import('./releaseUpdate.js');
+
+    const dir = mkdtempSync(path.join(tmpdir(), 'atlas-release-stub-'));
+    const installerName = 'Atlas-2.0.0-Setup.exe';
+    const installerBytes = Buffer.from('MZ local installer stub');
+    const sha256 = createHash('sha256').update(installerBytes).digest('hex');
+    writeFileSync(path.join(dir, installerName), installerBytes);
+    writeFileSync(path.join(dir, 'release-feed.json'), JSON.stringify({
+      version: '2.0.0', installer: installerName, sha256, notes: 'Minimum-Atlas-Version: 1.0.0',
+    }));
+    let tampered = false;
+    const stub = {
+      async check(current: string): Promise<ReleaseStatus> {
+        const feed = JSON.parse(readFileSync(path.join(dir, 'release-feed.json'), 'utf8')) as {
+          version: string; installer: string; sha256: string; notes: string;
+        };
+        return {
+          supported: true, current, latest: feed.version,
+          available: compareSemver(feed.version, current) > 0,
+          assetName: feed.installer, notes: feed.notes,
+        };
+      },
+      async download(version: string, onProgress: (percent: number) => void): Promise<string> {
+        if (version !== '2.0.0') throw new Error('unknown release');
+        const feed = JSON.parse(readFileSync(path.join(dir, 'release-feed.json'), 'utf8')) as {
+          installer: string; sha256: string;
+        };
+        const source = path.join(dir, feed.installer);
+        const bytes = readFileSync(source);
+        const actual = createHash('sha256').update(bytes).digest('hex');
+        if (tampered || actual !== feed.sha256) throw new Error('SHA256 mismatch, refusing installer');
+        onProgress(50);
+        const target = path.join(dir, 'updates', feed.installer);
+        const { mkdirSync, copyFileSync } = await import('node:fs');
+        mkdirSync(path.dirname(target), { recursive: true });
+        copyFileSync(source, target);
+        onProgress(100);
+        return target;
+      },
+    };
+
+    const install = vi.fn();
+    const coordinator = new DesktopUpdateCoordinator(
+      () => undefined,
+      {
+        enabled: () => true,
+        currentVersion: () => '1.0.0',
+        check: (source, signal) => stub.check('1.0.0'),
+        download: (source, version, onProgress) => stub.download(version, onProgress),
+        install,
+        beforeRestart: async () => true,
+      },
+      () => 'local://release-feed',
+    );
+    expect((await coordinator.check(true)).phase).toBe('available');
+    expect((await coordinator.download('2.0.0')).phase).toBe('ready');
+    const ready = coordinator.installerPath;
+    expect(readFileSync(ready)).toEqual(installerBytes);
+    expect((await coordinator.install('2.0.0')).phase).toBe('installing');
+    expect(install).toHaveBeenCalledWith(ready, true, true);
+
+    // A corrupted local feed is a failed download, never an install handoff.
+    tampered = true;
+    coordinator.invalidate();
+    writeFileSync(path.join(dir, 'release-feed.json'), JSON.stringify({
+      version: '2.0.0', installer: installerName, sha256, notes: '',
+    }));
+    // Pin the checked candidate back after invalidation via a fresh coordinator.
+    const failing = new DesktopUpdateCoordinator(
+      () => undefined,
+      {
+        enabled: () => true,
+        currentVersion: () => '1.0.0',
+        check: () => stub.check('1.0.0'),
+        download: (source, version, onProgress) => stub.download(version, onProgress),
+        install,
+        beforeRestart: async () => true,
+      },
+      () => 'local://release-feed',
+    );
+    await failing.check(true);
+    await expect(failing.download('2.0.0')).resolves.toMatchObject({
+      phase: 'error', failedOperation: 'download', message: expect.stringContaining('SHA256'),
+    });
+    expect(install).toHaveBeenCalledTimes(1);
+  });
+});

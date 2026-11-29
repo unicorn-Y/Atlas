@@ -60,11 +60,14 @@ from atlas.context_assembly.sections import (
     SEGMENT_ORDER,
     AssemblyBudget,
     AssemblyResult,
+    CacheHint,
+    InjectionTarget,
     SectionContent,
     SectionKind,
     SectionRender,
     assemble_context,
     assemble_sections,
+    dedupe_sections,
 )
 from atlas.context_assembly.session_references import (
     DEFAULT_MAX_EXCERPT_CHARS,
@@ -141,6 +144,7 @@ __all__ = [
     "allocate_order",
     "assemble_context",
     "assemble_sections",
+    "dedupe_sections",
     "build_time_context",
     "clip_text",
     "coerce_estimator",

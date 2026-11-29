@@ -11,6 +11,11 @@ import { isImeComposing, isSubmitEnter } from '../ui/inputModality';
 export type PaletteSearchScope = 'commands' | 'conversations' | 'workspaces' | 'settings' | 'all';
 const HISTORY_KEY = 'atlas.palette.search-history';
 
+/** Per-workspace search history key; no workspace keeps the historical global key. */
+export function paletteHistoryKey(workspaceKey?: string): string {
+  return workspaceKey ? `${HISTORY_KEY}:${encodeURIComponent(workspaceKey)}` : HISTORY_KEY;
+}
+
 export function parsePaletteQuery(value: string): { query: string; scope: PaletteSearchScope } {
   const trimmed = value.trimStart();
   const prefix = trimmed[0];
@@ -54,11 +59,14 @@ export interface PaletteItem {
   keepOpen?: boolean;
 }
 
-export default function Palette({ items, open, onClose, search }: {
+export default function Palette({ items, open, onClose, search, workspaceKey }: {
   items: PaletteItem[]; open: boolean; onClose: () => void;
   /** Extra results fetched for the query, e.g. full-text hits inside conversations. */
   search?: (query: string) => Promise<PaletteItem[]>;
+  /** Workspace path/key; search history is isolated per workspace when provided. */
+  workspaceKey?: string;
 }) {
+  const historyKey = paletteHistoryKey(workspaceKey);
   const [query, setQuery] = useState('');
   const [cursor, setCursor] = useState(0);
   const [found, setFound] = useState<PaletteItem[]>([]);
@@ -93,7 +101,7 @@ export default function Palette({ items, open, onClose, search }: {
     return () => { stale = true; window.clearTimeout(timer); };
   }, [query, parsedQuery.query, search, pageStack.length]);
   useEffect(() => setCursor(0), [query, pageStack]);
-  useEffect(() => { if (open) setHistory(readPaletteSearchHistory()); else { setQuery(''); setPageStack([]); } }, [open]);
+  useEffect(() => { if (open) setHistory(readPaletteSearchHistory(localStorage, historyKey)); else { setQuery(''); setPageStack([]); } }, [open, historyKey]);
   useEffect(() => { inputRef.current?.focus(); }, [pageStack]);
   useEffect(() => {
     if (!open) return;
@@ -108,7 +116,7 @@ export default function Palette({ items, open, onClose, search }: {
     const page = item.page;
     if (page) { setQuery(''); setFound([]); setPageStack((stack) => [...stack, { page }]); return; }
     if (!item.run) return;
-    if (!item.keepOpen) { rememberPaletteSearch(query); onClose(); }
+    if (!item.keepOpen) { rememberPaletteSearch(query, localStorage, historyKey); onClose(); }
     (alt && item.runAlt ? item.runAlt : item.run)();
   };
   const dismissPage = () => {
@@ -140,7 +148,7 @@ export default function Palette({ items, open, onClose, search }: {
         }} />
     </label>
     {!currentPage && !query.trim() && history.length > 0 && <section className="border-b border-line px-4 py-2" aria-label={t("最近搜索")}>
-      <div className="flex items-center gap-2"><button type="button" aria-expanded={historyOpen} onClick={() => setHistoryOpen((value) => !value)} className="text-[11.5px] text-fg-3">{t(`最近搜索 ${historyOpen ? '收起' : '展开'}`)}</button>{historyOpen && <button type="button" onClick={() => { try { localStorage.removeItem(HISTORY_KEY); } catch { /* storage unavailable */ } setHistory([]); }} className="ml-auto text-[11.5px] text-fg-3">{t(`清空`)}</button>}</div>
+      <div className="flex items-center gap-2"><button type="button" aria-expanded={historyOpen} onClick={() => setHistoryOpen((value) => !value)} className="text-[11.5px] text-fg-3">{t(`最近搜索 ${historyOpen ? '收起' : '展开'}`)}</button>{historyOpen && <button type="button" onClick={() => { try { localStorage.removeItem(historyKey); } catch { /* storage unavailable */ } setHistory([]); }} className="ml-auto text-[11.5px] text-fg-3">{t(`清空`)}</button>}</div>
       {historyOpen && <div className="mt-1.5 flex flex-wrap gap-1.5">{history.map((entry) => <button key={entry} type="button" onClick={() => setQuery(entry)} className="max-w-full truncate rounded-full bg-sunken px-2.5 py-1 text-[11px] text-fg-2 hover:bg-hover">{entry}</button>)}</div>}
     </section>}
     {currentPage && <div className="px-3 py-2 text-[12px] text-fg-3">{currentPage.title}</div>}

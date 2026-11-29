@@ -19,6 +19,16 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('blank draft workspace assignment', () => {
+  it('persists the draft project identity and clears it for a plain blank task', () => {
+    useAtlasStore.getState().beginConversationDraft('C:/work/shared', 'project-a');
+    expect(localStorage.getItem('atlas.conversations.draft-project')).toBe('project-a');
+    expect(useAtlasStore.getState().draftProjectId).toBe('project-a');
+
+    useAtlasStore.getState().beginConversationDraft('C:/work/shared');
+    expect(localStorage.getItem('atlas.conversations.draft-project')).toBeNull();
+    expect(useAtlasStore.getState().draftProjectId).toBeNull();
+  });
+
   it('assigns and persists one stable directory before binding the conversation', async () => {
     const allocation = vi.spyOn(apiService, 'api').mockResolvedValue({ workspace_path: 'C:/Atlas/draft-workspaces/draft-stable-draft-id' } as never);
     vi.spyOn(backend, 'summarizeConversationBranch').mockResolvedValue({} as never);

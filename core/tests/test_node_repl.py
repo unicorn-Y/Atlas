@@ -165,6 +165,29 @@ def test_output_is_limited_to_64_kib(manager: NodeReplManager) -> None:
     assert result.stdout.endswith("...[truncated]")
 
 
+def test_emit_image_protocol_collects_base64_images(manager: NodeReplManager) -> None:
+    data_url = "data:image/png;base64," + "A" * 32
+    result = manager.evaluate(
+        "image",
+        f"nodeRepl.emitImage({{dataUrl: {data_url!r}, name: 'chart.png'}}); 'ok'",
+    )
+    assert result.ok is True and result.value == "ok"
+    assert len(result.images) == 1
+    assert result.images[0]["name"] == "chart.png"
+    assert result.images[0]["data_url"] == data_url
+
+    rejected = manager.evaluate("image", "nodeRepl.emitImage('not-an-image')")
+    assert rejected.ok is False
+    assert rejected.images == ()
+
+    too_many = manager.evaluate(
+        "image",
+        "for (let i = 0; i < 5; i += 1) nodeRepl.emitImage('data:image/png;base64,AAAA'); 'done'",
+    )
+    assert too_many.ok is False
+    assert "at most 4" in (too_many.error or {}).get("message", "")
+
+
 def test_close_terminates_the_node_process(manager: NodeReplManager) -> None:
     manager.evaluate("close-me", "1")
     sessions = manager.list_sessions()

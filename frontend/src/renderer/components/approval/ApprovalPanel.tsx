@@ -23,6 +23,8 @@ export interface ApprovalPanelProps {
   readonly rejectLabel?: string;
   /** 本会话/始终允许按钮文案。 */
   readonly allowAlwaysLabel?: string;
+  /** Refine a workflow ask with feedback the model reads. */
+  readonly onRefine?: (requestKey: string, feedback: string) => void;
   /** Optional explicit permission-mode change initiated from the approval UI. */
   readonly permissionMode?: 'read_only' | 'ask_writes' | 'ask_each' | 'full_access';
   readonly onChangePermissionMode?: (mode: 'read_only' | 'ask_writes' | 'ask_each' | 'full_access', rememberFullAccess: boolean) => void;
@@ -36,7 +38,7 @@ export interface ApprovalPanelProps {
  */
 export function ApprovalPanel({
   approvals, onAllow, onReject, onAlways, title = t("待审批操作"), emptyLabel = '没有待审批的操作',
-  allowLabel, rejectLabel, allowAlwaysLabel, permissionMode, onChangePermissionMode, className,
+  allowLabel, rejectLabel, allowAlwaysLabel, onRefine, permissionMode, onChangePermissionMode, className,
 }: ApprovalPanelProps) {
   if (approvals.length === 0 && emptyLabel === null) return null;
   return <section className={cn('flex w-full flex-col gap-2.5', className)} data-approval-panel="">
@@ -81,6 +83,10 @@ export function ApprovalPanel({
         }}
         onAlways={onAlways === undefined || approval.allowAlwaysAvailable === false
           ? undefined
-          : () => onAlways(approval.requestKey)} />)}
+          : () => onAlways(approval.requestKey)}
+        workflow={approval.workflow}
+        onRefine={approval.workflow !== undefined && onRefine !== undefined
+          ? (feedback) => onRefine(approval.requestKey, feedback)
+          : undefined} />)}
   </section>;
 }

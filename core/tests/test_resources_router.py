@@ -73,18 +73,21 @@ def test_router_exposes_read_only_endpoints() -> None:
         "/api/resources/snapshot",
         "/api/resources/storage",
         "/api/resources/network",
+        "/api/resources/requests",
     ]
 
 
 def test_snapshot_top_level_shape(snapshot: dict) -> None:
     assert set(snapshot) >= {
         "schema_version", "generated_at", "sample_seconds", "scope",
-        "remote_sampled", "system", "atlas", "processes", "groups", "totals",
-        "plugins",
+        "remote_sampled", "cpu_scale", "system", "atlas", "processes", "groups", "totals",
+        "plugins", "mcp_servers",
     }
     assert snapshot["schema_version"] == 1
     assert snapshot["sample_seconds"] == SAMPLE_SECONDS > 0
     assert snapshot["scope"] == "local_process_tree"
+    # Process CPU shares the 0–100 whole-machine scale of system.cpu_percent.
+    assert snapshot["cpu_scale"] == "whole_machine"
     # The endpoint never reaches over SSH or another device.
     assert snapshot["remote_sampled"] is False
     # A standalone mount has no plugin runtime: an empty summary, not an error.
@@ -128,8 +131,9 @@ def test_process_rows_shape_and_roles(snapshot: dict) -> None:
     for row in processes:
         assert set(row) == {
             "pid", "ppid", "name", "cmdline", "cpu_percent", "memory_rss",
-            "role", "plugin",
+            "role", "plugin", "mcp_server",
         }
+        assert row["mcp_server"] is None or isinstance(row["mcp_server"], str)
         assert isinstance(row["pid"], int) and row["pid"] > 0
         assert isinstance(row["ppid"], int) and row["ppid"] >= 0
         assert isinstance(row["name"], str)
@@ -195,7 +199,8 @@ def test_snapshot_is_repeatable_without_starting_processes(
         ("python.exe", "python -m uvicorn atlas.server:app --port 8765", "host"),
         ("python", "python -m atlas.server", "host"),
         ("electron.exe", r"C:\Atlas\electron.exe .", "electron"),
-        ("chrome.exe", "chrome.exe --type=gpu-process --user-data-dir=C:\\tmp", "electron"),
+        ("chrome.exe", "chrome.exe --type=gpu-process --user-data-dir=C:\\tmp", "gpu"),
+        ("chrome.exe", "chrome.exe --type=utility --user-data-dir=C:\\tmp", "utility"),
         ("chrome.exe", "chrome.exe --type=renderer --user-data-dir=C:\\tmp", "renderer"),
         ("node.exe", r"node C:\mcp-server-filesystem\index.js", "mcp"),
         ("node", "node @modelcontextprotocol/server-filesystem", "mcp"),
@@ -328,6 +333,31 @@ def test_owner_matching_is_case_insensitive_and_longest_name_wins() -> None:
     assert [row["plugin"] for row in rows] == ["long", "short", None]
 
 
+def test_process_cpu_is_normalized_to_the_whole_machine(monkeypatch) -> None:
+    """psutil reports 100 per saturated core; the snapshot reports machine share."""
+    rows = [
+        _fake_row(6001, "worker.exe", "python worker.py", role="task", cpu=200.0, rss=10),
+        _fake_row(6002, "idle.exe", "python idle.py", role="other", cpu=0.0, rss=10),
+    ]
+    _patch_sample_rows(monkeypatch, rows)
+    monkeypatch.setattr(resources_router.psutil, "cpu_count", lambda logical=True: 4)
+
+    with TestClient(_app_with_services(None)) as client:
+        snapshot = client.get("/api/resources/snapshot").json()
+
+    by_pid = {row["pid"]: row for row in snapshot["processes"]}
+    assert by_pid[6001]["cpu_percent"] == 50.0
+    assert by_pid[6002]["cpu_percent"] == 0.0
+    assert snapshot["totals"]["cpu_percent"] == 50.0
+    assert snapshot["cpu_scale"] == "whole_machine"
+
+    monkeypatch.setattr(resources_router.psutil, "cpu_count", lambda logical=True: 0)
+    with TestClient(_app_with_services(None)) as client:
+        fallback = client.get("/api/resources/snapshot").json()
+    # An unknown core count must not zero the table; it falls back to 1:1.
+    assert {row["pid"]: row for row in fallback["processes"]}[6001]["cpu_percent"] == 200.0
+
+
 def test_matching_rows_carry_plugin_and_summary_covers_every_role(monkeypatch) -> None:
     runtime = _FakePluginRuntime([
         {
@@ -352,6 +382,8 @@ def test_matching_rows_carry_plugin_and_summary_covers_every_role(monkeypatch) -
         _fake_row(5004, "node.exe", "node unrelated-helper.js", cpu=3.0, rss=500),
     ]
     _patch_sample_rows(monkeypatch, rows)
+    # Keep the raw CPU fixtures on a 1-core scale so plugin totals are exact.
+    monkeypatch.setattr(resources_router.psutil, "cpu_count", lambda logical=True: 1)
 
     with TestClient(_app_with_services(runtime)) as client:
         snapshot = client.get("/api/resources/snapshot").json()

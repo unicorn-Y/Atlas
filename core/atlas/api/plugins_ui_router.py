@@ -5,6 +5,13 @@
 entry confined to the plugin root, entry within the HTML size limit) and the
 per-surface ``server`` binding the page bridge uses to scope MCP calls.
 
+``GET /api/plugins/ui-surfaces/resolve`` resolves a tool-result
+``_meta.ui.resourceUri`` to the surface that should be rendered inline in the
+conversation. ``POST /api/plugins/{name}/ui/{surface_id}/instances`` and the
+``/api/plugins/ui-surface-instances`` routes implement the
+``availability: "session"`` lifecycle: one bounded instance per open tool call
+and several instances of the same surface per conversation.
+
 ``GET /api/plugins/{name}/ui/{surface_id}`` serves one entry as
 ``text/html`` with ``no-store`` and a strict CSP. The page is rendered by the
 desktop in a sandboxed iframe. This router only serves documents; page-initiated
@@ -17,18 +24,27 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import Response
+from pydantic import BaseModel, Field
 
 from atlas.api.app_services import AppServices
 from atlas.api.dependencies import get_app_services
 from atlas.plugins.storage import PluginStorageError
 from atlas.plugins.ui_surfaces import (
+    MAX_RESOURCE_URI,
+    MAX_SESSION_ID,
+    MAX_TOOL_CALL_ID,
     SurfaceError,
+    SurfaceInstanceLimitError,
     SurfaceNotFoundError,
     SurfaceOutsideRootError,
+    SurfaceSessionError,
+    SurfaceSessionRegistry,
     SurfaceTooLargeError,
+    extract_tool_result_ui_meta,
     load_manifest,
+    match_surface_for_ui_meta,
     parse_ui_surfaces,
     read_surface_html,
     surface_status,
@@ -85,6 +101,90 @@ def _has_mcp_page(surface: dict[str, Any], services: AppServices) -> bool:
         and bool(_bound_servers(surface))
         and _mcp_service(services) is not None
     )
+
+
+class SurfaceInstanceRequest(BaseModel):
+    """Open one ``availability: "session"`` page instance."""
+
+    session_id: str = Field(min_length=1, max_length=MAX_SESSION_ID)
+    tool_call_id: str = Field(default="", max_length=MAX_TOOL_CALL_ID)
+    resource_uri: str = Field(default="", max_length=MAX_RESOURCE_URI)
+
+
+#: Live session page handles are per-app process state, bounded by the
+#: registry itself. They hold no content, only ids and timestamps.
+_SURFACE_INSTANCES = SurfaceSessionRegistry()
+
+
+def get_surface_instance_registry() -> SurfaceSessionRegistry:
+    """Return the process-wide session-surface registry (tests may reset it)."""
+    return _SURFACE_INSTANCES
+
+
+def reset_surface_instances() -> None:
+    _SURFACE_INSTANCES.reset()
+
+
+def _surface_row(
+    plugin: dict[str, Any], status: dict[str, Any], services: AppServices,
+) -> dict[str, Any]:
+    """Project one parsed surface + availability into the API row shape."""
+    name = str(plugin.get("name") or "")
+    enabled = bool(plugin.get("enabled"))
+    mcp_page = _has_mcp_page(status, services)
+    available = enabled and (bool(status.get("available")) or mcp_page)
+    if not enabled:
+        reason = "插件已停用"
+    elif not status.get("available") and not mcp_page:
+        reason = str(status.get("reason") or "entry 不可用")
+    else:
+        reason = ""
+    return {
+        "plugin": name,
+        "plugin_title": str(plugin.get("display_name") or name),
+        "enabled": enabled,
+        "id": status["id"],
+        "title": status["title"],
+        "titleI18n": status.get("titleI18n") or {},
+        "entry": status["entry"],
+        "resourceUri": status["resourceUri"],
+        "server": status.get("server") or [],
+        "available": available,
+        "reason": reason,
+        "size": status.get("size"),
+        "url": _surface_url(name, str(status["id"])),
+        "source": "entry" if status.get("available") else ("mcp" if mcp_page else "none"),
+        "availability": status.get("availability") or "",
+        "icon": status.get("icon") if isinstance(status.get("icon"), str) else "",
+    }
+
+
+def _plugin_surface_rows(plugin: dict[str, Any], services: AppServices) -> list[dict[str, Any]]:
+    name = str(plugin.get("name") or "")
+    root = Path(str(plugin.get("path") or ""))
+    if not name or not root.is_dir():
+        return []
+    manifest = load_manifest(root)
+    return [
+        _surface_row(plugin, surface_status(root, surface), services)
+        for surface in parse_ui_surfaces(manifest, name)
+    ]
+
+
+def _find_surface_definition(
+    plugins: list[dict[str, Any]], name: str, surface_id: str,
+) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    plugin = _find_plugin(plugins, name)
+    if plugin is None:
+        return None
+    root = Path(str(plugin.get("path") or ""))
+    if not root.is_dir():
+        return None
+    surface = next(
+        (item for item in parse_ui_surfaces(load_manifest(root), name) if item["id"] == surface_id),
+        None,
+    )
+    return (plugin, surface) if surface is not None else None
 
 
 def _resource_html(payload: Any) -> str:
@@ -153,43 +253,156 @@ async def list_plugin_ui_surfaces(
 
     rows: list[dict[str, Any]] = []
     for plugin in plugins:
-        if not isinstance(plugin, dict):
+        if isinstance(plugin, dict):
+            rows.extend(_plugin_surface_rows(plugin, services))
+    return {"surfaces": rows}
+
+
+@router.get("/api/plugins/ui-surfaces/resolve")
+async def resolve_plugin_ui_surface(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    resource_uri: str = Query(alias="resourceUri", min_length=1, max_length=MAX_RESOURCE_URI),
+    plugin: str | None = Query(default=None),
+    server: str | None = Query(default=None),
+    workspace: str | None = Query(default=None),
+) -> dict[str, Any]:
+    """Resolve one tool-result ``_meta.ui.resourceUri`` to a renderable surface.
+
+    The conversation host receives only the resource URI from the tool result.
+    This route scans the same manifests as the list route and returns both the
+    normalised UI metadata and the matching surface row, so the renderer never
+    has to guess which plugin owns a page.
+    """
+    meta = extract_tool_result_ui_meta({"ui": {"resourceUri": resource_uri}})
+    if meta is None:
+        raise HTTPException(status_code=422, detail="resourceUri 必须是有效的 ui:// 页面地址")
+    plugin_runtime = _service("plugin_runtime", services)
+    if plugin_runtime is None:
+        return {"meta": meta, "surface": None}
+    try:
+        plugins = plugin_runtime.discover(workspace)
+    except PluginStorageError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    for candidate in plugins:
+        if not isinstance(candidate, dict):
             continue
-        name = str(plugin.get("name") or "")
-        root = Path(str(plugin.get("path") or ""))
+        name = str(candidate.get("name") or "")
+        root = Path(str(candidate.get("path") or ""))
         if not name or not root.is_dir():
             continue
-        manifest = load_manifest(root)
-        enabled = bool(plugin.get("enabled"))
-        for surface in parse_ui_surfaces(manifest, name):
-            status = surface_status(root, surface)
-            mcp_page = _has_mcp_page(surface, services)
-            available = enabled and (bool(status.get("available")) or mcp_page)
-            if not enabled:
-                reason = "插件已停用"
-            elif not status.get("available") and not mcp_page:
-                reason = str(status.get("reason") or "entry 不可用")
-            else:
-                reason = ""
-            rows.append({
-                "plugin": name,
-                "plugin_title": str(plugin.get("display_name") or name),
-                "enabled": enabled,
-                "id": status["id"],
-                "title": status["title"],
-                "titleI18n": status.get("titleI18n") or {},
-                "entry": status["entry"],
-                "resourceUri": status["resourceUri"],
-                "server": status.get("server") or [],
-                "available": available,
-                "reason": reason,
-                "size": status.get("size"),
-                "url": _surface_url(name, str(status["id"])),
-                "source": "entry" if status.get("available") else ("mcp" if mcp_page else "none"),
-                "availability": surface.get("availability") or "",
-                "icon": surface.get("icon") if isinstance(surface.get("icon"), str) else "",
-            })
-    return {"surfaces": rows}
+        parsed = parse_ui_surfaces(load_manifest(root), name)
+        matched = match_surface_for_ui_meta(
+            parsed, meta, plugin=name, server=str(server or ""),
+        )
+        if matched is None:
+            continue
+        status = surface_status(root, matched)
+        return {
+            "meta": meta,
+            "surface": _surface_row(candidate, status, services),
+        }
+    return {"meta": meta, "surface": None}
+
+
+@router.post("/api/plugins/{name}/ui/{surface_id}/instances")
+async def open_plugin_ui_surface_instance(
+    name: str,
+    surface_id: str,
+    payload: Annotated[SurfaceInstanceRequest, Body()],
+    services: Annotated[AppServices, Depends(get_app_services)],
+    workspace: str | None = Query(default=None),
+) -> dict[str, Any]:
+    """Open one session-scoped page instance for a conversation/tool call."""
+    plugin_runtime = _service("plugin_runtime", services)
+    if plugin_runtime is None:
+        raise HTTPException(status_code=503, detail="插件运行时不可用")
+    try:
+        plugins = plugin_runtime.discover(workspace)
+    except PluginStorageError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    found = _find_surface_definition(plugins, name, surface_id)
+    if found is None:
+        raise HTTPException(status_code=404, detail=f"插件页面不存在: {surface_id}")
+    plugin, surface = found
+    if not plugin.get("enabled"):
+        raise HTTPException(status_code=409, detail=f"插件已停用: {name}")
+    if str(surface.get("availability") or "") != "session":
+        raise HTTPException(
+            status_code=409,
+            detail="该插件页面不是会话级页面（availability 不是 session）",
+        )
+    try:
+        instance = _SURFACE_INSTANCES.open(
+            plugin=name,
+            surface_id=surface_id,
+            session_id=payload.session_id,
+            tool_call_id=payload.tool_call_id,
+            resource_uri=payload.resource_uri or str(surface.get("resourceUri") or ""),
+        )
+    except SurfaceInstanceLimitError as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
+    except SurfaceSessionError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"instance": instance}
+
+
+@router.get("/api/plugins/ui-surface-instances")
+async def list_plugin_ui_surface_instances(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    session_id: str = Query(min_length=1, max_length=MAX_SESSION_ID),
+) -> dict[str, Any]:
+    """List live session-scoped page instances for one conversation."""
+    del services  # The registry is process state; plugin availability was checked at open.
+    try:
+        instances = _SURFACE_INSTANCES.list(session_id)
+    except SurfaceSessionError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"instances": instances}
+
+
+@router.post("/api/plugins/ui-surface-instances/{instance_id}/touch")
+async def touch_plugin_ui_surface_instance(
+    instance_id: str,
+    services: Annotated[AppServices, Depends(get_app_services)],
+    session_id: str = Query(min_length=1, max_length=MAX_SESSION_ID),
+) -> dict[str, Any]:
+    """Keep one live page instance alive while its pane remains mounted."""
+    del services
+    try:
+        instance = _SURFACE_INSTANCES.touch(instance_id, session_id)
+    except SurfaceSessionError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"instance": instance}
+
+
+@router.delete("/api/plugins/ui-surface-instances/{instance_id}")
+async def close_plugin_ui_surface_instance(
+    instance_id: str,
+    services: Annotated[AppServices, Depends(get_app_services)],
+    session_id: str = Query(min_length=1, max_length=MAX_SESSION_ID),
+) -> dict[str, Any]:
+    """Close one session-scoped page instance (idempotent)."""
+    del services
+    try:
+        closed = _SURFACE_INSTANCES.close(instance_id, session_id)
+    except SurfaceSessionError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"closed": closed}
+
+
+@router.delete("/api/plugins/ui-surface-instances")
+async def close_plugin_ui_session_instances(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    session_id: str = Query(min_length=1, max_length=MAX_SESSION_ID),
+) -> dict[str, Any]:
+    """Close every session-scoped page instance when its conversation closes."""
+    del services
+    try:
+        closed = _SURFACE_INSTANCES.close_session(session_id)
+    except SurfaceSessionError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"closed": closed}
 
 
 @router.get("/api/plugins/{name}/ui/{surface_id}")
@@ -251,4 +464,10 @@ async def get_plugin_ui_surface(
     )
 
 
-__all__ = ["SURFACE_CSP", "router"]
+__all__ = [
+    "SURFACE_CSP",
+    "SurfaceInstanceRequest",
+    "get_surface_instance_registry",
+    "reset_surface_instances",
+    "router",
+]

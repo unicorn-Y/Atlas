@@ -39,6 +39,10 @@ export interface DocumentCitation {
   readonly page?: number;
   /** PPTX element id within the 1-based slide at `page`. */
   readonly slideElementId?: string;
+  /** PPTX 表格单元格（1 起行列，与 PowerPoint 的 R1C1 一致）。 */
+  readonly tableCell?: { readonly row: number; readonly column: number };
+  /** 文档锚点（`p:3` / `slide:2/shape:5` / `Sheet1!A1` / `page:4`）。 */
+  readonly anchor?: string;
   /** Fingerprint of the selected content, used to detect citation drift. */
   readonly fingerprint?: string;
   /** 电子表格的工作表名。 */

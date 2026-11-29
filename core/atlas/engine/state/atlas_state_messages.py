@@ -1932,6 +1932,13 @@ class SessionMessagesMixin:
         model_history = self._rows_to_conversation(
             [r for r in rows if r["session_id"] == session_id and r["active"]], session_id=session_id,
             include_ancestors=False, repair_alternation=True, include_row_ids=True, include_summary_markers=True)
+        # SUP-G06: a resume materializes the same canonical provider shape as
+        # the kernel's cold read — tool-call/result pairing, file parts and
+        # persisted ToolSearch content are hydrated here too, not only in
+        # session_sync.read_session_model_messages.
+        from atlas.engine.session_hydration import hydrate_message_history_from_session
+
+        model_history = hydrate_message_history_from_session(model_history)
         display_history = self._rows_to_conversation(
             self._dedupe_display_generations(rows), session_id=session_id,
             include_ancestors=True, repair_alternation=False, include_row_ids=True)

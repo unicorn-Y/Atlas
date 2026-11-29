@@ -9,10 +9,18 @@ def register_builtin_channels(register) -> None:
     from atlas.channels.adapters.telegram import TelegramAdapter
     from atlas.channels.adapters.webhook import WebhookAdapter
     from atlas.channels.adapters.wechat_personal import WeChatPersonalAdapter
+    from atlas.channels.adapters.weixin_qq import QQBotAdapter, WeixinAdapter
 
     register("telegram", TelegramAdapter)
     register("webhook", WebhookAdapter)
     register("email", EmailAdapter)
+    # Official WeChat account (customer-service callback) is a real HTTP
+    # adapter and is registered by default. Personal WeChat stays registered
+    # but its default transport is an explicit stub until an iLink transport
+    # is installed — the catalog labels that state instead of pretending it
+    # is usable.
+    register("weixin", WeixinAdapter)
+    register("qqbot", QQBotAdapter)
     register("wechat_personal", WeChatPersonalAdapter)
 
     # Optional adapters are independent: a missing SDK must not hide later
@@ -20,6 +28,7 @@ def register_builtin_channels(register) -> None:
     optional = (
         ("slack", "atlas.channels.adapters.slack", "SlackAdapter"),
         ("feishu", "atlas.channels.adapters.feishu", "FeishuAdapter"),
+        ("lark", "atlas.channels.adapters.feishu", "LarkAdapter"),
         ("dingtalk", "atlas.channels.adapters.dingtalk", "DingTalkAdapter"),
         ("wecom", "atlas.channels.adapters.wecom", "WeComAdapter"),
         ("whatsapp", "atlas.channels.adapters.whatsapp", "WhatsAppAdapter"),

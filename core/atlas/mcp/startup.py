@@ -116,6 +116,8 @@ class LoadedMcpServers:
     specs: list[McpServerSpec] = field(default_factory=list)
     skipped: dict[str, str] = field(default_factory=dict)
     source: str = "tools.servers"
+    #: ``zcode-cua`` policy status/decisions for the management API.
+    cua: dict[str, Any] = field(default_factory=dict)
 
 
 def _server_table(config: Any) -> tuple[Mapping[str, Any], list[str], str]:
@@ -211,6 +213,11 @@ def load_server_specs(
                 max_tools=(int(raw["max_tools"]) if raw.get("max_tools") is not None else None),
                 on_collision=str(raw.get("on_collision", "refuse") or "refuse"),
                 expose_resources=bool(raw.get("expose_resources", True)),
+                always_load=bool(raw.get("always_load", raw.get("alwaysLoad", False))),
+                protocol_version=(
+                    str(raw.get("protocol_version") or raw.get("protocolVersion")).strip()
+                    if (raw.get("protocol_version") or raw.get("protocolVersion")) else None
+                ),
             )
         except (ValueError, TypeError, KeyError, AttributeError, OSError) as exc:  # noqa: BLE001 - one bad table must not stop startup
             loaded.skipped[str(name)] = f"invalid: {type(exc).__name__}: {exc}"
@@ -218,6 +225,65 @@ def load_server_specs(
         loaded.specs.append(spec)
         if reason:
             loaded.skipped[spec.name] = reason
+    # Official servers are configured in their own section and are registered
+    # through the same specs list. A name already present in ``tools.servers``
+    # wins; a server missing credentials/entitlement is skipped with a typed
+    # reason instead of connecting half-configured.
+    try:
+        from atlas.mcp.official import configured_official_specs
+
+        official_specs, official_skipped = configured_official_specs(config)
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError):
+        official_specs, official_skipped = [], {}
+    known = {spec.name for spec in loaded.specs}
+    for entry in official_specs:
+        name = str(entry.get("name") or "")
+        if not name or name in known:
+            continue
+        try:
+            loaded.specs.append(McpServerSpec(
+                name=name,
+                transport="http",
+                url=str(entry.get("url") or ""),
+                headers=dict(entry.get("headers") or {}),
+                owner="official",
+                protocol_version=str(entry.get("protocol_version") or "auto"),
+                enabled=True,
+            ))
+            known.add(name)
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            loaded.skipped[name] = f"invalid: {type(exc).__name__}: {exc}"
+    for name, reason in official_skipped.items():
+        if name not in known:
+            loaded.skipped[name] = reason
+    # Computer Use MCP: recognise zcode-cua, inject the broker environment only
+    # into the trusted official node_repl host, and retire duplicates. A missing
+    # [mcp.cua] section disables every zcode-cua spec (fail closed) instead of
+    # launching an unauthenticated helper client.
+    try:
+        from atlas.mcp.cua_auth import (
+            apply_cua_mcp_policy,
+            cua_mcp_status,
+            is_cua_mcp_spec,
+            load_cua_mcp_policy,
+            register_official_cua_server,
+        )
+
+        policy = load_cua_mcp_policy(config)
+        register_official_cua_server(loaded.specs, policy)
+        cua_skipped, decisions = apply_cua_mcp_policy(loaded.specs, policy)
+        for name, reason in cua_skipped.items():
+            loaded.skipped[name] = reason
+        loaded.cua = cua_mcp_status(
+            policy,
+            decisions,
+            registered=[
+                spec.name for spec in loaded.specs
+                if is_cua_mcp_spec(spec) and bool(getattr(spec, "enabled", False))
+            ],
+        )
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError, KeyError) as exc:  # noqa: BLE001 - policy failure must not stop startup
+        loaded.cua = {"configured": False, "error": f"{type(exc).__name__}: {exc}"}
     return loaded
 
 

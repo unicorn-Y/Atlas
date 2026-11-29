@@ -13,6 +13,7 @@ is JSON-safe and secret-scrubbed by the manager.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping
 from typing import Annotated, Any
 
@@ -52,6 +53,79 @@ def _manager(services: AppServices) -> Any:
     if manager is None:
         raise HTTPException(status_code=503, detail="MCP manager 未接线")
     return manager
+
+
+def _service(name: str, services: AppServices) -> Any:
+    value = getattr(services, name, None)
+    if value is None:
+        import atlas.server
+
+        value = getattr(atlas.server, name, None)
+    return value
+
+
+def _plugin_server_map(services: AppServices) -> dict[str, dict[str, Any]]:
+    """Map every plugin-declared MCP server name to its owning plugin.
+
+    ``PluginRuntime.discover()`` is the only authority that knows which
+    manifest declared a server, including servers that were declared but not
+    loaded (disabled plugin, untrusted plugin MCP, or a name collision). The
+    first plugin in discovery order wins a duplicate declaration; the entry
+    records the ambiguity so the UI can explain it instead of silently
+    attributing a shared name to one owner.
+    """
+    runtime = _service("plugin_runtime", services)
+    if runtime is None:
+        return {}
+    mapping: dict[str, dict[str, Any]] = {}
+    try:
+        plugins = runtime.discover()
+    except (OSError, ValueError, RuntimeError, TypeError, AttributeError):
+        return {}
+    for plugin in plugins:
+        if not isinstance(plugin, Mapping):
+            continue
+        plugin_name = str(plugin.get("name") or "")
+        if not plugin_name:
+            continue
+        servers = plugin.get("mcp_servers")
+        if not isinstance(servers, list):
+            continue
+        for server_name in servers:
+            name = str(server_name)
+            if not name:
+                continue
+            existing = mapping.get(name)
+            if existing is None:
+                mapping[name] = {
+                    "plugin_id": plugin_name,
+                    "plugin_enabled": bool(plugin.get("enabled", True)),
+                    "plugin_loaded": bool(plugin.get("loaded", False)),
+                    "ambiguous": False,
+                }
+            else:
+                existing["ambiguous"] = existing["plugin_id"] != plugin_name
+    return mapping
+
+
+def _plugin_id_for(services: AppServices, server_name: str) -> str | None:
+    entry = _plugin_server_map(services).get(server_name)
+    return str(entry["plugin_id"]) if entry else None
+
+
+def _failure_phase(server: Mapping[str, Any], evidence: Any) -> str | None:
+    """Infer the lifecycle phase from the manager's scrubbed error code."""
+    code = ""
+    if isinstance(evidence, Mapping):
+        code = str(evidence.get("code") or "").casefold()
+    state = str(server.get("state") or "").casefold()
+    if "tool" in code or "tool_list" in state:
+        return "tools/list"
+    if "initialize" in code or "protocol" in code:
+        return "initialize"
+    if code or state in {"failed", "error"}:
+        return "connect"
+    return None
 
 
 def _looks_like_auth_failure(exc: BaseException) -> bool:
@@ -122,47 +196,107 @@ def _failure_evidence(server: Mapping[str, Any]) -> Any:
     return None
 
 
-def _with_failure_diagnostics(server: Mapping[str, Any]) -> dict[str, Any]:
-    """Add ``failure_kind``/``request_id``/``detail`` only for failed servers.
+def _with_failure_diagnostics(
+    server: Mapping[str, Any],
+    *,
+    plugin_id: str | None = None,
+) -> dict[str, Any]:
+    """Attach plugin attribution and failure fields to one server row.
 
-    The manager keeps only scrubbed error payloads on its records, so this is
-    classification over safe data, not over credentials. ``failure_fields``
-    applies a second content-based scrub and bounds ``detail`` to 500 chars.
+    ``plugin_id`` is always projected when the server came from a plugin
+    manifest; the failure fields are only added for failed states. The manager
+    keeps only scrubbed error payloads on its records, so this is classification
+    over safe data, not over credentials. ``failure_fields`` applies a second
+    content-based scrub and bounds ``detail`` to 500 chars.
     """
     row = dict(server)
+    resolved_plugin = plugin_id or row.get("plugin_id")
+    if resolved_plugin:
+        row["plugin_id"] = str(resolved_plugin)
     if str(row.get("state") or "").casefold() not in _FAILURE_STATES:
         return row
     from atlas.mcp.diagnostics import failure_fields
 
-    row.update(failure_fields(_failure_evidence(row)))
+    evidence = _failure_evidence(row)
+    row.update(failure_fields(
+        evidence, phase=_failure_phase(row, evidence), plugin_id=row.get("plugin_id"),
+    ))
     return row
 
 
-def _status_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
+def _status_payload(
+    payload: Mapping[str, Any], services: AppServices | None = None,
+) -> dict[str, Any]:
     """Copy a manager status snapshot with per-server diagnostics attached."""
     status = dict(payload)
+    plugin_map = _plugin_server_map(services) if services is not None else {}
     servers = status.get("servers")
     if isinstance(servers, list):
         status["servers"] = [
-            _with_failure_diagnostics(server) if isinstance(server, Mapping) else server
+            _with_failure_diagnostics(
+                server,
+                plugin_id=str(plugin_map.get(str(server.get("name")), {}).get("plugin_id") or "") or None,
+            ) if isinstance(server, Mapping) else server
             for server in servers
         ]
     return status
+
+
+def _plugin_server_rows(services: AppServices) -> list[dict[str, Any]]:
+    """One row per plugin-declared MCP server, including not-yet-loaded ones."""
+    runtime = _service("plugin_runtime", services)
+    if runtime is None:
+        return []
+    rows: list[dict[str, Any]] = []
+    try:
+        plugins = runtime.discover()
+    except (OSError, ValueError, RuntimeError, TypeError, AttributeError):
+        return []
+    for plugin in plugins:
+        if not isinstance(plugin, Mapping):
+            continue
+        plugin_name = str(plugin.get("name") or "")
+        servers = plugin.get("mcp_servers")
+        if not plugin_name or not isinstance(servers, list):
+            continue
+        for server_name in servers:
+            name = str(server_name)
+            if not name:
+                continue
+            rows.append({
+                "name": name,
+                "plugin_id": plugin_name,
+                "plugin_enabled": bool(plugin.get("enabled", True)),
+                "plugin_loaded": bool(plugin.get("loaded", False)),
+                "plugin_state": "loaded" if plugin.get("loaded") else (
+                    "enabled" if plugin.get("enabled") else "disabled"
+                ),
+                "declared": True,
+                "state": "declared",
+                "enabled": bool(plugin.get("enabled", True)),
+                "transport": "unknown",
+                "tool_count": 0,
+                "tools": [],
+            })
+    return rows
 
 
 @router.get("/api/mcp/manager/servers")
 async def list_mcp_servers(
     services: Annotated[AppServices, Depends(get_app_services)],
 ) -> dict[str, Any]:
-    """List every managed server with its state and counters."""
+    """List every managed server with its state, counters and plugin owner."""
     manager = _manager(services)
-    status = _status_payload(manager.status())
+    status = _status_payload(manager.status(), services)
+    managed = {str(row.get("name")) for row in status["servers"] if isinstance(row, Mapping)}
+    declared = [row for row in _plugin_server_rows(services) if row["name"] not in managed]
     return {
         "count": len(status["servers"]),
         "context": status.get("context"),
         "registry_attached": status.get("registry_attached"),
         "registry_scope": status.get("registry_scope"),
         "servers": status["servers"],
+        "plugin_servers": declared,
     }
 
 
@@ -171,7 +305,7 @@ async def mcp_status(
     services: Annotated[AppServices, Depends(get_app_services)],
 ) -> dict[str, Any]:
     """Full manager snapshot: servers, accounts, shared tools, registry state."""
-    return _status_payload(_manager(services).status())
+    return _status_payload(_manager(services).status(), services)
 
 
 @router.get("/api/mcp/manager/health")
@@ -203,7 +337,9 @@ async def get_mcp_server(
 ) -> dict[str, Any]:
     manager = _manager(services)
     try:
-        return _with_failure_diagnostics(manager.status_for(name))
+        return _with_failure_diagnostics(
+            manager.status_for(name), plugin_id=_plugin_id_for(services, name),
+        )
     except McpError as exc:
         raise _error(exc) from exc
 
@@ -236,6 +372,58 @@ async def set_mcp_workspace_trust(
     return await set_workspace_mcp_trust(
         root=body.workspace, server_key=name, trusted=body.trusted,
     )
+
+
+# ---------------------------------------------------------------------------
+# Tool catalog (live + persisted, alwaysLoad-aware)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/api/mcp/manager/tool-catalog")
+async def mcp_tool_catalog(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    q: str | None = Query(default=None, max_length=200),
+    always_load: bool = Query(default=False),
+    limit: int = Query(default=50, ge=1, le=200),
+) -> dict[str, Any]:
+    """Flat searchable catalog across live and last-known (cached) tools.
+
+    ``alwaysLoad`` servers are resident in the catalog regardless of the
+    manager's pruning state. The snapshot is built from the same status the
+    settings page already consumes, so no extra discovery round trip is made.
+    """
+
+    from atlas.mcp.tool_catalog import build_tool_catalog, search_tool_catalog
+
+    manager = _manager(services)
+    catalog = build_tool_catalog(_status_payload(manager.status(), services))
+    if q is not None:
+        return {
+            **{key: value for key, value in catalog.items() if key != "tools"},
+            "query": q,
+            "tools": search_tool_catalog(
+                catalog, q, always_load_only=always_load, limit=limit,
+            ),
+        }
+    if always_load:
+        catalog["tools"] = [row for row in catalog["tools"] if row.get("always_load")]
+        catalog["counts"]["tools"] = len(catalog["tools"])
+    return catalog
+
+
+@router.post("/api/mcp/manager/tool-catalog/refresh")
+async def mcp_tool_catalog_refresh(
+    services: Annotated[AppServices, Depends(get_app_services)],
+) -> dict[str, Any]:
+    """Persist the catalog and return tools added/removed since the last write."""
+    from atlas.mcp.tool_catalog import ToolCatalogStore
+
+    manager = _manager(services)
+    result = await asyncio.to_thread(
+        ToolCatalogStore().refresh,
+        _status_payload(manager.status(), services),
+    )
+    return result
 
 
 @router.get("/api/mcp/manager/servers/{name}/tools")
@@ -334,6 +522,30 @@ async def list_mcp_server_resource_templates(
         return await manager.list_resource_templates(name, cursor=cursor)
     except McpError as exc:
         raise _error(exc) from exc
+
+
+# ---------------------------------------------------------------------------
+# Official MCP server status
+# ---------------------------------------------------------------------------
+
+
+@router.get("/api/mcp/official/status")
+async def mcp_official_status() -> dict[str, Any]:
+    """Whether this deployment operates an official MCP service.
+
+    Atlas has no vendor-hosted MCP cloud, so the default answer is an explicit
+    ``not_applicable``. A configured ``[mcp.official]`` section returns its
+    trusted origins and servers without credential values.
+    """
+    from atlas.mcp.official import configured_official_specs, official_mcp_status
+
+    status = official_mcp_status()
+    if status.get("supported"):
+        specs, skipped = configured_official_specs()
+        status["configured"] = [entry["name"] for entry in specs]
+        status["skipped"] = dict(skipped)
+        status["protocolDefault"] = "auto"
+    return status
 
 
 # ---------------------------------------------------------------------------

@@ -41,6 +41,7 @@ from atlas.office import (
     create_presentation,
     create_spreadsheet,
     read_office,
+    review_docx,
 )
 from atlas.runtime.hooks import run_user_hook
 from atlas.safety.checkpoints import protect_targets
@@ -181,6 +182,30 @@ def _normalize_approval_choice(value: Any) -> str:
         return "allow"
     if outcome == CANCELLED:
         return "deny:审批已取消或超时，操作未执行。"
+    return "deny:审批未获允许，操作未执行。"
+
+
+def _permission_decision_choice(arguments: dict[str, Any], decision: Any) -> str:
+    """Translate a generic broker decision and apply its argument mutation.
+
+    The tool gate reads the same ``arguments`` dict it will execute, so a
+    modified-input approval must be written back here. The mutation is applied
+    only for an allowing decision, exactly like the service settlement.
+    """
+    from atlas.approval_outcome import ALLOWED, CANCELLED, REJECTED
+
+    outcome = str(getattr(decision, "outcome", "") or "")
+    if outcome == ALLOWED:
+        effective = decision.adjusted_arguments(arguments)
+        if effective != arguments:
+            arguments.clear()
+            arguments.update(effective)
+        return "allow"
+    if outcome == CANCELLED:
+        return "deny:审批已取消或超时，操作未执行。"
+    if outcome == REJECTED:
+        reason = str(getattr(decision, "reason", "") or "").strip()
+        return f"deny:{reason}" if reason else "deny:审批未获允许，操作未执行。"
     return "deny:审批未获允许，操作未执行。"
 
 
@@ -351,7 +376,9 @@ async def _service_approval_choice(
             risk = inferred_risk
         if operation is None:
             operation = inferred_operation
-    task = asyncio.create_task(service.request(
+    from atlas.safety.permission_broker import ApprovalServiceBroker
+
+    task = asyncio.create_task(ApprovalServiceBroker(service).request(
         tool_name=tool_name,
         session_id=_approval_session_id(ctx),
         call_id=event_id,
@@ -376,7 +403,7 @@ async def _service_approval_choice(
         # A 'never' policy or a live session grant settled the ask without
         # asking anyone; there is no prompt to publish.
         try:
-            return _normalize_approval_choice(task.result())
+            return _permission_decision_choice(arguments, task.result())
         except (ImportError, AttributeError, TypeError, ValueError, KeyError,
                 RuntimeError, OSError):
             return "deny:审批服务不可用，操作未执行。"
@@ -403,20 +430,16 @@ async def _service_approval_choice(
         if not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
-    choice = _normalize_approval_choice(outcome)
-    if str(outcome) == "rejected" and request is not None:
-        # Keep the human reason attached to the refusal; the closed outcome
-        # enum has no field for it, so it travels in the gate's deny payload.
-        reason_text = service.reason_of(request.id)
-        if reason_text:
-            choice = f"deny:{reason_text}"
+    choice = _permission_decision_choice(arguments, outcome)
     if publish and getattr(ctx, "event_queue", None) is not None:
         await ctx.event_queue.put({
             "type": "approval_responded",
             "event_id": event_id,
             "approval_id": event_id,
             "choice": choice,
-            "outcome": str(outcome),
+            "outcome": str(getattr(outcome, "outcome", outcome)),
+            **({"modified_input": outcome.modified_input}
+               if getattr(outcome, "modified_input", None) else {}),
         })
     return choice
 
@@ -455,7 +478,11 @@ async def _approval_choice(
     choice = callback(event_id, tool_name, approval_args)
     if hasattr(choice, "__await__"):
         choice = await choice
-    return _normalize_approval_choice(choice)
+    from atlas.safety.permission_broker import decision_from_answer
+
+    return _permission_decision_choice(
+        arguments, decision_from_answer(choice, request_id=event_id),
+    )
 
 
 def _project_instruction_touched_paths(name: str, arguments: dict[str, Any]) -> list[str]:
@@ -517,6 +544,11 @@ async def execute_tools_node(
     workspace = getattr(ctx, "workspace", None)
     allowed_paths = getattr(ctx, "allowed_paths", [])
     permission_mode = getattr(ctx, "permission_mode", "full_access")
+    # ZCode user-facing aliases map onto Atlas' established modes.
+    permission_mode = {
+        "build": "ask_writes",
+        "yolo": "full_access",
+    }.get(str(permission_mode), permission_mode)
     user_hook_callback = getattr(ctx, "user_hook_callback", None)
     ssh_tool_callback = getattr(ctx, "ssh_tool_callback", None)
     ssh_checkpoint_callback = getattr(ctx, "ssh_checkpoint_callback", None)
@@ -765,6 +797,42 @@ async def execute_tools_node(
         is_mcp_write = mcp_info is not None and not getattr(mcp_info, "read_only", False)
         is_write = is_write or is_mcp_write
 
+        # Legacy (non-kernel) callers get the same mode policy as the kernel:
+        # edit/guarded/auto/auto_file/ask_each are evaluated here when the
+        # atlas_policy seam has not already settled this exact call.
+        _policy_preapproved = getattr(ctx, "_mode_preapproved_call_ids", set())
+        if (permission_mode in {"ask_each", "auto_file", "edit", "guarded", "auto"}
+                and tc_id not in _policy_preapproved):
+            from atlas.engine.atlas_policy import mode_requires_approval
+
+            if mode_requires_approval(
+                permission_mode, fn_name, fn_args,
+                is_write=is_write, workspace=workspace,
+            ):
+                if not (ctx.approval_callback or getattr(ctx, "approval_service", None)):
+                    detail = "当前对话没有可用的审批通道，操作已取消。"
+                    events.append({"type": "tool_result", "id": tc_id, "name": fn_name,
+                                   "content": [{"type": "text", "text": detail}],
+                                   "is_error": True, "error_category": "policy"})
+                    tool_messages.append(ToolMessage(content=detail, tool_call_id=tc_id))
+                    if ctx.event_queue is not None:
+                        await ctx.event_queue.put(events[-1])
+                    continue
+                choice = await _approval_choice(
+                    ctx, f"approval:{tc_id}", fn_name, fn_args,
+                )
+                if choice != "allow":
+                    detail = _approval_denial_reason(
+                        choice, "操作未获允许，因此已取消。",
+                    )
+                    events.append({"type": "tool_result", "id": tc_id, "name": fn_name,
+                                   "content": [{"type": "text", "text": detail}],
+                                   "is_error": True, "error_category": "approval"})
+                    tool_messages.append(ToolMessage(content=detail, tool_call_id=tc_id))
+                    if ctx.event_queue is not None:
+                        await ctx.event_queue.put(events[-1])
+                    continue
+
         if permission_mode == "ask_writes" and is_write and (
             ctx.approval_callback or getattr(ctx, "approval_service", None)
         ):
@@ -938,10 +1006,14 @@ async def execute_tools_node(
             if reference not in refs:
                 refs.append(reference)
 
-        # Approval gate for sensitive tools
+        # Approval gate for sensitive tools. Calls already settled by the
+        # kernel's atlas_policy seam (ask_each / auto_file / edit / guarded /
+        # auto) carry their call id here; prompting again would ask twice.
+        _policy_preapproved = getattr(ctx, "_mode_preapproved_call_ids", set())
         if ((fn_name in agent.APPROVAL_REQUIRED_TOOLS
                 or (fn_name == "working_directory" and fn_args.get("cd") is not None))
                 and permission_mode != "ask_writes"
+                and tc_id not in _policy_preapproved
                 and (ctx.approval_callback or getattr(ctx, "approval_service", None))):
             hook_permission = await run_user_hook(
                 user_hook_callback, "PermissionRequest",
@@ -1308,6 +1380,21 @@ async def execute_tools_node(
                         result = {"data": data, "content": [{
                             "type": "text", "text": json.dumps(data, ensure_ascii=False),
                         }], "is_error": False}
+            elif fn_name in {"CronCreate", "CronList", "CronUpdate", "CronDelete", "CronPause", "CronPauseSelf"}:
+                # ZCode parity: one cron tool family writing the AutomationStore
+                # the Automation page reads (never a second scheduler).
+                from atlas.automation.chat_tools import dispatch_cron_tool, result_text
+
+                data = await dispatch_cron_tool(
+                    fn_name, fn_args,
+                    conversation_id=str(getattr(ctx, "conversation_id", "") or ""),
+                    task_id=str(getattr(ctx, "task_id", "") or ""),
+                )
+                result = {
+                    "data": data,
+                    "content": [{"type": "text", "text": result_text(data or {"ok": False, "code": "unknown_tool"})}],
+                    "is_error": not bool((data or {}).get("ok")),
+                }
             elif fn_name == "automation_manage":
                 # E8：自然语言提醒接既有 AutomationEngine（不另造 scheduler）。
                 from atlas.automation import get_automation_engine
@@ -1927,6 +2014,33 @@ async def execute_tools_node(
                     )}],
                     "is_error": False,
                 }
+            elif fn_name == "review_document":
+                if not workspace:
+                    raise ValueError("需要先为当前对话选择工作目录。")
+                if workspace.startswith("ssh://"):
+                    raise ValueError(
+                        "批注/修订写入需要本地工作目录；远程工作区请先同步文件。",
+                    )
+                target = Path(str(fn_args["path"]))
+                if not target.is_absolute():
+                    target = Path(workspace) / target
+                review_outcome = review_docx(
+                    str(target.resolve()),
+                    str(fn_args.get("action") or "list"),
+                    root=workspace,
+                    out_path=fn_args.get("out_path"),
+                    paragraph=fn_args.get("paragraph"),
+                    quote=fn_args.get("quote"),
+                    text=fn_args.get("text"),
+                    author=str(fn_args.get("author") or "Atlas"),
+                )
+                result = {
+                    "data": review_outcome,
+                    "content": [{"type": "text", "text": json.dumps(
+                        review_outcome, ensure_ascii=False,
+                    )}],
+                    "is_error": review_outcome.get("status") != "ok",
+                }
             elif fn_name == "read_office":
                 if not workspace:
                     raise ValueError("需要先为当前对话选择工作目录。")
@@ -1950,6 +2064,65 @@ async def execute_tools_node(
                     if not office_path.is_absolute():
                         office_path = Path(workspace) / office_path
                     data = read_office(str(office_path.resolve()))
+                result = {
+                    "data": data,
+                    "content": [{"type": "text", "text": json.dumps(
+                        data, ensure_ascii=False,
+                    )}],
+                    "is_error": False,
+                }
+            elif fn_name == "document_viewer":
+                if not workspace:
+                    raise ValueError("需要先为当前对话选择工作目录。")
+                if workspace.startswith("ssh://"):
+                    raise ValueError("文档查看器需要本地工作目录；远程工作区请先同步文件。")
+                from atlas.office import document_service
+
+                action = str(fn_args.get("action") or "open").strip().lower()
+                viewer_id = str(fn_args.get("viewer_id") or "default")[:80]
+                document_id = str(fn_args.get("document_id") or "").strip()
+                path = str(fn_args.get("path") or "").strip()
+                try:
+                    opened: dict[str, Any] | None = None
+                    if action == "list":
+                        data = document_service.list_documents(viewer_id)
+                    else:
+                        if path:
+                            opened = document_service.open_document(
+                                str(workspace), path, viewer_id,
+                            )
+                            document_id = str(opened.get("document_id") or "")
+                        if action == "open":
+                            data = opened or document_service.get_view(
+                                viewer_id, document_id or None,
+                            )
+                        elif not document_id:
+                            raise ValueError("document_viewer 需要 path 或 document_id")
+                        elif action == "text":
+                            data = document_service.read_text(
+                                document_id,
+                                anchor=fn_args.get("anchor"),
+                                max_chars=int(fn_args.get("max_chars") or 24_000),
+                            )
+                        elif action == "search":
+                            query = str(fn_args.get("query") or "").strip()
+                            if not query:
+                                raise ValueError("document_viewer search 需要 query")
+                            data = document_service.search_document(
+                                document_id, query,
+                                limit=int(fn_args.get("limit") or 20),
+                            )
+                        elif action == "show":
+                            data = document_service.show_in_viewer(
+                                viewer_id, document_id,
+                                anchor=fn_args.get("anchor"),
+                            )
+                        elif action == "check":
+                            data = document_service.check_document(document_id)
+                        else:
+                            raise ValueError(f"未知 document_viewer 动作：{action}")
+                except document_service.DocumentServiceError as exc:
+                    raise ValueError(f"文档查看器错误：{exc}") from exc
                 result = {
                     "data": data,
                     "content": [{"type": "text", "text": json.dumps(

@@ -2,28 +2,40 @@ import { localizeTable, t, getLocaleCatalogRevision, readLocale, saveLocale, sub
 import { lazy, startTransition, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent as ReactDragEvent, type ReactNode } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import {
-  AudioLines, Bell, BookMarked, Brain, CalendarClock, Copy, Cpu, Keyboard, Monitor, Radio, Smartphone, Wrench, Sparkles, Laptop, Webhook, Server, ShieldCheck, ShieldAlert as ShieldAsk, Lock, Download, FolderOpen, GitBranch, GitBranchPlus, MessagesSquare, UserCog, Image as ImageIcon, ListChecks, MessageCircle, MessageSquareX, Undo2, Minus, Moon, Columns3, PanelLeft, PanelRight, PanelsTopLeft, PanelTop, Pause, Pencil, Play, Plus, Puzzle, RotateCcw, Settings,
+  AudioLines, Bell, BookMarked, Brain, CalendarClock, Copy, Cpu, Keyboard, Monitor, Radio, Smartphone, Wrench, Sparkles, Laptop, Webhook, Server, ShieldCheck, ShieldAlert as ShieldAsk, Lock, Download, FolderOpen, GitBranch, GitBranchPlus, MessagesSquare, UserCog, Image as ImageIcon, ListChecks, MessageCircle, MessageSquare, MessageSquareX, Maximize2, Undo2, Minus, Moon, Columns3, PanelLeft, PanelRight, PanelsTopLeft, PanelTop, Pause, Pencil, Play, Plus, Puzzle, RotateCcw, Settings,
   SlidersHorizontal, Square, Sun, Zap, FileCog, Volume2, X, Gauge, Search, Pin, HardDrive, File as FileIcon, ScanSearch, Code2,
 } from 'lucide-react';
 import { backend, useAtlasStore } from './store/useAtlasStore';
-import type { ConversationMessage as HistoryMessage, RunFile } from '@atlas/backend-adapter';
+import type { ConversationMessage as HistoryMessage, ReasoningEffort, RunFile } from '@atlas/backend-adapter';
 import type { BackendStartupProgress, CuaOverlayContent, CuaOverlayStatus, RecentScreenshot } from '../shared/ipc';
 import type { Artifact } from '../types/artifact';
 import type { AgentEvent, AgentRun, AgentRunPhase, AgentRunStatus } from '../types/runtime';
 import { latestTodos } from './components/runInsights';
 import { ConnectionRecovery } from './components/ConnectionRecovery';
-import Composer, { type ComposerMode, type MentionItem, type SlashCommand } from './components/Composer';
-import { AttachmentReadCancellation } from './components/composerInput';
+import Composer, { type ComposerAttachmentItemStatus, type ComposerMode, type ComposerToolItem, type MentionItem, type SlashCommand } from './components/Composer';
+import { ComposerEditBar } from './components/composer-edit-mode';
+import { buildComposerEditSubmit, composerEditSummary, createComposerEditSession } from './components/composer-edit-mode/editMode';
+import { captureVoiceEditorSnapshot, insertVoiceTranscript, type VoiceEditorSnapshot } from './components/voiceInput/insertion';
+import ConversationHost from './shell/ConversationHost';
+import { DRAFT_CONVERSATION_OWNER, readConversationHost, writeConversationHost, type ConversationHostState } from './shell/conversationHostState';
+import { planModePatch, resolvePlanShortcut, togglePlanMode } from './services/planShortcut';
+import { AttachmentQueue } from './services/attachmentQueue';
 import KeymapDialog from './components/KeymapDialog';
 import { resolveMessageSkillReferences } from './components/skillMentions';
 import { cancelRoutedSpeech, speakRouted } from './services/speechPlayback';
 import { getSelectedInputStream } from './services/audioDevices';
 import { dropItemCount, hasFileDropPayload, isBlockedFileDropTarget, readDroppedItems } from './services/fileDrop';
-import { loadStagedAttachment, stageAttachment, type StagedAttachment } from './services/attachmentStaging';
+import { loadStagedAttachment, type StagedAttachment } from './services/attachmentStaging';
 import { listPendingCommands, recordPendingCommand, settlePendingCommand, type PendingCommand } from './services/pendingCommandLedger';
 import { quotedMessageIds, readComposerDraft, serializeMentionContext, writeComposerDraft } from './services/composerDraft';
+import { groupConversationMentions, type MentionProjectSummary } from './services/mentionGroups';
+import { composerContextInput, composerEditStateFromMessage } from './services/messageEdit';
+import { searchSettings } from './components/settings/settingsSearchIndex';
+import { messageText } from './components/media/SentMediaGallery';
 import { appendCitation } from './shell/panels/document-preview/document/citation';
+import { AnnotatedImageAttachProvider } from './components/message-actions/ImagePreview';
 import { PendingApprovalDock } from './components/ConversationActivity';
+import { ConversationShareDialog, ShareManagementPanel, buildShareTurns, type ShareSummary } from './components/conversation-share';
 import { registerSlashCommands, useSlashCommandSourcesVersion } from './services/slashCommands';
 const MessageThread = lazy(() => import('./components/MessageThread'));
 const ConversationRewindDialog = lazy(() => import('./components/ConversationRewindDialog'));
@@ -38,6 +50,7 @@ const PaneWorkspace = lazy(() => import('./components/PaneWorkspace'));
 const UltraplanPanel = lazy(() => import('./components/UltraplanPanel'));
 const RemoteFolderDialog = lazy(() => import('./components/RemoteFolderDialog'));
 const VoiceInputPanel = lazy(() => import('./components/voiceInput'));
+const SettingsSearch = lazy(() => import('./components/settings/SettingsSearch'));
 const InitDialog = lazy(() => import('./components/InitDialog'));
 const LspStatusSection = lazy(() => import('./components/LspStatusSection'));
 const TimelineNav = lazy(() => import('./components/TimelineNav'));
@@ -192,6 +205,7 @@ const SETTINGS_NAV: Array<[SheetPane, string, typeof Bell, string]> = localizeTa
   ['localModels', '本地模型', Cpu, 'local 本地模型'],
   ['advanced', '高级', Settings, 'compression 压缩 高级'],
   ['u4', '会话与顾问', UserCog, '顾问 advisor 顾问模型 默认顾问模型 会话预设 preset 预设 工作目录 模型 推理强度 技能 环境变量 ChatGPT 导入 历史 手机推送 mobile push channel chat id completion approval failure'],
+  ['memories', '会话记忆', Brain, 'memory 记忆 会话记忆 读取 生成 记忆库 自动记忆'],
   ['usage', '账户与用量', Gauge, 'usage token cost account quota balance 费用 预算 账户 配额 余额 个人资料 profile'],
   ['limits', '运行限制', Gauge, 'run limits max turns 轮数 token budget cost limit 费用上限'],
   ['profiles', '角色', UserCog, 'profile 角色 agent'],
@@ -223,7 +237,7 @@ const SETTINGS_NAV: Array<[SheetPane, string, typeof Bell, string]> = localizeTa
 /* Four scannable groups for the settings rail. Every pane keeps its single home here;
    a search query bypasses the grouping and lists matches flat so nothing is hidden. */
 const SETTINGS_GROUPS: Array<[string, SheetPane[]]> = localizeTable([
-  ['模型与能力', ['models', 'localModels', 'secrets', 'network', 'advanced', 'u4', 'usage', 'limits', 'profiles']],
+  ['模型与能力', ['models', 'localModels', 'secrets', 'network', 'advanced', 'u4', 'memories', 'usage', 'limits', 'profiles']],
   ['外观与交互', ['appearance', 'shortcuts', 'pets', 'teach']],
   ['工具与扩展', ['mcp', 'skills', 'plugins', 'pluginUi', 'hooks', 'tools', 'commands', 'recipes', 'extensions', 'expert', 'integrations', 'channels', 'telegram', 'devices']],
   ['安全与系统', ['security', 'diagnostics', 'resources', 'feedback', 'developer', 'introspection', 'storage', 'transfer', 'mainConfig', 'platform']],
@@ -680,6 +694,21 @@ function cuaStepStatus(data: Record<string, unknown>): CuaOverlayStatus {
   return 'running';
 }
 
+/** Session/thumbnail/window metadata the PiP needs; never rendered as HTML. */
+function cuaOverlayExtras(data: Record<string, unknown>, fallbackTarget = '') {
+  const sessionId = cuaEventText(data, ['session_id', 'sessionId']).slice(0, 128);
+  const thumbnail = cuaEventText(data, ['thumbnail', 'thumbnailDataUrl']);
+  const targetWindow = cuaOverlayText(
+    cuaEventText(data, ['window_title', 'windowTitle', 'target_window', 'targetWindow']) || fallbackTarget,
+    CUA_OVERLAY_TITLE_LIMIT,
+  );
+  return {
+    ...(sessionId ? { sessionId } : {}),
+    ...(/^data:image\/(?:png|jpe?g|webp);base64,/i.test(thumbnail) ? { thumbnail } : {}),
+    ...(targetWindow ? { targetWindow } : {}),
+  };
+}
+
 /** 只读取事件里的 title/detail/action，缺字段时退回步骤摘要/目标窗口。 */
 function cuaOverlayContentForEvent(event: AgentEvent): CuaOverlayContent | null {
   const data = event.data ?? {};
@@ -688,6 +717,7 @@ function cuaOverlayContentForEvent(event: AgentEvent): CuaOverlayContent | null 
       title: cuaOverlayText(cuaEventText(data, ['title', 'action', 'tool']) || t("电脑操控"), CUA_OVERLAY_TITLE_LIMIT),
       detail: cuaOverlayText(cuaEventText(data, ['detail', 'target', 'summary', 'text', 'message']), CUA_OVERLAY_DETAIL_LIMIT),
       status: cuaStepStatus(data),
+      ...cuaOverlayExtras(data),
     };
   }
   if (event.type === 'computer.foreground_required') {
@@ -695,6 +725,7 @@ function cuaOverlayContentForEvent(event: AgentEvent): CuaOverlayContent | null 
       title: cuaOverlayText(cuaEventText(data, ['title', 'action']) || t("电脑操控等待你的确认"), CUA_OVERLAY_TITLE_LIMIT),
       detail: cuaOverlayText(cuaEventText(data, ['detail', 'reason', 'target']), CUA_OVERLAY_DETAIL_LIMIT),
       status: 'waiting',
+      ...cuaOverlayExtras(data, cuaEventText(data, ['target'])),
     };
   }
   if (event.type === 'computer.foreground_resumed') {
@@ -702,6 +733,7 @@ function cuaOverlayContentForEvent(event: AgentEvent): CuaOverlayContent | null 
       title: cuaOverlayText(cuaEventText(data, ['title', 'action']) || t("电脑操控继续"), CUA_OVERLAY_TITLE_LIMIT),
       detail: cuaOverlayText(cuaEventText(data, ['detail', 'reason', 'target']), CUA_OVERLAY_DETAIL_LIMIT),
       status: 'running',
+      ...cuaOverlayExtras(data, cuaEventText(data, ['target'])),
     };
   }
   return null;
@@ -726,7 +758,13 @@ function CuaOverlayBridge() {
       const content = cuaOverlayContentForEvent(event);
       if (!content) return;
       ownerRunId = run.id;
-      desktop.showCuaOverlay?.(content);
+      // The PiP/indicator needs the owning conversation to route a click back
+      // to the right chat even when several Atlas windows are open.
+      desktop.showCuaOverlay?.({
+        ...content,
+        conversationId: run.conversationId,
+        ...(content.sessionId ? {} : { sessionId: run.id }),
+      });
     };
     const handleRun = (run: AgentRun) => {
       const previous = seen.get(run.id);
@@ -842,7 +880,7 @@ function AppContent() {
     tools: state.tools, skills: state.skills, activeSkills: state.activeSkills, capabilities: state.capabilities,
     conversations: state.conversations, conversationsLoading: state.conversationsLoading,
     loadingMessagesConversationId: state.loadingMessagesConversationId, creatingConversation: state.creatingConversation,
-    activeConversationId: state.activeConversationId,
+    activeConversationId: state.activeConversationId, draftWorkspace: state.draftWorkspace, draftProjectId: state.draftProjectId,
     activeRunId: state.activeRunId, artifacts: state.artifacts, queue: state.queue, queuePaused: state.queuePaused,
     followUpMode: state.followUpMode, nextRunMode: state.nextRunMode, unread: state.unread, pinned: state.pinned,
     archived: state.archived, runPrompts: state.runPrompts, answers: state.answers, profiles: state.profiles, recipes: state.recipes,
@@ -932,6 +970,26 @@ function AppContent() {
   const [petHatchOnOpen, setPetHatchOnOpen] = useState(false);
   useEffect(() => { if (sheet !== 'pets') setPetHatchOnOpen(false); }, [sheet]);
   const [settingsQuery, setSettingsQuery] = useState('');
+  const [settingsSearchOpen, setSettingsSearchOpen] = useState(false);
+  const focusSettingsItem = useCallback((item: { pane: string; title: string; description?: string }) => {
+    setSheet(item.pane as SheetPane);
+    setSettingsQuery('');
+    window.setTimeout(() => {
+      const root = settingsContentRef.current;
+      if (!root) return;
+      const needles = [item.title, item.description ?? ''].filter(Boolean).map((value) => value.toLocaleLowerCase());
+      const control = Array.from(root.querySelectorAll<HTMLElement>('input:not([type="hidden"]), select, textarea, button, [role="switch"], [role="checkbox"]')).find((element) => {
+        const row = element.closest<HTMLElement>('[data-setting-row]');
+        const text = (element.getAttribute('aria-label') || row?.dataset.settingLabel || element.closest('label')?.textContent || element.textContent || '').replace(/\s+/g, ' ').toLocaleLowerCase();
+        return needles.some((needle) => needle && text.includes(needle));
+      });
+      if (!control) return;
+      control.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      const prior = control.style.boxShadow;
+      control.style.boxShadow = '0 0 0 3px var(--brand)';
+      window.setTimeout(() => { if (control.style.boxShadow.includes('var(--brand)')) control.style.boxShadow = prior; }, 1400);
+    }, 220);
+  }, []);
   const [settingControlMatches, setSettingControlMatches] = useState<Array<{ id: string; label: string; pane: SheetPane }>>([]);
   const settingsContentRef = useRef<HTMLDivElement | null>(null);
   const attachSettingsContent = useCallback((element: HTMLDivElement | null) => {
@@ -978,9 +1036,11 @@ function AppContent() {
   const [resumePickerOpen, setResumePickerOpen] = useState(false);
   const [transcriptOpen, setTranscriptOpen] = useState(false);
   const [shareDialogOpen, setShareDialogOpen] = useState(false);
+  const [shareManageOpen, setShareManageOpen] = useState(false);
+  const [shareList, setShareList] = useState<ShareSummary[]>([]);
   const [shareBaseUrl, setShareBaseUrl] = useState(() => pref('share-base-url') || '');
-  const [sharePassword, setSharePassword] = useState('');
   const [shareRetention, setShareRetention] = useState(30);
+  const [shareError, setShareError] = useState('');
   const [hostedShare, setHostedShare] = useState<{ id: string; url: string; expires_at: string } | null>(null);
   const [shareBusy, setShareBusy] = useState(false);
   const [keymapOpen, setKeymapOpen] = useState(false);
@@ -1037,6 +1097,16 @@ function AppContent() {
       setToast(t(`插件命令执行失败：${error instanceof Error ? error.message : String(error)}`), 'error');
     }
   }, [store.apiBaseUrl, setToast]);
+  useEffect(() => {
+    if (!shareManageOpen) return;
+    const conversationId = useAtlasStore.getState().activeConversationId;
+    const query = conversationId ? `?conversation_id=${encodeURIComponent(conversationId)}` : '';
+    let active = true;
+    void api<{ shares: ShareSummary[] }>(store.apiBaseUrl, `/api/shares${query}`)
+      .then((result) => { if (active) setShareList(result.shares ?? []); })
+      .catch((error) => { if (active) setToast(t(`读取分享列表失败：${error instanceof Error ? error.message : String(error)}`), 'error'); });
+    return () => { active = false; };
+  }, [shareManageOpen, store.apiBaseUrl, setToast]);
   const [batteryStatus, setBatteryStatus] = useState<{ level: number | null; charging: boolean | null } | null>(null);
   const setTuiFullscreenMode = (enabled: boolean) => {
     setTuiFullscreen(enabled); setPref('tui-fullscreen', String(enabled));
@@ -1048,20 +1118,83 @@ function AppContent() {
   const [memoryMarkerDrafts, setMemoryMarkerDrafts] = useState<MemoryMarkerDraft[] | null>(null);
   const [memoryMarkerSaving, setMemoryMarkerSaving] = useState(false);
   const [attachments, setAttachments] = useState<string[]>([]);
+  // Browser element picks attach their cropped screenshot here: it must reach
+  // the Agent with the message, but it is not a user-picked image chip.
+  const [hiddenAttachments, setHiddenAttachments] = useState<string[]>([]);
   const [stagedAttachments, setStagedAttachments] = useState<StagedAttachment[]>([]);
-  const [attachmentCancellation] = useState(() => new AttachmentReadCancellation());
+  // Attachment reads live above per-conversation React state: switching away from
+  // A must not cancel A's files, and B must never receive them.
+  const [attachmentQueue] = useState(() => new AttachmentQueue({}, 3));
+  const [attachmentQueueVersion, setAttachmentQueueVersion] = useState(0);
+  const attachmentQueueScopesRef = useRef(new Map<string, { conversationId: string; workspace: string; projectId: string }>());
+  const activeAttachmentOwnerRef = useRef('');
+  const appliedAttachmentTasksRef = useRef(new Set<string>());
+  const persistedBackgroundAttachmentsRef = useRef(new Map<string, string>());
+  const attachmentOwnerKey = store.activeConversationId
+    ? `conversation:${store.activeConversationId}`
+    : `draft:${encodeURIComponent(store.draftWorkspace ?? '')}:${encodeURIComponent(store.draftProjectId ?? '')}`;
   useEffect(() => {
-    const conversationId = store.activeConversationId;
-    return () => { attachmentCancellation.cancel(conversationId); };
-  }, [attachmentCancellation, store.activeConversationId]);
+    attachmentQueueScopesRef.current.set(attachmentOwnerKey, {
+      conversationId: store.activeConversationId,
+      workspace: store.draftWorkspace ?? '',
+      projectId: store.draftProjectId ?? '',
+    });
+    activeAttachmentOwnerRef.current = attachmentOwnerKey;
+  }, [attachmentOwnerKey, store.activeConversationId, store.draftWorkspace, store.draftProjectId]);
+  useEffect(() => {
+    const unsubscribe = attachmentQueue.subscribe(() => {
+      setAttachmentQueueVersion((version) => version + 1);
+      // A background conversation keeps reading while B is on screen. Persist its
+      // finished staged files into A's own draft so returning (or reloading) restores them.
+      for (const [ownerKey, scope] of attachmentQueueScopesRef.current) {
+        if (ownerKey === activeAttachmentOwnerRef.current) continue;
+        const done = attachmentQueue.list(ownerKey).filter((task) => task.state === 'done' && task.staged);
+        const signature = done.map((task) => task.staged!.id).join('|');
+        if ((persistedBackgroundAttachmentsRef.current.get(ownerKey) ?? '') === signature) continue;
+        persistedBackgroundAttachmentsRef.current.set(ownerKey, signature);
+        if (!done.length) continue;
+        const previous = readComposerDraft(localStorage, scope.conversationId, scope.workspace || undefined, { projectId: scope.projectId || undefined });
+        const attachmentsByStagingId = new Map(previous.attachments.map((item) => [item.id, item]));
+        for (const task of done) attachmentsByStagingId.set(task.staged!.id, task.staged!);
+        writeComposerDraft(localStorage, scope.conversationId, { ...previous, attachments: [...attachmentsByStagingId.values()] }, scope.workspace || undefined, { projectId: scope.projectId || undefined });
+      }
+    });
+    return unsubscribe;
+  }, [attachmentQueue]);
+  const attachmentTasks = useMemo(
+    () => attachmentQueue.list(attachmentOwnerKey),
+    [attachmentQueue, attachmentOwnerKey, attachmentQueueVersion],
+  );
+  const attachmentItemStatuses = useMemo<ComposerAttachmentItemStatus[]>(
+    () => attachmentTasks.map((task) => ({ id: task.id, name: task.name, state: task.state, loaded: task.loaded, total: task.total, error: task.error })),
+    [attachmentTasks],
+  );
+  useEffect(() => {
+    for (const task of attachmentTasks) {
+      if (task.state !== 'done' || !task.staged || appliedAttachmentTasksRef.current.has(task.id)) continue;
+      appliedAttachmentTasksRef.current.add(task.id);
+      if (task.kind === 'image' && task.dataUrl) {
+        setAttachments((current) => current.includes(task.dataUrl!) ? current : [...current, task.dataUrl!].slice(0, 4));
+      } else if (task.kind === 'file' && task.fileData) {
+        setFiles((current) => [...current, task.fileData!]);
+      }
+      setStagedAttachments((current) => current.some((item) => item.id === task.staged!.id) ? current : [...current, task.staged!]);
+    }
+  }, [attachmentTasks]);
   const [recentScreenshots, setRecentScreenshots] = useState<RecentScreenshot[]>([]);
   const [files, setFiles] = useState<Array<RunFile & { size: number }>>([]);
   const [screenRecorderOpen, setScreenRecorderOpen] = useState(false);
-  const [attachmentProgress, setAttachmentProgress] = useState('');
-  const [failedAttachmentReads, setFailedAttachmentReads] = useState<Array<{ id: string; file: File }>>([]);
-  const attachmentReadsRef = useRef(0);
-  const [editing, setEditing] = useState<{ id: string; original: string } | null>(null);
-  const editingDraftRef = useRef<{ text: string; attachments: string[]; files: Array<RunFile & { size: number }>; mentions: MentionItem[] } | null>(null);
+  const [editing, setEditing] = useState<{
+    id: string;
+    original: string;
+    model: string;
+    permission: PermissionMode;
+    runMode: 'act' | 'plan';
+    reasoningEffort: ReasoningEffort | '';
+    rewindFiles: boolean;
+  } | null>(null);
+  const editRestoreSeqRef = useRef(0);
+  const editingDraftRef = useRef<{ text: string; attachments: string[]; hiddenAttachments: string[]; files: Array<RunFile & { size: number }>; mentions: MentionItem[] } | null>(null);
   const [rawText, setRawText] = useState<string | null>(null);
   const [rawTextTitle, setRawTextTitle] = useState('最近回复的原始文本');
   const [titlePreview, setTitlePreview] = useState<{ conversationId: string; title: string } | null>(null);
@@ -1080,8 +1213,8 @@ function AppContent() {
   const [browserUrl, setBrowserUrl] = useState('');
   const [terminalCommand, setTerminalCommand] = useState<{ id: string; text: string } | null>(null);
   const [mentions, setMentions] = useState<MentionItem[]>([]);
-  const composerSnapshotRef = useRef({ text: input, attachments, files, mentions });
-  composerSnapshotRef.current = { text: input, attachments, files, mentions };
+  const composerSnapshotRef = useRef({ text: input, attachments, hiddenAttachments, files, mentions });
+  composerSnapshotRef.current = { text: input, attachments, hiddenAttachments, files, mentions };
   const [recipesOpen, setRecipesOpen] = useState(false);
   const [workflowManagerOpen, setWorkflowManagerOpen] = useState(false);
   const [ideManagerOpen, setIdeManagerOpen] = useState(false);
@@ -1173,6 +1306,12 @@ function AppContent() {
   }, [store.connected, store.apiBaseUrl]);
   const [listening, setListening] = useState(false);
   const [voiceInputOpen, setVoiceInputOpen] = useState(false);
+  const voiceSelectionRef = useRef({ start: 0, end: 0 });
+  const voiceSnapshotRef = useRef<VoiceEditorSnapshot | null>(null);
+  const openVoiceInput = useCallback(() => {
+    voiceSnapshotRef.current = captureVoiceEditorSnapshot(input, voiceSelectionRef.current.start, voiceSelectionRef.current.end);
+    setVoiceInputOpen(true);
+  }, [input]);
   const [dictationStarting, setDictationStarting] = useState(false);
   const [speechAutoSend, setSpeechAutoSend] = useState(() => pref('speech-auto-send') === 'true');
   const [speechInputMode, setSpeechInputMode] = useState<'toggle' | 'hold'>(() => pref('speech-input-mode') === 'hold' ? 'hold' : 'toggle');
@@ -1412,6 +1551,14 @@ function AppContent() {
   const runTurnIndex = runPrompt ? messages.map((message) => message.role === 'user' ? message.content : null).lastIndexOf(runPrompt) : -1;
   // History also keeps tool messages so stored tool calls show their results in the step track.
   const threadMessages = activeMessages.filter((message) => message.role === 'user' || message.role === 'assistant' || message.role === 'tool' || (message.role === 'system' && ['structured_component', 'agent_canvas', 'subtask_activity'].includes(String((message.metadata as Record<string, unknown> | undefined)?.display_kind))));
+  const shareTurns = useMemo(() => buildShareTurns(activeMessages
+    .filter((message) => message.role === 'user' || message.role === 'assistant' || message.role === 'tool')
+    .map((message) => ({
+      id: message.id,
+      role: message.role,
+      content: message.content,
+      created_at: typeof message.created_at === 'string' ? message.created_at : '',
+    }))), [activeMessages]);
   const componentSelections = Object.fromEntries(threadMessages.flatMap((message) => {
     if (message.role !== 'user') return [];
     const match = /^结构化卡片 \[([^\]]+)\]「[^」]*」选择：([^\n]+)/.exec(message.content);
@@ -1484,15 +1631,23 @@ function AppContent() {
 
   const go = useCallback((next: View) => startTransition(() => setView(next)), []);
 
-  // Unsent text survives switching conversations and restarting the app.
+  // Unsent text survives switching conversations and restarting the app. Blank
+  // drafts additionally key on project, so two projects sharing a directory do
+  // not restore each other's text or attachments.
+  const draftScopeId = store.activeConversationId
+    || `draft:${store.draftWorkspace ?? ''}:${store.draftProjectId ?? ''}`;
   const draftOwnerRef = useRef<string | null>(null);
+  const draftScopeRef = useRef(draftScopeId);
+  draftScopeRef.current = draftScopeId;
   const skipDraftRestoreRef = useRef(false);
   useEffect(() => {
-    if (draftOwnerRef.current === store.activeConversationId) return;
-    draftOwnerRef.current = store.activeConversationId;
+    if (draftOwnerRef.current === draftScopeId) return;
+    draftOwnerRef.current = draftScopeId;
+    const scope = draftScopeId;
     const skipRestore = skipDraftRestoreRef.current;
     skipDraftRestoreRef.current = false;
     setAttachments([]);
+    setHiddenAttachments([]);
     setFiles([]);
     setStagedAttachments([]);
     if (skipRestore) {
@@ -1500,34 +1655,48 @@ function AppContent() {
       setMentions([]);
     } else {
       const draft = readComposerDraft(localStorage, store.activeConversationId);
+      // Tasks that finished while another conversation was active live in the
+      // queue; merge them back over the persisted draft on return.
+      const queuedDone = attachmentQueue.list(attachmentOwnerKey).filter((task) => task.state === 'done' && task.staged);
+      const stagedById = new Map(draft.attachments.map((item) => [item.id, item]));
+      for (const task of queuedDone) {
+        stagedById.set(task.staged!.id, task.staged!);
+        appliedAttachmentTasksRef.current.add(task.id);
+      }
+      const queuedImages = queuedDone.flatMap((task) => task.kind === 'image' && task.dataUrl ? [task.dataUrl] : []);
+      const queuedFiles = queuedDone.flatMap((task) => task.kind === 'file' && task.fileData ? [task.fileData] : []);
       setInput(draft.text);
       setMentions(draft.mentions);
-      setStagedAttachments(draft.attachments);
+      setStagedAttachments([...stagedById.values()]);
       void Promise.all(draft.attachments.map(async (item) => {
         const blob = await loadStagedAttachment(item.id);
-        if (!blob || useAtlasStore.getState().activeConversationId !== store.activeConversationId) return null;
+        if (!blob || draftScopeRef.current !== scope) return null;
         const bytes = new Uint8Array(await blob.arrayBuffer());
         const encoded = base64FromBytes(bytes);
         return item.kind === 'image'
           ? { kind: 'image' as const, value: `data:${item.mime};base64,${encoded}` }
           : { kind: 'file' as const, value: { name: item.name, mime: item.mime, data_base64: encoded, size: item.size, stagingId: item.id } };
       })).then((restored) => {
-        if (useAtlasStore.getState().activeConversationId !== store.activeConversationId) return;
-        setAttachments(restored.flatMap((item) => item?.kind === 'image' ? [item.value] : []));
-        setFiles(restored.flatMap((item) => item?.kind === 'file' ? [item.value] : []));
+        if (draftScopeRef.current !== scope) return;
+        const images = [...new Set([...restored.flatMap((item) => item?.kind === 'image' ? [item.value] : []), ...queuedImages])];
+        const filesById = new Map(restored.flatMap((item) => item?.kind === 'file' ? [[item.value.stagingId, item.value] as const] : []));
+        for (const file of queuedFiles) filesById.set(file.stagingId, file);
+        setAttachments(images.slice(0, 4));
+        setFiles([...filesById.values()]);
       }).catch((error) => setToast(t(`恢复暂存附件失败：${error instanceof Error ? error.message : String(error)}`), 'error'));
     }
     setEditing(null);
     editingDraftRef.current = null;
-  }, [store.activeConversationId]);
+  }, [draftScopeId, store.activeConversationId, attachmentQueue, attachmentOwnerKey]);
   useEffect(() => {
+    const scope = draftScopeId;
     const conversationId = store.activeConversationId;
     const timer = window.setTimeout(() => {
-      if (useAtlasStore.getState().activeConversationId !== conversationId) return;
+      if (draftScopeRef.current !== scope) return;
       writeComposerDraft(localStorage, conversationId, { text: input, mentions, attachments: stagedAttachments });
     }, 300);
     return () => window.clearTimeout(timer);
-  }, [input, mentions, stagedAttachments, store.activeConversationId]);
+  }, [input, mentions, stagedAttachments, draftScopeId, store.activeConversationId]);
   const notify = useCallback((text: string, level: ToastLevel = 'info') => setToast(text, level), [setToast]);
   const saveUsername = (value: string) => {
     const next = value.trim() || 'User';
@@ -1783,6 +1952,7 @@ function AppContent() {
     store.beginConversationDraft(defaultWorkspace || null);
     setInput('');
     setAttachments([]);
+    setHiddenAttachments([]);
     setFiles([]);
     setMentions([]);
     setEditing(null);
@@ -1793,10 +1963,11 @@ function AppContent() {
       const project = (event as CustomEvent<{ project?: { project_id: string; workspace_path?: string } }>).detail?.project;
       if (!project?.project_id || store.creatingConversation) return;
       go('chat');
-      if (store.activeConversationId) skipDraftRestoreRef.current = true;
-      store.beginConversationDraft(project.workspace_path || defaultWorkspace || null);
+      // A project keeps its own blank draft even when it points at the same
+      // directory as another project; restore that scope instead of clearing it.
+      store.beginConversationDraft(project.workspace_path || defaultWorkspace || null, project.project_id);
       setPendingProjectId(project.project_id);
-      setInput(''); setAttachments([]); setFiles([]); setMentions([]); setEditing(null);
+      setInput(''); setAttachments([]); setHiddenAttachments([]); setFiles([]); setMentions([]); setEditing(null);
     };
     window.addEventListener('atlas:new-project-conversation', startProjectConversation);
     return () => window.removeEventListener('atlas:new-project-conversation', startProjectConversation);
@@ -1881,7 +2052,7 @@ function AppContent() {
 
   const submitImpl = async (fromHome: boolean, immediate = false, inputOverride?: string) => {
     const submittedInput = inputOverride ?? input;
-    if (!submittedInput.trim() && !attachments.length && !files.length && !mentions.length) return;
+    if (!submittedInput.trim() && !attachments.length && !hiddenAttachments.length && !files.length && !mentions.length) return;
     const heldItems = store.queue[store.activeConversationId] ?? [];
     if (store.queuePaused[store.activeConversationId] && heldItems.length) {
       const choice = window.prompt(`此会话有 ${heldItems.length} 条暂停中的队列消息。输入 keep 保留，clear 清空，cancel 取消本次发送。`, 'keep');
@@ -1900,7 +2071,8 @@ function AppContent() {
     scheduleBypass.current = false;
     let text = serializeMentionContext(submittedInput, mentions);
     const memoryCandidates = extractMemoryMarkers(submittedInput);
-    const images = attachments;
+    // Hidden element screenshots travel with the message but are not composer chips.
+    const images = [...attachments, ...hiddenAttachments];
     const documents = files.map(({ name, mime, data_base64 }) => ({ name, mime, data_base64 }));
     for (const reference of mentions.filter((item) => item.kind === 'resource')) {
       const [server_name, ...uriParts] = reference.id.split('\n');
@@ -1924,14 +2096,35 @@ function AppContent() {
       return;
     }
     if (editing && !fromHome) {
-      if (attachments.length || files.length || mentions.length) {
-        setToast(t("修改历史消息目前只支持文本，请先移除附件和引用后再发送"));
-        return;
-      }
+      const quoted = quotedMessageIds(mentions);
+      const refs = { files: mentions.filter((item) => item.kind === 'file').map((item) => item.id), conversations: [], ...(quoted.length ? { quotes: quoted } : {}) };
+      const composer = composerContextInput(submittedInput, mentions);
+      // Reuse the full composer payload; the helper also rejects empty/no-op edits
+      // so Enter in edit mode never truncates a message without a replacement.
+      const edit = buildComposerEditSubmit(
+        createComposerEditSession({ messageId: editing.id, originalText: editing.original }),
+        { text: submittedInput, attachments: images, files, mentions },
+        { rewindFiles: editing.rewindFiles },
+      );
+      if (!edit.ok) { setToast(t(edit.error)); return; }
+      const { messageId, rewindFiles } = edit.payload;
+      editRestoreSeqRef.current += 1;
       setInput('');
+      setAttachments([]);
+      setHiddenAttachments([]);
+      setFiles([]);
+      setStagedAttachments([]);
+      attachmentQueue.clear(attachmentOwnerKey);
+      setMentions([]);
       setEditing(null);
       editingDraftRef.current = null;
-      void store.editMessage(editing.id, text);
+      void store.editMessage(messageId, text, images, documents, refs, composer, { rewindFiles }).then((result) => {
+        if (!result) return;
+        const parts = [`撤回了 ${result.removed_messages} 条消息`];
+        parts.push(result.restored_files.length ? `恢复了 ${result.restored_files.length} 个文件` : '没有文件需要恢复');
+        if (result.skipped.length) parts.push(`${result.skipped.length} 个文件没能恢复`);
+        setToast(t(`已修改并重新发送：${parts.join('，')}`));
+      });
       return;
     }
     if (fromHome && homeMode === 'image') {
@@ -1943,8 +2136,10 @@ function AppContent() {
     setInput('');
     writeDraft(store.activeConversationId, '');
     setAttachments([]);
+    setHiddenAttachments([]);
     setFiles([]);
     setStagedAttachments([]);
+    attachmentQueue.clear(attachmentOwnerKey);
     setMentions([]);
     if (fromHome) {
       go('chat');
@@ -1956,13 +2151,14 @@ function AppContent() {
     }
     const quoted = quotedMessageIds(mentions);
     const refs = { files: mentions.filter((item) => item.kind === 'file').map((item) => item.id), conversations: [], ...(quoted.length ? { quotes: quoted } : {}) };
+    const composer = composerContextInput(submittedInput, mentions);
     setMentions([]);
     const messageSkills = resolveMessageSkillReferences(text, store.skills.map((skill) => skill.name));
     const existingOverrides = useAtlasStore.getState().pendingRunOverrides;
     store.setPendingRunOverrides({ ...existingOverrides, tool_deny: computerUseEnabled ? existingOverrides?.tool_deny : [...new Set([...(existingOverrides?.tool_deny ?? []), 'computer_*'])] });
     const sent = immediate && activeRun && !runDone
-      ? store.sendNow(text, images, documents, refs)
-      : store.sendMessage(text, images, documents, refs, undefined, undefined, messageSkills);
+      ? store.sendNow(text, images, documents, refs, composer)
+      : store.sendMessage(text, images, documents, refs, undefined, undefined, messageSkills, composer);
     void sent.then(async () => {
       const projectId = pendingProjectId;
       const conversationId = useAtlasStore.getState().activeConversationId;
@@ -2039,101 +2235,28 @@ function AppContent() {
   };
   const addDocuments = (picked: File[]) => {
     if (!picked.length) return;
-    const conversationId = store.activeConversationId;
     const tooBig = picked.find((file) => file.size > 10 * 1024 * 1024);
     if (tooBig) { setToast(t(`${tooBig.name} 超过 10 MB，发不了`)); return; }
-    if (files.reduce((sum, file) => sum + file.size, 0) + picked.reduce((sum, file) => sum + file.size, 0) > 20 * 1024 * 1024) { setToast(t("一条消息的文件加起来不能超过 20 MB")); return; }
-    const readOperation = attachmentCancellation.begin(conversationId);
-    attachmentReadsRef.current += picked.length;
-    Promise.allSettled(picked.map(async (file) => {
-      setAttachmentProgress(`暂存 ${file.name}（0%）`);
-      const staged = await stageAttachment(file, 'file', readOperation.signal, (loaded, total) => {
-        setAttachmentProgress(`暂存 ${file.name}（${total ? Math.round(loaded / total * 100) : 100}%）`);
-      });
-      const blob = await loadStagedAttachment(staged.id);
-      if (!blob) throw new Error(t("暂存文件找不到"));
-      const bytes = new Uint8Array(await blob.arrayBuffer());
-      return { staged, file: { name: staged.name, mime: staged.mime, data_base64: base64FromBytes(bytes), size: staged.size, stagingId: staged.id } };
-    })).then((results) => {
-      if (readOperation.signal.aborted || useAtlasStore.getState().activeConversationId !== conversationId) return;
-      const read = results.flatMap((result) => result.status === 'fulfilled' ? [result.value] : []);
-      const failed = results.flatMap((result, index) => result.status === 'rejected' && !(result.reason instanceof DOMException && result.reason.name === 'AbortError') ? [picked[index]] : []);
-      if (read.length) {
-        setFiles((current) => [...current, ...read.map((item) => item.file)]);
-        setStagedAttachments((current) => [...current, ...read.map((item) => item.staged)]);
-      }
-      if (failed.length) { setFailedAttachmentReads((current) => [...current, ...failed.map((file) => ({ id: crypto.randomUUID(), file }))]); setToast(t(`读取 ${failed.length} 个文件失败，可重试`)); }
-    }).finally(() => {
-      attachmentReadsRef.current = Math.max(0, attachmentReadsRef.current - picked.length);
-      readOperation.finish();
-      if (!attachmentReadsRef.current) setAttachmentProgress('');
-    });
+    const pendingBytes = attachmentTasks.filter((task) => task.kind === 'file' && task.state !== 'done').reduce((sum, task) => sum + task.size, 0);
+    if (files.reduce((sum, file) => sum + file.size, 0) + pendingBytes + picked.reduce((sum, file) => sum + file.size, 0) > 20 * 1024 * 1024) { setToast(t("一条消息的文件加起来不能超过 20 MB")); return; }
+    attachmentQueue.enqueue(attachmentOwnerKey, picked.map((file) => ({ file, kind: 'file' as const })));
   };
   const addImages = (picked: File[]) => {
-    const conversationId = store.activeConversationId;
-    const selected = picked.slice(0, 4 - attachments.length);
+    const queuedImages = attachmentTasks.filter((task) => task.kind === 'image');
+    const existingCount = Math.max(attachments.length, queuedImages.length) + hiddenAttachments.length;
+    const selected = picked.slice(0, Math.max(0, 4 - existingCount));
     if (!selected.length) { setToast(t("每条消息最多 4 张图片")); return; }
     if (selected.some((file) => file.size > 4 * 1024 * 1024)) { setToast(t("单张图片不能超过 4 MiB")); return; }
-    const queuedBytes = attachments.reduce((sum, image) => sum + Math.max(0, Math.floor((image.length - image.indexOf(',') - 1) * 3 / 4)), 0);
-    if (queuedBytes + selected.reduce((sum, file) => sum + file.size, 0) > 8 * 1024 * 1024) { setToast(t("单条消息的图片总大小不能超过 8 MiB")); return; }
-    const readOperation = attachmentCancellation.begin(conversationId);
-    attachmentReadsRef.current += selected.length;
-    Promise.allSettled(selected.map(async (file) => {
-      setAttachmentProgress(`暂存 ${file.name}（0%）`);
-      const staged = await stageAttachment(file, 'image', readOperation.signal, (loaded, total) => {
-        setAttachmentProgress(`暂存 ${file.name}（${total ? Math.round(loaded / total * 100) : 100}%）`);
-      });
-      const blob = await loadStagedAttachment(staged.id);
-      if (!blob) throw new Error(t("暂存图片找不到"));
-      const bytes = new Uint8Array(await blob.arrayBuffer());
-      return { staged, dataUrl: `data:${staged.mime};base64,${base64FromBytes(bytes)}` };
-    })).then((results) => {
-      if (readOperation.signal.aborted || useAtlasStore.getState().activeConversationId !== conversationId) return;
-      const images = results.flatMap((result) => result.status === 'fulfilled' ? [result.value] : []);
-      const failed = results.flatMap((result, index) => result.status === 'rejected' && !(result.reason instanceof DOMException && result.reason.name === 'AbortError') ? [selected[index]] : []);
-      if (images.length) {
-        setAttachments((current) => [...current, ...images.map((item) => item.dataUrl)].slice(0, 4));
-        setStagedAttachments((current) => [...current, ...images.map((item) => item.staged)]);
-      }
-      if (failed.length) { setFailedAttachmentReads((current) => [...current, ...failed.map((file) => ({ id: crypto.randomUUID(), file }))]); setToast(t(`读取 ${failed.length} 张图片失败，可重试`)); }
-    }).finally(() => {
-      attachmentReadsRef.current = Math.max(0, attachmentReadsRef.current - selected.length);
-      readOperation.finish();
-      if (!attachmentReadsRef.current) setAttachmentProgress('');
-    });
+    const pendingBytes = queuedImages.filter((task) => task.state !== 'done').reduce((sum, task) => sum + task.size, 0);
+    const queuedBytes = [...attachments, ...hiddenAttachments].reduce((sum, image) => sum + imageDataUrlBytes(image), 0);
+    if (queuedBytes + pendingBytes + selected.reduce((sum, file) => sum + file.size, 0) > 8 * 1024 * 1024) { setToast(t("单条消息的图片总大小不能超过 8 MiB")); return; }
+    attachmentQueue.enqueue(attachmentOwnerKey, selected.map((file) => ({ file, kind: 'image' as const })));
   };
-  const cancelAttachmentUpload = () => attachmentCancellation.cancel(store.activeConversationId);
-  const retryFailedAttachments = () => {
-    const retry = failedAttachmentReads;
-    setFailedAttachmentReads([]);
-    const imageTypes = ['image/png', 'image/jpeg', 'image/webp'];
-    addDocuments(retry.map(({ file }) => file).filter((file) => !imageTypes.includes(file.type)));
-    addImages(retry.map(({ file }) => file).filter((file) => imageTypes.includes(file.type)));
-  };
-  const retryAttachment = (id: string) => {
-    const item = failedAttachmentReads.find((entry) => entry.id === id);
-    if (!item) return;
-    if (['image/png', 'image/jpeg', 'image/webp'].includes(item.file.type)) {
-      const queuedBytes = attachments.reduce((sum, image) => sum + Math.max(0, Math.floor((image.length - image.indexOf(',') - 1) * 3 / 4)), 0);
-      if (attachments.length >= 4 || item.file.size > 4 * 1024 * 1024 || queuedBytes + item.file.size > 8 * 1024 * 1024) {
-        setToast(t("当前图片附件数量或大小已达上限；删除其他图片后可重试"));
-        return;
-      }
-      setFailedAttachmentReads((current) => current.filter((entry) => entry.id !== id));
-      addImages([item.file]);
-      return;
-    }
-    const queuedBytes = files.reduce((sum, file) => sum + file.size, 0);
-    if (item.file.size > 10 * 1024 * 1024 || queuedBytes + item.file.size > 20 * 1024 * 1024) {
-      setToast(t("当前文件附件大小已达上限；删除其他文件后可重试"));
-      return;
-    }
-    setFailedAttachmentReads((current) => current.filter((entry) => entry.id !== id));
-    addDocuments([item.file]);
-  };
-  const cancelFailedAttachment = (id: string) => setFailedAttachmentReads((current) => current.filter((entry) => entry.id !== id));
+  const cancelAttachmentUpload = () => { attachmentQueue.cancelOwner(attachmentOwnerKey); };
+  const retryAttachmentItem = (id: string) => { attachmentQueue.retry(id); };
+  const cancelAttachmentItem = (id: string) => { attachmentQueue.cancel(id); };
   const addRecentScreenshots = (screenshots: RecentScreenshot[]) => {
-    const available = Math.max(0, 4 - attachments.length);
+    const available = Math.max(0, 4 - attachments.length - hiddenAttachments.length);
     if (!available) { setToast(t("每条消息最多 4 张图片")); return; }
     const selected = screenshots.filter((item) => !attachments.includes(item.dataUrl)).slice(0, available);
     if (selected.length) addImages(selected.map((item, index) => imageFileFromDataUrl(item.dataUrl, `截图-${index + 1}.png`)));
@@ -2149,12 +2272,47 @@ function AppContent() {
       addRecentScreenshot(screenshot);
     } catch (error) { setToast(t(`窗口截图失败：${error instanceof Error ? error.message : String(error)}`)); }
   };
+  const imageDataUrlBytes = (dataUrl: string) =>
+    Math.max(0, Math.floor((dataUrl.length - dataUrl.indexOf(',') - 1) * 3 / 4));
+  const composerImageBytes = () => {
+    const applied = [...attachments, ...hiddenAttachments].reduce((sum, image) => sum + imageDataUrlBytes(image), 0);
+    const pending = attachmentTasks.filter((task) => task.kind === 'image' && task.state !== 'done').reduce((sum, task) => sum + task.size, 0);
+    return applied + pending;
+  };
+  /** Synchronously add ready PNG bytes as a visible composer attachment. */
+  const attachReadyImage = (dataUrl: string, label: string): boolean => {
+    if (attachments.length + hiddenAttachments.length >= 4) { setToast(t("每条消息最多 4 张图片")); return false; }
+    const bytes = imageDataUrlBytes(dataUrl);
+    if (bytes > 4 * 1024 * 1024) { setToast(t(`${label}超过 4 MiB，无法附加`)); return false; }
+    if (composerImageBytes() + bytes > 8 * 1024 * 1024) { setToast(t("单条消息的图片总大小不能超过 8 MiB")); return false; }
+    setAttachments((current) => current.length + hiddenAttachments.length < 4 ? [...current, dataUrl] : current);
+    setToast(t(`${label}已添加到输入框`));
+    return true;
+  };
+  /** Attach an element screenshot the Agent needs but the user did not pick as an image chip. */
+  const attachHiddenImage = (dataUrl: string, label: string): boolean => {
+    if (attachments.length + hiddenAttachments.length >= 4) { setToast(t("每条消息最多 4 张图片，元素截图未能附加")); return false; }
+    const bytes = imageDataUrlBytes(dataUrl);
+    if (bytes > 4 * 1024 * 1024 || composerImageBytes() + bytes > 8 * 1024 * 1024) {
+      setToast(t("元素截图过大，未能附加"));
+      return false;
+    }
+    setHiddenAttachments((current) => current.includes(dataUrl) ? current : [...current, dataUrl]);
+    setToast(t(`${label}已作为隐藏附件附加，发送时会随消息带上`));
+    return true;
+  };
+  const attachReadyImageRef = useRef(attachReadyImage);
+  attachReadyImageRef.current = attachReadyImage;
+  // Stable identity: the virtual list hands this to every message row.
+  const attachAnnotatedImage = useCallback(
+    (dataUrl: string) => attachReadyImageRef.current(dataUrl, t("批注图片")),
+    [],
+  );
   const attachDrawing = (dataUrl: string): boolean => {
-    if (attachments.length >= 4) { setToast(t("每条消息最多 4 张图片")); return false; }
-    const bytes = Math.max(0, Math.floor((dataUrl.length - dataUrl.indexOf(',') - 1) * 3 / 4));
+    if (attachments.length + hiddenAttachments.length >= 4) { setToast(t("每条消息最多 4 张图片")); return false; }
+    const bytes = imageDataUrlBytes(dataUrl);
     if (bytes > 4 * 1024 * 1024) { setToast(t("白板图片超过 4 MiB，无法附加")); return false; }
-    const queuedBytes = attachments.reduce((sum, image) => sum + Math.max(0, Math.floor((image.length - image.indexOf(',') - 1) * 3 / 4)), 0);
-    if (queuedBytes + bytes > 8 * 1024 * 1024) { setToast(t("单条消息的图片总大小不能超过 8 MiB")); return false; }
+    if (composerImageBytes() + bytes > 8 * 1024 * 1024) { setToast(t("单条消息的图片总大小不能超过 8 MiB")); return false; }
     addImages([imageFileFromDataUrl(dataUrl, '白板.png')]);
     setToast(t("白板已作为图片附加到当前消息"));
     return true;
@@ -2520,6 +2678,7 @@ function AppContent() {
   const openConversation = (conversation: (typeof store.conversations)[number]) => {
     if (conversation.id !== store.activeConversationId) {
       setAttachments([]);
+      setHiddenAttachments([]);
       setFiles([]);
       setMentions([]);
       setEditing(null);
@@ -2530,6 +2689,31 @@ function AppContent() {
   };
   const openConversationRef = useRef(openConversation);
   openConversationRef.current = openConversation;
+  // Renderer half of the CUA PiP/indicator focus contract. The main process has
+  // already focused the owning Atlas window; switching to the conversation that
+  // started the CUA run is ours. A cold window may not have the conversation
+  // list yet, so retry after one refresh before giving up.
+  useEffect(() => {
+    const desktop = typeof window === 'undefined' ? undefined : window.atlasDesktop;
+    if (!desktop?.onCuaFocusSession) return undefined;
+    const activate = (conversationId: string) => {
+      const state = useAtlasStore.getState();
+      if (state.activeConversationId === conversationId) { go('chat'); return true; }
+      const conversation = state.conversations.find((item) => item.id === conversationId);
+      if (!conversation) return false;
+      openConversationRef.current(conversation);
+      return true;
+    };
+    return desktop.onCuaFocusSession((request) => {
+      const conversationId = typeof request?.conversationId === 'string' ? request.conversationId : '';
+      if (!conversationId) return;
+      window.focus?.();
+      if (activate(conversationId)) return;
+      void useAtlasStore.getState().refreshConversations()
+        .then(() => { activate(conversationId); })
+        .catch(() => undefined);
+    });
+  }, [go]);
   // W7-2 navigation contract: W7-3 (and any panel) dispatches `atlas:navigate`.
   // chat-turn resolves the Nth user message; file opens the Inspector file panel at a line.
   useEffect(() => {
@@ -2867,7 +3051,7 @@ function AppContent() {
     { id: 'new-window', group: '操作', label: t("新建窗口"), hint: 'Ctrl Shift N', icon: <Plus />, run: () => window.atlasDesktop?.openNewWindow?.() },
     { id: 'new-session-window', group: '操作', label: t("新会话并在新窗口打开"), hint: 'Ctrl Alt N', icon: <Plus />, run: () => window.atlasDesktop?.openNewSessionWindow?.() },
     { id: 'voice', group: '操作', label: t("开始语音通话"), icon: <AudioLines />, run: startVoice },
-    { id: 'dictate', group: '操作', label: t("录音并转写为文字"), icon: <AudioLines />, run: () => { if (listening || dictationRef.current) void stopSpeechInput(false); setVoiceInputOpen(true); } },
+    { id: 'dictate', group: '操作', label: t("录音并转写为文字"), icon: <AudioLines />, run: () => { if (listening || dictationRef.current) void stopSpeechInput(false); openVoiceInput(); } },
     { id: 'theme', group: '外观', label: t("切换主题"), icon: <Sun />, detail: () => themeInfo(theme).label, page: {
       title: t("切换主题"), items: () => THEMES.map((item) => ({ id: `theme-${item.id}`, group: '外观', label: item.label, hint: item.hint, icon: item.id === 'dark' ? <Moon /> : <Sun />, run: () => chooseTheme(item.id) })),
     } },
@@ -2885,6 +3069,7 @@ function AppContent() {
       },
     }] : []),
     { id: 'settings', group: '操作', label: t("设置"), hint: 'Ctrl ,', icon: <Settings />, run: () => setSheet('models') },
+    { id: 'settings-search', group: '操作', label: t("搜索全部设置"), icon: <Search />, run: () => { setSheet('models'); setSettingsSearchOpen(true); } },
     { id: 'reopen-tab', group: '操作', label: t("重新打开最近关闭的会话"), hint: 'Ctrl Shift T', run: reopenClosedTab },
     ...(activeConversation ? [{ id: 'export', group: '操作', label: t("导出当前对话"), icon: <Download />, run: () => void store.exportConversation(activeConversation.id) }] : []),
     ...(activeConversation ? [{ id: 'side', group: '操作', label: t("旁问"), hint: '/btw', icon: <MessagesSquare />, run: () => setSide({ open: true }) }] : []),
@@ -3217,14 +3402,17 @@ function AppContent() {
     ] : []),
     ...(activeRun && runDone && store.runPrompts[activeRun.id] ? [{ id: 'retry', label: '/retry', hint: t("把上一条要求重新执行一遍"), run: () => store.retryRun(activeRun.id) }] : []),
     { id: 'plan', label: '/plan', takesArgument: true, hint: store.nextRunMode === 'plan' ? t("取消：下一条直接执行") : t("下一条先出计划，你批准后再动手"), run: (argument: string) => {
-      const task = argument.trim();
-      if (!task) { store.setNextRunMode(store.nextRunMode === 'plan' ? 'act' : 'plan'); return; }
+      const decision = resolvePlanShortcut(argument, { attachments: attachments.length, files: files.length });
+      if (decision.kind === 'toggle') { store.setNextRunMode(togglePlanMode(store.nextRunMode)); return; }
       // ZCode's shortcut: text after /plan is submitted in Plan Mode in one
       // step. Attachments have their own draft lifecycle, so the shortcut
       // refuses them instead of silently dropping or re-sending them.
-      if (attachments.length || files.length) { setToast(t("附件场景不能使用 /plan 快捷提交；请先移除附件")); return; }
-      store.setNextRunMode('plan');
-      void submit(false, false, task);
+      if (decision.kind === 'reject-attachments') { setInput(`/plan ${argument.trim()}`); setToast(t("附件场景不能使用 /plan 快捷提交；请先移除附件")); return; }
+      // Compare-and-set: do not rewrite an already-plan mode, then submit the
+      // task text through the normal send path so plan mode applies to it.
+      const patch = planModePatch(store.nextRunMode);
+      if (patch) store.setNextRunMode(patch);
+      void submit(false, false, decision.text);
     } },
     { id: 'moa', label: '/moa', hint: t("多模型并行提案、评审后合成一个答案"), takesArgument: true, run: (prompt: string) => {
       const goal = prompt.trim();
@@ -3439,7 +3627,7 @@ function AppContent() {
     { id: 'open', label: '/open', hint: t("在浏览器面板打开网址，如 /open localhost:5173"), takesArgument: true, run: (target: string) => { if (target.trim()) setBrowserUrl(/^\w+:/.test(target.trim()) ? target.trim() : `http://${target.trim()}`); showInspectorTab('browser'); } },
     ...(activeConversation ? [{ id: 'compact', label: '/compact', hint: t("压缩上下文，可附说明让摘要优先保留相关事项"), takesArgument: true, run: (note: string) => void store.compactConversation(activeConversation.id, note).then((text) => { if (text) setToast(text); }) }] : []),
     { id: 'voice', label: '/voice', hint: t("切换语音通话；再次执行可结束"), run: startVoice },
-    { id: 'dictate', label: '/dictate', hint: t("录音并用本地 SenseVoice 转写，结果填入输入框"), run: () => { if (listening || dictationRef.current) void stopSpeechInput(false); setVoiceInputOpen(true); } },
+    { id: 'dictate', label: '/dictate', hint: t("录音并用本地 SenseVoice 转写，结果填入输入框"), run: () => { if (listening || dictationRef.current) void stopSpeechInput(false); openVoiceInput(); } },
       { id: 'record-screen', label: '/record-screen', hint: t("录制屏幕视频，预览、保存、删除或作为消息附件发送给 Agent"), run: () => setScreenRecorderOpen(true) },
     { id: 'auto', label: '/auto', hint: t("打开自动化"), run: () => go('auto') },
     { id: 'memory', label: '/memory', hint: t("打开记忆"), run: () => go('memory') },
@@ -3709,6 +3897,31 @@ function AppContent() {
   const workspacePath = activeConversation
     ? (typeof activeConversation.workspace === 'string' ? activeConversation.workspace : '')
     : store.draftWorkspace !== null ? store.draftWorkspace : defaultWorkspace ?? '';
+  // Main-conversation view memory follows workspace + task, so a floating or
+  // full-width conversation comes back with the same conversation or draft.
+  const conversationHostOwner = store.activeConversationId || DRAFT_CONVERSATION_OWNER;
+  const [conversationHost, setConversationHost] = useState<ConversationHostState | null>(null);
+  const conversationHostRef = useRef(conversationHost);
+  conversationHostRef.current = conversationHost;
+  const previousConversationHostOwnerRef = useRef(conversationHostOwner);
+  useEffect(() => {
+    const previousOwner = previousConversationHostOwnerRef.current;
+    previousConversationHostOwnerRef.current = conversationHostOwner;
+    const stored = readConversationHost(workspacePath, conversationHostOwner);
+    if (stored) { setConversationHost(stored); return; }
+    // The first send promotes a draft to a real conversation; keep the draft's
+    // floating/full-width view instead of dropping the user back to docked.
+    const current = conversationHostRef.current;
+    if (previousOwner === DRAFT_CONVERSATION_OWNER && current) {
+      writeConversationHost(workspacePath, conversationHostOwner, current);
+      return;
+    }
+    setConversationHost(null);
+  }, [workspacePath, conversationHostOwner]);
+  const changeConversationHost = useCallback((next: ConversationHostState | null) => {
+    setConversationHost(next);
+    writeConversationHost(workspacePath, conversationHostOwner, next);
+  }, [conversationHostOwner, workspacePath]);
   const remoteHost = /^ssh:\/\/([^/]+)\//.exec(workspacePath)?.[1] ?? '';
   const workspaceName = workspacePath
     ? `${remoteHost ? `${remoteHost}:` : ''}${workspacePath.split(/[\\/]/).filter(Boolean).pop() ?? workspacePath}` : '';
@@ -3747,39 +3960,61 @@ function AppContent() {
     store.setConversationSettings(store.activeConversationId, { permission_mode: next, ...executor });
     return next;
   };
+  const [mentionProjects, setMentionProjects] = useState<MentionProjectSummary[]>([]);
+  useEffect(() => {
+    if (!store.connected) { setMentionProjects([]); return; }
+    let live = true;
+    const load = () => void api<{ projects: MentionProjectSummary[] }>(store.apiBaseUrl, '/api/projects?include_conversations=true')
+      .then((value) => { if (live) setMentionProjects(value.projects ?? []); })
+      .catch(() => { if (live) setMentionProjects([]); });
+    load();
+    window.addEventListener('atlas:projects-updated', load);
+    return () => { live = false; window.removeEventListener('atlas:projects-updated', load); };
+  }, [store.connected, store.apiBaseUrl]);
+  const conversationMentionItems = useCallback((query: string, taken: Set<string>): MentionItem[] => groupConversationMentions(store.conversations, mentionProjects, {
+    activeConversationId: store.activeConversationId,
+    activeWorkspace: workspacePath,
+    query,
+  }).flatMap((group) => group.items
+    .filter((item) => !taken.has(`conversation:${item.id}`))
+    .map((item) => ({
+      kind: 'conversation' as const,
+      id: item.id,
+      label: item.title,
+      hint: group.current ? `${t(`当前`)} · ${relativeTime(item.updated_at ?? '')}` : relativeTime(item.updated_at ?? ''),
+      group: group.id,
+      groupLabel: group.label,
+      groupCurrent: group.current,
+    }))), [store.conversations, store.activeConversationId, mentionProjects, workspacePath]);
   const findMentions = useCallback(async (trigger: '@' | '#', query: string, signal?: AbortSignal): Promise<MentionItem[]> => {
     const taken = new Set(mentions.map((item) => `${item.kind}:${item.id}`));
-    if (trigger === '#') {
-      const q = query.toLowerCase();
-      return store.conversations.filter((item) => item.id !== store.activeConversationId && item.title.toLowerCase().includes(q) && !taken.has(`conversation:${item.id}`))
-        .slice(0, 8).map((item) => ({ kind: 'conversation' as const, id: item.id, label: item.title, hint: relativeTime(item.updated_at) }));
-    }
+    const sessions = conversationMentionItems(query, taken);
+    if (trigger === '#') return sessions;
     const q = query.toLocaleLowerCase();
-    const sessions = store.conversations.filter((item) => item.id !== store.activeConversationId && item.title.toLocaleLowerCase().includes(q) && !taken.has(`conversation:${item.id}`))
-      .slice(0, 6).map((item) => ({ kind: 'conversation' as const, id: item.id, label: item.title, hint: t(`会话 · ${item.id}`) }));
     const mcp = await api<{ servers: Array<{ name: string; resources?: Array<{ uri: string; name?: string; title?: string; description?: string }> }> }>(store.apiBaseUrl, '/api/mcp/resources', { signal }).catch(() => ({ servers: [] }));
     const resources = mcp.servers.flatMap((server) => (server.resources ?? []).map((resource) => ({
       kind: 'resource' as const, id: `${server.name}\n${resource.uri}`,
       label: resource.title || resource.name || resource.uri,
       hint: `MCP · ${server.name} · ${resource.description || resource.uri}`,
     }))).filter((item) => item.label.toLocaleLowerCase().includes(q) || item.hint?.toLocaleLowerCase().includes(q))
-      .filter((item) => !taken.has(`resource:${item.id}`)).slice(0, 6);
+      .filter((item) => !taken.has(`resource:${item.id}`)).slice(0, 12);
     const root = typeof activeConversation?.workspace === 'string' ? activeConversation.workspace : '';
     // @ refers to files in the working directory; without one there is nothing to search.
-    if (!query) return [...sessions, ...resources].slice(0, 12);
-    if (!root) return [...sessions, ...resources].slice(0, 12);
+    if (!query) return [...sessions, ...resources];
+    if (!root) return [...sessions, ...resources];
     signal?.throwIfAborted();
-    const hits = await backend.searchWorkspace(root, query, 12, signal);
+    const hits = await backend.searchWorkspace(root, query, 20, signal);
     const files = hits.filter((hit) => hit.type === 'file' && !taken.has(`file:${hit.path}`)).map((hit) => ({ kind: 'file' as const, id: hit.path, label: hit.name, hint: hit.path }));
-    return [...files, ...sessions, ...resources].slice(0, 12);
-  }, [mentions, store.conversations, store.activeConversationId, store.apiBaseUrl, activeConversation?.workspace]);
+    return [...files, ...sessions, ...resources];
+  }, [mentions, conversationMentionItems, store.apiBaseUrl, activeConversation?.workspace]);
   const worktreeActive = Boolean(activeConversation?.worktree_path);
   const worktreeRequested = Boolean(store.worktreeRequests[store.activeConversationId]);
   const profileName = store.profiles.find((profile) => profile.id === store.profileId)?.name ?? '默认';
   const composerStatus = listening ? '正在听…' : store.connected ? '' : store.backendStarting ? 'Atlas 后端启动中…' : 'Atlas 后端没有连接';
   // Run settings sit on one line under the composer (Codex keeps environment controls outside the input box).
-  const runTools = <>
-    <Menu>
+  // The composer lays these out by priority; the status bar renders the same nodes flat.
+  const runToolControls: ComposerToolItem[] = [];
+  runToolControls.push({ id: 'workspace', priority: 90, label: t('工作目录'), node: <Menu>
       <Tip label={workspaceName ? `工作目录：${workspacePath}` : '选择工作目录'}><MenuTrigger asChild>
         <button type="button" aria-label={workspaceName ? `工作目录：${workspaceName}` : '选择工作目录'} title={workspacePath || workspaceName || '选择工作目录'} className="pressable inline-flex h-7 max-w-[190px] shrink-0 items-center gap-1.5 rounded-lg bg-sunken px-2.5 text-[12px] text-fg-2 hover:bg-hover">
           {remoteHost ? <Server size={15} className="shrink-0 text-brand" aria-hidden="true" /> : <FolderOpen size={15} className="shrink-0" aria-hidden="true" />}
@@ -3791,8 +4026,8 @@ function AppContent() {
         <MenuItem onSelect={() => void chooseWorkspace()}><Laptop />{t("这台电脑上的文件夹…")}</MenuItem>
         <MenuItem onSelect={() => setRemoteOpen(true)}><Server />{t("另一台电脑上的目录（SSH）…")}</MenuItem>
       </MenuContent>
-    </Menu>
-    {activeConversation && <Menu>
+    </Menu> });
+  if (activeConversation) runToolControls.push({ id: 'permission', priority: 100, pinned: true, label: t('权限'), node: <Menu>
       <Tip label={PERMISSION[permission].hint}><MenuTrigger asChild>
         <button type="button" aria-label={t(`权限：${PERMISSION[permission].label}`)} className={cn('pressable inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2 text-[12px] hover:bg-hover', permission === 'full_access' ? 'text-fg-3 hover:text-fg' : 'bg-brand-soft text-fg')}>
           {permission === 'read_only' ? <Lock size={15} /> : permission === 'full_access' ? <ShieldCheck size={15} /> : <ShieldAsk size={15} />}{permission !== 'full_access' && PERMISSION[permission].label}
@@ -3809,13 +4044,13 @@ function AppContent() {
           <span className="min-w-0"><span className="block">{PERMISSION[mode].label}</span><small className="block text-[11.5px] text-fg-3">{PERMISSION[mode].hint}</small></span>
         </MenuItem>)}
       </MenuContent>
-    </Menu>}
-    {activeConversation && <ErrorBoundary label={t("运行设置")} compact><Suspense fallback={<BlockLoading label={t("运行设置")} />}><RunSetupMenu conversation={activeConversation} workspace={workspacePath}
+    </Menu> });
+  if (activeConversation) runToolControls.push({ id: 'run-setup', priority: 55, label: t('运行设置'), node: <ErrorBoundary label={t("运行设置")} compact><Suspense fallback={<BlockLoading label={t("运行设置")} />}><RunSetupMenu conversation={activeConversation} workspace={workspacePath}
       onChange={(patch) => store.setConversationSettings(activeConversation.id, patch)}
       onPickFolder={async () => window.atlasDesktop?.selectDirectory
         ? window.atlasDesktop.selectDirectory(workspacePath || undefined)
-        : window.prompt('允许访问的目录（完整路径）', '')?.trim() || null} /></Suspense></ErrorBoundary>}
-    {store.profiles.length > 0 && <Menu>
+        : window.prompt('允许访问的目录（完整路径）', '')?.trim() || null} /></Suspense></ErrorBoundary> });
+  if (store.profiles.length > 0) runToolControls.push({ id: 'profile', priority: 40, label: t('角色'), node: <Menu>
       <Tip label={t(`角色：${profileName}`)}><MenuTrigger asChild>
         <button type="button" aria-label={t(`角色：${profileName}`)} className={cn('pressable inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2 text-[12px] hover:bg-hover', store.profileId !== 'default' ? 'bg-brand-soft text-fg' : 'text-fg-3 hover:text-fg')}>
           <UserCog size={15} aria-hidden="true" />{store.profileId !== 'default' && profileName}
@@ -3827,8 +4062,8 @@ function AppContent() {
           <span className="min-w-0"><span className="block">{profile.name}</span>{profile.description && <small className="block truncate text-[11.5px] text-fg-3">{profile.description}</small>}</span>
         </MenuItem>)}
       </MenuContent>
-    </Menu>}
-    {Boolean(currentModel?.supports_reasoning_effort) && <Menu>
+    </Menu> });
+  if (Boolean(currentModel?.supports_reasoning_effort)) runToolControls.push({ id: 'reasoning', priority: 45, label: t('推理档位'), node: <Menu>
       <Tip label={store.reasoningEffort ? `思考推理：${EFFORT_LABEL[store.reasoningEffort] || store.reasoningEffort}` : '推理档位：模型默认'}><MenuTrigger asChild>
         <button type="button" aria-label={t("推理档位")} className={cn('pressable inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2 text-[12px] hover:bg-hover', store.reasoningEffort && store.reasoningEffort !== 'off' ? 'bg-brand-soft text-fg' : 'text-fg-3 hover:text-fg')}>
           <Brain size={15} aria-hidden="true" />{store.reasoningEffort ? EFFORT_LABEL[store.reasoningEffort] : t("推理")}
@@ -3841,8 +4076,8 @@ function AppContent() {
         <MenuSeparator />
         {(['minimal', 'low', 'medium', 'high'] as const).map((effort) => <MenuItem key={effort} checked={store.reasoningEffort === effort} onSelect={() => store.setReasoningEffort(effort)}>{EFFORT_LABEL[effort]}</MenuItem>)}
       </MenuContent>
-    </Menu>}
-    {workspaceName && !remoteHost && <Menu onOpenChange={(opening) => { if (opening && !worktreeActive) void backend.getBranches(String(activeConversation?.workspace)).then((result) => { setBranches(result.branches); setGitBranch(result.current); }).catch(() => { setBranches([]); setGitBranch(''); }); }}>
+    </Menu> });
+  if (workspaceName && !remoteHost) runToolControls.push({ id: 'worktree', priority: 30, label: t('隔离分支'), node: <Menu onOpenChange={(opening) => { if (opening && !worktreeActive) void backend.getBranches(String(activeConversation?.workspace)).then((result) => { setBranches(result.branches); setGitBranch(result.current); }).catch(() => { setBranches([]); setGitBranch(''); }); }}>
       <Tip label={worktreeActive ? `在独立分支 ${activeConversation?.worktree_branch} 上工作` : worktreeRequested ? '下一条会在独立 worktree 里执行' : '隔离分支：在独立的 git worktree 里改，不动主目录'}><MenuTrigger asChild>
         <button type="button" aria-label={t("隔离分支")} className={cn('pressable inline-flex h-7 max-w-[150px] shrink-0 items-center gap-1.5 rounded-lg px-2 text-[12px] hover:bg-hover', worktreeActive || worktreeRequested ? 'bg-brand-soft text-fg' : 'text-fg-3 hover:text-fg')}>
           <GitBranch size={15} className="shrink-0" aria-hidden="true" />{(worktreeActive || worktreeRequested) && <span className="truncate">{worktreeActive ? String(activeConversation?.worktree_branch ?? '') : t("隔离")}</span>}
@@ -3860,21 +4095,21 @@ function AppContent() {
           {branches.map((branch) => <MenuItem key={branch} checked={store.worktreeRequests[store.activeConversationId]?.base_branch === branch} onSelect={() => store.requestWorktree(store.activeConversationId, branch)}>{branch}</MenuItem>)}
         </>}
       </MenuContent>
-    </Menu>}
-    <Tip label={store.nextRunMode === 'plan' ? '下一条会先出计划，等你批准' : '先出计划：只读探索，批准后再动手'}>
+    </Menu> });
+  runToolControls.push({ id: 'plan-mode', priority: 60, label: t('先出计划'), node: <Tip label={store.nextRunMode === 'plan' ? '下一条会先出计划，等你批准' : '先出计划：只读探索，批准后再动手'}>
       <button type="button" aria-label={t("先出计划")} aria-pressed={store.nextRunMode === 'plan'} onClick={() => store.setNextRunMode(store.nextRunMode === 'plan' ? 'act' : 'plan')}
         className={cn('pressable inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2 text-[12px]', store.nextRunMode === 'plan' ? 'bg-brand-soft text-fg' : 'text-fg-3 hover:bg-hover hover:text-fg')}>
         <ListChecks size={15} aria-hidden="true" />{store.nextRunMode === 'plan' ? t("先出计划") : t("计划")}
       </button>
-    </Tip>
-  </>;
+    </Tip> });
+  const runTools = <>{runToolControls.map((item) => <span key={item.id} className="contents">{item.node}</span>)}</>;
   const composerBase = {
-    value: input, onChange: setInput, attachments, onPickImages: addFiles, onPickFolders: addFolderReferences, listening, onToggleMic: () => { void toggleSpeechInput(); },
+    value: input, onChange: setInput, onSelectionChange: (start: number, end: number) => { voiceSelectionRef.current = { start, end }; },
+    attachments, onPickImages: addFiles, onPickFolders: addFolderReferences, listening, onToggleMic: () => { void toggleSpeechInput(); },
     speechInputMode, onStartMic: () => { void toggleSpeechInput(true); }, onStopMic: () => { void stopSpeechInput(); },
-    attachmentProgress, failedAttachmentCount: failedAttachmentReads.length,
-    failedAttachments: failedAttachmentReads.map(({ id, file }) => ({ id, name: file.name })),
-    onRetryAttachment: retryAttachment, onCancelAttachment: cancelFailedAttachment,
-    onRetryFailedAttachments: retryFailedAttachments, onCancelAttachmentUpload: cancelAttachmentUpload,
+    attachmentItems: attachmentItemStatuses,
+    onRetryAttachmentItem: retryAttachmentItem, onCancelAttachmentItem: cancelAttachmentItem,
+    onCancelAttachmentUpload: cancelAttachmentUpload,
     onEnhancePrompt: enhancePrompt, onRefineLastAnswer: messages.some((message) => message.role === 'assistant') ? refineLastAnswer : undefined,
     onAttachDrawing: attachDrawing, contextKey: store.activeConversationId,
     onExternalEditor: () => {
@@ -3883,6 +4118,10 @@ function AppContent() {
       void open(input).then((text) => { if (text !== null) { setInput(text); writeDraft(store.activeConversationId, text); } }).catch((error) => setToast(t(`编辑器打开失败：${error instanceof Error ? error.message : String(error)}`)));
     },
     onRemoveAttachment: (index: number) => {
+      const staged = stagedAttachments.filter((item) => item.kind === 'image')[index];
+      const task = staged ? attachmentTasks.find((item) => item.staged?.id === staged.id) : undefined;
+      if (task) attachmentQueue.cancel(task.id);
+      appliedAttachmentTasksRef.current.delete(task?.id ?? '');
       setAttachments((items) => items.filter((_, position) => position !== index));
       let imageIndex = -1;
       setStagedAttachments((items) => items.filter((item) => item.kind !== 'image' || ++imageIndex !== index));
@@ -3891,6 +4130,10 @@ function AppContent() {
     onCaptureWindow: captureWindow, recentScreenshots, onPickRecentScreenshot: addRecentScreenshot, onPickRecentScreenshots: addRecentScreenshots,
     onDeleteRecentScreenshot: (id: string) => { void window.atlasDesktop?.deleteRecentScreenshot?.(id).then(() => setRecentScreenshots((items) => items.filter((item) => item.id !== id))); },
     files, onRemoveFile: (index: number) => {
+      const staged = stagedAttachments.filter((item) => item.kind === 'file')[index];
+      const task = staged ? attachmentTasks.find((item) => item.staged?.id === staged.id) : undefined;
+      if (task) attachmentQueue.cancel(task.id);
+      appliedAttachmentTasksRef.current.delete(task?.id ?? '');
       setFiles((items) => items.filter((_, position) => position !== index));
       let fileIndex = -1;
       setStagedAttachments((items) => items.filter((item) => item.kind !== 'file' || ++fileIndex !== index));
@@ -3907,12 +4150,15 @@ function AppContent() {
     contextUsage,
     contextFiles,
     onCyclePermission: activeConversation ? cyclePermission : undefined,
-    tools: <Tip label={!computerReady ? 'Computer Use 尚未就绪或当前权限模式不支持' : computerUseEnabled ? '本轮允许 Atlas 使用电脑操控' : '本轮关闭电脑操控'}>
-      <button type="button" disabled={!computerReady || permission !== 'full_access'} aria-pressed={computerUseEnabled} onClick={() => setComputerUseEnabled((value) => { const next = !value; setPref('computer-use-enabled', String(next)); return next; })}
-        className={cn('inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[11.5px]', computerUseEnabled && computerReady && permission === 'full_access' ? 'bg-brand-soft text-brand' : 'text-fg-3 hover:bg-hover disabled:opacity-40')}>
-        <Monitor size={14} />{t("电脑操控")}{computerUseEnabled ? '开' : '关'}
-      </button>
-    </Tip>,
+    toolItems: [
+      ...runToolControls,
+      { id: 'computer-use', priority: 20, label: t('电脑操控'), node: <Tip label={!computerReady ? 'Computer Use 尚未就绪或当前权限模式不支持' : computerUseEnabled ? '本轮允许 Atlas 使用电脑操控' : '本轮关闭电脑操控'}>
+        <button type="button" disabled={!computerReady || permission !== 'full_access'} aria-pressed={computerUseEnabled} onClick={() => setComputerUseEnabled((value) => { const next = !value; setPref('computer-use-enabled', String(next)); return next; })}
+          className={cn('inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[11.5px]', computerUseEnabled && computerReady && permission === 'full_access' ? 'bg-brand-soft text-brand' : 'text-fg-3 hover:bg-hover disabled:opacity-40')}>
+          <Monitor size={14} />{t("电脑操控")}{computerUseEnabled ? '开' : '关'}
+        </button>
+      </Tip> },
+    ] satisfies ComposerToolItem[],
   };
   const rateRetrySeconds = typeof rateFailure?.retry_after_seconds === 'number' ? Math.max(0, Math.ceil(rateFailure.retry_after_seconds)) : 30;
   const selectedProvider = store.models.find((item) => item.id === store.model)?.provider?.toLowerCase()
@@ -3970,9 +4216,34 @@ function AppContent() {
       ? <>
         <MessageAction label={t("修改后重新发送")} onClick={() => {
           editingDraftRef.current ??= composerSnapshotRef.current;
-          setAttachments([]); setFiles([]); setMentions([]);
-          setEditing({ id: message.id, original: message.content }); setInput(message.content);
+          const restoreSeq = ++editRestoreSeqRef.current;
+          const fallbackText = typeof message.content === 'string' ? message.content : messageText(message.content);
+          setAttachments([]); setHiddenAttachments([]); setFiles([]); setStagedAttachments([]); setMentions([]);
+          // Capture the composer's model/mode/effort so cancelling restores them
+          // exactly; the edit bar keeps showing the setup used for the resend.
+          const state = useAtlasStore.getState();
+          const conversation = state.conversations.find((item) => item.id === state.activeConversationId);
+          setEditing({
+            id: message.id, original: fallbackText,
+            model: state.model,
+            permission: (conversation?.permission_mode as PermissionMode | undefined) ?? 'full_access',
+            runMode: state.nextRunMode,
+            reasoningEffort: state.reasoningEffort,
+            rewindFiles: false,
+          });
+          setInput(fallbackText);
           requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('main textarea[aria-label="消息内容"]')?.focus());
+          // Historical messages may carry images/files/@ references. Restore them
+          // asynchronously; a newer edit/cancel invalidates this sequence.
+          void composerEditStateFromMessage(message, storeRef.current.apiBaseUrl).then((state) => {
+            if (editRestoreSeqRef.current !== restoreSeq) return;
+            setInput(state.text);
+            setAttachments(state.attachments);
+            setFiles(state.files);
+            setMentions(state.mentions);
+          }).catch(() => {
+            if (editRestoreSeqRef.current === restoreSeq) setToast(t("没能读取原消息的附件，已恢复文本部分"));
+          });
         }}><Pencil size={13} /></MessageAction>
         <Menu>
           <Tip label={t("回到这条之前")}><MenuTrigger asChild>
@@ -4001,16 +4272,32 @@ function AppContent() {
     }}>{redoPending ? t("正在重做…") : t("重做")}</Button>
     <Button size="sm" variant="ghost" disabled={redoPending} onClick={() => setRewound(null)}>{t(`关闭`)}</Button>
   </div>;
-  const editBanner = editing && <div className="mb-2.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 pb-2.5 text-[12.5px] text-fg-2 shadow-[inset_0_-1px_0_var(--line)]">
-    <Pencil size={14} aria-hidden="true" className="shrink-0" />
-    <span className="min-w-0 flex-1 basis-32">{t(`重新发送后，这条消息及后续对话会被替换。`)}</span>
-    <Button size="sm" variant="secondary" aria-label={t("取消修改并恢复之前的草稿")} onClick={() => {
+  const editBanner = editing && <ComposerEditBar open originalText={editing.original}
+    summary={composerEditSummary({ text: input, attachments: [...attachments, ...hiddenAttachments], files: files.map((file) => ({ ...file, size: 0 })), mentions })}
+    modelLabel={store.models.find((model) => model.id === store.model)?.name ?? store.model ?? t("默认模型")}
+    modeLabel={`${PERMISSION[permission].label}${store.nextRunMode === 'plan' ? ` · ${t("先出计划")}` : ''}`}
+    rewindAvailable={Boolean(workspacePath)}
+    rewindFiles={editing.rewindFiles}
+    onRewindFilesChange={(value) => setEditing((current) => current ? { ...current, rewindFiles: value } : current)}
+    onCancel={() => {
+      editRestoreSeqRef.current += 1;
       const saved = editingDraftRef.current;
+      const captured = editing;
       setEditing(null); editingDraftRef.current = null;
-      setInput(saved?.text ?? ''); setAttachments(saved?.attachments ?? []); setFiles(saved?.files ?? []); setMentions(saved?.mentions ?? []);
+      setInput(saved?.text ?? '');
+      setAttachments(saved?.attachments ?? []);
+      setHiddenAttachments(saved?.hiddenAttachments ?? []);
+      setFiles(saved?.files ?? []);
+      setMentions(saved?.mentions ?? []);
+      // Cancelling an edit restores the composer setup, not just its text.
+      if (captured.model && captured.model !== store.model) void store.selectModel(captured.model);
+      if (captured.permission !== permission && store.activeConversationId) {
+        store.setConversationSettings(store.activeConversationId, { permission_mode: captured.permission });
+      }
+      if (captured.runMode !== store.nextRunMode) store.setNextRunMode(captured.runMode);
+      if (captured.reasoningEffort !== store.reasoningEffort) store.setReasoningEffort(captured.reasoningEffort);
       requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('main textarea[aria-label="消息内容"]')?.focus());
-    }}>{t("取消修改")}</Button>
-  </div>;
+    }} />;
   const activeReview = activeRun && working && /^\s*\/review\b/i.test(store.runPrompts[activeRun.id]?.content ?? '');
   const runHeader = activeRun && !runDone && <div className="mb-2.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 pb-2.5 text-[12.5px] text-fg-2 shadow-[inset_0_-1px_0_var(--line)]">
     <Mark className="size-[18px]" working={working} />
@@ -4126,8 +4413,11 @@ function AppContent() {
       ? [`页面区域（${picked.url}，见截图）`, picked.text && `区域里的文字：${picked.text}`].filter(Boolean).join('\n')
       : [`页面元素（${picked.url}）`, `选择器：${picked.selector}`, picked.text && `文字：${picked.text}`, `HTML：\n${picked.html}`].filter(Boolean).join('\n');
     setInput((current) => `${current.trim() ? `${current.trimEnd()}\n\n` : ''}${block}\n\n`);
-    if (picked.screenshot) setAttachments((current) => current.length < 4 ? [...current, picked.screenshot!] : current);
-    setToast(picked.kind === 'region' ? t("已把这块区域放进输入框，可以接着框选别处") : t("已把元素放进输入框，写上你想怎么改"));
+    if (picked.screenshot) {
+      attachHiddenImage(picked.screenshot, picked.kind === 'region' ? t("页面区域截图") : t("元素截图"));
+    } else {
+      setToast(picked.kind === 'region' ? t("已把这块区域放进输入框，可以接着框选别处") : t("已把元素放进输入框，写上你想怎么改"));
+    }
   };
 
   const conversationQueue = store.queue[store.activeConversationId] ?? [];
@@ -4206,7 +4496,7 @@ function AppContent() {
         terminalCommand={terminalCommand} onSendToAtlas={(text) => { setInput((current) => t(`${current.trim() ? `${current.trimEnd()}\n\n` : ''}终端输出：\n\`\`\`\n${text.trimEnd()}\n\`\`\`\n\n`)); setToast(t("已把终端输出放进输入框")); }} />}</ActiveRunBoundary></Suspense></ErrorBoundary>
     : null;
 
-  return <TooltipProvider>
+  return <AnnotatedImageAttachProvider handler={attachAnnotatedImage}><TooltipProvider>
     <MarkDefs />
     <AtmosphereSky view={view} theme={theme} />
     <Layout
@@ -4334,6 +4624,20 @@ function AppContent() {
                 <MenuItem onSelect={() => updateLayout({ leftWidth: DEFAULT_LEFT_WIDTH, rightWidth: DEFAULT_RIGHT_WIDTH })}><RotateCcw />{t("恢复侧栏宽度")}</MenuItem>
               </MenuContent>
             </Menu>}
+            {view === 'chat' && <Menu>
+              <Tip label={t("对话视图")}><MenuTrigger asChild>
+                <button type="button" aria-label={t("切换对话视图")} className="pressable inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2 text-[12px] text-fg-2 hover:bg-hover hover:text-fg">
+                  <Maximize2 size={15} aria-hidden="true" /><span className="hidden @min-[520px]:inline">{t(`对话视图`)}</span>
+                </button>
+              </MenuTrigger></Tip>
+              <MenuContent align="end">
+                <MenuLabel>{t(`主对话视图`)}</MenuLabel>
+                <MenuItem checked={!conversationHost} onSelect={() => changeConversationHost(null)}><PanelTop />{t("标准布局")}</MenuItem>
+                <MenuItem checked={conversationHost?.surface === 'conversation'} onSelect={() => changeConversationHost({ version: 1, surface: 'conversation', floating: 'collapsed' })}><Maximize2 />{t("全宽对话")}</MenuItem>
+                <MenuItem checked={conversationHost?.surface === 'floating' && conversationHost.floating !== 'minimized'} onSelect={() => changeConversationHost({ version: 1, surface: 'floating', floating: 'expanded' })}><MessageSquare />{t("浮动对话")}</MenuItem>
+                <MenuItem checked={conversationHost?.surface === 'floating' && conversationHost.floating === 'minimized'} onSelect={() => changeConversationHost({ version: 1, surface: 'floating', floating: 'minimized' })}><Minus />{t("缩为对话按钮")}</MenuItem>
+              </MenuContent>
+            </Menu>}
             {view === 'chat' && <Tip label={t("任务面板")}><button aria-label={t("切换任务面板")} aria-pressed={inspectorOpen} onClick={() => toggleInspector()}
               className={cn('grid size-8 place-items-center rounded-lg hover:bg-hover', inspectorOpen ? 'text-fg' : 'text-fg-3 hover:text-fg')}><PanelRight size={16} /></button></Tip>}
             {window.atlasDesktop && window.atlasDesktop.platform !== 'darwin' && <div className="ml-1.5 flex">
@@ -4367,13 +4671,16 @@ function AppContent() {
           composer={<><Composer {...composerBase} variant="hero" onSubmit={() => void submit(true)}
             placeholder={homeMode === 'image' ? '描述你想要的画面，让 Atlas 帮你生成' : '描述你要做的事…'}
             modes={{ value: homeMode, options: HOME_MODES, onChange: (id) => { if (id === 'voice') startVoice(); else setHomeMode(id); } }} />
-            <div className="mt-2 flex min-w-0 flex-wrap items-center gap-1 px-1 text-[11.5px] leading-none text-fg-3" aria-label={t("运行设置")}>{runTools}</div></>} />}
+          </>} />}
 
         {view === 'chat' && <div className="flex min-h-0 flex-1">
           <ErrorBoundary label={t("会话窗格")}><Suspense fallback={<BlockLoading variant="panel" label={t("会话窗格")} />}><PaneWorkspace besideId={focusedLayout ? '' : besideId} activeId={store.activeConversationId} conversations={store.conversations} username={username} remoteReadOnly={remoteReadOnly}
             onSwitch={(conversation) => { const previous = store.activeConversationId; void openConversation(conversation); setBesideId(previous); }}
             onRemove={(id) => { if (besideId === id) setBesideId(''); }}>
-          <div className={`relative flex min-h-0 min-w-0 flex-1 flex-col ${paneCount > 0 && mainPaneFocused ? 'ring-1 ring-inset ring-brand/60' : ''}`} onPointerDown={() => setMainPaneFocused(true)}>
+          <ConversationHost state={focusedLayout ? null : conversationHost} owner={conversationHostOwner}
+            title={activeConversation?.title ?? t("新对话")} running={Boolean(activeRun && !['completed', 'failed', 'cancelled'].includes(activeRun.status))}
+            onStateChange={changeConversationHost}>
+          <div data-conversation-main className={`relative flex min-h-0 min-w-0 flex-1 flex-col ${paneCount > 0 && mainPaneFocused ? 'ring-1 ring-inset ring-brand/60' : ''}`} onPointerDown={() => setMainPaneFocused(true)}>
             {!focusedLayout && activeRunMeta.id && <ComputerRunHost apiBaseUrl={store.apiBaseUrl} className="shrink-0" />}
             {!focusedLayout && !!peerInbox.length && <section className="mx-6 mt-2 rounded-xl border border-brand/20 bg-brand-soft px-3.5 py-2.5" aria-label={t("跨会话收件箱")}>
               <div className="flex items-center justify-between gap-3"><b className="text-[12.5px] text-fg">{t(`跨会话收件箱 · ${peerInbox.length} 条未读`)}</b>
@@ -4384,7 +4691,7 @@ function AppContent() {
             {!focusedLayout && <LiveTimelineNav threadRef={threadRef} resetKey={store.activeConversationId}
               history={historyWithBranchNotes} />}
             {!focusedLayout && store.activeConversationId && <ActiveRunBoundary>{(_run, events) => <ChaptersNav conversationId={store.activeConversationId} threadRef={threadRef} history={historyWithBranchNotes} events={events} />}</ActiveRunBoundary>}
-            <div className="contents" data-no-i18n><MessageThread focusMode={focusedLayout} tuiFullscreen={tuiFullscreen} onToast={setToast} focusSummary={focusWorkSummary} history={focusMode ? focusHistory : historyWithBranchNotes} componentSelections={componentSelections} username={username} historyActions={historyActions} threadRef={threadRef} setTab={showInspectorTab}
+            <div className="contents" data-no-i18n><MessageThread focusMode={focusedLayout} tuiFullscreen={tuiFullscreen} onToast={setToast} onAttachAnnotatedImage={attachAnnotatedImage} focusSummary={focusWorkSummary} history={focusMode ? focusHistory : historyWithBranchNotes} componentSelections={componentSelections} username={username} historyActions={historyActions} threadRef={threadRef} setTab={showInspectorTab}
               onOpenBrowser={(url) => { setBrowserUrl(url); showInspectorTab('browser'); }}
               emptyState={!messages.length && !hasActiveEvents && !loadingMessages ? <div className="pt-[16vh] text-center">
                 <Mark className="mx-auto mb-4 size-11" />
@@ -4392,7 +4699,7 @@ function AppContent() {
                 <p className="mt-2 text-[14px] text-fg-3">{t("在下面说清楚目标，Atlas 会把过程和结果都放在这里。")}</p>
               </div> : null}
               footerNote={<>{retryNote}{pageErrorNote}</>} /></div>
-            <div className="border-t border-line/50 px-3 pt-2.5 pb-5 @min-[520px]:px-8">
+            <div data-conversation-dock className="border-t border-line/50 px-3 pt-2.5 pb-5 @min-[520px]:px-8">
               <div className={cn('mx-auto w-[min(760px,100%)]', focusedLayout && 'pt-2')}>
                 {!focusedLayout && <ErrorBoundary label={t("面板")} compact><Suspense fallback={<BlockLoading label={t("面板")} />}>{pendingRecoveryStrip}{queueStrip}{todoStrip}</Suspense></ErrorBoundary>}
                 <ApprovalDockGate store={store}>
@@ -4419,6 +4726,7 @@ function AppContent() {
                 </div>
               </div>
             </div>
+          </ConversationHost>
           </PaneWorkspace></Suspense></ErrorBoundary>
         </div>}
 
@@ -4459,12 +4767,27 @@ function AppContent() {
         </div>
         {(() => {
           const matched = SETTINGS_NAV.filter(([, label, , terms]) => `${label} ${terms}`.toLocaleLowerCase().includes(settingsQuery.trim().toLocaleLowerCase()));
+          const indexMatches = settingsQuery.trim() ? searchSettings(settingsQuery, { limit: 20 }) : [];
           const navItem = ([pane, label, Icon]: typeof SETTINGS_NAV[number]) =>
             <button key={pane} aria-current={sheet === pane} onClick={() => setSheet(pane)}
               className={cn('pressable flex min-h-8 w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12.5px] leading-snug', sheet === pane ? 'bg-selected font-semibold text-heading' : 'text-fg-2 hover:bg-hover hover:text-fg')}>
               <Icon size={15} aria-hidden="true" className={cn('shrink-0', sheet === pane && 'text-brand')} /><span className="min-w-0 [overflow-wrap:anywhere]">{t(label, readLocale())}</span>
             </button>;
-          if (settingsQuery.trim()) return <div className="grid gap-0.5">{matched.map(navItem)}</div>;
+          if (settingsQuery.trim()) return <div className="grid gap-0.5">
+            {indexMatches.length > 0 && <section aria-label={t("全部设置项")}>
+              <h3 className="m-0 px-2 pt-2 pb-1 text-[11px] font-semibold text-fg-2">{t("全部设置项")}</h3>
+              {indexMatches.map((item) => <button key={item.id} type="button" onClick={() => focusSettingsItem(item)}
+                className="block w-full min-w-0 rounded-md px-2.5 py-1.5 text-left hover:bg-hover">
+                <span className="block truncate text-[12px] text-fg">{item.title}</span>
+                <span className="block truncate text-[10.5px] text-fg-3">{t(SETTINGS_NAV.find(([pane]) => pane === item.pane)?.[1] ?? item.pane, readLocale())}{item.description ? ` · ${item.description}` : ''}</span>
+              </button>)}
+            </section>}
+            {matched.length > 0 && <section aria-label={t("设置分类")}>
+              <h3 className="m-0 px-2 pt-2 pb-1 text-[11px] font-semibold text-fg-2">{t("设置分类")}</h3>
+              {matched.map(navItem)}
+            </section>}
+            {!indexMatches.length && !matched.length && <p className="px-2.5 py-2 text-[11px] text-fg-3">{t("没有匹配的设置。")}</p>}
+          </div>;
           return <div className="grid gap-0.5">{SETTINGS_GROUPS.map(([group, panes]) =>
             <section key={group} aria-label={group}>
               <h3 className="m-0 px-2 pt-3.5 pb-1 text-[11px] font-semibold text-fg-2">{group}</h3>
@@ -4479,7 +4802,6 @@ function AppContent() {
             if (target) { const prior = target.style.boxShadow; target.style.boxShadow = '0 0 0 3px var(--brand)'; window.setTimeout(() => { if (target.style.boxShadow.includes('var(--brand)')) target.style.boxShadow = prior; }, 1400); }
           }, 140);
         }} className="block w-full truncate rounded-md px-2.5 py-1.5 text-left text-[11.5px] text-fg-2 hover:bg-hover">{t(match.label, readLocale())}</button>)}</div>}
-        {settingsQuery.trim() && !settingControlMatches.length && SETTINGS_NAV.every(([, label, , terms]) => !`${label} ${terms}`.toLocaleLowerCase().includes(settingsQuery.trim().toLocaleLowerCase())) && <p className="px-2.5 py-2 text-[11px] text-fg-3">{t(`没有匹配的设置。`)}</p>}
         <button onClick={() => { setSheet(null); setOnboardingOpen(true); }} className="mt-3 flex h-9 w-full items-center gap-2.5 rounded-[9px] px-2.5 text-left text-[13px] text-fg-3 hover:bg-hover hover:text-fg">
           <Sparkles size={16} />{t("开始向导")}</button>
         <button onClick={() => { setSheet(null); setFeatureLessonsOpen(true); }} className="flex h-9 w-full items-center gap-2.5 rounded-[9px] px-2.5 text-left text-[13px] text-fg-3 hover:bg-hover hover:text-fg">
@@ -4593,7 +4915,7 @@ function AppContent() {
 
     <PersonalTodos apiBaseUrl={store.apiBaseUrl} connected={store.connected} />
     <ErrorBoundary label={t("桌面教学")} compact><Suspense fallback={<BlockLoading label={t("桌面教学")} variant="overlay" />}><DesktopTeachOverlay apiBaseUrl={store.apiBaseUrl} /></Suspense></ErrorBoundary>
-    {paletteOpen && <ErrorBoundary label={t("命令面板")} compact><Suspense fallback={<BlockLoading label={t("命令面板")} variant="overlay" />}><Palette items={paletteItems} open onClose={() => setPaletteOpen(false)} search={searchMessages} /></Suspense></ErrorBoundary>}
+    {paletteOpen && <ErrorBoundary label={t("命令面板")} compact><Suspense fallback={<BlockLoading label={t("命令面板")} variant="overlay" />}><Palette items={paletteItems} open onClose={() => setPaletteOpen(false)} search={searchMessages} workspaceKey={workspacePath || undefined} /></Suspense></ErrorBoundary>}
     {resumePickerOpen && <ErrorBoundary label={t("恢复会话")} compact><Suspense fallback={<BlockLoading label={t("恢复会话")} variant="overlay" />}><ResumePickerDialog apiBaseUrl={store.apiBaseUrl} conversations={store.conversations} onClose={() => setResumePickerOpen(false)} onSelect={openConversation} /></Suspense></ErrorBoundary>}
     {transcriptOpen && <ActiveRunBoundary>{(_run, events) => <TranscriptDialog conversationId={store.activeConversationId} messages={threadMessages} events={events} onClose={() => setTranscriptOpen(false)} />}</ActiveRunBoundary>}
     {keymapOpen && <KeymapDialog onClose={() => setKeymapOpen(false)} />}
@@ -4605,9 +4927,26 @@ function AppContent() {
     {voiceInputOpen && <ErrorBoundary label={t("语音输入")} compact><Suspense fallback={<BlockLoading label={t("语音输入")} variant="overlay" />}>
       <Dialog open onOpenChange={(open) => { if (!open) setVoiceInputOpen(false); }} label={t("语音输入")} className="w-[min(560px,calc(100vw-32px))] bg-panel p-4">
         <VoiceInputPanel apiBaseUrl={store.apiBaseUrl}
-          onTranscript={(text) => { setInput((current) => current.trim() ? `${current.trim()} ${text}` : text); setVoiceInputOpen(false); }}
+          onTranscript={(text) => {
+            const selection = voiceSelectionRef.current;
+            const snapshot = voiceSnapshotRef.current ?? captureVoiceEditorSnapshot(input, selection.start, selection.end);
+            const current = captureVoiceEditorSnapshot(input, selection.start, selection.end);
+            const result = insertVoiceTranscript(snapshot, current, text, selection);
+            setInput(result.text);
+            voiceSelectionRef.current = { start: result.caret, end: result.caret };
+            setVoiceInputOpen(false);
+            requestAnimationFrame(() => {
+              const area = document.querySelector<HTMLTextAreaElement>('main textarea[aria-label="消息内容"]');
+              if (!area) return;
+              area.focus();
+              area.setSelectionRange(result.caret, result.caret);
+            });
+          }}
           onClose={() => setVoiceInputOpen(false)} />
       </Dialog>
+    </Suspense></ErrorBoundary>}
+    {settingsSearchOpen && <ErrorBoundary label={t("搜索设置")} compact><Suspense fallback={<BlockLoading label={t("搜索设置")} variant="overlay" />}>
+      <SettingsSearch open onClose={() => setSettingsSearchOpen(false)} onSelect={(item) => { setSettingsSearchOpen(false); focusSettingsItem(item); }} />
     </Suspense></ErrorBoundary>}
 
     <ReadAloudStream voiceOutput={voiceOutput} voiceOpen={voiceOpen} speechRate={speechRate} speechVoice={speechVoice} speechVoices={speechVoices} onError={(message, level) => setToast(message, level)} />
@@ -4656,32 +4995,35 @@ function AppContent() {
         void window.atlasDesktop?.openPath?.(workspace).then((result) => notify(result === 'opened' || result === 'revealed' ? t("已请求系统打开工作目录") : t(`无法打开工作目录：${result}`)))
           .catch((error) => notify(t(`无法打开工作目录：${error instanceof Error ? error.message : String(error)}`)));
       }} /></Suspense></ErrorBoundary>}
-    <Dialog open={shareDialogOpen} onOpenChange={(open) => { if (!shareBusy) setShareDialogOpen(open); }} label={t("创建自托管会话分享")} className="w-[min(620px,92vw)] bg-panel p-5 shadow-xl">
-      <h2 className="m-0 text-[16px] font-semibold text-heading">{t(`自托管会话分享`)}</h2>
-      <p className="mt-2 mb-4 text-[12.5px] leading-relaxed text-fg-3">{t(`填写接收者可访问的 Atlas 地址或反向代理地址。公开分享任何持有链接的人都能查看；设置口令后，页面会先验证口令。分享内容是脱敏后的只读快照，保留时间到期后自动失效。`)}</p>
-      <form className="grid gap-3" onSubmit={(event) => {
-        event.preventDefault();
-        if (!activeConversation) { setToast(t("先打开要分享的会话")); return; }
-        setShareBusy(true);
-        const baseUrl = shareBaseUrl.trim(); setPref('share-base-url', baseUrl);
-        void api<{ id: string; url: string; expires_at: string }>(store.apiBaseUrl, `/api/conversations/${encodeURIComponent(activeConversation.id)}/share/hosted`, {
-          method: 'POST', json: { base_url: baseUrl, password: sharePassword, retention_days: shareRetention, include_tools: true, include_thinking: false },
-        }).then(async (result) => {
-          setHostedShare(result); await navigator.clipboard?.writeText(result.url).catch(() => undefined); setToast(t("自托管分享链接已创建并复制"));
-        }).catch((error) => setToast(t(`创建分享失败：${error instanceof Error ? error.message : String(error)}`))).finally(() => setShareBusy(false));
-      }}>
-        <label className="grid gap-1 text-[12.5px] text-fg-2">{t("外部可访问的 Atlas 地址")}
-          <input required type="url" value={shareBaseUrl} onChange={(event) => setShareBaseUrl(event.target.value)} placeholder="https://atlas.example.com" className="h-9 rounded-lg border border-line bg-sunken px-3 text-[13px] text-fg" />
-        </label>
-        <label className="grid gap-1 text-[12.5px] text-fg-2">{t("分享口令（留空即公开）")}
-          <input type="password" autoComplete="new-password" value={sharePassword} onChange={(event) => setSharePassword(event.target.value)} placeholder={t("可选；不会明文保存")} className="h-9 rounded-lg border border-line bg-sunken px-3 text-[13px] text-fg" />
-        </label>
-        <label className="grid gap-1 text-[12.5px] text-fg-2">{t("保留时间")}
-          <select value={shareRetention} onChange={(event) => setShareRetention(Number(event.target.value))} className="h-9 rounded-lg border border-line bg-sunken px-3 text-[13px] text-fg"><option value={1}>{t(`1 天`)}</option><option value={7}>{t(`7 天`)}</option><option value={30}>{t(`30 天`)}</option><option value={90}>{t(`90 天`)}</option><option value={180}>{t(`180 天`)}</option><option value={365}>{t(`365 天`)}</option></select>
-        </label>
-        {hostedShare && <div className="rounded-lg border border-line bg-sunken p-3 text-[12px]"><p className="m-0 [overflow-wrap:anywhere] font-mono">{hostedShare.url}</p><p className="mt-1 mb-2 text-fg-3">{t(`到期：${hostedShare.expires_at}`)}</p><div className="flex gap-2"><Button type="button" variant="secondary" onClick={() => void navigator.clipboard.writeText(hostedShare.url).then(() => setToast(t("分享链接已复制")))}>{t(`复制链接`)}</Button><Button type="button" variant="ghost" onClick={() => void api(store.apiBaseUrl, `/api/shares/${encodeURIComponent(hostedShare.id)}`, { method: 'DELETE' }).then(() => { setHostedShare(null); setToast(t("分享链接已撤销")); }).catch((error) => setToast(t(`撤销失败：${error instanceof Error ? error.message : String(error)}`)))}>{t(`立即撤销`)}</Button></div></div>}
-        <div className="mt-1 flex justify-end gap-2"><Button type="button" variant="secondary" disabled={shareBusy} onClick={() => setShareDialogOpen(false)}>{t(`关闭`)}</Button><Button type="submit" variant="primary" disabled={shareBusy || !shareBaseUrl.trim()}>{shareBusy ? t("正在创建…") : t("创建并复制链接")}</Button></div>
-      </form>
+    <Dialog open={shareDialogOpen} onOpenChange={(open) => { if (!shareBusy) setShareDialogOpen(open); }} label={t("创建自托管会话分享")} className="w-[min(680px,94vw)] bg-panel p-3 shadow-xl">
+      <label className="grid gap-1 px-2 pt-1 text-[12.5px] text-fg-2">{t("外部可访问的 Atlas 地址")}
+        <input required type="url" value={shareBaseUrl} onChange={(event) => setShareBaseUrl(event.target.value)} placeholder="https://atlas.example.com" className="h-9 rounded-lg border border-line bg-sunken px-3 text-[13px] text-fg" />
+      </label>
+      <ConversationShareDialog open turns={shareTurns}
+        busy={shareBusy} error={shareError}
+        defaultRetentionDays={shareRetention}
+        onClose={() => { if (!shareBusy) setShareDialogOpen(false); }}
+        onCreate={(input) => {
+          if (!activeConversation) { setShareError(t("先打开要分享的会话")); return; }
+          const baseUrl = shareBaseUrl.trim();
+          if (!baseUrl) { setShareError(t("请填写外部可访问的 Atlas 地址")); return; }
+          setShareError(''); setShareBusy(true); setShareRetention(input.retentionDays); setPref('share-base-url', baseUrl);
+          void api<{ id: string; url: string; expires_at: string }>(store.apiBaseUrl, `/api/conversations/${encodeURIComponent(activeConversation.id)}/share/hosted`, {
+            method: 'POST', json: {
+              base_url: baseUrl, password: input.password, retention_days: input.retentionDays,
+              include_tools: input.includeTools, include_thinking: input.includeThinking, turn_ids: input.turnIds,
+            },
+          }).then(async (result) => {
+            setHostedShare(result); await navigator.clipboard?.writeText(result.url).catch(() => undefined); setToast(t("自托管分享链接已创建并复制"));
+          }).catch((error) => setShareError(t(`创建分享失败：${error instanceof Error ? error.message : String(error)}`))).finally(() => setShareBusy(false));
+        }} />
+      {hostedShare && <div className="mx-2 mt-2 rounded-lg border border-line bg-sunken p-3 text-[12px]"><p className="m-0 [overflow-wrap:anywhere] font-mono">{hostedShare.url}</p><p className="mt-1 mb-2 text-fg-3">{t(`到期：${hostedShare.expires_at}`)}</p><div className="flex gap-2"><Button type="button" variant="secondary" onClick={() => void navigator.clipboard.writeText(hostedShare.url).then(() => setToast(t("分享链接已复制")))}>{t(`复制链接`)}</Button><Button type="button" variant="ghost" onClick={() => void api(store.apiBaseUrl, `/api/shares/${encodeURIComponent(hostedShare.id)}`, { method: 'DELETE' }).then(() => { setHostedShare(null); setToast(t("分享链接已撤销")); }).catch((error) => setToast(t(`撤销失败：${error instanceof Error ? error.message : String(error)}`)))}>{t(`立即撤销`)}</Button></div></div>}
+      <div className="mx-2 mt-2 flex justify-end"><Button type="button" variant="ghost" onClick={() => setShareManageOpen(true)}>{t("管理已有分享")}</Button></div>
+    </Dialog>
+    <Dialog open={shareManageOpen} onOpenChange={setShareManageOpen} label={t("分享管理")} className="w-[min(760px,94vw)] bg-panel p-3 shadow-xl">
+      <ShareManagementPanel shares={shareList}
+        onRevoke={(id) => { void api(store.apiBaseUrl, `/api/shares/${encodeURIComponent(id)}`, { method: 'DELETE' }).then(() => { setShareList((current) => current.filter((share) => share.id !== id)); setToast(t("分享链接已撤销")); }).catch((error) => setToast(t(`撤销失败：${error instanceof Error ? error.message : String(error)}`), 'error')); }}
+        onCopy={(url) => { void navigator.clipboard.writeText(url).then(() => setToast(t("分享链接已复制"))).catch(() => setToast(t("复制失败，浏览器未提供剪贴板权限"), 'error')); }} />
     </Dialog>
     <Dialog open={titlePreview !== null || titleBusy} onOpenChange={(open) => { if (!open && !titleBusy) setTitlePreview(null); }} label={t("预览生成的会话标题")} className="w-[min(560px,92vw)] bg-panel p-5 shadow-xl">
       {titleBusy ? <p role="status" className="m-0 text-[13px] text-fg-3">{t(`正在根据首轮目标生成标题…`)}</p> : titlePreview && <>
@@ -4784,7 +5126,7 @@ function AppContent() {
     <SlotOutlet name={BUILTIN_DIAGNOSTICS_SLOT} props={{ apiBaseUrl: store.apiBaseUrl }} />
     {screenRecorderOpen && <ErrorBoundary label={t("录屏")} compact><Suspense fallback={<BlockLoading label={t("录屏")} variant="overlay" />}><ScreenRecorderDialog open onClose={() => setScreenRecorderOpen(false)} onToast={notify} onAttach={(file) => setFiles((current) => [...current, file])} /></Suspense></ErrorBoundary>}
     <Toaster items={toasts.items} onDismiss={toasts.dismiss} />
-  </TooltipProvider>;
+  </TooltipProvider></AnnotatedImageAttachProvider>;
 }
 
 /**

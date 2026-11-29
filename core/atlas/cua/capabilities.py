@@ -41,9 +41,15 @@ def cua_capabilities(
             "detail": "No CUA helper lifecycle is attached to this app",
         }
     )
+    signature_source = str(helper.get("signature_key_source") or "")
+    official_helper = bool(
+        helper.get("installed")
+        and helper.get("verified")
+        and signature_source.startswith("pinned:")
+    )
     return {
         "platform": os.name,
-        "official_helper": False,
+        "official_helper": official_helper,
         "ax_tree": ax,
         "element_locator": {
             "supported": bool(ax.get("supported")),
@@ -61,6 +67,12 @@ def cua_capabilities(
             "failure_kind": helper.get("failure_kind"),
             "verified": bool(helper.get("verified")),
             "signature_state": helper.get("signature_state"),
+            "signature_key_source": helper.get("signature_key_source"),
+            "official": official_helper,
+            "lifecycle_state": helper.get("lifecycle_state"),
+            "external_blockers": list(helper.get("external_blockers") or []),
+            "build": helper.get("build"),
+            "platform_signature": helper.get("platform_signature"),
         },
         "actions": {
             "ax_tree": bool(ax.get("supported")),

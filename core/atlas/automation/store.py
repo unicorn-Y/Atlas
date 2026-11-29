@@ -6,16 +6,23 @@
 记录结构（§4 冻结字段；``state`` 是运行投影，不进产品编辑面）::
 
     id, name, enabled, owner_agent_id, created_at, updated_at,
-    workspace_key, workspace_identity
+    workspace_key, workspace_identity,
+    target_task_id, location_kind, schedule_edited_by_user, max_runs, end_at
     trigger  = { kind = cron|interval|date|event|webhook,
                  cron_expr, tz, every_seconds, at, event_path, event_glob, event_debounce }
     payload  = { kind = agent_turn|heartbeat|script,
                  message, agent_id, model, skills, script, timeout_seconds, wake_mode }
-    delivery = { mode = none|channel, channel, target }
+    delivery = { mode = none|channel, channel, target,
+                 bot_id, provider, thread_id, root_message_id }
     policy   = { missed_run = catchup|skip, max_catchup, delete_after_run,
                  consecutive_error_disable }
     state    = { next_run_at, last_run_at, last_status, last_error,
-                 consecutive_errors, paused_reason }
+                 consecutive_errors, paused_reason, run_count }
+
+Optional top-level fields keep ZCode's automation record contract: a session-bound
+automation carries ``target_task_id`` (the task/conversation id runs execute in),
+``max_runs``/``end_at`` bound the schedule, and ``schedule_edited_by_user`` marks
+records the UI edited so a future generator never overwrites them.
 
 校验失败抛 :class:`AutomationValidationError`（router 映射 400）。
 """
@@ -82,7 +89,7 @@ def _exclusive_store_file(path: Path):
 
 TRIGGER_KINDS = ("cron", "interval", "date", "event", "webhook")
 PAYLOAD_KINDS = ("agent_turn", "heartbeat", "script")
-DELIVERY_MODES = ("none", "channel")
+DELIVERY_MODES = ("none", "channel", "bot")
 MISSED_RUN_POLICIES = ("catchup", "skip")
 WAKE_MODES = ("", "now", "next-heartbeat")
 REASONING_EFFORTS = ("", "off", "minimal", "low", "medium", "high")
@@ -189,16 +196,29 @@ def normalize_payload(raw: dict[str, Any] | None) -> dict[str, Any]:
         "worktree_path": _text(raw.get("worktree_path")),
         "worktree_branch": _text(raw.get("worktree_branch")),
         "base_branch": _text(raw.get("base_branch")),
+        # Remote host address travels with the automation payload; the
+        # top-level projection is derived from these two fields.
+        "remote_session_id": _text(
+            raw.get("remote_session_id") or raw.get("remoteSessionId")
+        ),
+        "generation": int(_number(raw.get("generation"), 0)),
     }
 
 
 def normalize_delivery(raw: dict[str, Any] | None) -> dict[str, Any]:
     raw = raw if isinstance(raw, dict) else {}
-    return {
+    delivery = {
         "mode": _text(raw.get("mode"), "none"),
         "channel": _text(raw.get("channel")),
         "target": _text(raw.get("target")),
     }
+    # ZCode bot-origin delivery target: only persisted when a bot is involved,
+    # so plain channel deliveries keep their frozen record shape.
+    for field in ("bot_id", "provider", "thread_id", "root_message_id"):
+        value = _text(raw.get(field))
+        if value:
+            delivery[field] = value
+    return delivery
 
 
 def normalize_policy(raw: dict[str, Any] | None) -> dict[str, Any]:
@@ -222,6 +242,7 @@ def normalize_state(raw: dict[str, Any] | None) -> dict[str, Any]:
         "last_error": _text(raw.get("last_error")),
         "consecutive_errors": int(_number(raw.get("consecutive_errors"), 0)),
         "paused_reason": _text(raw.get("paused_reason")),
+        "run_count": int(_number(raw.get("run_count"), 0)),
     }
 
 
@@ -259,6 +280,38 @@ def _record_workspace_fields(payload: dict[str, Any]) -> dict[str, str]:
     return workspace_fields(_workspace_source(payload))
 
 
+def _record_scope_fields(payload: dict[str, Any]) -> dict[str, Any]:
+    """Derive ``remoteSessionId``/``generation``/``scopeKey`` from the payload.
+
+    An automation is bound to one host generation the same way a task is. A
+    payload may carry the pair in either spelling; when the pair is incomplete
+    or the workspace is local, the scope stays empty rather than guessing.
+    ``normalize_record`` is also used on read, so a malformed hand-edited
+    record degrades to an unscoped automation instead of failing the list.
+    """
+
+    source = _workspace_source(payload)
+    session = payload.get("remoteSessionId") or payload.get("remote_session_id")
+    if not source or not session:
+        return {"remote_session_id": "", "generation": 0, "scope_key": ""}
+    generation = payload.get("generation", 0)
+    try:
+        from atlas.remote.workspace import WorkspaceScopeError, workspace_scope
+
+        scope = workspace_scope(
+            source, remote_session_id=str(session), generation=generation,
+        )
+        return {
+            "remote_session_id": scope.remote_session_id or "",
+            "generation": scope.generation,
+            "scope_key": scope.scope_key,
+            "host_type": scope.host_type,
+            "host_id": scope.host_id,
+        }
+    except (WorkspaceScopeError, ValueError, TypeError):
+        return {"remote_session_id": "", "generation": 0, "scope_key": ""}
+
+
 def normalize_record(raw: dict[str, Any]) -> dict[str, Any]:
     """Fill defaults for every §4 field; returns a normalized copy."""
     raw = raw if isinstance(raw, dict) else {}
@@ -271,7 +324,14 @@ def normalize_record(raw: dict[str, Any]) -> dict[str, Any]:
         "owner_agent_id": _text(raw.get("owner_agent_id")),
         "created_at": _text(raw.get("created_at")),
         "updated_at": _text(raw.get("updated_at")),
-        **_record_workspace_fields(payload),
+        # ZCode automation-record parity: session binding + bounded schedule.
+        "target_task_id": _text(raw.get("target_task_id")),
+        "location_kind": _text(raw.get("location_kind")) or str(payload.get("execution_mode") or "local"),
+        "schedule_edited_by_user": _bool(raw.get("schedule_edited_by_user"), False),
+        "max_runs": max(0, int(_number(raw.get("max_runs"), 0))),
+        "end_at": _text(raw.get("end_at")),
+        ** _record_workspace_fields(payload),
+        **_record_scope_fields(payload),
         "trigger": normalize_trigger(raw.get("trigger")),
         "payload": payload,
         "delivery": normalize_delivery(raw.get("delivery")),
@@ -389,6 +449,21 @@ def validate_record(record: dict[str, Any]) -> None:
         )
     if int(_number(policy.get("consecutive_error_disable"), DEFAULT_CONSECUTIVE_ERROR_DISABLE)) < 1:
         raise AutomationValidationError("policy.consecutive_error_disable 必须 >= 1")
+
+    target_task_id = _text(record.get("target_task_id"))
+    if len(target_task_id) > 200 or any(ord(char) < 32 for char in target_task_id):
+        raise AutomationValidationError("target_task_id 必须是有效的任务/会话 id（最多 200 字符）")
+    max_runs = int(_number(record.get("max_runs"), 0))
+    if max_runs < 0:
+        raise AutomationValidationError("max_runs 必须 >= 0（0 表示不限次数）")
+    end_at = _text(record.get("end_at"))
+    if end_at:
+        try:
+            datetime.fromisoformat(end_at)
+        except ValueError as exc:
+            raise AutomationValidationError(f"end_at 非法 ISO 时间: {end_at!r}") from exc
+    if _text(record.get("location_kind"), "local") not in {"local", "worktree"}:
+        raise AutomationValidationError("location_kind 必须是 local|worktree")
 
 
 def _escape_read(raw: dict[str, Any]) -> dict[str, Any]:
@@ -511,10 +586,48 @@ class AutomationStore:
     def put(self, record: dict[str, Any]) -> dict[str, Any]:
         """Create or update one automation (normalize + validate + persist)."""
         normalized = normalize_record(record)
-        validate_record(normalized)
         with self._lock, _exclusive_store_file(self.path):
             records = self._read()
             existing = records.get(normalized["id"])
+            if existing is not None:
+                previous = normalize_record(existing)
+                if (
+                    not normalized["remote_session_id"]
+                    and normalized["workspace_key"]
+                    and normalized["workspace_key"] == previous["workspace_key"]
+                ):
+                    # A partial edit that did not repeat the remote address keeps
+                    # the one already bound to this workspace.
+                    normalized["remote_session_id"] = previous["remote_session_id"]
+                    normalized["generation"] = previous["generation"]
+                    normalized["scope_key"] = previous["scope_key"]
+                    normalized["host_type"] = previous.get("host_type")
+                    normalized["host_id"] = previous.get("host_id")
+                if normalized["remote_session_id"] and previous["remote_session_id"]:
+                    from atlas.remote.workspace import (
+                        WorkspaceScopeError,
+                        require_compatible_scope,
+                        workspace_scope,
+                    )
+
+                    try:
+                        candidate = workspace_scope(
+                            _workspace_source(normalized["payload"]),
+                            remote_session_id=normalized["remote_session_id"],
+                            generation=normalized["generation"],
+                        )
+                        require_compatible_scope(
+                            candidate,
+                            stored_workspace_key=previous["workspace_key"],
+                            stored_remote_session_id=previous["remote_session_id"],
+                            stored_generation=previous["generation"],
+                            stored_scope_key=previous["scope_key"],
+                        )
+                    except (WorkspaceScopeError, ValueError) as exc:
+                        raise AutomationValidationError(
+                            f"自动化远端工作区地址冲突：{exc}"
+                        ) from exc
+            validate_record(normalized)
             maximum = self.max_automations()
             if existing is None and len(records) >= maximum:
                 raise AutomationLimitError(maximum, len(records))

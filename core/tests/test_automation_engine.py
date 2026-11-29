@@ -79,7 +79,10 @@ class _Hooks:
         return {"sent": True, "message": payload.get("message", "")}
 
     async def deliver(self, record: dict[str, Any], outcome: dict[str, Any]) -> bool:
-        self.deliver_calls.append({"id": record.get("id"), "status": outcome.get("status")})
+        self.deliver_calls.append({
+            "id": record.get("id"), "status": outcome.get("status"),
+            "run_id": outcome.get("run_id", ""),
+        })
         return self.deliver_ok
 
 
@@ -344,10 +347,29 @@ async def test_delivery_channel_outcomes(env: Any) -> None:
     ok = await env.engine.run_now(automation_id, wait=RUN_WAIT)
     assert ok["result"]["delivery"] == "delivered"
     assert env.hooks.deliver_calls[-1]["id"] == automation_id
+    assert env.hooks.deliver_calls[-1]["run_id"]  # idempotency key for bot delivery
 
     env.hooks.deliver_ok = False
     not_delivered = await env.engine.run_now(automation_id, wait=RUN_WAIT)
     assert not_delivered["result"]["delivery"] == "not-delivered"
+    env.store.delete(automation_id)
+
+
+async def test_delivery_bot_mode_is_a_terminal_delivery(env: Any) -> None:
+    automation_id = "eng-deliver-bot"
+    _put(
+        env,
+        automation_id,
+        payload={"kind": "script", "script": "echo bot"},
+        delivery={
+            "mode": "bot", "provider": "telegram", "bot_id": "bot-1", "target": "chat-1",
+        },
+    )
+    env.hooks.reset()
+    receipt = await env.engine.run_now(automation_id, wait=RUN_WAIT)
+    assert receipt["result"]["delivery"] == "delivered"
+    assert env.hooks.deliver_calls[-1]["status"] == "ok"
+    assert env.hooks.deliver_calls[-1]["run_id"]
     env.store.delete(automation_id)
 
 

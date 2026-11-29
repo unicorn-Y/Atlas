@@ -176,3 +176,105 @@ export function usageRhythm(rows: readonly ModelUsageRow[]): UsageRhythm {
   );
   return { activeDays: days.length, longestStreak: longest, peakDay: peak };
 }
+
+// ── ZCode AppUsageSnapshot helpers ─────────────────────────────────────
+
+export type AppUsageRange = 'all' | '7d' | '30d';
+
+export type AppUsageHeatmapCell = {
+  readonly date: string;
+  readonly level: 0 | 1 | 2 | 3 | 4;
+  readonly totalTokens: number;
+  readonly turnCount: number;
+  readonly toolCallCount: number;
+};
+
+export type AppUsageHeatmapWeek = {
+  readonly weekIndex: number;
+  readonly days: Array<AppUsageHeatmapCell | null>;
+};
+
+export type AppUsageHeatmap = {
+  readonly startDate: string | null;
+  readonly endDate: string | null;
+  readonly maxTokens: number;
+  readonly weeks: AppUsageHeatmapWeek[];
+};
+
+export type AppUsageSummary = {
+  readonly totalTokens: number;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly reasoningTokens: number;
+  readonly cacheCreationTokens: number;
+  readonly cacheReadTokens: number;
+  readonly cacheHitRate: number;
+  readonly totalSessions: number;
+  readonly totalTurns: number;
+  readonly modelRequestCount?: number;
+  readonly toolCallCount: number;
+  readonly toolErrorRate: number;
+  readonly modelErrorRate: number;
+  readonly avgTimeToFirstTokenMs: number | null;
+  readonly avgTurnDurationMs: number | null;
+  readonly activeDays: number;
+  readonly currentStreakDays: number;
+  readonly longestSessionMs: number;
+  readonly longestStreakDays: number;
+  readonly peakDayTokens: number;
+  readonly favoriteModel: { readonly modelId: string | null; readonly totalTokens: number; readonly share: number } | null;
+};
+
+export type AppUsageModel = {
+  readonly modelId: string | null;
+  readonly totalTokens: number;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly requestCount: number;
+  readonly share: number;
+};
+
+export type AppUsageTool = {
+  readonly toolName: string;
+  readonly callCount: number;
+  readonly errorCount: number;
+  readonly errorRate: number;
+  readonly avgDurationMs: number | null;
+};
+
+export type AppUsageSnapshot = {
+  readonly range: AppUsageRange;
+  readonly generatedAt: number;
+  readonly timeZone: string;
+  readonly source: 'agent-db';
+  readonly summary: AppUsageSummary;
+  readonly heatmap: AppUsageHeatmap;
+  readonly dailyModelUsage: Array<{
+    readonly date: string;
+    readonly models: Array<{ readonly modelId: string | null; readonly totalTokens: number }>;
+  }>;
+  readonly models: AppUsageModel[];
+  readonly tools: AppUsageTool[];
+};
+
+/** Map the dashboard's day pill to ZCode's AppUsageRange. */
+export function appUsageRange(days: number | null): AppUsageRange {
+  if (days === 7) return '7d';
+  if (days === 30) return '30d';
+  return 'all';
+}
+
+/** Flatten the heatmap's padded weeks into real calendar cells. */
+export function heatmapCells(heatmap: AppUsageHeatmap | null | undefined): AppUsageHeatmapCell[] {
+  if (!heatmap) return [];
+  return heatmap.weeks.flatMap((week) => week.days.filter((day): day is AppUsageHeatmapCell => day !== null));
+}
+
+/** Rhythm from canonical heatmap cells, reusing the one streak algorithm. */
+export function usageRhythmFromHeatmap(heatmap: AppUsageHeatmap | null | undefined): UsageRhythm {
+  return usageRhythm(heatmapCells(heatmap).map((cell) => ({
+    key: cell.date,
+    input_tokens: cell.totalTokens,
+    output_tokens: 0,
+  })));
+}

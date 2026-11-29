@@ -8,5 +8,7 @@ describe('dependency check settings panel', () => {
     expect(html).toContain('开始检查');
     expect(html).toContain('只看不改');
     expect(html).toContain('使用内置 Node');
+    expect(html).toContain('预装工具');
+    expect(html).toContain('自动预装缺失工具');
   });
 });

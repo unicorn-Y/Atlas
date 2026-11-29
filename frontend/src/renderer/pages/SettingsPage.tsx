@@ -12,6 +12,10 @@ import ReasoningStages from './models/ReasoningStages';
 import { cn } from '../ui/cn';
 import styles from '../App.module.css';
 import ModelCatalogPreferencesPanel, { type ModelCatalogPreferences } from '../components/settings/ModelCatalogPreferencesPanel';
+import ModelConfigSelect from '../components/ModelConfigSelect';
+import ModelCapabilityEditor, { type ModelCapabilityPatch } from '../components/modelConfig/ModelCapabilityEditor';
+import ModelConfigRulesPanel from '../components/modelConfig/ModelConfigRulesPanel';
+import CustomProviderPanel from '../components/modelConfig/CustomProviderPanel';
 import WslSessionPolicyPanel from '../components/settings/WslSessionPolicyPanel';
 
 export const STATUS_BAR_ITEMS = localizeTable([
@@ -96,6 +100,7 @@ export default function SettingsPage(props: SettingsPageProps) {
   const [cycleModels, setCycleModels] = useState<string[]>(readModelCycle);
   const [editingModelId, setEditingModelId] = useState<string | null>(null);
   const [deletingModelId, setDeletingModelId] = useState<string | null>(null);
+  const [capabilityModelId, setCapabilityModelId] = useState('');
   const [parallelLimit, setParallelLimit] = useState(String(props.subagentMaxConcurrent));
   useEffect(() => setParallelLimit(String(props.subagentMaxConcurrent)), [props.subagentMaxConcurrent]);
 
@@ -183,6 +188,14 @@ export default function SettingsPage(props: SettingsPageProps) {
   const editingModel = editingModelId ? props.models.find((model) => model.id === editingModelId) ?? null : null;
   const subagentSelectedModel = props.subagentDefaultModel || props.selectedModel;
   const subagentModelOptions = orderedModels.filter((model) => !hiddenModelIds.has(model.id) || model.id === subagentSelectedModel);
+  const capabilityModel = orderedModels.find((model) => model.id === capabilityModelId)
+    ?? props.models.find((model) => model.id === props.selectedModel)
+    ?? props.models[0]
+    ?? null;
+
+  const saveModelCapabilities = async (modelId: string, patch: ModelCapabilityPatch) => props.onUpdateModel(modelId, {
+    capabilities: patch as unknown as NonNullable<CustomModelUpdateRequest['capabilities']>,
+  });
 
   const saveProvider = async (event: FormEvent) => {
     event.preventDefault();
@@ -278,6 +291,26 @@ export default function SettingsPage(props: SettingsPageProps) {
     </section>}
 
     <section className={styles.settingsCard}>
+      <CustomProviderPanel apiBaseUrl={props.apiBaseUrl} providers={props.providers} onChanged={props.onLoadProviders} />
+    </section>
+
+    <section className={styles.settingsCard}>
+      <div className={styles.settingsCardHeading}><h2>{t(`模型能力`)}</h2><span className="text-[11.5px] text-fg-3">{t(`多模态与结构化输出`)}</span></div>
+      <p className="mb-3 text-[12px] text-fg-2">{t(`选择模型查看并编辑输入格式（文本、图片、视频、音频、PDF）与结构化输出能力。内置模型的能力来自服务商元数据；自定义模型可在此覆盖。`)}</p>
+      {props.models.length
+        ? <>
+          <ModelConfigSelect models={orderedModels} providers={props.providers} value={capabilityModel?.id ?? ''} onChange={setCapabilityModelId} label={t('选择要配置能力的模型')} />
+          {capabilityModel && <div className="mt-4 border-t border-line pt-4">
+            {capabilityModel.custom === true
+              ? <ModelCapabilityEditor key={`capability-${capabilityModel.id}`} model={capabilityModel} busy={props.busy} disabled={!props.connected}
+                  onSave={(patch) => saveModelCapabilities(capabilityModel.id, patch)} />
+              : <p className="m-0 text-[12px] text-fg-3">{t(`内置模型 ${capabilityModel.name ?? capabilityModel.id} 的能力只读；创建自定义模型后可编辑。`)}</p>}
+          </div>}
+        </>
+        : <p className="m-0 text-[12px] text-fg-3">{t(`当前没有已登记模型。`)}</p>}
+    </section>
+
+    <section className={styles.settingsCard}>
       <h2>{t(`用户`)}</h2>
       <form className={styles.settingsForm} onSubmit={(event) => { event.preventDefault(); props.onSaveUsername(username); }}>
         <label>{t("用户名")}<input value={username} onChange={(event) => setUsername(event.target.value)} placeholder="User" /></label>
@@ -368,6 +401,7 @@ export default function SettingsPage(props: SettingsPageProps) {
         : <div className={styles.settingsError} role="status"><p className="m-0">{t(`连接测试失败`)}</p><details className="mt-1"><summary className="cursor-pointer">{t(`查看错误详情`)}</summary><pre className="mt-1 mb-0 max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-[11.5px]">{props.connectionTest.message}</pre></details></div>)}
     </section>
     <section className={styles.settingsCard}><ModelCatalogPreferencesPanel apiBaseUrl={props.apiBaseUrl} onPreferencesChange={setModelCatalogPreferences} /></section>
+    <section className={styles.settingsCard}><ModelConfigRulesPanel apiBaseUrl={props.apiBaseUrl} /></section>
     {editingModel && <section className={styles.settingsCard} aria-label={t("编辑模型")}>
       <div className={styles.settingsCardHeading}><h2>{t(`编辑模型：${editingModel.name ?? editingModel.id}`)}</h2><button type="button" className={styles.quietButton} onClick={() => setEditingModelId(null)}><X size={14} />{t("取消编辑")}</button></div>
       <ModelForm key={`edit-${editingModel.id}`} model={editingModel} busy={props.busy} disabled={!props.connected} submitLabel={t("保存修改")} onSubmit={saveEdit} />

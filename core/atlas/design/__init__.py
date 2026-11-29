@@ -2,6 +2,13 @@
 
 from .audit import audit_project
 from .element_inspector import build_css_selector, inspect_element
+from .page_runtime import (
+    DESIGN_RUNTIME_VERSION,
+    MESSAGE_TYPES,
+    build_page_runtime_script,
+    runtime_descriptor,
+    validate_design_message,
+)
 from .page_signals import (
     SignalStore,
     clear_session,
@@ -23,11 +30,16 @@ from .tokens_importer import import_design_tokens
 __all__ = [
     "SignalStore",
     "SourceEditError",
+    "DESIGN_RUNTIME_VERSION",
+    "MESSAGE_TYPES",
     "apply_source_edits",
     "audit_project",
     "build_css_selector",
+    "build_page_runtime_script",
     "clear_session",
     "import_design_tokens",
+    "runtime_descriptor",
+    "validate_design_message",
     "ingest_signals",
     "inspect_element",
     "plan_source_edits",

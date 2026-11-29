@@ -252,6 +252,31 @@ async def test_plugin_agents_reach_shared_agent_discovery(
     assert "audit:auditor" in names
 
 
+async def test_agent_types_support_search_and_pagination(monkeypatch) -> None:
+    definitions = [
+        {"name": f"agent-{index}", "description": f"worker {index}", "source": "user", "tools": ["Read"]}
+        for index in range(7)
+    ]
+    monkeypatch.setattr("atlas.agent.definitions.list_agent_types", lambda *_args, **_kwargs: definitions)
+
+    transport = ASGITransport(app=server.app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        page = await client.get("/api/agents/types", params={"limit": 2, "offset": 1})
+        searched = await client.get("/api/agents/types", params={"q": "worker 5", "limit": 10})
+
+    assert page.status_code == 200
+    body = page.json()
+    assert body["total"] == 7
+    assert body["limit"] == 2
+    assert body["offset"] == 1
+    assert [item["name"] for item in body["types"]] == ["agent-1", "agent-2"]
+
+    assert searched.status_code == 200
+    searched_body = searched.json()
+    assert searched_body["total"] == 1
+    assert searched_body["types"][0]["name"] == "agent-5"
+
+
 # ---------------------------------------------------------------------------
 # E6: external import endpoints
 # ---------------------------------------------------------------------------

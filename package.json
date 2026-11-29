@@ -13,6 +13,12 @@
     "build": "npm --prefix frontend run build",
     "dev:desktop": "npm --prefix frontend run dev",
     "dist:win": "npm --prefix frontend run dist:win",
+    "typecheck": "npm --prefix frontend run typecheck",
+    "test:frontend": "npm --prefix frontend test",
+    "check:schema": "python scripts/ci/check_sqlite_schema.py",
+    "check:architecture": "python scripts/ci/architecture_check.py",
+    "check:quality": "npm run check:schema && npm run check:architecture",
+    "test:backend:affected": "python scripts/ci/affected_pytest.py --run",
     "start": "pm2 start ecosystem.config.js",
     "stop": "pm2 stop atlas-backend"
   },

@@ -147,6 +147,7 @@ def _make_tool(server: str, descriptor: McpToolDescriptor) -> Any:
             input_schema=dict(descriptor.input_schema),
             server_name=server,
             read_only=bool(descriptor.read_only),
+            meta=dict(descriptor.meta),
         )
     return SimpleNamespace(
         name=descriptor.name,
@@ -154,6 +155,7 @@ def _make_tool(server: str, descriptor: McpToolDescriptor) -> Any:
         input_schema=dict(descriptor.input_schema),
         server_name=server,
         read_only=bool(descriptor.read_only),
+        meta=dict(descriptor.meta),
         qualified_name=f"{server}__{descriptor.name}",
         to_openai_tool=lambda: {
             "type": "function",

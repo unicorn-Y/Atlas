@@ -264,6 +264,50 @@ describe('desktop IPC: file drag validation', () => {
   });
 });
 
+describe('desktop IPC: open file in editor', () => {
+  it('validates and opens an SSH Remote URI through the OS protocol handler', async () => {
+    const win = mainWindow();
+    await expect(invoke(
+      'platform:open-file-in-editor', trusted(win), 'vscode',
+      'ssh://build-host/srv/app', 'src/main.ts',
+      'vscode-remote://ssh-remote+build-host/srv/app/src/main.ts',
+    )).resolves.toBeUndefined();
+    expect(mocks.shell.openExternal).toHaveBeenCalledWith('vscode://vscode-remote/ssh-remote+build-host/srv/app/src/main.ts');
+  });
+
+  it('rejects URIs that target another host or file, and editors without remote support', async () => {
+    const win = mainWindow();
+    await expect(invoke(
+      'platform:open-file-in-editor', trusted(win), 'vscode',
+      'ssh://build-host/srv/app', 'src/main.ts',
+      'vscode-remote://ssh-remote+other-host/srv/app/src/main.ts',
+    )).rejects.toThrow('远程编辑器链接与工作区主机不匹配');
+    await expect(invoke(
+      'platform:open-file-in-editor', trusted(win), 'vscode',
+      'ssh://build-host/srv/app', 'src/main.ts',
+      'vscode-remote://ssh-remote+build-host/srv/app/src/other.ts',
+    )).rejects.toThrow('远程编辑器链接与目标文件不匹配');
+    await expect(invoke(
+      'platform:open-file-in-editor', trusted(win), 'zed',
+      'ssh://build-host/srv/app', 'src/main.ts',
+      'vscode-remote://ssh-remote+build-host/srv/app/src/main.ts',
+    )).rejects.toThrow('该编辑器不支持通过 SSH Remote 打开远程文件');
+    expect(mocks.shell.openExternal).not.toHaveBeenCalled();
+  });
+
+  it('keeps remote URIs out of local workspaces and requires one for ssh workspaces', async () => {
+    const win = mainWindow();
+    await expect(invoke(
+      'platform:open-file-in-editor', trusted(win), 'vscode',
+      'C:\\repo', 'C:\\repo\\a.ts', 'vscode-remote://ssh-remote+build-host/C:/repo/a.ts',
+    )).rejects.toThrow('本地工作区不能使用远程编辑器链接');
+    await expect(invoke(
+      'platform:open-file-in-editor', trusted(win), 'vscode',
+      'ssh://build-host/srv/app', 'a.ts',
+    )).rejects.toThrow('远程工作区需要提供远程编辑器链接');
+  });
+});
+
 describe('desktop IPC: update channel switching', () => {
   it('reports the packaged channel, applies a switch, persists it and broadcasts the final state', async () => {
     const win = mainWindow();

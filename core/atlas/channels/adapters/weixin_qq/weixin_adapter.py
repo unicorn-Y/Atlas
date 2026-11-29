@@ -106,6 +106,31 @@ class WeixinAdapter(ChannelAdapter):
     max_message_length = DEFAULT_MAX_MESSAGE_LENGTH
     max_reply_messages = MAX_REPLY_MESSAGES
 
+    @classmethod
+    def capabilities(cls) -> dict[str, Any]:
+        return {
+            "inbound": True, "outbound": True, "attachments": False,
+            "groups": False, "mentions": False,
+            "reply_granularity": [
+                "assistantChanges", "assistantToolcallsChanges", "summaryChanges",
+            ],
+            "threads": False, "streaming_cards": False,
+            "registration": "weixin_qr",
+            "chunking": "utf8_bytes",
+            "max_message_length": DEFAULT_MAX_MESSAGE_LENGTH,
+            "delivery": "customer_service_api",
+        }
+
+    def health(self) -> dict[str, Any]:
+        """Adapter health for the provider catalog (no secret values)."""
+        return {
+            "state": "running" if self._running else "stopped",
+            "running": self._running,
+            "aes": self._crypt is not None,
+            "access_tokens_cached": len(self._access_tokens),
+            "callback": "mode=callback",
+        }
+
     def __init__(self, config: dict[str, Any], dispatcher) -> None:
         super().__init__(config, dispatcher)
         self.app_id = str(config.get("app_id") or "")

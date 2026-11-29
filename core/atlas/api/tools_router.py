@@ -20,6 +20,7 @@ from datetime import UTC, datetime
 import asyncio
 import os
 import secrets
+import threading
 from pathlib import Path
 
 from fastapi import Request, WebSocket, WebSocketDisconnect
@@ -420,6 +421,54 @@ async def list_mcp_servers(
     return {"servers": servers}
 
 
+@router.get("/api/mcp/cua")
+async def get_cua_mcp_status(
+    services: Annotated[AppServices, Depends(get_app_services)],
+) -> dict[str, Any]:
+    """ZCode-compatible Computer Use MCP status and per-server trust decisions.
+
+    Reads ``[mcp.cua]`` and the configured server specs afresh (no server is
+    started), so the caller sees why a ``zcode-cua`` spec was disabled: an
+    official section is required, the trusted host must be listed, and the
+    three-variable broker environment must be complete.
+    """
+    from atlas.mcp.cua_auth import is_cua_mcp_spec
+    from atlas.mcp.startup import load_server_specs
+
+    try:
+        loaded = await asyncio.to_thread(load_server_specs)
+    except (OSError, RuntimeError, ValueError, TypeError, ImportError) as exc:
+        raise HTTPException(status_code=503, detail=f"CUA MCP policy unavailable: {exc}") from exc
+    status = dict(getattr(loaded, "cua", {}) or {})
+    status["cua_specs"] = [
+        {
+            "name": spec.name,
+            "enabled": bool(getattr(spec, "enabled", False)),
+            "owner": getattr(spec, "owner", None),
+            "env_keys": [
+                key for key in ("ZCODE_CUA_BROKER_SOCKET", "ZCODE_CUA_PLUGIN_AUTHORITY",
+                                "ZCODE_CUA_NODE_REPL_HOST")
+                if key in dict(getattr(spec, "env", {}) or {})
+            ],
+        }
+        for spec in loaded.specs
+        if is_cua_mcp_spec(spec)
+    ]
+    status["skipped"] = {
+        name: reason for name, reason in loaded.skipped.items()
+        if name in {spec.name for spec in loaded.specs if is_cua_mcp_spec(spec)}
+    }
+    manager = _service("mcp_manager", services)
+    if manager is not None:
+        names = getattr(manager, "list_servers", None)
+        if callable(names):
+            status["connected_cua_servers"] = [
+                name for name in names()
+                if name in {spec.name for spec in loaded.specs if is_cua_mcp_spec(spec)}
+            ]
+    return status
+
+
 @router.get("/api/runtime/dependency-check")
 async def check_runtime_dependencies(
     services: Annotated[AppServices, Depends(get_app_services)],
@@ -729,3 +778,166 @@ async def reconnect_failed_mcp_servers(
     return {"selected": len(selected), "succeeded": sum(bool(row["ok"]) for row in results),
             "failed": sum(not row["ok"] for row in results), "results": results,
             "concurrency_limit": 3}
+
+
+# ---------------------------------------------------------------------------
+# Preinstalled runtime tools (/api/tools/preinstalled)
+# ---------------------------------------------------------------------------
+
+_PREINSTALLED_MANAGERS: dict[str, Any] = {}
+_PREINSTALLED_MANAGERS_LOCK = threading.Lock()
+_PREINSTALLED_TASKS: set[asyncio.Task[Any]] = set()
+
+
+def _preinstalled_data_root() -> Path:
+    """Resolve the live data root on every call (tests and desktop both move it)."""
+    configured = os.environ.get("ATLAS_DATA_DIR", "").strip()
+    if configured:
+        return Path(configured).expanduser().resolve()
+    from atlas.config import DATA_ROOT
+
+    return DATA_ROOT
+
+
+def _get_preinstalled_manager() -> Any:
+    from atlas.tools.preinstalled import PreinstalledToolsManager
+
+    root = _preinstalled_data_root()
+    key = str(root)
+    with _PREINSTALLED_MANAGERS_LOCK:
+        manager = _PREINSTALLED_MANAGERS.get(key)
+        if manager is None:
+            manager = PreinstalledToolsManager(root)
+            _PREINSTALLED_MANAGERS[key] = manager
+        return manager
+
+
+def _preinstalled_http_error(exc: Exception) -> HTTPException:
+    from atlas.tools.preinstalled import (
+        ToolBusyError,
+        ToolNotFoundError,
+        UnsupportedToolError,
+    )
+
+    if isinstance(exc, ToolNotFoundError):
+        status_code = 404
+    elif isinstance(exc, (ToolBusyError, UnsupportedToolError)):
+        status_code = 409
+    else:
+        status_code = 500
+    return HTTPException(status_code=status_code, detail=str(exc))
+
+
+def _schedule_preinstalled_operation(manager: Any, name: str, action: str) -> dict[str, Any]:
+    """Create the operation record first, then run it in a worker thread."""
+    from atlas.tools.preinstalled.manager import PreinstalledToolError
+
+    operation = manager.create_operation(name, action)
+    operation_id = str(operation["operation_id"])
+
+    async def run() -> None:
+        try:
+            worker = getattr(manager, action)
+            await asyncio.to_thread(worker, name, operation_id=operation_id)
+        except PreinstalledToolError:
+            # The manager already wrote the failure onto the operation record.
+            return
+        except Exception:  # noqa: BLE001 — background failures must not kill the task silently
+            log.exception("preinstalled.operation_failed", tool=name, action=action)
+
+    task = asyncio.create_task(run())
+    _PREINSTALLED_TASKS.add(task)
+    task.add_done_callback(_PREINSTALLED_TASKS.discard)
+    return operation
+
+
+def _start_auto_installs(manager: Any) -> None:
+    """Queue missing tools once when the auto-preinstall preference is on."""
+    from atlas.tools.preinstalled.manager import PreinstalledToolError
+
+    for tool in manager.status()["tools"]:
+        if not tool.get("supported") or tool.get("status") != "not-installed":
+            continue
+        latest = manager.latest_operation(str(tool["name"]))
+        if latest is not None and latest.get("action") == "install":
+            # A prior automatic attempt failed; do not hammer it on every list call.
+            continue
+        try:
+            _schedule_preinstalled_operation(manager, str(tool["name"]), "install")
+        except PreinstalledToolError:
+            continue
+
+
+@router.get("/api/tools/preinstalled")
+async def list_preinstalled_tools() -> dict[str, Any]:
+    """Snapshot tool state, disk usage and in-flight operation progress."""
+    manager = _get_preinstalled_manager()
+    if manager.auto_install_enabled():
+        _start_auto_installs(manager)
+    snapshot = manager.status()
+    from atlas.tools.preinstalled.env import agent_path_injection
+
+    snapshot["agent_path"] = agent_path_injection(data_root=_preinstalled_data_root())
+    return snapshot
+
+
+@router.post("/api/tools/preinstalled/{name}/install", status_code=202)
+async def install_preinstalled_tool(name: str) -> dict[str, Any]:
+    manager = _get_preinstalled_manager()
+    try:
+        operation = _schedule_preinstalled_operation(manager, name, "install")
+    except Exception as exc:  # noqa: BLE001 — mapped to an HTTP error below
+        raise _preinstalled_http_error(exc) from exc
+    return {"operation": operation, "tool": manager.tool_status(name)}
+
+
+@router.post("/api/tools/preinstalled/{name}/remove", status_code=202)
+async def remove_preinstalled_tool(name: str) -> dict[str, Any]:
+    manager = _get_preinstalled_manager()
+    try:
+        operation = _schedule_preinstalled_operation(manager, name, "remove")
+    except Exception as exc:  # noqa: BLE001 — mapped to an HTTP error below
+        raise _preinstalled_http_error(exc) from exc
+    return {"operation": operation, "tool": manager.tool_status(name)}
+
+
+@router.post("/api/tools/preinstalled/{name}/verify")
+async def verify_preinstalled_tool(
+    name: str, payload: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    manager = _get_preinstalled_manager()
+    run_detection = True if payload is None else bool(payload.get("run_detection", True))
+    try:
+        return await asyncio.to_thread(manager.verify, name, run_detection=run_detection)
+    except Exception as exc:  # noqa: BLE001 — mapped to an HTTP error below
+        raise _preinstalled_http_error(exc) from exc
+
+
+@router.get("/api/tools/preinstalled/disk")
+async def preinstalled_tools_disk() -> dict[str, Any]:
+    manager = _get_preinstalled_manager()
+    return manager.disk_usage()
+
+
+@router.get("/api/tools/preinstalled/operations/{operation_id}")
+async def get_preinstalled_operation(operation_id: str) -> dict[str, Any]:
+    manager = _get_preinstalled_manager()
+    operation = manager.get_operation(operation_id)
+    if operation is None:
+        raise HTTPException(status_code=404, detail="找不到这个预装工具操作记录")
+    return operation
+
+
+class PreinstalledToolsSettingsPayload(BaseModel):
+    auto_install: bool
+
+
+@router.put("/api/tools/preinstalled/settings")
+async def update_preinstalled_tools_settings(
+    payload: PreinstalledToolsSettingsPayload,
+) -> dict[str, Any]:
+    manager = _get_preinstalled_manager()
+    manager.set_auto_install(payload.auto_install)
+    if payload.auto_install:
+        _start_auto_installs(manager)
+    return manager.status()

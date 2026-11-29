@@ -128,6 +128,26 @@ class ChannelAdapter(ABC):
         """Whether the optional SDK dependencies for this adapter are importable."""
         return True
 
+    @classmethod
+    def capabilities(cls) -> dict[str, Any]:
+        """Static feature advertisement used by the catalog/health surface.
+
+        Adapters that support richer reply behaviour (topic threads, streaming
+        cards, QR registration) override this classmethod; the default is the
+        minimum every channel provides.
+        """
+        return {
+            "inbound": True,
+            "outbound": True,
+            "attachments": False,
+            "groups": False,
+            "mentions": False,
+            "reply_granularity": ["final"],
+            "threads": False,
+            "streaming_cards": False,
+            "registration": "manual",
+        }
+
     @abstractmethod
     async def start(self) -> None:
         """Connect and begin delivering inbound events via the dispatcher."""

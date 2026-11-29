@@ -19,10 +19,14 @@ const desktopApiBaseUrl = typeof window === 'undefined' ? undefined : window.atl
 
 /** Extra context picked in the composer: @files from the workspace, #conversations, and quoted messages. */
 export interface ContextRefs { files: string[]; conversations: string[]; quotes?: string[] }
+/** One mention chip as persisted with a user message; mirrors Composer's MentionItem. */
+export interface ComposerMentionRef { kind: 'file' | 'conversation' | 'resource' | 'element' | 'quote'; id: string; label: string; hint?: string }
+/** Raw composer state (before @/quote text serialization) kept for historical edits. */
+export interface ComposerContextInput { text: string; mentions: ComposerMentionRef[] }
 /** One image/video the user sent, retained for the live user row (small inline copy or `atlas-attachment://` ref). */
 export interface PromptMedia { kind: 'image' | 'video'; url: string; name?: string; mime?: string }
 /** What the user sends: text, images (data URLs), other files, and referenced context. */
-export interface Outgoing { content: string; attachments: string[]; files: RunFile[]; /** Bounded media echo of this message; unlike `attachments`, survives slimPrompt. */ media?: PromptMedia[]; refs?: ContextRefs; /** Explicit $skill references for this message only. */ messageSkills?: string[]; /** One-off role for this message only. */ profileId?: string; /** Persistent agent that owns this run (run.start carries agent_id). */ agentId?: string }
+export interface Outgoing { content: string; attachments: string[]; files: RunFile[]; /** Bounded media echo of this message; unlike `attachments`, survives slimPrompt. */ media?: PromptMedia[]; refs?: ContextRefs; /** Raw composer text/mentions, persisted for later edits. */ composerText?: string; composerMentions?: ComposerMentionRef[]; /** Explicit $skill references for this message only. */ messageSkills?: string[]; /** One-off role for this message only. */ profileId?: string; /** Persistent agent that owns this run (run.start carries agent_id). */ agentId?: string }
 export interface QueuedMessage extends Outgoing {
   id: string;
   /** Run settings frozen when this item was queued. */
@@ -83,6 +87,8 @@ interface AtlasState extends PersistentSlice {
   creatingConversation: boolean;
   /** Workspace kept on the local-only blank conversation draft until its first message. */
   draftWorkspace: string | null;
+  /** Project that owns the current blank draft; keeps same-directory projects separate. */
+  draftProjectId: string | null;
   conversationMessages: Record<string, ConversationMessage[]>;
   /** 每个会话是否还有更早的历史消息（拉到没有更早的一页后变 false）。 */
   messagesHasEarlier: Record<string, boolean>;
@@ -138,7 +144,7 @@ interface AtlasState extends PersistentSlice {
   loadEarlier: (conversationId: string) => Promise<void>;
   createConversation: (title?: string) => Promise<void>;
   startProposedConversation: (title: string, prompt: string, parentConversationId: string) => Promise<string | null>;
-  beginConversationDraft: (workspace?: string | null) => void;
+  beginConversationDraft: (workspace?: string | null, projectId?: string | null) => void;
   setDraftWorkspace: (workspace: string | null) => void;
   selectModel: (model: string) => Promise<void>;
   applySkill: (name: string) => void;
@@ -157,7 +163,7 @@ interface AtlasState extends PersistentSlice {
   deleteCustomModel: (modelId: string) => Promise<boolean>;
   saveReasoningStages: (config: ReasoningStagesConfig) => Promise<void>;
   testModelConnection: (model?: string) => Promise<void>;
-  sendMessage: (content: string, attachments?: string[], files?: RunFile[], refs?: ContextRefs, profileId?: string, agentId?: string, messageSkills?: string[]) => Promise<void>;
+  sendMessage: (content: string, attachments?: string[], files?: RunFile[], refs?: ContextRefs, profileId?: string, agentId?: string, messageSkills?: string[], composer?: ComposerContextInput) => Promise<void>;
   createRun: (conversationId: string, title: string) => AgentRun;
   appendEvent: (event: AgentEvent) => void;
   getRun: (runId: string) => AgentRun | undefined;
@@ -190,7 +196,7 @@ interface AtlasState extends PersistentSlice {
   lockQueueEdit: (conversationId: string, itemId: string | null) => void;
   cancelQueueEdit: (conversationId: string) => void;
   sendQueuedNow: (conversationId: string, id: string) => Promise<void>;
-  sendNow: (content: string, attachments?: string[], files?: RunFile[], refs?: ContextRefs) => Promise<void>;
+  sendNow: (content: string, attachments?: string[], files?: RunFile[], refs?: ContextRefs, composer?: ComposerContextInput) => Promise<void>;
   steerQueued: (conversationId: string, id: string) => void;
   /** Hands a user-edited todo list to the Agent: steered into the running task, or sent as a new message once it ended. */
   submitTodos: (conversationId: string, todos: TodoItem[]) => boolean;
@@ -205,7 +211,7 @@ interface AtlasState extends PersistentSlice {
   setConversationUnread: (id: string, unread: boolean) => void;
   exportConversation: (id: string, format?: 'json' | 'jsonl' | 'html' | 'md', open?: boolean) => Promise<void>;
   setWorkspace: (conversationId: string, workspace: string | null) => void;
-  editMessage: (messageId: string, content: string) => Promise<void>;
+  editMessage: (messageId: string, content: string, attachments?: string[], files?: RunFile[], refs?: ContextRefs, composer?: ComposerContextInput, options?: { rewindFiles?: boolean }) => Promise<RewindResult | null>;
   /** Drop a message and everything after it; with `files`, also undo what those runs changed. Returns the rewind to redo. */
   rewindTo: (messageId: string, files: boolean) => Promise<RewindResult | null>;
   redoRewind: (conversationId: string, rewindId: string) => Promise<boolean>;
@@ -624,6 +630,7 @@ function readFollowUpMode(): FollowUpMode {
 const LEGACY_PINNED = 'atlas.conversations.pinned';
 const LEGACY_ARCHIVED = 'atlas.conversations.archived';
 const DRAFT_WORKSPACE = 'atlas.conversations.draft-workspace';
+const DRAFT_PROJECT = 'atlas.conversations.draft-project';
 const DRAFT_ID = 'atlas.conversations.draft-id';
 const CONVERSATION_MODELS = 'atlas.conversations.models';
 
@@ -685,7 +692,7 @@ export const useAtlasStore = create<AtlasState>((set, get) => {
     ...createPersistentSlice(set as unknown as SetPersistent, get as () => AtlasState),
     apiBaseUrl: backend.apiBaseUrl, providerBaseUrl: backend.apiBaseUrl, apiKeyConfigured: false, compressionModel: '', subagentsEnabled: true, subagentDefaultModel: '', subagentMaxConcurrent: 8, configLoaded: false, settingsBusy: false, connectionTest: null,
     mode: 'mock', connected: false, backendStarting: false, startupDetail: null, busy: false, paused: false, error: null, errorDetail: null,
-    model: '', models: [], providers: [], reasoningStages: { enabled: false, planning: 'high', execution: 'medium', verification: 'high' }, tools: [], conversations: [], conversationsLoading: false, loadingMessagesConversationId: null, creatingConversation: false, draftWorkspace: storageGet(DRAFT_WORKSPACE), conversationMessages: {}, messagesHasEarlier: {}, loadingEarlierConversationId: null, activeConversationId: '', conversationModels: (() => { try { const v = JSON.parse(storageGet(CONVERSATION_MODELS) ?? '{}'); return v && typeof v === 'object' ? v as Record<string, string> : {}; } catch { return {}; } })(),
+    model: '', models: [], providers: [], reasoningStages: { enabled: false, planning: 'high', execution: 'medium', verification: 'high' }, tools: [], conversations: [], conversationsLoading: false, loadingMessagesConversationId: null, creatingConversation: false, draftWorkspace: storageGet(DRAFT_WORKSPACE), draftProjectId: storageGet(DRAFT_PROJECT), conversationMessages: {}, messagesHasEarlier: {}, loadingEarlierConversationId: null, activeConversationId: '', conversationModels: (() => { try { const v = JSON.parse(storageGet(CONVERSATION_MODELS) ?? '{}'); return v && typeof v === 'object' ? v as Record<string, string> : {}; } catch { return {}; } })(),
     runs: [], activeRunId: null, artifacts: [], skills: [], capabilities: [], activeSkills: readList(ACTIVE_SKILLS),
     queue: {}, queuePaused: {}, queuePauseReason: {}, queueEditLocks: {}, queueEditDrafts: {}, pendingSteers: {}, followUpMode: readFollowUpMode(), nextRunMode: 'act', pendingRunOverrides: null, answers: {},
     unread: [], subtaskUnread: readSubtaskUnread(), pinned: [], archived: [], runPrompts: {},
@@ -825,11 +832,13 @@ export const useAtlasStore = create<AtlasState>((set, get) => {
       }
     },
 
-    beginConversationDraft: (workspace) => {
+    beginConversationDraft: (workspace, projectId) => {
       const nextWorkspace = workspace === undefined ? get().draftWorkspace : workspace;
+      const nextProject = projectId === undefined ? null : projectId;
       storageSet(DRAFT_ID, null);
       storageSet(DRAFT_WORKSPACE, nextWorkspace);
-      set({ activeConversationId: '', activeRunId: null, loadingMessagesConversationId: null, paused: false, error: null, errorDetail: null, draftWorkspace: nextWorkspace });
+      storageSet(DRAFT_PROJECT, nextProject);
+      set({ activeConversationId: '', activeRunId: null, loadingMessagesConversationId: null, paused: false, error: null, errorDetail: null, draftWorkspace: nextWorkspace, draftProjectId: nextProject });
     },
     setDraftWorkspace: (workspace) => {
       storageSet(DRAFT_ID, null);
@@ -865,11 +874,12 @@ export const useAtlasStore = create<AtlasState>((set, get) => {
         await backend.updateConversation(conversation.id, { workspace: draftWorkspace });
         conversation = { ...conversation, workspace: draftWorkspace };
         storageSet(DRAFT_WORKSPACE, null);
+        storageSet(DRAFT_PROJECT, null);
         storageSet(DRAFT_ID, null);
         set((state) => ({
           conversations: [conversation, ...state.conversations.filter((item) => item.id !== conversation.id)],
           conversationMessages: { ...state.conversationMessages, [conversation.id]: [] },
-          activeConversationId: conversation.id, activeRunId: null, paused: false, error: null, errorDetail: null, draftWorkspace: null,
+          activeConversationId: conversation.id, activeRunId: null, paused: false, error: null, errorDetail: null, draftWorkspace: null, draftProjectId: null,
         }));
       } catch (error) {
         fail(error, t("无法创建新对话"));
@@ -1243,7 +1253,7 @@ export const useAtlasStore = create<AtlasState>((set, get) => {
       return { runs, artifacts: state.artifacts.filter((artifact) => artifact.runId !== runId), activeRunId, runPrompts, pendingSteers, busy: runs.some((run) => !terminal.has(run.status)), paused: active?.status === 'paused' };
     }),
 
-    sendMessage: async (content, attachments = [], files = [], refs, profileId, agentId, messageSkills) => {
+    sendMessage: async (content, attachments = [], files = [], refs, profileId, agentId, messageSkills, composer) => {
       const pendingContext = get().pendingPluginContext;
       const base = content.trim() || (attachments.length || files.length ? '请查看附件。' : refs?.quotes?.length ? '请结合引用的消息回答。' : '');
       // A plugin page's updateModelContext applies to the next user message only.
@@ -1257,7 +1267,7 @@ export const useAtlasStore = create<AtlasState>((set, get) => {
       const state = get();
       const activeConversation = state.conversations.find((entry) => entry.id === state.activeConversationId);
       const editedDraft = state.queueEditDrafts[conversationId];
-      const item: QueuedMessage = { ...(editedDraft ?? {} as QueuedMessage), id: editedDraft?.id ?? crypto.randomUUID(), content: message, attachments: [...attachments], files: files.map((file) => ({ ...file })), model: editedDraft?.model ?? state.conversationModels[state.activeConversationId] ?? state.model, reasoningEffort: editedDraft?.reasoningEffort ?? state.reasoningEffort, permissionMode: editedDraft?.permissionMode ?? activeConversation?.permission_mode ?? 'full_access', runMode: editedDraft?.runMode ?? state.nextRunMode, ...(refs && (refs.files.length || refs.conversations.length || refs.quotes?.length) ? { refs: structuredClone(refs) } : editedDraft?.refs ? { refs: editedDraft.refs } : {}), ...(messageSkills?.length ? { messageSkills: [...new Set(messageSkills)] } : {}), ...(profileId ? { profileId } : {}), ...(agentId ? { agentId } : {}) };
+      const item: QueuedMessage = { ...(editedDraft ?? {} as QueuedMessage), id: editedDraft?.id ?? crypto.randomUUID(), content: message, attachments: [...attachments], files: files.map((file) => ({ ...file })), ...(composer && composer.text !== undefined ? { composerText: composer.text } : {}), ...(composer?.mentions?.length ? { composerMentions: composer.mentions } : {}), model: editedDraft?.model ?? state.conversationModels[state.activeConversationId] ?? state.model, reasoningEffort: editedDraft?.reasoningEffort ?? state.reasoningEffort, permissionMode: editedDraft?.permissionMode ?? activeConversation?.permission_mode ?? 'full_access', runMode: editedDraft?.runMode ?? state.nextRunMode, ...(refs && (refs.files.length || refs.conversations.length || refs.quotes?.length) ? { refs: structuredClone(refs) } : editedDraft?.refs ? { refs: editedDraft.refs } : {}), ...(messageSkills?.length ? { messageSkills: [...new Set(messageSkills)] } : {}), ...(profileId ? { profileId } : {}), ...(agentId ? { agentId } : {}) };
       // Every nonterminal run (planning/running/paused/waiting/approval) follows the selected
       // steer/redirect/queue policy; approval and input cards still use their dedicated reply actions.
       const running = activeRunFor(conversationId);
@@ -1389,14 +1399,14 @@ export const useAtlasStore = create<AtlasState>((set, get) => {
         set((state) => ({ ...errorPatch(error, '停止请求失败'), queue: { ...state.queue, [conversationId]: items }, queuePaused: { ...state.queuePaused, [conversationId]: true }, queuePauseReason: { ...state.queuePauseReason, [conversationId]: 'error' } }));
       }
     },
-    sendNow: async (content, attachments = [], files = [], refs) => {
+    sendNow: async (content, attachments = [], files = [], refs, composer) => {
       const message = content.trim() || (attachments.length || files.length ? '请查看附件。' : refs?.quotes?.length ? '请结合引用的消息回答。' : '');
       if (!message) return;
       const conversationId = get().activeConversationId;
-      if (!conversationId || !activeRunFor(conversationId)) { await get().sendMessage(message, attachments, files, refs); return; }
+      if (!conversationId || !activeRunFor(conversationId)) { await get().sendMessage(message, attachments, files, refs, undefined, undefined, undefined, composer); return; }
       const state = get();
       const activeConversation = state.conversations.find((entry) => entry.id === conversationId);
-      const item: QueuedMessage = { id: crypto.randomUUID(), content: message, attachments: [...attachments], files: files.map((file) => ({ ...file })), model: state.conversationModels[conversationId] ?? state.model, reasoningEffort: state.reasoningEffort, permissionMode: activeConversation?.permission_mode ?? 'full_access', runMode: state.nextRunMode,
+      const item: QueuedMessage = { id: crypto.randomUUID(), content: message, attachments: [...attachments], files: files.map((file) => ({ ...file })), ...(composer && composer.text !== undefined ? { composerText: composer.text } : {}), ...(composer?.mentions?.length ? { composerMentions: composer.mentions } : {}), model: state.conversationModels[conversationId] ?? state.model, reasoningEffort: state.reasoningEffort, permissionMode: activeConversation?.permission_mode ?? 'full_access', runMode: state.nextRunMode,
         ...(refs && (refs.files.length || refs.conversations.length || refs.quotes?.length) ? { refs } : {}) };
       set((state) => ({ queue: { ...state.queue, [conversationId]: [item, ...(state.queue[conversationId] ?? [])] },
         queuePaused: { ...state.queuePaused, [conversationId]: false }, queuePauseReason: { ...state.queuePauseReason, [conversationId]: undefined } }));
@@ -1550,18 +1560,27 @@ export const useAtlasStore = create<AtlasState>((set, get) => {
       if (workspace) get().setConversationSettings(conversationId, { workspace });
       else patchConversation(conversationId, { workspace });
     },
-    editMessage: async (messageId, content) => {
+    editMessage: async (messageId, content, attachments = [], files = [], refs, composer, options) => {
       const conversationId = get().activeConversationId;
-      if (!conversationId || activeRunFor(conversationId) || !content.trim()) return;
+      const hasRefs = Boolean(refs && (refs.files.length || refs.conversations.length || refs.quotes?.length));
+      if (!conversationId || activeRunFor(conversationId)
+          || (!content.trim() && !attachments.length && !files.length && !hasRefs)) return null;
       try {
-        await backend.truncateConversation(conversationId, messageId);
+        // Editing normally truncates the old turn. With `rewindFiles`, the same
+        // operation goes through the rewind endpoint so the workspace returns to
+        // the checkpoint of the edited turn before the replacement run starts.
+        const rewind = options?.rewindFiles
+          ? await backend.rewindConversation(conversationId, messageId, true)
+          : null;
+        if (!rewind) await backend.truncateConversation(conversationId, messageId);
         set((state) => {
           const messages = state.conversationMessages[conversationId] ?? [];
           const cut = messages.findIndex((message) => message.id === messageId);
           return { conversationMessages: { ...state.conversationMessages, [conversationId]: cut >= 0 ? messages.slice(0, cut) : messages }, activeRunId: null };
         });
-        await get().sendMessage(content);
-      } catch (error) { set(errorPatch(error, '没能修改这条消息')); }
+        await get().sendMessage(content, attachments, files, refs, undefined, undefined, undefined, composer);
+        return rewind;
+      } catch (error) { set(errorPatch(error, '没能修改这条消息')); return null; }
     },
     rewindTo: async (messageId, files) => {
       const conversationId = get().activeConversationId;
@@ -1867,6 +1886,8 @@ async function startRun(conversationId: string, item: QueuedMessage) {
     ...(item.refs?.files.length ? { context_files: item.refs.files } : {}),
     ...(item.refs?.conversations.length ? { context_conversations: item.refs.conversations } : {}),
     ...(item.refs?.quotes?.length ? { quoted_message_ids: item.refs.quotes } : {}),
+    ...(item.composerText !== undefined ? { composer_text: item.composerText } : {}),
+    ...(item.composerMentions?.length ? { composer_mentions: item.composerMentions } : {}),
   } as Parameters<typeof backend.startRun>[0];
   const ledgerWorkspace = workspace ?? '(no-workspace)';
   recordPendingCommand({ commandId: item.id, workspace: ledgerWorkspace, kind: 'input', summary: content, payload: { conversationId, content, refs: item.refs ?? null, attachments: attachments.map((name) => ({ name })) } });

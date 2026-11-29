@@ -287,6 +287,60 @@ def test_attachment_size_and_count_limits(client: TestClient, data_root, monkeyp
     assert "最多" in over_limit.json()["detail"]
 
 
+def test_comments_and_events_form_a_durable_timeline(client: TestClient) -> None:
+    ticket_id = _create(client).json()["id"]
+
+    created = client.get(f"/api/feedback/tickets/{ticket_id}/events")
+    assert created.status_code == 200
+    assert [item["kind"] for item in created.json()["items"]] == ["created"]
+    assert created.json()["items"][0]["to_status"] == "open"
+
+    added = client.post(
+        f"/api/feedback/tickets/{ticket_id}/comments",
+        json={"body": "补充复现步骤。", "author": "user"},
+    )
+    assert added.status_code == 201, added.text
+    comment = added.json()
+    assert comment["ticket_id"] == ticket_id
+    assert comment["body"] == "补充复现步骤。"
+
+    listed = client.get(f"/api/feedback/tickets/{ticket_id}/comments")
+    assert listed.status_code == 200
+    assert listed.json()["count"] == 1
+    assert listed.json()["items"][0]["id"] == comment["id"]
+
+    moved = client.put(
+        f"/api/feedback/tickets/{ticket_id}", json={"status": "in_progress"}
+    )
+    assert moved.status_code == 200
+    events = client.get(f"/api/feedback/tickets/{ticket_id}/events").json()["items"]
+    assert [item["kind"] for item in events] == ["created", "comment", "status"]
+    status_event = events[-1]
+    assert status_event["from_status"] == "open"
+    assert status_event["to_status"] == "in_progress"
+    # A comment refreshes the ticket's activity timestamp without changing status.
+    assert moved.json()["updated_at"] >= comment["created_at"]
+
+    assert (
+        client.post(
+            f"/api/feedback/tickets/{ticket_id}/comments", json={"body": "   "}
+        ).status_code
+        == 422
+    )
+
+
+def test_comment_events_and_attachments_reject_missing_ticket(client: TestClient) -> None:
+    missing = "ft_00000000000000000000000000000000"
+    assert client.get(f"/api/feedback/tickets/{missing}/comments").status_code == 404
+    assert client.get(f"/api/feedback/tickets/{missing}/events").status_code == 404
+    assert (
+        client.post(
+            f"/api/feedback/tickets/{missing}/comments", json={"body": "hello"}
+        ).status_code
+        == 404
+    )
+
+
 def test_delete_returns_the_removed_ticket(client: TestClient) -> None:
     ticket_id = _create(client).json()["id"]
     deleted = client.delete(f"/api/feedback/tickets/{ticket_id}")

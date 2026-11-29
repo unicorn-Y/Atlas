@@ -406,6 +406,78 @@ def _stop_runtime(site_id: str) -> bool:
     return True
 
 
+@router.get("/{site_id}/status")
+async def site_deploy_status(site_id: str) -> dict[str, Any]:
+    """Local deploy state: version, published copy, runtime and hosted file count."""
+    site = _site(site_id)
+    settings = _settings()
+    published_version = site.get("published_version")
+    hosted_root = None
+    hosted_files = 0
+    if settings.get("target_root") and published_version:
+        root = Path(str(settings["target_root"])).expanduser().resolve()
+        candidate = root / site_id
+        if candidate.parent == root and candidate.is_dir():
+            hosted_root = str(candidate)
+            hosted_files = sum(1 for path in candidate.rglob("*") if path.is_file())
+    return {
+        "site_id": site_id,
+        "title": site.get("title"),
+        "local_version": int(site.get("version") or 0),
+        "published_version": int(published_version) if published_version else None,
+        "deployed": bool(published_version and hosted_root),
+        "in_sync": bool(published_version and int(published_version) == int(site.get("version") or 0)),
+        "share_url": site.get("share_url"),
+        "published_at": site.get("published_at"),
+        "hosted_root": hosted_root,
+        "hosted_files": hosted_files,
+        "runtime": _runtime_info(site_id),
+        "pages": list(site.get("pages") or []),
+        "version_stats": site.get("version_stats"),
+    }
+
+
+@router.post("/{site_id}/unpublish")
+async def unpublish_site(site_id: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Take the published copy offline while keeping every local version.
+
+    The hosting directory is removed only when it is exactly
+    ``<target_root>/<site_id>``; a mismatched path is never deleted.
+    """
+    site = _site(site_id)
+    settings = _settings()
+    body = body or {}
+    if body.get("confirmed") is not True:
+        raise HTTPException(status_code=428, detail="下线会删除托管目录中的站点副本，请明确确认")
+    published_version = site.get("published_version")
+    removed = False
+    if settings.get("target_root"):
+        root = Path(str(settings["target_root"])).expanduser().resolve()
+        candidate = root / site_id
+        if candidate.parent == root and candidate.exists():
+            if candidate.is_symlink() or any(
+                parent.is_symlink() for parent in candidate.parents if parent.exists()
+            ):
+                raise HTTPException(status_code=422, detail="托管目录包含符号链接，拒绝删除")
+            shutil.rmtree(candidate)
+            removed = True
+    with _lock:
+        records = _records()
+        current = records.get(site_id)
+        if not isinstance(current, dict):
+            raise HTTPException(status_code=404, detail="站点不存在")
+        current = {
+            **current, "published_version": None, "published_at": None,
+            "share_url": None, "updated_at": datetime.now(UTC).isoformat(),
+        }
+        records[site_id] = current
+        _write_json(_records_path(), records)
+    return {
+        "site": current, "unpublished_version": int(published_version) if published_version else None,
+        "removed": removed, "local_version": int(current.get("version") or 0),
+    }
+
+
 @router.post("/{site_id}/run")
 async def run_site(site_id: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
     site = _site(site_id)

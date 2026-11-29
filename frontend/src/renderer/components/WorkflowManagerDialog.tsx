@@ -1,13 +1,16 @@
 import { t } from '../services/i18n';
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../services/api';
+import { useAtlasStore } from '../store/useAtlasStore';
 import { Button } from '../ui/Button';
 import { Dialog } from '../ui/Dialog';
+import WorkflowRunPanel from './WorkflowRunPanel';
 
 type Step = { id: string; title: string; goal: string; depends_on: string[]; acceptance: string[] };
 type Template = { id: string; name: string; goal: string; steps: Step[]; builtin?: boolean };
 type Node = { id: string; title?: string; goal: string; status: string; output?: string | null; error?: string | null; metadata?: Record<string, unknown> };
-type Run = { workflow_id: string; status: string; created_at: string; updated_at: string; graph: { goal: string; nodes: Node[] }; events: Array<{ sequence?: number; timestamp?: string; type?: string; node_id?: string; message?: string; payload?: Record<string, unknown> }> };
+type Run = { workflow_id: string; status: string; created_at: string; updated_at: string; graph: { goal: string; nodes: Node[]; args?: Record<string, unknown> }; events: Array<{ sequence?: number; timestamp?: string; type?: string; node_id?: string; message?: string; payload?: Record<string, unknown> }> };
+type SavedDefinition = { name: string; description: string; whenToUse?: string; scope: string; path: string; args?: Record<string, { type: string; required?: boolean; default?: unknown }> };
 
 const emptyBlueprint = (): Template => ({ id: '', name: '', goal: '', steps: [{ id: 'step-1', title: '', goal: '', depends_on: [], acceptance: [''] }] });
 const clone = (template: Template): Template => structuredClone(template);
@@ -20,22 +23,66 @@ export default function WorkflowManagerDialog({ apiBaseUrl, open, onClose, onRun
   const [selected, setSelected] = useState('');
   const [draft, setDraft] = useState<Template>(emptyBlueprint);
   const [selectedRun, setSelectedRun] = useState('');
+  const [savedDefinitions, setSavedDefinitions] = useState<SavedDefinition[]>([]);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [saveName, setSaveName] = useState('');
+  const [saveDescription, setSaveDescription] = useState('');
+  const [saveScope, setSaveScope] = useState<'project' | 'global'>('project');
+  const [savingDefinition, setSavingDefinition] = useState(false);
+  const workspacePath = useAtlasStore((state) => {
+    const conversation = state.conversations.find((item) => item.id === state.activeConversationId);
+    return conversation?.worktree_path || conversation?.workspace || '';
+  });
   const refresh = useCallback(async () => {
     try {
-      const [saved, recent] = await Promise.all([
+      const [saved, recent, definitions] = await Promise.all([
         api<{ templates: Template[] }>(apiBaseUrl, '/api/workflows/templates'),
         api<{ runs: Run[] }>(apiBaseUrl, '/api/workflows/runs?limit=100'),
+        workspacePath
+          ? api<{ workflows: SavedDefinition[] }>(apiBaseUrl, `/api/workflows/saved?workspace_path=${encodeURIComponent(workspacePath)}`)
+          : Promise.resolve({ workflows: [] }),
       ]);
-      setTemplates(saved.templates); setRuns(recent.runs); setError('');
+      setTemplates(saved.templates); setRuns(recent.runs); setSavedDefinitions(definitions.workflows); setError('');
       const current = saved.templates.find((item) => item.id === selected) ?? saved.templates[0];
       if (current) { setSelected(current.id); setDraft(clone(current)); }
       if (!selected && !current) { setSelected(''); setDraft(emptyBlueprint()); }
     } catch (exc) { setError(exc instanceof Error ? exc.message : String(exc)); }
-  }, [apiBaseUrl, selected]);
-  useEffect(() => { if (open) void refresh(); }, [open, apiBaseUrl]);
-  const currentRun = runs.find((run) => run.workflow_id === selectedRun);
+  }, [apiBaseUrl, selected, workspacePath]);
+  useEffect(() => { if (open) void refresh(); }, [open, apiBaseUrl, workspacePath]);
+  useEffect(() => {
+    const run = runs.find((item) => item.workflow_id === selectedRun);
+    if (!run) return;
+    setSaveName((current) => current || run.graph?.goal?.slice(0, 64) || run.workflow_id.slice(0, 12));
+  }, [runs, selectedRun]);
+  const saveRunDefinition = async () => {
+    if (!selectedRun || !saveName.trim() || !saveDescription.trim()) return;
+    setSavingDefinition(true); setError('');
+    try {
+      await api(apiBaseUrl, `/api/workflows/runs/${encodeURIComponent(selectedRun)}/save`, {
+        method: 'POST', json: {
+          workspace_path: workspacePath,
+          name: saveName.trim(), description: saveDescription.trim(), scope: saveScope,
+        },
+      });
+      onToast(t('已保存为 .dwf.ts 工作流'));
+      setSaveDescription('');
+      await refresh();
+    } catch (exc) { setError(exc instanceof Error ? exc.message : String(exc)); }
+    finally { setSavingDefinition(false); }
+  };
+  const deleteDefinition = async (definition: SavedDefinition) => {
+    if (!workspacePath) return;
+    try {
+      await api(apiBaseUrl, `/api/workflows/saved/${encodeURIComponent(definition.name)}?workspace_path=${encodeURIComponent(workspacePath)}&scope=${definition.scope}`, { method: 'DELETE' });
+      onToast(t('已删除保存的工作流'));
+      await refresh();
+    } catch (exc) { setError(exc instanceof Error ? exc.message : String(exc)); }
+  };
+  const runSavedDefinition = (definition: SavedDefinition) => {
+    onRun(`请在工作流中运行已保存定义「${definition.name}」（scope=${definition.scope}）。优先调用 CreateWorkflow 的 saved 来源：{"name":"${definition.name}","scope":"${definition.scope}"}；若需要参数，先向用户询问，不要凭空填写。`);
+    onClose();
+  };
   const selectTemplate = (template: Template) => { setSelected(template.id); setDraft(clone(template)); };
   const updateStep = (index: number, patch: Partial<Step>) => setDraft((current) => ({ ...current, steps: current.steps.map((step, at) => at === index ? { ...step, ...patch } : step) }));
   const moveStep = (index: number, delta: number) => setDraft((current) => {
@@ -77,6 +124,21 @@ export default function WorkflowManagerDialog({ apiBaseUrl, open, onClose, onRun
         </button>)}</div>
         <h3 className="mt-5 mb-2 text-[12px] font-semibold text-fg-2">{t(`最近运行`)}</h3>
         <div className="grid gap-1">{runs.map((item) => <button key={item.workflow_id} onClick={() => setSelectedRun(item.workflow_id)} className={`rounded-md px-2 py-1 text-left text-[11px] ${selectedRun === item.workflow_id ? 'bg-brand text-white' : 'bg-panel text-fg-2'}`}>{item.status} · {item.workflow_id.slice(0, 8)}</button>)}{!runs.length && <p className="text-[11px] text-fg-3">{t(`还没有已记录的运行。`)}</p>}</div>
+        <h3 className="mt-5 mb-2 text-[12px] font-semibold text-fg-2">{t(`已保存工作流`)} <span className="font-normal text-fg-3">(.dwf.ts)</span></h3>
+        <div data-testid="workflow-saved-list" className="grid gap-1">
+          {savedDefinitions.map((definition) => <div key={`${definition.scope}:${definition.name}`} className="rounded-md bg-panel px-2 py-1.5">
+            <div className="flex items-center gap-1.5">
+              <b className="min-w-0 flex-1 truncate text-[11px] text-fg">{definition.name}</b>
+              <span className="rounded-full bg-sunken px-1.5 text-[9.5px] text-fg-3">{definition.scope === 'global' ? t('全局') : t('项目')}</span>
+            </div>
+            <p className="m-0 mt-0.5 line-clamp-2 text-[10px] text-fg-3">{definition.description}</p>
+            <div className="mt-1 flex gap-1">
+              <button type="button" className="rounded px-1.5 py-0.5 text-[10px] text-brand hover:bg-hover" onClick={() => runSavedDefinition(definition)}>{t('运行')}</button>
+              <button type="button" className="rounded px-1.5 py-0.5 text-[10px] text-danger hover:bg-hover" onClick={() => void deleteDefinition(definition)}>{t('删除')}</button>
+            </div>
+          </div>)}
+          {!savedDefinitions.length && <p className="text-[11px] text-fg-3">{t(`还没有保存的 .dwf.ts 工作流。`)}</p>}
+        </div>
       </div>
       <div className="min-h-0 overflow-auto rounded-xl bg-sunken p-3">
         <div className="grid gap-2"><label className="grid gap-1 text-[11px] text-fg-3">{t("模板名称")}<input aria-label={t("Blueprint 名称")} value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} className="h-8 rounded-lg bg-panel px-2.5 text-[12px] text-fg" /></label>
@@ -91,7 +153,20 @@ export default function WorkflowManagerDialog({ apiBaseUrl, open, onClose, onRun
           <Button variant="ghost" onClick={() => { let suffix = draft.steps.length + 1; while (draft.steps.some((step) => step.id === `step-${suffix}`)) suffix += 1; const id = `step-${suffix}`; setDraft({ ...draft, steps: [...draft.steps, { id, title: '', goal: '', depends_on: draft.steps.length ? [draft.steps[draft.steps.length - 1].id] : [], acceptance: [''] }] }); }}>{t(`添加步骤`)}</Button>
         </div>
         <div className="sticky bottom-0 mt-3 flex flex-wrap justify-end gap-2 border-t border-line bg-sunken py-3"><Button variant="ghost" disabled={!draft.id || draft.id.startsWith('builtin-')} onClick={() => void remove()}>{t(`删除模板`)}</Button><Button variant="ghost" disabled={busy || !draft.name || !draft.goal} onClick={() => void save()}>{busy ? t("保存中…") : draft.id?.startsWith('builtin-') ? t("另存为我的模板") : t("保存模板变更")}</Button><Button variant="primary" disabled={!draft.name || !draft.goal || draft.steps.some((step) => !step.title || !step.goal || !step.acceptance.some((item) => item.trim()))} onClick={run}>{t(`按此方案创建工作流`)}</Button></div>
-        {currentRun && <section className="mt-3 rounded-lg bg-panel p-3"><h3 className="m-0 text-[12px] font-semibold">{t(`运行 DAG · ${currentRun.status}`)}</h3><p className="text-[11px] text-fg-3">{currentRun.graph.goal}</p><ol className="grid gap-1">{currentRun.graph.nodes.map((node) => <li key={node.id} className="text-[11px]">{node.title || node.goal} · {node.status}{node.error && <span className="text-danger"> · {node.error}</span>}</li>)}</ol><p className="text-[10px] text-fg-3">{t(`事件 ${currentRun.events.length} 条`)}</p></section>}
+        {selectedRun && <div className="mt-3 grid gap-2 rounded-lg bg-panel p-3">
+          <WorkflowRunPanel apiBaseUrl={apiBaseUrl} workflowId={selectedRun} onToast={onToast} />
+          <div data-testid="workflow-save-run" className="grid gap-1.5 border-t border-line pt-2">
+            <p className="m-0 text-[11px] font-semibold text-fg-2">{t('把这个运行保存为命名工作流')}</p>
+            <div className="flex flex-wrap gap-1.5">
+              <input aria-label={t('保存名称')} value={saveName} onChange={(event) => setSaveName(event.target.value)} placeholder={t('名称（字母、数字、-_.）')} className="h-7 min-w-[8rem] flex-1 rounded-md bg-sunken px-2 text-[11px] text-fg" />
+              <select aria-label={t('保存范围')} value={saveScope} onChange={(event) => setSaveScope(event.currentTarget.value as 'project' | 'global')} className="h-7 rounded-md bg-sunken px-1.5 text-[11px] text-fg">
+                <option value="project">{t('项目')}</option><option value="global">{t('全局')}</option>
+              </select>
+              <button type="button" disabled={savingDefinition || !saveName.trim() || !saveDescription.trim()} onClick={() => void saveRunDefinition()} className="rounded-md bg-brand px-2 py-1 text-[10.5px] text-on-primary disabled:opacity-45">{savingDefinition ? t('保存中…') : t('保存 .dwf.ts')}</button>
+            </div>
+            <textarea aria-label={t('保存描述')} value={saveDescription} onChange={(event) => setSaveDescription(event.target.value)} rows={2} placeholder={t('这个工作流做什么，何时使用')} className="resize-y rounded-md bg-sunken px-2 py-1 text-[11px] text-fg" />
+          </div>
+        </div>}
       </div>
     </div>
   </Dialog>;

@@ -159,3 +159,17 @@ describe('DesignOverlayToolbar element inspection card', () => {
     expect(html).toContain('开始采集');
   });
 });
+describe('DesignOverlayToolbar starter templates', () => {
+  it('renders the template picker and requests the selected starter', () => {
+    const templates = [{
+      id: 'product-dashboard', name: 'Product dashboard', category: 'product',
+      description: 'A clear data dashboard.', deliverables: ['web-app'],
+    }];
+    const html = renderToStaticMarkup(<DesignOverlayToolbar tokens={[]} patches={[]} onChange={() => undefined}
+      onSend={() => undefined} onExport={() => undefined} onClose={() => undefined}
+      templates={templates} onUseTemplate={() => undefined} />);
+    expect(html).toContain('设计起点模板');
+    expect(html).toContain('Product dashboard');
+    expect(html).toContain('按模板实现');
+  });
+});

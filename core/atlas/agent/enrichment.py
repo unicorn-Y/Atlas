@@ -882,8 +882,11 @@ class DelegationService:
             return {"backend": "atlas", "session_id": None, "subtask_id": subtask_id,
                     "status": "running", "background": True}
         name = backend or executor
+        from atlas.permission_modes import normalize_permission_mode
+
         if name != "atlas" and atlas_options is not None and (
-            atlas_options.get("permission_mode", "full_access") != "full_access"
+            normalize_permission_mode(
+                atlas_options.get("permission_mode", "full_access")) != "full_access"
             or atlas_options.get("tool_allow") is not None
             or atlas_options.get("tool_deny")
             or atlas_options.get("agent_type", "general") != "general"
@@ -1325,7 +1328,11 @@ class DelegationService:
                                     )}
                     parent_permission = str(task_options.get("permission_mode", "full_access"))
                     child_permission = item.get("agent_permission")
-                    permission_rank = {"full_access": 0, "auto_file": 1, "ask_writes": 2, "ask_each": 3, "plan": 4, "read_only": 5}
+                    from atlas.permission_modes import normalize_permission_mode
+                    from atlas.presets.permissions import PERMISSION_MODE_RANK as permission_rank
+
+                    parent_permission = normalize_permission_mode(parent_permission)
+                    child_permission = normalize_permission_mode(child_permission)
                     if (child_permission in permission_rank and
                             permission_rank[child_permission] > permission_rank.get(parent_permission, 0)):
                         task_options["permission_mode"] = child_permission

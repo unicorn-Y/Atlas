@@ -35,7 +35,71 @@ from typing import Any
 from atlas.config import DATA_ROOT, load_user_settings, save_user_settings
 from atlas.runtime.hooks import HookStore, parse_claude_hooks
 
-SOURCES = ("claude", "codex", "openclaw")
+SOURCES = (
+    "claude", "codex", "openclaw",
+    "windsurf", "continue", "goose", "qwen", "opencode",
+    "trae", "kiro", "roo", "augment", "codebuddy",
+)
+
+#: Layout table for the generic external-agent scanners. Every entry is
+#: data-only so adding a source never adds a code path: ``config`` lists the
+#: candidate files (JSON/YAML/TOML by suffix), ``mcp_keys`` are dotted paths to
+#: the server map, ``rules``/``rules_dirs`` are Markdown merged into AGENTS.md,
+#: and ``skills``/``commands``/``agents`` are copied resource directories.
+_SOURCE_SPECS: dict[str, dict[str, Any]] = {
+    "windsurf": {
+        "root": ".codeium/windsurf", "workspace": ".windsurf",
+        "config": ["mcp_config.json"], "mcp_keys": ["mcpServers"],
+        "rules": ["memories/global_rules.md", "memories/guidelines.md"],
+        "skills": "skills", "commands": ("global_workflows", "*.md"),
+    },
+    "continue": {
+        "root": ".continue", "workspace": ".continue",
+        "config": ["config.yaml", "config.json"], "mcp_keys": ["mcpServers"],
+        "rules_dirs": ["rules"], "commands": ("prompts", "*.prompt"),
+        "agents": ("agents", "*.md"), "model_keys": ["model"],
+    },
+    "goose": {
+        "root": ".config/goose", "config": ["config.yaml"],
+        "mcp_keys": ["mcpServers", "extensions"], "rules": ["AGENTS.md"],
+    },
+    "qwen": {
+        "root": ".qwen", "workspace": ".qwen",
+        "config": ["settings.json"], "mcp_keys": ["mcpServers"],
+        "rules": ["QWEN.md"], "skills": "skills", "commands": ("commands", "*.md"),
+        "model_keys": ["model", "model.name"],
+    },
+    "opencode": {
+        "root": ".config/opencode", "workspace": ".opencode",
+        "config": ["opencode.json", "config.json"], "mcp_keys": ["mcp"],
+        "rules": ["AGENTS.md"], "commands": ("command", "*.md"),
+        "agents": ("agent", "*.md"), "model_keys": ["model"],
+    },
+    "trae": {
+        "root": ".trae", "workspace": ".trae",
+        "config": ["mcp.json", "settings.json"], "mcp_keys": ["mcpServers"],
+        "rules_dirs": ["rules"], "skills": "skills", "commands": ("commands", "*.md"),
+    },
+    "kiro": {
+        "root": ".kiro", "workspace": ".kiro",
+        "config": ["settings/mcp.json"], "mcp_keys": ["mcpServers"],
+        "rules_dirs": ["steering"], "skills": "skills",
+    },
+    "roo": {
+        "root": ".roo", "workspace": ".roo",
+        "config": ["mcp.json"], "mcp_keys": ["mcpServers"],
+        "rules_dirs": ["rules"], "commands": ("commands", "*.md"),
+    },
+    "augment": {
+        "root": ".augment", "config": ["settings.json"], "mcp_keys": ["mcpServers"],
+        "rules": ["guidelines.md", "AGENTS.md"], "skills": "skills",
+    },
+    "codebuddy": {
+        "root": ".codebuddy", "workspace": ".codebuddy",
+        "config": ["mcp.json", "settings.json"], "mcp_keys": ["mcpServers"],
+        "rules_dirs": ["rules"], "skills": "skills", "commands": ("commands", "*.md"),
+    },
+}
 
 # Claude hook events Atlas owns natively; all other Claude events keep working
 # through the live-read Claude settings layer and are not imported.
@@ -234,8 +298,44 @@ def _extend_auto_start(text: str, names: Sequence[str]) -> str:
     return text[:match.start()] + prefix + rendered + text[match.end():]
 
 
+def _load_config_file(path: Path) -> Any:
+    suffix = path.suffix.lower()
+    if suffix in {".yaml", ".yml"}:
+        import yaml
+
+        try:
+            return yaml.safe_load(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, yaml.YAMLError):
+            return None
+    if suffix == ".toml":
+        return _load_toml(path)
+    return _load_json(path)
+
+
+def _dig(data: Any, dotted: str) -> Any:
+    value = data
+    for part in dotted.split("."):
+        if not isinstance(value, dict):
+            return None
+        value = value.get(part)
+    return value
+
+
+def _generic_servers(data: Any, keys: Sequence[str]) -> dict[str, Any]:
+    for key in keys:
+        value = _dig(data, key)
+        if isinstance(value, dict):
+            return value
+    return {}
+
+
 def _read_source_mcp(source: str, path: Path, name: str) -> Mapping[str, Any] | None:
-    data = _load_json(path) if source in {"claude", "openclaw"} else _load_toml(path)
+    if source in {"claude", "openclaw"}:
+        data = _load_json(path)
+    elif source in _SOURCE_SPECS:
+        data = _load_config_file(path)
+    else:
+        data = _load_toml(path)
     if not isinstance(data, dict):
         return None
     if source == "claude":
@@ -246,6 +346,8 @@ def _read_source_mcp(source: str, path: Path, name: str) -> Mapping[str, Any] | 
             tools = data.get("tools") if isinstance(data.get("tools"), dict) else {}
             mcp = tools.get("mcp") if isinstance(tools.get("mcp"), dict) else {}
             servers = tools.get("servers") if isinstance(tools.get("servers"), dict) else mcp.get("servers", {})
+    elif source in _SOURCE_SPECS:
+        servers = _generic_servers(data, _SOURCE_SPECS[source]["mcp_keys"])
     else:
         servers = data.get("mcp_servers", {})
     raw = servers.get(name) if isinstance(servers, dict) else None
@@ -313,24 +415,176 @@ def _merge_markdown(target: Path, source_text: str) -> str:
 # Scanning
 # ---------------------------------------------------------------------------
 
+def _normalize_generic_mcp(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """Accept the command-array / environment spellings third-party agents use."""
+    normalized = dict(raw)
+    command = normalized.get("command")
+    if isinstance(command, list) and command:
+        normalized["command"] = str(command[0])
+        normalized["args"] = [str(item) for item in command[1:]] + [
+            str(item) for item in (normalized.get("args") or [])
+        ]
+    if not normalized.get("env") and isinstance(normalized.get("environment"), dict):
+        normalized["env"] = normalized["environment"]
+    if not normalized.get("url") and isinstance(normalized.get("serverUrl"), str):
+        normalized["url"] = normalized["serverUrl"]
+    return normalized
+
+
+def _generic_roots(home: Path, ws: Path | None, spec: Mapping[str, Any]) -> list[Path]:
+    user_root = home / Path(*PurePosixPath(str(spec["root"])).parts)
+    roots: list[Path] = [user_root]
+    roots.extend(
+        user_root / Path(*PurePosixPath(str(item)).parts)
+        for item in spec.get("config", ())
+    )
+    workspace = spec.get("workspace")
+    if ws is not None and workspace:
+        project_root = ws / Path(*PurePosixPath(str(workspace)).parts)
+        roots.append(project_root)
+        roots.extend(project_root / Path(*PurePosixPath(str(item)).parts)
+                     for item in spec.get("config", ()))
+    return roots
+
+
+def _scan_generic(source: str, home: Path, ws: Path | None,
+                  paths: dict[str, Path]) -> tuple[list[dict[str, Any]], list[Path]]:
+    spec = _SOURCE_SPECS[source]
+    label = source.title()
+    user_root = home / Path(*PurePosixPath(str(spec["root"])).parts)
+    items: list[dict[str, Any]] = []
+    existing_servers = _atlas_servers(paths["config_toml"])
+
+    config_scopes: list[tuple[Path, str]] = [
+        (user_root / Path(*PurePosixPath(str(item)).parts), "用户级")
+        for item in spec.get("config", ())
+    ]
+    workspace = spec.get("workspace")
+    if ws is not None and workspace:
+        project_root = ws / Path(*PurePosixPath(str(workspace)).parts)
+        config_scopes.extend(
+            (project_root / Path(*PurePosixPath(str(item)).parts), "项目级")
+            for item in spec.get("config", ())
+        )
+
+    seen_servers: set[str] = set()
+    config_path: Path | None = None
+    for path, scope in config_scopes:
+        data = _load_config_file(path) if path.is_file() else None
+        if isinstance(data, dict) and config_path is None:
+            config_path = path
+        servers = _generic_servers(data, spec.get("mcp_keys", ())) if data is not None else {}
+        for name, raw in servers.items():
+            if name in seen_servers or not isinstance(raw, dict):
+                continue
+            raw = _normalize_generic_mcp(raw)
+            if not (raw.get("command") or raw.get("url")):
+                continue
+            seen_servers.add(str(name))
+            entry = _canonical_mcp(raw)
+            if name in existing_servers:
+                same = _servers_equal(_canonical_mcp(existing_servers[name]), entry)
+                items.append(_item("mcp", str(name), path, "skip", conflict=not same,
+                                   detail="Atlas 已有内容一致的同名服务器" if same
+                                   else "Atlas 已有同名但配置不同的服务器，默认跳过"))
+            else:
+                items.append(_item("mcp", str(name), path, "import",
+                                   detail=f"{_mcp_detail(entry)}（{label} {scope}）"))
+
+    rule_paths: list[tuple[Path, str]] = [
+        (user_root / Path(*PurePosixPath(str(item)).parts), "用户级")
+        for item in spec.get("rules", ())
+    ]
+    if ws is not None and workspace:
+        project_root = ws / Path(*PurePosixPath(str(workspace)).parts)
+        rule_paths.extend(
+            (project_root / Path(*PurePosixPath(str(item)).parts), "项目级")
+            for item in spec.get("rules", ())
+        )
+    for directory in spec.get("rules_dirs", ()):
+        base = user_root / Path(*PurePosixPath(str(directory)).parts)
+        if base.is_dir():
+            rule_paths.extend((path, "用户级") for path in sorted(base.glob("*.md")))
+        if ws is not None and workspace:
+            project = (
+                ws / Path(*PurePosixPath(str(workspace)).parts)
+                / Path(*PurePosixPath(str(directory)).parts)
+            )
+            if project.is_dir():
+                rule_paths.extend((path, "项目级") for path in sorted(project.glob("*.md")))
+    for path, scope in rule_paths:
+        item = _rules_item(path, f"{label} {path.name}（{scope}）", ws)
+        if item:
+            items.append(item)
+
+    skills = spec.get("skills")
+    if isinstance(skills, str):
+        items.extend(_scan_skill_dirs(user_root / skills, label, paths["skills"]))
+    commands = spec.get("commands")
+    if isinstance(commands, tuple):
+        directory, pattern = commands
+        items.extend(_scan_md_files(
+            "commands", user_root / directory, label, paths["commands"], pattern))
+    agents = spec.get("agents")
+    if isinstance(agents, tuple):
+        directory, pattern = agents
+        items.extend(_scan_md_files(
+            "agents", user_root / directory, label, paths["agents"], pattern))
+
+    if config_path is not None:
+        data = _load_config_file(config_path)
+        for key in spec.get("model_keys", ()):
+            value = _dig(data, key)
+            if isinstance(value, str) and value.strip():
+                item = _model_prefs_value_item(
+                    value.strip(), config_path, paths["user_settings"], label,
+                )
+                if item:
+                    items.append(item)
+                break
+
+    items.sort(key=lambda item: _KIND_ORDER.index(item["kind"]))
+    return items, _generic_roots(home, ws, spec)
+
+
 def scan_external(source: str, *, workspace: Path | None = None,
                   atlas_home: Path | None = None,
                   source_home: Path | None = None) -> dict:
-    """Scan Claude Code or Codex config directories and return an import manifest.
+    """Scan Claude Code, Codex or OpenClaw config directories.
 
-    Returns ``{"source", "items", "sources"}``; items follow the frozen
-    kind/name/path/action/conflict/detail shape. Neither the source home nor
-    the workspace is modified.
+    Returns ``{"source", "items", "sources", "categories"}``; items follow the
+    frozen kind/name/path/action/conflict/detail shape. ``categories`` is a
+    per-kind ``{total, importable, skipped}`` summary so the UI can offer
+    category-level selection without reimplementing the scanner. Neither the
+    source home nor the workspace is modified.
     """
     if source not in SOURCES:
         raise ValueError(f"source must be one of {SOURCES}: got {source!r}")
     home = _source_home(source_home)
     ws = Path(workspace).expanduser() if workspace else None
     paths = _atlas_layout(atlas_home)
-    scanner = {"claude": _scan_claude, "codex": _scan_codex, "openclaw": _scan_openclaw}[source]
+    scanner = {
+        "claude": _scan_claude, "codex": _scan_codex, "openclaw": _scan_openclaw,
+    }.get(source)
+    if scanner is None:
+        scanner = lambda home, ws, atlas_paths: _scan_generic(  # noqa: E731
+            source, home, ws, atlas_paths)
     items, roots = scanner(home, ws, paths)
     sources = [str(root) for root in roots if root.exists()]
-    return {"source": source, "items": items, "sources": sources}
+    categories: dict[str, dict[str, int]] = {}
+    for item in items:
+        bucket = categories.setdefault(
+            str(item["kind"]), {"total": 0, "importable": 0, "skipped": 0},
+        )
+        bucket["total"] += 1
+        if item["action"] == "import":
+            bucket["importable"] += 1
+        else:
+            bucket["skipped"] += 1
+    return {
+        "source": source, "items": items, "sources": sources,
+        "categories": categories,
+    }
 
 
 def _mcp_detail(entry: Mapping[str, Any]) -> str:
@@ -718,6 +972,9 @@ def _parse_history_file(source: str, root: Path, path: Path, size: int, modified
     except (OSError, ValueError):
         return None
     session_key = hashlib.sha256(f"{source}\0{root.name}\0{relative}".encode("utf-8")).hexdigest()
+    # Workspace label shown by the migration candidate table. Claude stores one
+    # project directory per workspace; Codex carries the cwd in session_meta.
+    workspace = relative.split("/", 1)[0] if source == "claude" and "/" in relative else ""
     messages: list[dict[str, str]] = []
     codex_user_fallbacks: list[tuple[Any, Any, Any]] = []
     occurrences: dict[str, int] = {}
@@ -760,6 +1017,11 @@ def _parse_history_file(source: str, root: Path, path: Path, size: int, modified
                         continue
                     if row_type == "session_meta":
                         title = title or str(payload.get("title") or "").strip()
+                        if not workspace:
+                            workspace = str(
+                                payload.get("cwd") or payload.get("working_directory")
+                                or payload.get("workspace") or ""
+                            ).strip()
                         continue
                     if row_type == "response_item" and payload.get("type") == "message":
                         channel = str(payload.get("channel") or "").lower()
@@ -784,6 +1046,10 @@ def _parse_history_file(source: str, root: Path, path: Path, size: int, modified
                     row_type = str(row.get("type") or "")
                     if row_type in {"session", "session_meta", "metadata"}:
                         title = title or str(row.get("title") or row.get("label") or "").strip()
+                        if not workspace:
+                            workspace = str(
+                                row.get("workspace") or row.get("cwd") or row.get("working_directory") or ""
+                            ).strip()
                         continue
                     message = row.get("message") if isinstance(row.get("message"), dict) else row
                     role = message.get("role")
@@ -832,7 +1098,19 @@ def _parse_history_file(source: str, root: Path, path: Path, size: int, modified
     return {
         "key": session_key, "title": title, "modified_at": modified_at,
         "message_count": len(messages), "preview": preview, "messages": messages,
+        "workspace": workspace, "device": _device_label(),
     }
+
+
+def _device_label() -> str:
+    """Name the machine that owns a scanned history file (this host)."""
+    try:
+        import socket
+
+        hostname = socket.gethostname().strip()
+    except OSError:
+        hostname = ""
+    return hostname[:80] or "本机"
 
 
 def _history_index() -> dict[str, Any]:
@@ -917,15 +1195,40 @@ def load_external_history(
     }
 
 
-def list_external_history(source: str, max_age_days: int | None = None) -> dict[str, Any]:
+def _workspace_matches(session_workspace: str, needle: str) -> bool:
+    """Match a scanned session workspace against the current absolute workspace.
+
+    Sources record the workspace differently: Claude stores the project folder
+    name, Codex may store a full cwd, OpenClaw stores nothing. The current
+    workspace is an absolute path, so compare path suffixes as well as plain
+    containment.
+    """
+    candidate = session_workspace.strip().replace("\\", "/").casefold().strip("/")
+    if not candidate:
+        return False
+    if candidate in needle or needle in candidate:
+        return True
+    return needle.endswith("/" + candidate) or candidate.endswith("/" + needle)
+
+
+def list_external_history(
+    source: str, max_age_days: int | None = None, workspace: str | None = None,
+) -> dict[str, Any]:
     result = load_external_history(source, max_age_days=max_age_days)
+    needle = (workspace or "").strip().replace("\\", "/").casefold().strip("/")
+    sessions = result["sessions"]
+    if needle:
+        sessions = [
+            session for session in sessions
+            if _workspace_matches(str(session.get("workspace") or ""), needle)
+        ]
     return {
         key: value for key, value in result.items()
         if key != "sessions"
     } | {
         "sessions": [
             {key: value for key, value in session.items() if key != "messages"}
-            for session in result["sessions"]
+            for session in sessions
         ],
     }
 
@@ -975,12 +1278,13 @@ def _scan_skill_dirs(root: Path, scope: str, atlas_skills: Path) -> list[dict[st
     return items
 
 
-def _scan_md_files(kind: str, root: Path, scope: str, atlas_dir: Path) -> list[dict[str, Any]]:
+def _scan_md_files(kind: str, root: Path, scope: str, atlas_dir: Path,
+                   pattern: str = "*.md") -> list[dict[str, Any]]:
     if not root.is_dir():
         return []
     label = "命令" if kind == "commands" else "子 Agent"
     items = []
-    files = sorted(root.rglob("*.md"), key=lambda item: item.as_posix().casefold())
+    files = sorted(root.rglob(pattern), key=lambda item: item.as_posix().casefold())
     for path in files:
         rel = path.relative_to(root).with_suffix("").as_posix()
         target = atlas_dir / Path(*PurePosixPath(rel).parts)
@@ -998,6 +1302,21 @@ def _scan_md_files(kind: str, root: Path, scope: str, atlas_dir: Path) -> list[d
     return items
 
 
+def _model_prefs_value_item(value: str, path: Path, settings_path: Path,
+                            source_label: str = "") -> dict[str, Any] | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    current = load_user_settings(settings_path).get("selected_model")
+    label = f"默认模型（{source_label}）" if source_label else "默认模型"
+    if current == value:
+        return _item("model_prefs", label, path, "skip", detail=f"Atlas 默认模型已是 {value}")
+    if current:
+        return _item("model_prefs", label, path, "skip", conflict=True,
+                     detail=f"将覆盖 Atlas 现有默认模型 {current}，默认跳过")
+    return _item("model_prefs", label, path, "import",
+                 detail=f"写入 Atlas 设置 selected_model={value}")
+
+
 def _model_prefs_item(source: str, path: Path, settings_path: Path) -> dict[str, Any] | None:
     if source == "claude":
         data = _load_json(path)
@@ -1007,14 +1326,7 @@ def _model_prefs_item(source: str, path: Path, settings_path: Path) -> dict[str,
         value = data.get("model") if isinstance(data, dict) else None
     if not isinstance(value, str) or not value.strip():
         return None
-    current = load_user_settings(settings_path).get("selected_model")
-    if current == value:
-        return _item("model_prefs", "默认模型", path, "skip", detail=f"Atlas 默认模型已是 {value}")
-    if current:
-        return _item("model_prefs", "默认模型", path, "skip", conflict=True,
-                     detail=f"将覆盖 Atlas 现有默认模型 {current}，默认跳过")
-    return _item("model_prefs", "默认模型", path, "import",
-                 detail=f"写入 Atlas 设置 selected_model={value}")
+    return _model_prefs_value_item(value.strip(), path, settings_path)
 
 
 # ---------------------------------------------------------------------------
@@ -1208,14 +1520,29 @@ def _import_copy_file(name: str, path: Path | None, atlas_dir: Path) -> tuple[bo
 
 def _import_model_prefs(source: str, home: Path, item: dict[str, Any],
                         paths: dict[str, Path]) -> tuple[bool, str]:
-    if source == "claude":
+    value = None
+    if source in _SOURCE_SPECS:
+        spec = _SOURCE_SPECS[source]
+        root = home / Path(*PurePosixPath(str(spec["root"])).parts)
+        for candidate in spec.get("config", ()):
+            path = root / Path(*PurePosixPath(str(candidate)).parts)
+            data = _load_config_file(path) if path.is_file() else None
+            for key in spec.get("model_keys", ()):
+                candidate_value = _dig(data, key)
+                if isinstance(candidate_value, str) and candidate_value.strip():
+                    value = candidate_value
+                    break
+            if value:
+                break
+        path = root
+    elif source == "claude":
         path = home / ".claude" / "settings.json"
+        data = _load_json(path)
+        value = data.get("model") if isinstance(data, dict) else None
     else:
         path = home / ".codex" / "config.toml"
-    value = None
-    data = _load_json(path) if source == "claude" else _load_toml(path)
-    if isinstance(data, dict):
-        value = data.get("model")
+        data = _load_toml(path)
+        value = data.get("model") if isinstance(data, dict) else None
     if not isinstance(value, str) or not value.strip():
         return False, "源默认模型配置不可读"
     settings = load_user_settings(paths["user_settings"])

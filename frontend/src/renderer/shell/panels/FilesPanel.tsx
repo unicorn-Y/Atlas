@@ -40,6 +40,96 @@ const absoluteWorkspacePath = (root: string, relative: string): string | null =>
   const clean = relative.split(/[\\/]/).filter((part) => part && part !== '.').join(separator);
   return `${root.replace(/[\\/]+$/, '')}${separator}${clean}`;
 };
+
+/** Editors that can address a file on an SSH host; the backend only resolves these. */
+export const REMOTE_EDITOR_IDS = ['vscode', 'cursor'] as const;
+const LOCAL_EDITOR_IDS = ['vscode', 'cursor', 'zed', 'idea', 'pycharm'] as const;
+export const EDITOR_LABELS: Record<string, string> = {
+  vscode: 'VS Code', cursor: 'Cursor', zed: 'Zed', idea: 'IntelliJ IDEA', pycharm: 'PyCharm',
+};
+
+/** Right-click editor actions still make sense for ssh:// workspaces, but only remote-capable ones. */
+export const editorMenuIds = (workspace: string): readonly PlatformEditorId[] =>
+  workspace.startsWith('ssh://') ? REMOTE_EDITOR_IDS : LOCAL_EDITOR_IDS;
+
+const SSH_WORKSPACE = /^ssh:\/\/([^/?#@:]+)(\/[^?#]*)$/;
+
+/** Percent-encode one URI segment like the backend's urllib.parse.quote. */
+const quoteUriPart = (value: string): string =>
+  encodeURIComponent(value).replace(/[!'()*]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
+
+/**
+ * Build a VS Code Remote URI from an ssh:// alias workspace and a relative path.
+ *
+ * Returns null for unsupported editors or malformed/escaping paths so callers
+ * fall back to the backend `/api/workspace/remote-editor` error.
+ */
+export function buildSshRemoteUri(
+  workspace: string,
+  relativePath: string,
+  editor: PlatformEditorId = 'vscode',
+): { host: string; remotePath: string; uri: string } | null {
+  if (!(REMOTE_EDITOR_IDS as readonly string[]).includes(editor)) return null;
+  const match = SSH_WORKSPACE.exec(workspace.trim());
+  if (!match) return null;
+  const host = match[1];
+  let base = match[2];
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$/.test(host)) return null;
+  try { base = decodeURIComponent(base); } catch { /* keep the raw spelling */ }
+  if (base.split('/').some((part) => part === '..')) return null;
+  const cleaned = relativePath.replace(/\\/g, '/');
+  const segments = cleaned.split('/').filter((part) => part && part !== '.');
+  if (cleaned.startsWith('/') || segments.includes('..')) return null;
+  const remotePath = [base.replace(/\/+$/, '') || '/', ...segments].join('/').replace(/\/{2,}/g, '/');
+  const encodedHost = quoteUriPart(host);
+  const encodedPath = remotePath.split('/').map((part) => quoteUriPart(part)).join('/');
+  const uri = editor === 'vscode'
+    ? `vscode-remote://ssh-remote+${encodedHost}${encodedPath}`
+    : `cursor://vscode-remote/ssh-remote+${encodedHost}${encodedPath}`;
+  return { host, remotePath, uri };
+}
+
+export interface RemoteEditorTarget {
+  kind: 'ssh-remote' | 'local';
+  editor: string;
+  editor_label?: string;
+  workspace?: string;
+  path?: string;
+  host?: string | null;
+  remote_path?: string | null;
+  uri: string;
+}
+
+export const remoteEditorEndpoint = (apiBaseUrl: string): string =>
+  `${apiBaseUrl.replace(/\/+$/, '')}/api/workspace/remote-editor`;
+
+/** Ask the backend to resolve the canonical remote-editor target (host alias + remote path). */
+export async function resolveRemoteEditorTarget(
+  apiBaseUrl: string,
+  workspace: string,
+  path: string,
+  editor: PlatformEditorId,
+  fetchImpl: typeof fetch = fetch,
+): Promise<RemoteEditorTarget> {
+  const response = await fetchImpl(remoteEditorEndpoint(apiBaseUrl), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ workspace, path, editor }),
+  });
+  if (!response.ok) {
+    let detail = '';
+    try {
+      const body = await response.json() as { detail?: unknown };
+      detail = typeof body.detail === 'string' ? body.detail : JSON.stringify(body.detail ?? body);
+    } catch {
+      detail = `HTTP ${response.status}`;
+    }
+    throw new Error(detail || `HTTP ${response.status}`);
+  }
+  const target = await response.json() as RemoteEditorTarget;
+  if (!target || typeof target.uri !== 'string' || !target.uri) throw new Error('远程编辑器返回的链接无效');
+  return target;
+}
 type DiffLine = { kind: 'same' | 'add' | 'remove'; text: string };
 function diffLines(before: string, after: string): { lines: DiffLine[]; truncated: boolean } {
   const oldLines = before.split('\n'); const newLines = after.split('\n');
@@ -357,9 +447,28 @@ export default function FilesPanel({ workspace, onChooseWorkspace, refreshKey, o
     }
   };
   const openInEditor = async (path: string, editor: PlatformEditorId) => {
-    const full = workspace ? absoluteWorkspacePath(workspace, path) : null;
-    if (!workspace || !full || workspace.startsWith('ssh://') || !window.atlasDesktop?.openFileInEditor) return;
+    if (!workspace || !window.atlasDesktop?.openFileInEditor) return;
     try {
+      if (workspace.startsWith('ssh://')) {
+        if (!(REMOTE_EDITOR_IDS as readonly string[]).includes(editor)) {
+          throw new Error(t("这个编辑器不支持通过 SSH Remote 打开远端文件"));
+        }
+        let target: RemoteEditorTarget;
+        try {
+          target = await resolveRemoteEditorTarget(backend.apiBaseUrl, workspace, path, editor);
+        } catch (error) {
+          const fallback = buildSshRemoteUri(workspace, path, editor);
+          if (!fallback) throw error;
+          target = { kind: 'ssh-remote', editor, uri: fallback.uri };
+        }
+        if (target.kind !== 'ssh-remote' || !target.uri) throw new Error(t("后端没有返回可用的远程编辑器链接"));
+        await window.atlasDesktop.openFileInEditor(editor, workspace, path, target.uri);
+        setError('');
+        onToast?.(`已通过 SSH Remote 在编辑器中打开 ${path}`);
+        return;
+      }
+      const full = absoluteWorkspacePath(workspace, path);
+      if (!full) return;
       await window.atlasDesktop.openFileInEditor(editor, workspace, full);
       setError('');
       onToast?.(`已在编辑器中打开 ${path}`);
@@ -867,8 +976,9 @@ export default function FilesPanel({ workspace, onChooseWorkspace, refreshKey, o
         className="block w-full rounded-md px-2.5 py-1.5 text-left text-[12px] text-fg-2 hover:bg-hover hover:text-fg">{t("历史版本与差异…")}</button>}
       {!contextMenu.directory && window.atlasDesktop?.openPath && !workspace.startsWith('ssh://') && <button type="button" role="menuitem" onClick={() => { void openExternal(contextMenu.path); setContextMenu(null); }}
         className="block w-full rounded-md px-2.5 py-1.5 text-left text-[12px] text-fg-2 hover:bg-hover hover:text-fg">{t("在外部程序中打开")}</button>}
-      {!contextMenu.directory && window.atlasDesktop?.openFileInEditor && !workspace.startsWith('ssh://') && (['vscode', 'cursor', 'zed', 'idea', 'pycharm'] as const).map((editor) => <button key={editor} type="button" role="menuitem" onClick={() => { void openInEditor(contextMenu.path, editor); setContextMenu(null); }}
-        className="block w-full rounded-md px-2.5 py-1.5 text-left text-[12px] text-fg-2 hover:bg-hover hover:text-fg">{t(`在 ${{ vscode: 'VS Code', cursor: 'Cursor', zed: 'Zed', idea: 'IntelliJ IDEA', pycharm: 'PyCharm' }[editor]} 中打开`)}</button>)}
+      {!contextMenu.directory && window.atlasDesktop?.openFileInEditor && editorMenuIds(workspace).map((editor) => <button key={editor} type="button" role="menuitem" onClick={() => { void openInEditor(contextMenu.path, editor); setContextMenu(null); }}
+        className="block w-full rounded-md px-2.5 py-1.5 text-left text-[12px] text-fg-2 hover:bg-hover hover:text-fg">{t(`在 ${EDITOR_LABELS[editor] ?? editor} 中打开`)}</button>)}
+      {!contextMenu.directory && workspace.startsWith('ssh://') && window.atlasDesktop?.openFileInEditor && <span className="block px-2.5 py-0.5 text-[10px] text-fg-3">{t("通过 SSH Remote 打开远端文件，需要本机安装对应编辑器")}</span>}
       {window.atlasDesktop?.openPath && !workspace.startsWith('ssh://') && <button type="button" role="menuitem" onClick={() => { void revealInFolder(contextMenu.path, contextMenu.directory); setContextMenu(null); }}
         className="block w-full rounded-md px-2.5 py-1.5 text-left text-[12px] text-fg-2 hover:bg-hover hover:text-fg">{t("在文件管理器中显示")}</button>}
       <button type="button" role="menuitem" onClick={() => { void copyPath(contextMenu.path); setContextMenu(null); }}

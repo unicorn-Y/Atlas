@@ -4,6 +4,7 @@ import { api } from '../../services/api';
 import styles from '../../App.module.css';
 import { cn } from '../../ui/cn';
 import DiagnosticsHub from './DiagnosticsHub';
+import ModelTrajectoryPanel from '../diagnostics/ModelTrajectoryPanel';
 import { usePanelAlive } from './panelLifecycle';
 
 type DiagnosticCheck = {
@@ -28,6 +29,17 @@ type DiagnosticReport = {
 };
 
 type DiagnosticPreferences = { channel: 'off' | 'github' | 'custom'; custom_url: string; diagnostic_fields: string[]; local_export_enabled: boolean; network_upload_enabled: false };
+
+/** One renderer/desktop boot failure recorded by `/api/diagnostics/startup-failures`. */
+type StartupFailure = {
+  id: string;
+  code: string;
+  message: string;
+  path: string;
+  hint: string;
+  occurred_at: string;
+  source: string;
+};
 
 async function saveReport(report: DiagnosticReport, fields: string[], apiBaseUrl: string): Promise<string | null> {
   const diagnostics: Record<string, unknown> = {};
@@ -81,11 +93,19 @@ export default function DiagnosticsPanel({ apiBaseUrl, workspacePath = '' }: { a
   const [preferenceMessage, setPreferenceMessage] = useState('');
   const [bundleBusy, setBundleBusy] = useState(false);
   const [bundlePath, setBundlePath] = useState('');
+  const [bundleId, setBundleId] = useState('');
+  const [startupFailures, setStartupFailures] = useState<StartupFailure[]>([]);
 
   useEffect(() => {
     void api<DiagnosticPreferences>(apiBaseUrl, '/api/feedback/diagnostics-preferences').then((value) => {
       if (alive.current) setPreferences(value);
     }).catch(() => undefined);
+  }, [alive, apiBaseUrl]);
+
+  useEffect(() => {
+    void api<{ failures: StartupFailure[] }>(apiBaseUrl, '/api/diagnostics/startup-failures?limit=5')
+      .then((value) => { if (alive.current) setStartupFailures(value.failures ?? []); })
+      .catch(() => undefined);
   }, [alive, apiBaseUrl]);
 
   const savePreferences = async (next: DiagnosticPreferences) => {
@@ -100,9 +120,10 @@ export default function DiagnosticsPanel({ apiBaseUrl, workspacePath = '' }: { a
     setBundleBusy(true);
     setError(null);
     try {
-      const result = await api<{ path: string; bytes: number; logs: string[] }>(apiBaseUrl, '/api/diagnostics/bundle', { method: 'POST' });
+      const result = await api<{ path: string; bytes: number; logs: string[]; diagnostics_id?: string }>(apiBaseUrl, '/api/diagnostics/bundle', { method: 'POST' });
       if (!alive.current) return;
       setBundlePath(result.path);
+      setBundleId(result.diagnostics_id ?? '');
       setMessage(t(`含日志诊断包已生成：${result.path}（${result.logs.length} 个日志文件）`));
     } catch (reason) {
       if (alive.current) setError(t(`生成诊断包失败：${reason instanceof Error ? reason.message : String(reason)}`));
@@ -163,6 +184,29 @@ export default function DiagnosticsPanel({ apiBaseUrl, workspacePath = '' }: { a
       setMessage(t("无法访问剪贴板；可以选中下方报告文本并手动复制。"));
     }
   };
+  const copyDiagnostics = async () => {
+    // One compact payload a user can paste into a report: report summary,
+    // bundle/startup diagnostic ids and platform facts. No paths or secrets.
+    const payload = {
+      diagnostics_id: bundleId || null,
+      startup_failure_id: startupFailures[0]?.id ?? null,
+      generated_at: report?.generated_at ?? null,
+      status: report?.summary ?? null,
+      platform: window.atlasDesktop?.platform ?? navigator.platform,
+      locale: navigator.language,
+      checks: report?.checks?.map((check) => ({ id: check.id, status: check.status, detail: check.detail })) ?? [],
+      startup_failures: startupFailures.map((failure) => ({
+        id: failure.id, code: failure.code, occurred_at: failure.occurred_at,
+      })),
+    };
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(payload, null, 2));
+      setMessage(t("诊断信息（含诊断 ID）已复制。"));
+    } catch {
+      setMessage(t("无法访问剪贴板；请使用下方诊断报告文本框手动复制。"));
+    }
+  };
+
   const probeModel = async () => {
     setProbingModel(true); setModelProbe(null);
     try { setModelProbe(await api(apiBaseUrl, '/api/settings/test-connection', { method: 'POST', json: {} })); }
@@ -262,12 +306,22 @@ export default function DiagnosticsPanel({ apiBaseUrl, workspacePath = '' }: { a
       <div className="my-3 flex flex-wrap gap-2">
         <button className={styles.settingsActionSecondary} type="button" disabled={probingModel} onClick={() => void probeModel()}>{probingModel ? t("测试模型连接中…") : t("测试模型连通性")}</button>
         <button className={styles.settingsActionSecondary} type="button" onClick={() => void copyReport()}>{t(`复制 JSON`)}</button>
+        <button className={styles.settingsActionSecondary} type="button" onClick={() => void copyDiagnostics()}>{t(`复制诊断 ID 与摘要`)}</button>
         <button className={styles.settingsActionSecondary} type="button" disabled={!preferences.local_export_enabled} onClick={() => void saveReport(report, preferences.diagnostic_fields, apiBaseUrl).then((path) => setMessage(path ? (path === 'browser-download' ? t("脱敏缺陷包已生成；请在浏览器下载列表中选择保存或分享。") : t(`脱敏缺陷包已保存在本机：${path}`)) : t("已取消保存。"))).catch((reason) => setError(reason instanceof Error ? reason.message : String(reason)))}>{t(`导出脱敏 Bug Bundle`)}</button>
         <button className={styles.settingsActionSecondary} type="button" disabled={!preferences.local_export_enabled || bundleBusy} onClick={() => void createBundle()}>{bundleBusy ? t("正在生成诊断包…") : t("生成含日志诊断包")}</button>
         <button className={styles.settingsActionSecondary} type="button" disabled={nativeAction !== ''} onClick={() => void captureHeap()}>{nativeAction === 'heap' ? t("正在采集…") : t("导出 Heap Snapshot")}</button>
         <button className={styles.settingsActionSecondary} type="button" disabled={nativeAction !== ''} onClick={() => void toggleTrace()}>{nativeAction === 'trace' ? t("正在处理…") : traceActive ? t("停止并导出性能追踪") : t("开始性能追踪")}</button>
       </div>
-      {bundlePath && <p role="status" className={cn(styles.settingsSuccess, '[overflow-wrap:anywhere]')}>{t(`诊断包（含脱敏日志与设备快照）保存在本机：${bundlePath}`)}{window.atlasDesktop?.openPath ? <button type="button" className="ml-2 underline decoration-line-strong underline-offset-2" onClick={() => void window.atlasDesktop?.openPath?.(bundlePath)}>{t("打开所在位置")}</button> : null}</p>}
+      {bundlePath && <p role="status" className={cn(styles.settingsSuccess, '[overflow-wrap:anywhere]')}>
+        {t(`诊断包（含脱敏日志与设备快照）保存在本机：${bundlePath}`)}
+        {bundleId ? <> · <span data-diagnostics-id className="tabular-nums">{t(`诊断 ID：${bundleId}`)}</span></> : null}
+        {window.atlasDesktop?.openPath ? <button type="button" className="ml-2 underline decoration-line-strong underline-offset-2" onClick={() => void window.atlasDesktop?.openPath?.(bundlePath)}>{t("打开所在位置")}</button> : null}
+      </p>}
+      {startupFailures.length > 0 && <div role="status" data-startup-failures className="rounded-lg bg-sunken px-3 py-2 text-[11.5px] text-fg-2">
+        <p className="m-0 font-medium text-fg">{t(`最近一次启动失败：${startupFailures[0].code}`)}</p>
+        <p className="m-0 mt-0.5 break-all tabular-nums text-fg-3">{t(`诊断 ID：${startupFailures[0].id}`)} · {new Date(startupFailures[0].occurred_at).toLocaleString()}</p>
+        {startupFailures[0].message ? <p className="m-0 mt-1 break-words text-[11px] text-fg-3">{startupFailures[0].message}</p> : null}
+      </div>}
       {modelProbe && <p role={modelProbe.ok ? 'status' : 'alert'} className={cn(modelProbe.ok ? styles.settingsSuccess : styles.settingsError, '[overflow-wrap:anywhere]')}>{modelProbe.ok ? t("模型连通性通过。") : t(`模型连通性失败：${modelProbe.message}`)}</p>}
       <label>{t("可复制的诊断报告")}
         <textarea readOnly rows={10} aria-label={t("可复制的诊断报告 JSON")} value={JSON.stringify(report, null, 2)} onFocus={(event) => event.currentTarget.select()} />
@@ -283,6 +337,7 @@ export default function DiagnosticsPanel({ apiBaseUrl, workspacePath = '' }: { a
       {preferenceMessage && <p role="status" className="m-0 text-[11px] text-fg-3">{preferenceMessage}</p>}
     </section>
   </section>
+    <ModelTrajectoryPanel apiBaseUrl={apiBaseUrl} />
     <DiagnosticsHub apiBaseUrl={apiBaseUrl} workspacePath={workspacePath} />
   </div>;
 }

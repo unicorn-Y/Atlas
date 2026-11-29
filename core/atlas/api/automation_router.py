@@ -45,6 +45,39 @@ log = structlog.get_logger()
 automation_router = APIRouter(prefix="/api/automations")
 _INBOX_BACKFILL_AT = 0.0
 
+_offpeak_ticket_store: Any = None
+_offpeak_supervisor_instance: Any = None
+
+
+def set_offpeak_ticket_store(store: Any) -> None:
+    """Wire the local off-peak ticket ledger (server lifespan / tests)."""
+    global _offpeak_ticket_store
+    _offpeak_ticket_store = store
+
+
+def _offpeak_store() -> Any:
+    global _offpeak_ticket_store
+    if _offpeak_ticket_store is None:
+        from atlas.offpeak_ticket import OffpeakTicketStore
+
+        _offpeak_ticket_store = OffpeakTicketStore()
+    return _offpeak_ticket_store
+
+
+def set_offpeak_supervisor(supervisor: Any) -> None:
+    """Wire a resident supervisor (server lifespan / tests)."""
+    global _offpeak_supervisor_instance
+    _offpeak_supervisor_instance = supervisor
+
+
+def _offpeak_supervisor() -> Any:
+    global _offpeak_supervisor_instance
+    if _offpeak_supervisor_instance is None:
+        from atlas.offpeak_ticket import ResidentSupervisor
+
+        _offpeak_supervisor_instance = ResidentSupervisor(_offpeak_store())
+    return _offpeak_supervisor_instance
+
 
 async def _backfill_automation_inbox() -> None:
     global _INBOX_BACKFILL_AT
@@ -142,6 +175,10 @@ class DeliverySpec(BaseModel):
     mode: Literal["none", "channel"] = "none"
     channel: str = ""
     target: str = ""
+    bot_id: str = ""
+    provider: str = ""
+    thread_id: str = ""
+    root_message_id: str = ""
 
 
 class PolicySpec(BaseModel):
@@ -156,6 +193,12 @@ class AutomationCreate(BaseModel):
     name: str = ""
     enabled: bool = True
     owner_agent_id: str = ""
+    # ZCode session binding: run every occurrence inside this task/conversation.
+    target_task_id: str = ""
+    location_kind: Literal["", "local", "worktree"] = ""
+    schedule_edited_by_user: bool = False
+    max_runs: int = Field(default=0, ge=0, le=1_000_000)
+    end_at: str = ""
     trigger: TriggerSpec = Field(default_factory=TriggerSpec)
     payload: PayloadSpec = Field(default_factory=PayloadSpec)
     delivery: DeliverySpec = Field(default_factory=DeliverySpec)
@@ -167,6 +210,11 @@ class AutomationPatch(BaseModel):
 
     name: str | None = None
     enabled: bool | None = None
+    target_task_id: str | None = None
+    location_kind: Literal["", "local", "worktree"] | None = None
+    schedule_edited_by_user: bool | None = None
+    max_runs: int | None = Field(default=None, ge=0, le=1_000_000)
+    end_at: str | None = None
     owner_agent_id: str | None = None
     trigger: TriggerSpec | None = None
     payload: PayloadSpec | None = None
@@ -576,6 +624,280 @@ async def receive_automation_webhook(automation_id: str, request: Request) -> di
         raise _not_found(automation_id) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+# ---------------------------------------------------------------------------
+# Off-peak ticket + resident execution (local ledger; ZCode ticket contract)
+# ---------------------------------------------------------------------------
+
+
+class OffpeakTicketCreate(BaseModel):
+    task_id: str = Field(min_length=1, max_length=200)
+    ttl_seconds: float = Field(default=600.0, ge=30, le=86_400)
+    plan: str = "coding"
+
+
+class OffpeakResidentRegister(BaseModel):
+    renewal_id: str = ""
+
+
+class OffpeakResidentEvent(BaseModel):
+    event: Literal["ticket_needed", "user_takeover", "ticket_released", "completed"]
+    detail: str = ""
+
+
+class OffpeakTicketBatch(BaseModel):
+    ticket_ids: list[str] = Field(default_factory=list, max_length=500)
+
+
+class OffpeakSettlementRequest(BaseModel):
+    outcome: str = "completed"
+
+
+@automation_router.get("/offpeak/availability")
+async def offpeak_availability(plan: str = "coding") -> dict[str, Any]:
+    return _offpeak_store().availability(plan=plan)
+
+
+@automation_router.get("/offpeak/tickets")
+async def list_offpeak_tickets(task_id: str = "", include_terminal: bool = False) -> dict[str, Any]:
+    tickets = _offpeak_store().list(task_id=task_id, include_terminal=include_terminal)
+    return {"tickets": tickets, "count": len(tickets)}
+
+
+@automation_router.post("/offpeak/tickets", status_code=201)
+async def create_offpeak_ticket(body: OffpeakTicketCreate) -> dict[str, Any]:
+    from atlas.offpeak_ticket import TicketError, TicketUnavailableError
+
+    try:
+        ticket = _offpeak_store().issue(body.task_id, ttl_seconds=body.ttl_seconds, plan=body.plan)
+    except TicketUnavailableError as exc:
+        raise HTTPException(status_code=409, detail={"code": "ticket_unavailable", "message": str(exc)}) from exc
+    except TicketError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"ticket": ticket}
+
+
+@automation_router.get("/offpeak/tickets/{ticket_id}")
+async def get_offpeak_ticket(ticket_id: str) -> dict[str, Any]:
+    return {"ticket": _offpeak_store().status(ticket_id)}
+
+
+@automation_router.post("/offpeak/tickets/status")
+async def batch_offpeak_ticket_status(body: OffpeakTicketBatch) -> dict[str, Any]:
+    """Batch poll ticket state + shared ``next_poll_after`` (ZCode contract)."""
+    return _offpeak_store().batch_status(body.ticket_ids)
+
+
+@automation_router.get("/offpeak/snapshot")
+async def offpeak_snapshot() -> dict[str, Any]:
+    """Joined UI snapshot: availability, live tickets, residents, settlements."""
+    return _offpeak_store().snapshot()
+
+
+@automation_router.get("/offpeak/settlements")
+async def list_offpeak_settlements(state: str = "pending") -> dict[str, Any]:
+    rows = _offpeak_store().list_settlements(state=state)
+    return {"settlements": rows, "count": len(rows)}
+
+
+@automation_router.post("/offpeak/settlements/{ticket_id}/ack")
+async def ack_offpeak_settlement(ticket_id: str) -> dict[str, Any]:
+    from atlas.offpeak_ticket import TicketNotFoundError
+
+    try:
+        return {"settlement": _offpeak_store().ack_settlement(ticket_id)}
+    except TicketNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="settlement 不存在") from exc
+
+
+@automation_router.post("/offpeak/settlements/{ticket_id}/fail")
+async def fail_offpeak_settlement(ticket_id: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+    from atlas.offpeak_ticket import TicketNotFoundError
+
+    try:
+        return {"settlement": _offpeak_store().fail_settlement(
+            ticket_id, error=str((body or {}).get("error") or ""),
+        )}
+    except TicketNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="settlement 不存在") from exc
+
+
+async def _offpeak_transition(ticket_id: str, action: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+    from atlas.offpeak_ticket import TicketError, TicketNotFoundError
+
+    store = _offpeak_store()
+    body = body or {}
+    try:
+        if action == "activate":
+            ticket = store.activate(ticket_id)
+        elif action == "pause":
+            ticket = store.pause(ticket_id, str(body.get("reason") or "user"))
+        elif action == "resume":
+            ticket = store.resume(ticket_id, ttl_seconds=float(body.get("ttl_seconds") or 600.0))
+        elif action == "settle":
+            ticket = store.settle(ticket_id, outcome=str(body.get("outcome") or "completed"))
+        else:
+            raise TicketError(f"未知操作: {action}")
+    except TicketNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="ticket 不存在") from exc
+    except TicketError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"ticket": ticket}
+
+
+@automation_router.post("/offpeak/tickets/{ticket_id}/activate")
+async def activate_offpeak_ticket(ticket_id: str) -> dict[str, Any]:
+    return await _offpeak_transition(ticket_id, "activate")
+
+
+@automation_router.post("/offpeak/tickets/{ticket_id}/pause")
+async def pause_offpeak_ticket(ticket_id: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+    return await _offpeak_transition(ticket_id, "pause", body)
+
+
+@automation_router.post("/offpeak/tickets/{ticket_id}/resume")
+async def resume_offpeak_ticket(ticket_id: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+    return await _offpeak_transition(ticket_id, "resume", body)
+
+
+@automation_router.post("/offpeak/tickets/{ticket_id}/settle")
+async def settle_offpeak_ticket(ticket_id: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+    return await _offpeak_transition(ticket_id, "settle", body)
+
+
+@automation_router.post("/offpeak/tickets/{ticket_id}/retake")
+async def retake_offpeak_ticket(ticket_id: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+    from atlas.offpeak_ticket import TicketError, TicketNotFoundError, TicketUnavailableError
+
+    store = _offpeak_store()
+    ticket = store.get(ticket_id)
+    if ticket is None:
+        raise HTTPException(status_code=404, detail="ticket 不存在")
+    try:
+        replacement = store.retake(str(ticket["task_id"]), ttl_seconds=float((body or {}).get("ttl_seconds") or 600.0))
+    except TicketUnavailableError as exc:
+        raise HTTPException(status_code=409, detail={"code": "ticket_unavailable", "message": str(exc)}) from exc
+    except (TicketError, TicketNotFoundError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"ticket": replacement}
+
+
+@automation_router.get("/offpeak/residents")
+async def list_offpeak_residents() -> dict[str, Any]:
+    rows = _offpeak_store().list_residents()
+    return {"residents": rows, "count": len(rows)}
+
+
+@automation_router.post("/offpeak/residents/{ticket_id}/register")
+async def register_offpeak_resident(ticket_id: str, body: OffpeakResidentRegister | None = None) -> dict[str, Any]:
+    from atlas.offpeak_ticket import TicketNotFoundError
+
+    try:
+        resident = _offpeak_store().register_resident(ticket_id, renewal_id=(body.renewal_id if body else ""))
+    except TicketNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="ticket 不存在") from exc
+    return {"resident": resident}
+
+
+@automation_router.post("/offpeak/residents/{ticket_id}/events")
+async def offpeak_resident_event(ticket_id: str, body: OffpeakResidentEvent) -> dict[str, Any]:
+    from atlas.offpeak_ticket import TicketError, TicketNotFoundError
+
+    try:
+        return _offpeak_store().resident_event(ticket_id, body.event, detail=body.detail)
+    except TicketNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="ticket 不存在") from exc
+    except TicketError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@automation_router.get("/offpeak/supervisor")
+async def offpeak_supervisor_status() -> dict[str, Any]:
+    return _offpeak_supervisor().status()
+
+
+@automation_router.post("/offpeak/supervisor/tick")
+async def offpeak_supervisor_tick() -> dict[str, Any]:
+    """Renew/replace resident tickets near expiry (injected executor runs them)."""
+    events = await _offpeak_supervisor().tick()
+    return {"events": events, "count": len(events), "status": _offpeak_supervisor().status()}
+
+
+@automation_router.post("/offpeak/residents/{ticket_id}/supervise")
+async def supervise_offpeak_resident(
+    ticket_id: str, body: OffpeakResidentRegister | None = None,
+) -> dict[str, Any]:
+    from atlas.offpeak_ticket import TicketNotFoundError
+
+    try:
+        return await _offpeak_supervisor().start(
+            ticket_id, renewal_id=(body.renewal_id if body else ""),
+        )
+    except TicketNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="ticket 不存在") from exc
+
+
+class BotDeliveryTargetPayload(BaseModel):
+    provider: str = Field(min_length=1, max_length=40)
+    bot_id: str = Field(min_length=1, max_length=100)
+    chat_id: str = Field(min_length=1, max_length=200)
+    thread_id: str = ""
+    root_message_id: str = ""
+    provider_user_id: str = ""
+    source_message_ref: str = ""
+
+
+_bot_delivery_ledger: Any = None
+
+
+def set_bot_delivery_ledger(ledger: Any) -> None:
+    """Wire the bot delivery watch/run ledger (server lifespan / tests)."""
+    global _bot_delivery_ledger
+    _bot_delivery_ledger = ledger
+
+
+def _bot_delivery_ledger_store() -> Any:
+    global _bot_delivery_ledger
+    if _bot_delivery_ledger is None:
+        from atlas.channels.bot_delivery import BotDeliveryLedger
+
+        _bot_delivery_ledger = BotDeliveryLedger()
+    return _bot_delivery_ledger
+
+
+@automation_router.get("/{automation_id}/bot-delivery")
+async def get_bot_delivery(automation_id: str) -> dict[str, Any]:
+    ledger = _bot_delivery_ledger_store()
+    return {
+        "automation_id": automation_id,
+        "watch": ledger.watch(automation_id),
+        "runs": ledger.list_runs(automation_id),
+    }
+
+
+@automation_router.post("/{automation_id}/bot-delivery", status_code=201)
+async def register_bot_delivery(automation_id: str, body: BotDeliveryTargetPayload) -> dict[str, Any]:
+    """Attach/refresh the trusted bot target before the automation dispatches."""
+    engine = _engine()
+    if engine.store.get(automation_id) is None:
+        raise _not_found(automation_id)
+    try:
+        watch = _bot_delivery_ledger_store().register_watch(automation_id, body.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"watch": watch}
+
+
+@automation_router.delete("/{automation_id}/bot-delivery")
+async def remove_bot_delivery(automation_id: str) -> dict[str, Any]:
+    return {"deleted": _bot_delivery_ledger_store().remove_watch(automation_id)}
+
+
+@automation_router.get("/{automation_id}/bot-delivery/runs")
+async def list_bot_delivery_runs(automation_id: str, limit: int = Query(default=50, ge=1, le=500)) -> dict[str, Any]:
+    rows = _bot_delivery_ledger_store().list_runs(automation_id, limit=limit)
+    return {"runs": rows, "count": len(rows)}
 
 
 @automation_router.post("/import-legacy")

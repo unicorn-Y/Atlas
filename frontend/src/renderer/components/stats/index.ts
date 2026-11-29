@@ -44,6 +44,11 @@ export {
   type StatsTableProps, type StepViewState, type ViewState,
 } from './StatsTable';
 export { StatsView, type StatsViewProps } from './StatsView';
+export { default as UsageModelPie, MODEL_COLORS, type UsageModelPieProps } from './UsageModelPie';
+export { default as UsageHeatmap, HEAT_LEVELS, type UsageHeatmapProps } from './UsageHeatmap';
 export {
-  cacheHitRate, cacheReadTokens, cacheWriteTokens, contextTokens, isNumber, outputTokens,
+  appUsageRange, cacheHitRate, cacheReadTokens, cacheWriteTokens, contextTokens,
+  heatmapCells, isNumber, outputTokens, usageRhythmFromHeatmap,
+  type AppUsageHeatmap, type AppUsageHeatmapCell, type AppUsageModel, type AppUsageRange,
+  type AppUsageSnapshot, type AppUsageSummary, type AppUsageTool, type AppUsageHeatmapWeek,
 } from './stats-usage';

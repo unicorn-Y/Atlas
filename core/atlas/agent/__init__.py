@@ -1084,6 +1084,7 @@ class AgentOrchestrator:
         source: str = "foreground",
         ephemeral: bool = False,
         bypass_prompt_cache: bool = False,
+        user_message_metadata: dict[str, Any] | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         """Run the agent on a user message, yielding streaming events.
 
@@ -1136,6 +1137,9 @@ class AgentOrchestrator:
             ephemeral=ephemeral,
             bypass_prompt_cache=bypass_prompt_cache,
             inbox=inbox,
+            user_message_metadata=(
+                dict(user_message_metadata) if isinstance(user_message_metadata, dict) else None
+            ),
         )
         callbacks = RunCallbacks(
             cancel_event=cancel_event, pause_event=pause_event,

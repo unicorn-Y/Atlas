@@ -55,6 +55,12 @@ logger = logging.getLogger(__name__)
 
 _MAX_MESSAGE_LENGTH = 15_000
 MAX_REPLY_MESSAGES = 6
+DEFAULT_DOMAIN = "feishu"
+LARK_DOMAIN = "lark"
+FEISHU_API_BASE = "https://open.feishu.cn"
+LARK_API_BASE = "https://open.larksuite.com"
+PROVIDER_DOMAIN = {DEFAULT_DOMAIN: DEFAULT_DOMAIN, LARK_DOMAIN: LARK_DOMAIN}
+STREAMING_CARD_TITLE = "Atlas"
 _OUTBOUND_PREFIXES = {"interactive": "interactive:", "post": "post:", "image": "image:"}
 # Feishu error codes the delivery queue may retry (transient server-side conditions).
 _RETRYABLE_CODES = {99991400, 99991401, 99991402}
@@ -174,17 +180,85 @@ def _post_attachments(content: dict[str, Any]) -> list[Attachment]:
     return found
 
 
+def build_streaming_card(
+    text: str, *, sequence: int = 1, done: bool = False, title: str = STREAMING_CARD_TITLE,
+) -> dict[str, Any]:
+    """Feishu/Lark Card JSON 2.0 streaming card body (ZCode parity).
+
+    ``config.streaming_mode`` makes the client animate updates; the status
+    element tells the reader whether the run is still producing output.  Tool
+    calls are folded into a summary line by the reply controller, never listed
+    individually here.
+    """
+    body = str(text or "")
+    status = "✅ 已完成" if done else "⏳ 生成中…"
+    return {
+        "schema": "2.0",
+        "config": {
+            "streaming_mode": True,
+            "update_multi": True,
+        },
+        "header": {
+            "title": {"tag": "plain_text", "content": str(title or STREAMING_CARD_TITLE)},
+        },
+        "body": {
+            "elements": [
+                {"tag": "markdown", "content": body or " "},
+                {"tag": "markdown", "content": status},
+            ],
+        },
+        "_atlas": {"sequence": int(sequence), "done": bool(done)},
+    }
+
+
+def provider_domain(provider: str, domain: str = "") -> str:
+    """``feishu``/``lark`` provider → API domain (invalid combinations rejected)."""
+    name = str(provider or "").strip().lower()
+    wanted = str(domain or "").strip().lower()
+    if name == LARK_DOMAIN:
+        if wanted and wanted != LARK_DOMAIN:
+            raise ValueError("lark provider 只支持 lark 域名")
+        return LARK_DOMAIN
+    if name == DEFAULT_DOMAIN:
+        if wanted and wanted not in (DEFAULT_DOMAIN, LARK_DOMAIN):
+            raise ValueError(f"未知飞书域名: {wanted}")
+        return wanted or DEFAULT_DOMAIN
+    if wanted in (DEFAULT_DOMAIN, LARK_DOMAIN):
+        return wanted
+    return DEFAULT_DOMAIN
+
+
 class FeishuAdapter(ChannelAdapter):
     """lark-oapi adapter. SDK imported lazily; see :meth:`is_available`."""
 
     name = "feishu"
+    default_domain = DEFAULT_DOMAIN
     max_message_length = _MAX_MESSAGE_LENGTH
     max_reply_messages = MAX_REPLY_MESSAGES
+
+    @classmethod
+    def capabilities(cls) -> dict[str, Any]:
+        return {
+            "inbound": True, "outbound": True, "attachments": True,
+            "groups": True, "mentions": True,
+            "reply_granularity": [
+                "assistantChanges", "assistantToolcallsChanges",
+                "summaryChanges", "streamingCard",
+            ],
+            "threads": True,
+            "streaming_cards": True, "registration": "feishu_app_qr",
+            "domains": [DEFAULT_DOMAIN, LARK_DOMAIN],
+            "streaming": "card_2_0",
+            "chunking": "markdown_plan",
+            "max_message_length": _MAX_MESSAGE_LENGTH,
+            "max_reply_messages": MAX_REPLY_MESSAGES,
+        }
 
     def __init__(self, config: dict[str, Any], dispatcher) -> None:
         super().__init__(config, dispatcher)
         self._credentials = config.get("credentials")
         self._mode = str(config.get("mode") or "websocket").strip().lower()
+        self.domain = provider_domain(self.name, config.get("domain"))
         self._app_id = str(config.get("app_id") or self._secret("app_id") or "")
         self._app_secret = str(config.get("app_secret") or self._secret("app_secret") or "")
         self._verification_token = str(
@@ -198,17 +272,45 @@ class FeishuAdapter(ChannelAdapter):
         self._ws_task: asyncio.Task | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._running = False
+        self._stream_sequence = 0
 
     def _secret(self, field: str) -> str | None:
         store = self.config.get("credentials")
         if store is not None and hasattr(store, "get"):
             try:
-                value = store.get("feishu", field)
+                value = store.get(self.name, field)
                 if value:
                     return value
             except Exception:
                 logger.exception("Feishu credential lookup failed")
-        return get_channel_secret("feishu", field)
+        return get_channel_secret(self.name, field)
+
+    def _apply_domain(self, lark: Any, builder: Any) -> Any:
+        """Apply the Feishu vs Lark tenant domain when the SDK supports it.
+
+        lark-oapi versions differ: newer builders accept ``.domain(...)`` with a
+        ``Domain`` enum, older ones default to Feishu.  A missing setter is not
+        fatal — the adapter still constructs the client.
+        """
+        setter = getattr(builder, "domain", None)
+        if not callable(setter):
+            return builder
+        if self.domain == DEFAULT_DOMAIN:
+            candidates = [getattr(getattr(lark, "Domain", None), "Feishu", None),
+                          getattr(getattr(lark, "Domain", None), "FEISHU", None),
+                          FEISHU_API_BASE]
+        else:
+            candidates = [getattr(getattr(lark, "Domain", None), "Lark", None),
+                          getattr(getattr(lark, "Domain", None), "LARK", None),
+                          LARK_API_BASE]
+        value = next((candidate for candidate in candidates if candidate), None)
+        if value is None:
+            return builder
+        try:
+            return setter(value)
+        except (TypeError, ValueError):
+            logger.debug("[%s] SDK rejected domain %r", self.name, value, exc_info=True)
+            return builder
 
     # -- availability / lifecycle ------------------------------------------------
 
@@ -224,19 +326,19 @@ class FeishuAdapter(ChannelAdapter):
         if not self.is_available():
             raise ChannelAdapterError("sdk not installed: lark-oapi")
         if not self._app_id or not self._app_secret:
-            raise ChannelAdapterError("feishu: app_id and app_secret are required")
+            raise ChannelAdapterError(f"{self.name}: app_id and app_secret are required")
         if self._mode not in ("websocket", "webhook"):
             raise ChannelAdapterError(
-                f"feishu: unsupported mode {self._mode!r} (websocket|webhook)")
+                f"{self.name}: unsupported mode {self._mode!r} (websocket|webhook)")
         if self._mode == "webhook" and not (self._verification_token or self._encrypt_key):
             raise ChannelAdapterError(
-                "feishu: webhook mode requires verification_token or encrypt_key")
+                f"{self.name}: webhook mode requires verification_token or encrypt_key")
         import lark_oapi as lark
 
         self._lark = lark
         self._loop = asyncio.get_running_loop()
-        self._client = (lark.Client.builder()
-                        .app_id(self._app_id).app_secret(self._app_secret).build())
+        builder = lark.Client.builder().app_id(self._app_id).app_secret(self._app_secret)
+        self._client = self._apply_domain(lark, builder).build()
         self._running = True
         if self._mode == "websocket":
             handler = self._build_event_handler(lark)
@@ -645,6 +747,85 @@ class FeishuAdapter(ChannelAdapter):
         message_id = str(_get(getattr(response, "data", None), "message_id") or "")
         return SendResult(ok=True, message_id=message_id)
 
+    def _next_sequence(self) -> int:
+        self._stream_sequence += 1
+        return self._stream_sequence
+
+    async def send_streaming_card(
+        self,
+        chat_id: str,
+        text: str,
+        *,
+        reply_to: str = "",
+        title: str = STREAMING_CARD_TITLE,
+        done: bool = False,
+    ) -> SendResult:
+        """Create one Card JSON 2.0 streaming card (Feishu/Lark only)."""
+        if self._client is None or self._lark is None:
+            return SendResult(ok=False, error="not connected")
+        card = build_streaming_card(
+            redact_for_egress(str(text or "")),
+            sequence=self._next_sequence(), done=done, title=title,
+        )
+        return await self._post_message(chat_id, "interactive", card, reply_to=reply_to)
+
+    async def update_streaming_card(
+        self,
+        chat_id: str,
+        message_id: str,
+        text: str,
+        *,
+        reply_to: str = "",
+        title: str = STREAMING_CARD_TITLE,
+        done: bool = False,
+    ) -> SendResult:
+        """Patch an existing streaming card; a SDK without patch support sends a
+        fresh complete card so the reply is never lost."""
+        if self._client is None or self._lark is None:
+            return SendResult(ok=False, error="not connected")
+        card = build_streaming_card(
+            redact_for_egress(str(text or "")),
+            sequence=self._next_sequence(), done=done, title=title,
+        )
+        content_json = json.dumps(card, ensure_ascii=False)
+        try:
+            response = await asyncio.to_thread(
+                self._patch_card_message, self._lark, str(message_id), content_json,
+            )
+        except Exception as exc:  # noqa: BLE001 — fall back to a fresh card
+            logger.warning("[%s] streaming card patch failed: %s", self.name, exc)
+            response = None
+        if response is None:
+            return await self.send_streaming_card(
+                chat_id, text, reply_to=reply_to, title=title, done=done)
+        if not self._response_succeeded(response):
+            code = int(getattr(response, "code", 0) or 0)
+            return SendResult(
+                ok=False, error=f"{self.name} card patch error {code}: {getattr(response, 'msg', '')}",
+                retryable=code in _RETRYABLE_CODES,
+            )
+        return SendResult(ok=True, message_id=str(message_id))
+
+    def _patch_card_message(self, lark: Any, message_id: str, content_json: str) -> Any:
+        """Patch a card message across lark-oapi versions (``None`` = unsupported)."""
+        message = self._client.im.v1.message
+        patch = getattr(message, "patch", None)
+        request_cls = getattr(lark.im.v1, "PatchMessageRequest", None)
+        body_cls = getattr(lark.im.v1, "PatchMessageRequestBody", None)
+        if callable(patch) and request_cls is not None and body_cls is not None:
+            body = body_cls.builder().content(content_json).build()
+            request = request_cls.builder().message_id(message_id).request_body(body).build()
+            return patch(request)
+        update = getattr(message, "update", None)
+        update_request_cls = getattr(lark.im.v1, "UpdateMessageRequest", None)
+        if callable(update) and update_request_cls is not None:
+            body_cls = getattr(lark.im.v1, "UpdateMessageRequestBody", None)
+            request = update_request_cls.builder().message_id(message_id)
+            if body_cls is not None:
+                request = request.request_body(body_cls.builder().content(content_json).build())
+            return update(request.build())
+        return None
+
     def _build_outbound(self, content: str) -> tuple[str, dict[str, Any]]:
         """``interactive:/post:/image:`` prefixes carry a JSON body; plain content sends
         as text. A malformed enhanced body falls back to text (never lose a message)."""
@@ -686,3 +867,39 @@ class FeishuAdapter(ChannelAdapter):
         except Exception:
             logger.debug("[feishu] get_chat_info failed for %s", chat_id, exc_info=True)
             return {}
+
+
+class LarkAdapter(FeishuAdapter):
+    """Lark international tenant adapter (independent provider + credentials).
+
+    Feishu and Lark share the lark-oapi wire protocol but use different tenant
+    domains and independent credentials.  ZCode registers them as separate
+    providers (``feishu`` / ``lark``); Atlas mirrors that split while sharing
+    the transport implementation.
+    """
+
+    name = "lark"
+    default_domain = LARK_DOMAIN
+
+    def __init__(self, config: dict[str, Any], dispatcher) -> None:
+        merged = dict(config or {})
+        merged.setdefault("domain", LARK_DOMAIN)
+        merged.setdefault("provider", LARK_DOMAIN)
+        super().__init__(merged, dispatcher)
+
+
+__all__ = [
+    "DEFAULT_DOMAIN",
+    "FEISHU_API_BASE",
+    "LARK_API_BASE",
+    "LARK_DOMAIN",
+    "LARK_SIGNATURE_HEADER",
+    "LARK_SIGNATURE_TOLERANCE_SECONDS",
+    "LarkAdapter",
+    "FeishuAdapter",
+    "MAX_REPLY_MESSAGES",
+    "STREAMING_CARD_TITLE",
+    "build_streaming_card",
+    "provider_domain",
+    "verify_lark_signature",
+]

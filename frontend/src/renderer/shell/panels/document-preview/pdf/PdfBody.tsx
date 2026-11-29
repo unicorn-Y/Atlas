@@ -11,6 +11,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { CircleStop, Play, RotateCcw } from 'lucide-react';
 import { cn } from '../../../../ui/cn';
 import type { DocumentBodyProps } from '../document/contract';
+import { parseDocumentAnchor } from '../document/anchors';
+import { documentViewerStore, useDocumentViewerAnchor } from '../document/viewerStore';
 import { UnviewableBody } from '../components/UnviewableBody';
 import { CitationButton } from '../components/CitationButton';
 import { LoadingIndicator } from '../components/LoadingIndicator';
@@ -53,11 +55,26 @@ export function PdfBody({ path, content, onCiteToChat }: DocumentBodyProps): Rea
   const [paused, setPaused] = useState(false);
   const [pageWidth, setPageWidth] = useState<number>();
   const settleTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const viewport = useRef<HTMLDivElement | null>(null);
+  const viewerAnchor = useDocumentViewerAnchor(path);
   // 页面共享一个生命周期信号：中止/换文档时统一取消所有在途渲染。
   const pageLifetime = useMemo(() => new AbortController(), [data, attempt]);
   useEffect(() => () => { pageLifetime.abort(); }, [pageLifetime]);
 
   useEffect(() => { zoomByPath.set(path, preference); }, [path, preference]);
+
+  useEffect(() => {
+    if (viewerAnchor === undefined) return;
+    const parsed = parseDocumentAnchor(viewerAnchor);
+    if (parsed?.kind !== 'pdf') return;
+    setCurrentPage(parsed.page);
+    const timer = requestAnimationFrame(() => {
+      const page = [...(viewport.current?.querySelectorAll<HTMLElement>('[data-pdf-page]') ?? [])]
+        .find((element) => element.dataset.pdfPage === String(parsed.page));
+      page?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    });
+    return () => { cancelAnimationFrame(timer); };
+  }, [viewerAnchor]);
 
   useEffect(() => {
     if (data === undefined) return;
@@ -132,11 +149,14 @@ export function PdfBody({ path, content, onCiteToChat }: DocumentBodyProps): Rea
   const clipped = state.document.numPages > MAX_PDF_PAGES;
   const renderedCount = Math.min(rendered.size, numPages);
   const complete = renderedCount >= numPages;
-  return <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-pdf-preview>
+  return <div ref={viewport} className="flex min-h-0 flex-1 flex-col overflow-hidden" data-pdf-preview>
     <div className="flex shrink-0 items-center gap-1.5 border-b border-line px-2.5 py-1.5 text-[11.5px] text-fg-3">
       <span className="min-w-0 flex-1 truncate font-mono" title={path}>{path}</span>
       <span className="shrink-0 tabular-nums">{t(`${currentPage} / ${numPages} 页`)}</span>
-      <CitationButton onClick={onCiteToChat === undefined ? undefined : () => { onCiteToChat({ kind: 'pdf-page', path, page: currentPage }); }}
+      <CitationButton onClick={onCiteToChat === undefined ? undefined : () => {
+        documentViewerStore.report(path, `page:${currentPage}`);
+        onCiteToChat({ kind: 'pdf-page', path, page: currentPage });
+      }}
         title={t(`引用第 ${currentPage} 页到对话`)} />
       {!complete && <button type="button" onClick={() => { setPaused((value) => !value); }}
         className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-1 text-[11px] text-fg-3 hover:bg-hover hover:text-fg">

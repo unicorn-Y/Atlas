@@ -14,6 +14,7 @@
     "build:preload": "node scripts/build-preload.mjs",
     "build": "tsc -p tsconfig.electron.json && npm run build:preload && tsc -p tsconfig.renderer.json --noEmit && vite build",
     "build:web": "tsc -p tsconfig.renderer.json --noEmit && vite build",
+    "typecheck": "tsc -p tsconfig.electron.json --noEmit && tsc -p tsconfig.renderer.json --noEmit",
     "test": "vitest run --root .",
     "test:web": "vitest run --root . src/web",
     "test:preload": "npm run build:preload && node scripts/test-preload-bundle.mjs",
@@ -24,7 +25,9 @@
     "package:node": "node scripts/package-node.mjs",
     "clean:packaging": "node scripts/clean-packaging-output.mjs",
     "clean:release": "node scripts/clean-release-output.mjs",
-    "dist:win": "npm run clean:release && npm run build && npm run package:backend && npm run package:node && node scripts/stage-electron.mjs && electron-builder --win nsis --x64 --publish never && node scripts/write-release-manifest.mjs",
+    "dist:win": "npm run clean:release && npm run build && npm run package:backend && npm run package:node && node scripts/stage-electron.mjs && electron-builder --config electron-builder.config.cjs --win nsis --x64 --publish never && node scripts/write-release-manifest.mjs",
+    "e2e:smoke:w7": "node e2e/w7-gui-smoke.mjs",
+    "e2e:smoke:w8": "node e2e/w8-gui-smoke.mjs",
     "preview": "vite preview --host 127.0.0.1"
   },
   "dependencies": {
@@ -171,7 +174,7 @@
       "target": [
         "nsis"
       ],
-      "signAndEditExecutable": false,
+      "signExecutable": false,
       "icon": "assets/icon/icon.ico"
     },
     "nsis": {
@@ -184,6 +187,7 @@
       "createStartMenuShortcut": true,
       "shortcutName": "Atlas"
     },
-    "afterPack": "scripts/after-pack.cjs"
+    "afterPack": "scripts/after-pack.cjs",
+    "afterSign": "scripts/after-sign.cjs"
   }
 }

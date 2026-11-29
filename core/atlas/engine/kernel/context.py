@@ -56,10 +56,16 @@ def turn_time_context(config: Any, *, local_workspace: bool) -> str:
 
 
 def assemble_workspace_rules(blocks: Sequence[str]) -> str:
-    """Budget workspace rules already admitted by the history and trust layers."""
+    """Budget workspace rules already admitted by the history and trust layers.
+
+    Repeated paragraphs are removed before the token budget is applied: the
+    same rule often arrives from the session snapshot, a discovered AGENTS.md
+    and a preset, and paying for it three times is what made the stable prefix
+    drift between turns.
+    """
     from atlas.context_assembly import assemble_context
 
-    return assemble_context(instructions="\n\n".join(blocks)).text
+    return assemble_context(instructions="\n\n".join(blocks), dedupe=True).text
 
 
 def compaction_surface(messages: Sequence[Mapping[str, Any]]) -> str:

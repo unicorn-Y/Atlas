@@ -104,9 +104,14 @@ COMPUTER_TOOLS = [
                     "ax_tree",
                     "locate_element",
                     "open_app",
+                    "list_apps",
+                    "observe_app",
                 ],
             },
             "window_id": {"type": "integer", "minimum": 1},
+            "app_id": {"type": "string", "maxLength": 200},
+            "include_ax_tree": {"type": "boolean"},
+            "include_screenshot": {"type": "boolean"},
             "x": {"type": "integer"},
             "y": {"type": "integer"},
             "width": {"type": "integer", "minimum": 1},
@@ -127,6 +132,13 @@ COMPUTER_TOOLS = [
                 "type": "array",
                 "items": {"type": "string", "maxLength": 1024},
                 "maxItems": 16,
+            },
+            "activate": {"type": "boolean"},
+            "new_instance": {"type": "boolean"},
+            "urls": {
+                "type": "array",
+                "items": {"type": "string", "maxLength": 2048},
+                "maxItems": 8,
             },
         },
         ["action"],
@@ -165,6 +177,7 @@ COMPUTER_TOOLS = [
             "element_index": {"type": "integer", "minimum": 0},
             "element_token": {"type": "string"},
             "delivery_mode": {"type": "string", "enum": ["background", "foreground"]},
+            "strategy": {"type": "string", "enum": ["auto", "a11y", "event"]},
         },
         ["action"],
     ),
@@ -172,7 +185,8 @@ COMPUTER_TOOLS = [
         "computer_keyboard",
         (
             "Type Unicode text or send Windows keys/hotkeys. Unicode text uses native SendInput "
-            "and supports Chinese."
+            "and supports Chinese. strategy='a11y' uses the addressed element only; "
+            "strategy='event' always sends real input; hold_seconds holds a pressed key."
         ),
         {
             "action": {"type": "string", "enum": ["type", "press", "down", "up", "hotkey"]},
@@ -180,12 +194,14 @@ COMPUTER_TOOLS = [
             "method": {"type": "string", "enum": ["keys", "paste"]},
             "key": {"type": "string"},
             "keys": {"type": "array", "items": {"type": "string"}},
+            "hold_seconds": {"type": "number", "minimum": 0, "maximum": 10},
             "window_id": {"type": "integer", "minimum": 1},
             "pid": {"type": "integer", "minimum": 1},
             "snapshot_id": {"type": "string"},
             "element_index": {"type": "integer", "minimum": 0},
             "element_token": {"type": "string"},
             "delivery_mode": {"type": "string", "enum": ["background", "foreground"]},
+            "strategy": {"type": "string", "enum": ["auto", "a11y", "event"]},
         },
         ["action"],
     ),

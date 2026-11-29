@@ -222,12 +222,18 @@ def _memory(services: AppServices) -> Any:
 
 def _session_summary(row: dict[str, Any]) -> dict[str, Any]:
     """Stable, compact session shape for external control clients."""
+    from atlas.workspace_identity import workspace_fields
+
+    workspace = str(row.get("workspace") or "")
+    fields = workspace_fields(workspace) if workspace else {}
     return {
         "id": str(row.get("id") or ""),
         "title": str(row.get("title") or ""),
         "created_at": str(row.get("created_at") or ""),
         "updated_at": str(row.get("updated_at") or ""),
-        "workspace": str(row.get("workspace") or ""),
+        "workspace": workspace,
+        "workspace_key": fields.get("workspace_key", ""),
+        "workspace_identity": fields.get("workspace_identity", ""),
         "archived": bool(row.get("archived", False)),
         "pinned": bool(row.get("pinned", False)),
         "parent_session_id": row.get("parent_conversation_id"),

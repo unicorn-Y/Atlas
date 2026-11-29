@@ -43,20 +43,314 @@ Typical wiring::
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
+import os
 import threading
-import copy
+import time
 from collections import OrderedDict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from enum import StrEnum
 from typing import Any
 
-__all__ = ["SessionProjections", "ProjectionStats", "Projection"]
+__all__ = [
+    "PROJECTION_SNAPSHOT_VERSION",
+    "Projection",
+    "ProjectionStats",
+    "SessionLifecycleError",
+    "SessionLifecyclePhase",
+    "SessionLifecycleRegistry",
+    "SessionLifecycleSnapshot",
+    "SessionProjections",
+    "SessionWorkspaceConflictError",
+]
 
 #: Snapshot payload format. A reader that does not know this number must not
 #: trust ``contentChecksum``; bump it when the snapshot shape changes.
 PROJECTION_SNAPSHOT_VERSION = 1
+
+
+class SessionLifecyclePhase(StrEnum):
+    """Per-session runtime phase, mirroring ZCode's session controller."""
+
+    UNLOADED = "unloaded"
+    STARTING = "starting"
+    READY = "ready"
+    STOPPING = "stopping"
+    FAULTED = "faulted"
+
+
+class SessionLifecycleError(RuntimeError):
+    """An invalid lifecycle transition or a stale generation was supplied."""
+
+
+class SessionWorkspaceConflictError(SessionLifecycleError):
+    """Another live session already owns the requested workspace."""
+
+    def __init__(self, session_id: str, workspace: str, owner: str) -> None:
+        self.session_id = session_id
+        self.workspace = workspace
+        self.owner = owner
+        super().__init__(
+            f"workspace {workspace!r} is already owned by session {owner!r}"
+        )
+
+
+@dataclass(frozen=True)
+class SessionLifecycleSnapshot:
+    """One session's in-memory runtime state with durable watermarks.
+
+    ``generation`` counts activations of this session (restart increments it);
+    ``revision`` counts local lifecycle transitions. ``durable_revision`` and
+    ``durable_generation`` are folded in from SessionDB when a route asks for
+    the durable view, so a cold read sees the transcript revision even when no
+    in-process activation happened yet.
+    """
+
+    session_id: str
+    phase: SessionLifecyclePhase = SessionLifecyclePhase.UNLOADED
+    generation: int = 0
+    revision: int = 0
+    durable_revision: int = 0
+    durable_generation: int = 0
+    workspace: str | None = None
+    owner_pid: int | None = None
+    updated_at: float = 0.0
+    last_error: str | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "session_id": self.session_id,
+            "phase": self.phase.value,
+            "generation": self.generation,
+            "revision": self.revision,
+            "durable_revision": self.durable_revision,
+            "durable_generation": self.durable_generation,
+            "workspace": self.workspace,
+            "owner_pid": self.owner_pid,
+            "updated_at": self.updated_at,
+            "last_error": self.last_error,
+        }
+
+
+def _lifecycle_workspace_key(workspace: str | None) -> str | None:
+    """Stable identity for workspace-conflict arbitration."""
+    value = str(workspace or "").strip()
+    if not value:
+        return None
+    if value.casefold().startswith("ssh://"):
+        return value.rstrip("/").casefold()
+    try:
+        return os.path.normcase(os.path.realpath(os.path.expanduser(value)))
+    except (OSError, ValueError):
+        return os.path.normcase(value)
+
+
+class SessionLifecycleRegistry:
+    """Thread-safe per-session state machine with generation/revision tracking.
+
+    The registry owns no I/O and never opens a session itself. Runtime owners
+    (the API's cold-activation route, an engine supervisor) call ``begin`` /
+    ``ready`` / ``stop``; readers call ``snapshot``. Workspace arbitration is
+    enforced at ``begin``: two live sessions cannot claim the same workspace.
+    """
+
+    _LIVE_PHASES = frozenset({SessionLifecyclePhase.STARTING, SessionLifecyclePhase.READY})
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._states: dict[str, SessionLifecycleSnapshot] = {}
+
+    def snapshot(self, session_id: str) -> SessionLifecycleSnapshot:
+        """Current state; an untouched session reads ``unloaded``."""
+        key = self._require_id(session_id)
+        with self._lock:
+            return self._states.get(
+                key,
+                SessionLifecycleSnapshot(session_id=key),
+            )
+
+    def snapshots(self) -> list[SessionLifecycleSnapshot]:
+        with self._lock:
+            return sorted(self._states.values(), key=lambda item: item.session_id)
+
+    def begin(
+        self,
+        session_id: str,
+        *,
+        workspace: str | None = None,
+        expected_generation: int | None = None,
+    ) -> SessionLifecycleSnapshot:
+        """Enter ``starting`` for a new activation (generation + 1)."""
+        key = self._require_id(session_id)
+        normalized = _lifecycle_workspace_key(workspace)
+        with self._lock:
+            current = self._states.get(key, SessionLifecycleSnapshot(session_id=key))
+            if expected_generation is not None and current.generation != expected_generation:
+                raise SessionLifecycleError(
+                    f"stale session generation: expected {expected_generation}, "
+                    f"current {current.generation}"
+                )
+            if current.phase in self._LIVE_PHASES and current.workspace == normalized:
+                return current
+            conflict = self._workspace_owner_locked(key, normalized)
+            if conflict is not None:
+                raise SessionWorkspaceConflictError(key, normalized or "", conflict)
+            state = SessionLifecycleSnapshot(
+                session_id=key,
+                phase=SessionLifecyclePhase.STARTING,
+                generation=current.generation + 1,
+                revision=current.revision + 1,
+                durable_revision=current.durable_revision,
+                durable_generation=max(current.durable_generation, current.generation),
+                workspace=normalized,
+                owner_pid=os.getpid(),
+                updated_at=time.time(),
+            )
+            self._states[key] = state
+            return state
+
+    def ready(self, session_id: str) -> SessionLifecycleSnapshot:
+        """Mark a starting session ready."""
+        return self._transition(session_id, SessionLifecyclePhase.READY, {
+            SessionLifecyclePhase.STARTING: SessionLifecyclePhase.READY,
+        })
+
+    def fail(self, session_id: str, error: str) -> SessionLifecycleSnapshot:
+        """Mark any live session faulted; the workspace is released for takeover."""
+        key = self._require_id(session_id)
+        with self._lock:
+            current = self._states.get(key, SessionLifecycleSnapshot(session_id=key))
+            state = SessionLifecycleSnapshot(
+                session_id=key,
+                phase=SessionLifecyclePhase.FAULTED,
+                generation=current.generation,
+                revision=current.revision + 1,
+                durable_revision=current.durable_revision,
+                durable_generation=current.durable_generation,
+                workspace=current.workspace,
+                owner_pid=current.owner_pid,
+                updated_at=time.time(),
+                last_error=str(error)[:2000],
+            )
+            self._states[key] = state
+            return state
+
+    def stop(self, session_id: str) -> SessionLifecycleSnapshot:
+        """Enter ``stopping`` from a live phase."""
+        return self._transition(session_id, SessionLifecyclePhase.STOPPING, {
+            SessionLifecyclePhase.STARTING: SessionLifecyclePhase.STOPPING,
+            SessionLifecyclePhase.READY: SessionLifecyclePhase.STOPPING,
+            SessionLifecyclePhase.FAULTED: SessionLifecyclePhase.STOPPING,
+        })
+
+    def unload(self, session_id: str) -> SessionLifecycleSnapshot:
+        """Finish a stop (or drop any state) and release the workspace."""
+        key = self._require_id(session_id)
+        with self._lock:
+            current = self._states.get(key, SessionLifecycleSnapshot(session_id=key))
+            state = SessionLifecycleSnapshot(
+                session_id=key,
+                phase=SessionLifecyclePhase.UNLOADED,
+                generation=current.generation,
+                revision=current.revision + 1,
+                durable_revision=current.durable_revision,
+                durable_generation=current.durable_generation,
+                workspace=None,
+                owner_pid=None,
+                updated_at=time.time(),
+            )
+            self._states[key] = state
+            return state
+
+    def restart(
+        self, session_id: str, *, workspace: str | None = None,
+    ) -> SessionLifecycleSnapshot:
+        """Stop then begin a new generation in one call."""
+        key = self._require_id(session_id)
+        with self._lock:
+            current = self._states.get(key, SessionLifecycleSnapshot(session_id=key))
+            target_workspace = workspace if workspace is not None else current.workspace
+            if current.phase in self._LIVE_PHASES:
+                self.unload(key)
+            return self.begin(key, workspace=target_workspace)
+
+    def reconcile(
+        self,
+        session_id: str,
+        *,
+        durable_revision: int = 0,
+        durable_generation: int = 0,
+    ) -> SessionLifecycleSnapshot:
+        """Fold durable watermarks into the in-memory snapshot without a phase change."""
+        key = self._require_id(session_id)
+        revision = max(0, int(durable_revision or 0))
+        generation = max(0, int(durable_generation or 0))
+        with self._lock:
+            current = self._states.get(key, SessionLifecycleSnapshot(session_id=key))
+            state = SessionLifecycleSnapshot(
+                session_id=key,
+                phase=current.phase,
+                generation=current.generation,
+                revision=current.revision,
+                durable_revision=max(current.durable_revision, revision),
+                durable_generation=max(current.durable_generation, generation),
+                workspace=current.workspace,
+                owner_pid=current.owner_pid,
+                updated_at=current.updated_at or time.time(),
+                last_error=current.last_error,
+            )
+            self._states[key] = state
+            return state
+
+    def _transition(
+        self,
+        session_id: str,
+        phase: SessionLifecyclePhase,
+        allowed: dict[SessionLifecyclePhase, SessionLifecyclePhase],
+    ) -> SessionLifecycleSnapshot:
+        key = self._require_id(session_id)
+        with self._lock:
+            current = self._states.get(key, SessionLifecycleSnapshot(session_id=key))
+            expected = allowed.get(current.phase)
+            if expected is not phase:
+                raise SessionLifecycleError(
+                    f"invalid session lifecycle transition: "
+                    f"{current.phase.value} -> {phase.value}"
+                )
+            state = SessionLifecycleSnapshot(
+                session_id=key,
+                phase=phase,
+                generation=current.generation,
+                revision=current.revision + 1,
+                durable_revision=current.durable_revision,
+                durable_generation=current.durable_generation,
+                workspace=current.workspace,
+                owner_pid=current.owner_pid,
+                updated_at=time.time(),
+                last_error=current.last_error,
+            )
+            self._states[key] = state
+            return state
+
+    def _workspace_owner_locked(self, session_id: str, workspace: str | None) -> str | None:
+        if workspace is None:
+            return None
+        for other_id, state in self._states.items():
+            if other_id == session_id:
+                continue
+            if state.phase in self._LIVE_PHASES and state.workspace == workspace:
+                return other_id
+        return None
+
+    @staticmethod
+    def _require_id(session_id: str) -> str:
+        value = str(session_id or "").strip()
+        if not value:
+            raise ValueError("session_id must not be empty")
+        return value
 
 
 def _content_checksum(value: Any) -> str:
@@ -125,6 +419,11 @@ class SessionProjections:
         if max_entries < 1:
             raise ValueError("max_entries must be at least 1")
         self._max_entries = max_entries
+        # Per-application runtime lifecycle state (phase/generation/revision).
+        # The registry is intentionally colocated with projections: both are
+        # app-owned views over one session, and AppServices already carries
+        # exactly one SessionProjections per app.
+        self.lifecycle = SessionLifecycleRegistry()
         self._projections: dict[str, Projection] = {}
         # event name -> projection names that must be dropped when it fires.
         self._by_event: dict[str, set[str]] = {}

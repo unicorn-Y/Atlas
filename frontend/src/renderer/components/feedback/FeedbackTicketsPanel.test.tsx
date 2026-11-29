@@ -27,6 +27,9 @@ function ticket(overrides: Partial<FeedbackTicket> = {}): FeedbackTicket {
 let store: FeedbackTicket[];
 let calls: Call[];
 let failNextCreate: boolean;
+let comments: Record<string, Array<{ id: string; ticket_id: string; author: string; body: string; created_at: string }>>;
+let events: Record<string, Array<{ id: number; ticket_id: string; kind: string; at: string; detail: string; from_status: string; to_status: string }>>;
+let nextEventId: number;
 
 function response(body: unknown, status = 200): Response {
   return {
@@ -55,6 +58,14 @@ beforeEach(() => {
   ];
   calls = [];
   failNextCreate = false;
+  comments = {};
+  events = {
+    ft_1: [{
+      id: 1, ticket_id: 'ft_1', kind: 'created', at: '2026-11-27T10:00:00+00:00',
+      detail: '导出对话失败', from_status: '', to_status: 'open',
+    }],
+  };
+  nextEventId = 2;
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const method = init?.method ?? 'GET';
@@ -84,7 +95,44 @@ beforeEach(() => {
         attachment_paths: [],
       });
       store = [created, ...store];
+      events[created.id] = [{
+        id: nextEventId++, ticket_id: created.id, kind: 'created',
+        at: created.created_at, detail: created.title, from_status: '', to_status: 'open',
+      }];
       return response(created, 201);
+    }
+
+    const commentMatch = path.match(/^\/api\/feedback\/tickets\/([^/]+)\/comments$/);
+    if (commentMatch) {
+      const id = decodeURIComponent(commentMatch[1]);
+      if (!store.some((item) => item.id === id)) return response({ detail: 'not found' }, 404);
+      if (method === 'GET') {
+        const items = comments[id] ?? [];
+        return response({ items, count: items.length });
+      }
+      if (method === 'POST') {
+        const comment = {
+          id: `fc_${(comments[id]?.length ?? 0) + 1}`,
+          ticket_id: id,
+          author: 'user',
+          body: String(body?.body),
+          created_at: '2026-11-27T12:00:00+00:00',
+        };
+        comments[id] = [...(comments[id] ?? []), comment];
+        events[id] = [...(events[id] ?? []), {
+          id: nextEventId++, ticket_id: id, kind: 'comment', at: comment.created_at,
+          detail: `user: ${comment.body}`, from_status: '', to_status: '',
+        }];
+        return response(comment, 201);
+      }
+    }
+
+    const eventMatch = path.match(/^\/api\/feedback\/tickets\/([^/]+)\/events$/);
+    if (eventMatch && method === 'GET') {
+      const id = decodeURIComponent(eventMatch[1]);
+      if (!store.some((item) => item.id === id)) return response({ detail: 'not found' }, 404);
+      const items = events[id] ?? [];
+      return response({ items, count: items.length });
     }
 
     const attachmentMatch = path.match(/^\/api\/feedback\/tickets\/([^/]+)\/attachments$/);
@@ -106,6 +154,13 @@ beforeEach(() => {
       if (method === 'PUT') {
         const updated = { ...current, ...body } as FeedbackTicket;
         store = store.map((item) => (item.id === id ? updated : item));
+        if (body?.status && body.status !== current.status) {
+          events[id] = [...(events[id] ?? []), {
+            id: nextEventId++, ticket_id: id, kind: 'status',
+            at: '2026-11-27T12:30:00+00:00', detail: '',
+            from_status: current.status, to_status: String(body.status),
+          }];
+        }
         return response(updated);
       }
       if (method === 'DELETE') {
@@ -222,6 +277,21 @@ describe('FeedbackTicketsPanel', () => {
     expect(text).not.toContain('一键导出所有会话');
   });
 
+  it('does not treat tickets re-entering a filter as status notifications', async () => {
+    const view = await mountPanel();
+    act(() => {
+      buttonWithText(view, '处理中').props.onClick();
+    });
+    await flush();
+
+    act(() => {
+      buttonWithText(view, '全部').props.onClick();
+    });
+    await flush();
+
+    expect(view.root.findAllByProps({ 'data-feedback-notifications': true })).toHaveLength(0);
+  });
+
   it('loads detail on selection and adds an attachment path without claiming an upload', async () => {
     const view = await mountPanel();
     await act(async () => {
@@ -255,6 +325,37 @@ describe('FeedbackTicketsPanel', () => {
     text = nodeText(view.toJSON());
     expect(text).toContain('data/logs/second.log');
     expect(text).toContain('data/logs/run.log');
+  });
+
+  it('loads the durable timeline and appends a comment', async () => {
+    const view = await mountPanel();
+    await act(async () => {
+      view.root.findByProps({ 'data-ticket-id': 'ft_1' }).props.onClick();
+    });
+    await flush();
+
+    expect(nodeText(view.toJSON())).toContain('创建了工单');
+    expect(
+      calls.find((call) => call.method === 'GET' && call.url.endsWith('/api/feedback/tickets/ft_1/events')),
+    ).toBeTruthy();
+
+    act(() => {
+      view.root.findByProps({ 'aria-label': '评论内容' }).props.onChange({
+        target: { value: '补充：只在 Windows 上复现。' },
+      });
+    });
+    const form = view.root.findByProps({ 'aria-label': '添加评论' });
+    await act(async () => {
+      form.props.onSubmit({ preventDefault() {} });
+    });
+    await flush();
+
+    const post = calls.find(
+      (call) => call.method === 'POST' && call.url.endsWith('/api/feedback/tickets/ft_1/comments'),
+    );
+    expect(post?.body).toEqual({ body: '补充：只在 Windows 上复现。' });
+    const text = nodeText(view.toJSON());
+    expect(text).toContain('补充：只在 Windows 上复现。');
   });
 
   it('changes status through PUT and renders the new state', async () => {

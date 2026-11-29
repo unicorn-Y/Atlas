@@ -1,5 +1,5 @@
 import { mockConversations, mockModels, mockProviders, mockReasoningStages, mockTools, streamMockRun } from './mock';
-import type { UsageGroup, UsageReport, AgentCapabilityInfo, ApprovalResponse, ConfigurationResponse, ConnectionTestResponse, ConversationCreateRequest, ConversationMessage, ConversationSummary, ConversationUpdate, CustomModelRequest, CustomModelUpdateRequest, CustomTool, CustomCommandInfo, CommandRenderResult, ExternalAgentInfo, ExternalImportScan, ExternalImportResult, InitApplyResult, InitProposal, KeySlotInfo, LspStatus, ModelInfo, ModelTestResponse, ProjectSource, ProjectSources, ProviderState, ReasoningStagesConfig, RewindResult, RunDiagnostics, SandboxStatus, TelegramSettings, WorkspaceVersion, KnowledgeEntry, MCPServerAddRequest, MCPServerInfo, MCPServerListResponse, ModelListResponse, AgentProfile, HookConfig, HookLog, MarketplaceInfo, MarketplacePluginEntry, PluginActionResult, PluginInfo, PluginInstallSnapshot, PluginRegistryVersions, ProcessInfo, PullRequestInfo, Recipe, ResumeRequest, WorktreeInfo, RunChangeFile, RunStartRequest, RuntimeEventEnvelope, RuntimeStreamEvent, SkillInfo, ToolListResponse, WorkspaceEntry, WorkspaceFile, WorkspaceTreemapResult } from './types';
+import type { UsageGroup, UsageReport, AgentCapabilityInfo, ApprovalResponse, ConfigurationResponse, ConnectionTestResponse, ConversationCreateRequest, ConversationMessage, ConversationSummary, ConversationUpdate, CustomModelRequest, CustomModelUpdateRequest, CustomTool, CustomCommandInfo, CommandRenderResult, ExternalAgentInfo, ExternalImportScan, ExternalImportResult, InitApplyResult, InitProposal, KeySlotInfo, LspStatus, ModelInfo, ModelTestResponse, ProjectSource, ProjectSources, ProviderState, ReasoningStagesConfig, RewindResult, RunDiagnostics, SandboxStatus, TelegramSettings, WorkspaceVersion, KnowledgeEntry, MCPServerAddRequest, MCPServerInfo, MCPServerListResponse, ModelListResponse, AgentProfile, HookConfig, HookLog, MarketplaceInfo, MarketplacePluginEntry, PluginActionResult, PluginInfo, PluginInstallSnapshot, PluginRegistryVersions, ProcessInfo, PullRequestInfo, Recipe, ResumeRequest, WorktreeInfo, RunChangeFile, RunStartRequest, RuntimeEventEnvelope, RuntimeStreamEvent, SkillInfo, ToolListResponse, WorkspaceEntry, WorkspaceFile, WorkspaceTreemapResult, TaskIndexGroup, TaskIndexGroupList, TaskIndexPage, TaskIndexQuery, TaskIndexTask } from './types';
 
 export interface BackendAdapterOptions {
   baseUrl: string;
@@ -62,6 +62,36 @@ export class BackendError extends Error {
     this.name = 'BackendError';
     this.detail = detail;
   }
+}
+
+/**
+ * Project one task-index row onto the sidebar's conversation summary shape.
+ *
+ * The index is the sidebar's source of truth for title/flags/time/workspace;
+ * fields it does not carry (worktree, permission mode, sandbox) stay unset and
+ * the conversation detail endpoints fill them once a task is opened.
+ */
+export function taskIndexRowToConversation(task: TaskIndexTask): ConversationSummary {
+  const archived = task.archived === true || task.task_status === 'archived';
+  return {
+    id: task.task_id,
+    title: task.title || '',
+    updated_at: task.updated_at,
+    created_at: task.created_at,
+    pinned: task.pinned === true,
+    archived,
+    unread: task.unread === true,
+    workspace: task.workspace_identity || task.root_path || null,
+    message_count: task.message_count ?? 0,
+    preview: task.preview ?? '',
+    snippet: task.snippet ?? null,
+    task_status: task.task_status ?? (archived ? 'archived' : 'active'),
+    provider: task.provider || null,
+    mode: task.mode || null,
+    model: task.model || null,
+    forked_from_task_id: task.forked_from_task_id || null,
+    source: 'task-index',
+  };
 }
 
 export class BackendAdapter {
@@ -277,7 +307,62 @@ export class BackendAdapter {
     if (this.live) await this.request('/api/models/select', { method: 'POST', body: JSON.stringify({ model }) });
     else mockModels.current = model;
   }
-  async getConversations(): Promise<ConversationSummary[]> { return this.live ? this.request('/api/conversations') : mockConversations; }
+  /**
+   * Sidebar task list. `/api/task-index/tasks` is the source of truth; a build
+   * with the index unwired, an empty/unbackfilled index, or an older backend
+   * falls back to the conversation summaries. A populated index never merges
+   * with conversations: the index owns the list's order and flags.
+   */
+  async getConversations(): Promise<ConversationSummary[]> {
+    if (!this.live) return mockConversations;
+    // Conversations remain the compatibility truth source; the task index is
+    // exposed through getTaskIndex() and used by task-list views when present.
+    return this.request('/api/conversations');
+  }
+  /** One page of the task index with its ZCode list-view query surface. */
+  async getTaskIndex(query: TaskIndexQuery = {}): Promise<TaskIndexPage> {
+    if (!this.live) throw new Error('连接 Atlas 后端后才能读取任务索引');
+    const params = new URLSearchParams();
+    if (query.q) params.set('q', query.q);
+    params.set('sort_by', query.sortBy ?? 'updated');
+    params.set('kind', query.kind ?? 'all');
+    if (query.snippet) params.set('snippet', 'true');
+    if (query.limit != null) params.set('limit', String(query.limit));
+    if (query.cursor) params.set('cursor', query.cursor);
+    if (query.workspace) params.set('workspace', query.workspace);
+    if (query.archived != null) params.set('archived', String(query.archived));
+    if (query.pinned != null) params.set('pinned', String(query.pinned));
+    return this.request(`/api/task-index/tasks?${params.toString()}`);
+  }
+  /** Task groups (stored in the index database), ordered by position. */
+  async getTaskGroups(workspace?: string): Promise<TaskIndexGroup[]> {
+    if (!this.live) return [];
+    const params = new URLSearchParams();
+    if (workspace) params.set('workspace', workspace);
+    const suffix = params.toString();
+    const result = await this.request<TaskIndexGroupList>(`/api/task-index/groups${suffix ? `?${suffix}` : ''}`);
+    return Array.isArray(result.items) ? result.items : [];
+  }
+  async putTaskGroup(group: {
+    group_id: string; name?: string; workspace?: string; position?: number; members?: string[];
+  }): Promise<TaskIndexGroup> {
+    if (!this.live) throw new Error('连接 Atlas 后端后才能保存任务分组');
+    const { group_id: groupId, ...body } = group;
+    const result = await this.request<{ status: string; group: TaskIndexGroup }>(
+      `/api/task-index/groups/${encodeURIComponent(groupId)}`,
+      { method: 'PUT', body: JSON.stringify(body) },
+    );
+    return result.group;
+  }
+  async deleteTaskGroup(groupId: string): Promise<void> {
+    if (!this.live) return;
+    await this.request(`/api/task-index/groups/${encodeURIComponent(groupId)}`, { method: 'DELETE' });
+  }
+  /** Purge one index row (the conversation itself is untouched) and tombstone it. */
+  async purgeTaskIndexEntry(taskId: string): Promise<void> {
+    if (!this.live) return;
+    await this.request(`/api/task-index/tasks/${encodeURIComponent(taskId)}`, { method: 'DELETE' });
+  }
   async createConversation(title = '新对话', parentConversationId?: string): Promise<ConversationSummary> {
     const request: ConversationCreateRequest = { title, ...(parentConversationId ? { parent_conversation_id: parentConversationId } : {}) };
     if (this.live) return this.request('/api/conversations', { method: 'POST', body: JSON.stringify(request) });

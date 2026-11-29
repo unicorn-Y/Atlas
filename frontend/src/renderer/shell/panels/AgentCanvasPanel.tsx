@@ -2,9 +2,11 @@ import { t } from '../../services/i18n';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AgentEvent } from '../../../types/runtime';
 import MermaidBlock from '../../components/MermaidBlock';
+import VisualizeCard from '../../components/gen-ui/VisualizeCard';
+import { visualizeReferenceFromCanvas } from '../../components/gen-ui/references';
 import { Empty } from './Empty';
 
-type CanvasWidget = { id: string; title: string; format: 'mermaid' | 'html' | 'table'; content: string };
+type CanvasWidget = { id: string; title: string; format: 'mermaid' | 'html' | 'table' | 'gen-ui'; content: string };
 type WidgetState = { modelContent?: unknown; privateContent?: unknown };
 type FollowUpMessage = (message: string, widgetId: string, modelContent?: unknown) => void;
 const MAX_WIDGET_STATE_CHARS = 32_000;
@@ -44,7 +46,7 @@ function widgetsFrom(events: AgentEvent[]): CanvasWidget[] {
     const data = event.data as Record<string, unknown>;
     const id = String(data.widget_id || 'default');
     const format = data.format;
-    if (format !== 'mermaid' && format !== 'html' && format !== 'table') continue;
+    if (format !== 'mermaid' && format !== 'html' && format !== 'table' && format !== 'gen-ui') continue;
     const content = String(data.content || '').slice(0, 100000);
     const prior = widgets.get(id);
     widgets.set(id, {
@@ -109,14 +111,21 @@ export default function AgentCanvasPanel({ events, onSendFollowUpMessage }: { ev
     window.addEventListener('message', onFrameMessage);
     return () => window.removeEventListener('message', onFrameMessage);
   }, [onFrameMessage]);
-  if (!current) return <Empty title={t("等待 Agent 推送画布")} body={t("Agent 可以在任务执行时创建 Mermaid 图表、HTML 视图和数据表，并持续更新内容。")} />;
+  if (!current) return <Empty title={t("等待 Agent 推送画布")} body={t("Agent 可以在任务执行时创建 Mermaid 图表、HTML 视图、数据表和可视化页面，并持续更新内容。")} />;
+  const visualizeReference = current.format === 'gen-ui' ? visualizeReferenceFromCanvas(current.content) : null;
   return <section className="flex h-full min-h-0 flex-col gap-3" aria-label={t("Agent 共享画布")}>
     <header className="flex min-w-0 items-center gap-2"><div className="flex min-w-0 flex-1 gap-1 overflow-x-auto" role="tablist" aria-label={t("共享画布列表")}>
       {widgets.map((widget) => <button key={widget.id} role="tab" aria-selected={widget.id === current.id} onClick={() => setActiveId(widget.id)} className={`shrink-0 rounded-md px-2.5 py-1.5 text-[12px] ${widget.id === current.id ? 'bg-brand-soft text-brand' : 'text-fg-3 hover:bg-hover'}`}>{widget.title}</button>)}
-    </div><span className="shrink-0 text-[10.5px] text-fg-3">{current.format === 'mermaid' ? t("图表") : current.format === 'html' ? 'HTML' : t("表格")}</span></header>
+    </div><span className="shrink-0 text-[10.5px] text-fg-3">{current.format === 'mermaid' ? t("图表") : current.format === 'gen-ui' ? t("可视化") : current.format === 'html' ? 'HTML' : t("表格")}</span></header>
     <div className="min-h-0 flex-1 overflow-auto rounded-xl border border-line bg-surface p-3" aria-live="polite" key={`${current.id}:${current.format}`}>
       {current.format === 'mermaid' ? <MermaidBlock source={current.content} />
         : current.format === 'table' ? <TableView content={current.content} />
+          : current.format === 'gen-ui' ? (visualizeReference
+            ? <VisualizeCard reference={visualizeReference} onSendFollowUpMessage={(message) => {
+              if (onSendFollowUpMessage) onSendFollowUpMessage(message, current.id);
+              else window.dispatchEvent(new CustomEvent('atlas:widget-followup', { detail: { message, widgetId: current.id } }));
+            }} />
+            : <p role="alert" className="text-danger">{t("可视化引用无效；需要绝对 html 路径或包含 path 的 JSON。")}</p>)
           : <iframe ref={iframeRef} title={t(`共享画布：${current.title}`)} sandbox="allow-scripts" srcDoc={widgetBridgeHtml(current.content)} onLoad={() => {
             iframeRef.current?.contentWindow?.postMessage({ source: 'atlas-host', type: 'state', payload: widgetStates[current.id] ?? {} }, '*');
           }} className="h-full min-h-80 w-full border-0 bg-white" />}

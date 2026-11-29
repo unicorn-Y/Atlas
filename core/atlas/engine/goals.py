@@ -687,6 +687,11 @@ class GoalManager:
                 self._save()
                 return {"status": "active", "should_continue": False, "continuation_prompt": None, "verdict": "judge_unavailable", "reason": s.last_reason, "message": "Goal state was retained; no completion judge is wired."}
             try:
+                # The judge may need the canonical session transcript for
+                # multi-turn evidence; the goal state itself carries no session
+                # identity (and persistence ignores dynamic attributes).
+                s.session_id = self.session_id
+                s.goal_home = self.home
                 verdict, reason = judge(s.goal, response, s)
             except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError,
                     ImportError, AssertionError, TimeoutError):  # a broken judge must not destroy the goal

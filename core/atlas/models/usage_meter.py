@@ -29,7 +29,9 @@ This module is the single meter:
 from __future__ import annotations
 
 import math
+import time
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Callable, Mapping, Sequence
 
@@ -39,6 +41,7 @@ __all__ = [
     "compare_usage_payloads",
     "extract_provider_usage",
     "measure_usage",
+    "ttft_stage_durations",
     "usage_row",
 ]
 
@@ -324,6 +327,49 @@ def measure_usage(
     )
 
 
+def ttft_stage_durations(
+    *,
+    queued_at: float | None = None,
+    request_sent_at: float | None = None,
+    first_provider_event_at: float | None = None,
+    first_content_at: float | None = None,
+    completed_at: float | None = None,
+) -> dict[str, int]:
+    """Stage durations in ms from monotonic marks for one model attempt.
+
+    Stages follow the local TTFT contract without inventing provider-internal
+    time: ``queued`` (attempt admitted -> request sent), ``network`` (request
+    sent -> first provider event), ``first_content`` (attempt admitted -> first
+    non-empty output) and ``decode`` (first content -> completion). Missing
+    marks leave the stage absent, never zero-filled.
+    """
+    marks = {
+        "queued_at": queued_at,
+        "request_sent_at": request_sent_at,
+        "first_provider_event_at": first_provider_event_at,
+        "first_content_at": first_content_at,
+        "completed_at": completed_at,
+    }
+
+    def elapsed(start: str, finish: str) -> int | None:
+        first, last = marks.get(start), marks.get(finish)
+        if first is None or last is None or last < first:
+            return None
+        return max(0, int(round((last - first) * 1000)))
+
+    stages: dict[str, int] = {}
+    for name, start, finish in (
+        ("queued_ms", "queued_at", "request_sent_at"),
+        ("network_ms", "request_sent_at", "first_provider_event_at"),
+        ("first_content_ms", "queued_at", "first_content_at"),
+        ("decode_ms", "first_content_at", "completed_at"),
+    ):
+        value = elapsed(start, finish)
+        if value is not None:
+            stages[name] = value
+    return stages
+
+
 #: Row-level shim kept for call sites that already own a raw payload.
 def usage_row(
     payload: Any, *, request_id: str = "", purpose: str = "", model: str = "",
@@ -361,12 +407,27 @@ class TokenMeter:
     pricing: Callable[..., Decimal | None] | None = None
     nodes: list[dict[str, Any]] = field(default_factory=list)
     _by_attempt: dict[str, int] = field(default_factory=dict)
+    #: Optional identity carried into the canonical model_usage fact.
+    session_id: str = ""
+    turn_id: str = ""
+    query_source: str = ""
+    provider: str = ""
+    #: ``False`` keeps unit tests or tooling from touching the agent DB.
+    persist_facts: bool = True
+    _started_monotonic: float = field(default_factory=time.monotonic)
+    _started_at: str = field(
+        default_factory=lambda: datetime.now(UTC).isoformat(timespec="seconds")
+    )
 
     # -- recording ---------------------------------------------------------
     def record(
         self, attempt_id: str, payload: Any, *,
         estimated_input_tokens: int = 0, image_tokens: int = 0,
         kind: str = "attempt", endpoint: str = "",
+        first_token_ms: int | None = None,
+        stage_timings: Mapping[str, int] | None = None,
+        status: str = "completed",
+        duration_ms: int | None = None,
     ) -> bool:
         """Upsert one attempt's measurement; ``True`` when it was new."""
         measurement = measure_usage(
@@ -379,7 +440,18 @@ class TokenMeter:
             "model": str(self.model or ""),
             "wire_model": str(self.wire_model or ""),
             "purpose": str(self.purpose or ""),
+            "status": str(status or "completed"),
             **measurement.as_dict(),
+            **({
+                "first_token_ms": max(0, int(first_token_ms)),
+            } if first_token_ms is not None else {}),
+            **({
+                "stage_timings": {
+                    str(key): max(0, int(value))
+                    for key, value in stage_timings.items()
+                    if isinstance(value, (int, float)) and not isinstance(value, bool)
+                },
+            } if stage_timings else {}),
             "cost_usd": _cost_str(
                 self.pricing, self.model, measurement,
             ),
@@ -388,10 +460,77 @@ class TokenMeter:
         index = self._by_attempt.get(key)
         if index is not None:
             self.nodes[index] = node
+            self._emit_fact(node, measurement, attempt_id=key, duration_ms=duration_ms)
             return False
         self._by_attempt[key] = len(self.nodes)
         self.nodes.append(node)
+        self._emit_fact(node, measurement, attempt_id=key, duration_ms=duration_ms)
         return True
+
+    def _emit_fact(
+        self, node: Mapping[str, Any], measurement: UsageMeasurement, *,
+        attempt_id: str, duration_ms: int | None = None,
+    ) -> None:
+        """Best-effort canonical per-request row for a completed attempt."""
+        if not self.persist_facts or not measurement.reported or not self.model:
+            return
+        try:
+            from atlas.project_context import current_session_id
+            from atlas.usage import record_model_usage
+
+            query_source = (
+                self.query_source
+                or ("main_turn" if self.purpose == "conversation" else self.purpose)
+                or "conversation"
+            )
+            resolved_duration = int(
+                duration_ms if duration_ms is not None
+                else (time.monotonic() - self._started_monotonic) * 1000
+            )
+            first_token_at = ""
+            if node.get("first_token_ms") is not None:
+                try:
+                    first_token_at = (
+                        datetime.fromisoformat(self._started_at)
+                        + timedelta(milliseconds=int(node["first_token_ms"]))
+                    ).isoformat(timespec="milliseconds")
+                except (TypeError, ValueError):
+                    first_token_at = ""
+            record_model_usage(
+                usage_id=f"usage_model_{query_source}_{attempt_id}",
+                logical_request_id=attempt_id,
+                attempt_index=max(0, len(self.nodes) - 1),
+                session_id=self.session_id or current_session_id() or "",
+                turn_id=self.turn_id,
+                query_source=query_source,
+                provider_id=self.provider,
+                model_id=self.model,
+                status=str(node.get("status") or "completed"),
+                started_at=self._started_at,
+                first_token_at=first_token_at,
+                completed_at=datetime.now(UTC).isoformat(timespec="milliseconds"),
+                duration_ms=resolved_duration,
+                time_to_first_token_ms=(
+                    int(node["first_token_ms"]) if node.get("first_token_ms") is not None else None
+                ),
+                input_tokens=measurement.input_tokens,
+                output_tokens=measurement.output_tokens,
+                reasoning_tokens=measurement.reasoning_tokens,
+                cache_creation_input_tokens=measurement.cache_write_tokens,
+                cache_read_input_tokens=measurement.cache_read_tokens,
+                computed_total_tokens=measurement.total_tokens,
+                raw_usage={
+                    "input_tokens": measurement.input_tokens,
+                    "output_tokens": measurement.output_tokens,
+                    "reasoning_tokens": measurement.reasoning_tokens,
+                    "cache_read_tokens": measurement.cache_read_tokens,
+                    "cache_write_tokens": measurement.cache_write_tokens,
+                    "total_tokens": measurement.total_tokens,
+                },
+                stage_timings=node.get("stage_timings"),
+            )
+        except Exception:  # noqa: BLE001 - fact collection never breaks a model call
+            return
 
     def record_measurement(
         self, attempt_id: str, measurement: UsageMeasurement, *, kind: str = "attempt",
@@ -411,9 +550,11 @@ class TokenMeter:
         index = self._by_attempt.get(key)
         if index is not None:
             self.nodes[index] = node
+            self._emit_fact(node, measurement, attempt_id=key)
             return False
         self._by_attempt[key] = len(self.nodes)
         self.nodes.append(node)
+        self._emit_fact(node, measurement, attempt_id=key)
         return True
 
     # -- inspection --------------------------------------------------------

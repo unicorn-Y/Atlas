@@ -8,11 +8,16 @@ HTTP status codes, JSON-RPC error objects, or the manager's already-scrubbed
 source, so this module normalizes a failure into:
 
 ``failure_kind``
-    One of ``transport``, ``auth``, ``protocol``, ``tool_list``, ``timeout``,
-    ``permission``, ``unknown``. Unknown shapes fail closed to ``unknown``.
+    One of the closed vocabulary in :data:`FAILURE_KINDS`. The vocabulary
+    covers transport, connection lifecycle, configuration, official-server
+    authentication/entitlement and protocol-negotiation phases. Unknown shapes
+    fail closed to ``unknown``.
 ``request_id``
     The JSON-RPC id carried by the failed request, when one is recoverable.
     Never invented from an arbitrary ``id`` attribute.
+``server_request_id``
+    An HTTP-level ``x-request-id`` / ``server_request_id`` value, kept separate
+    from the JSON-RPC id so a support trace can join both layers.
 ``detail``
     A secret-scrubbed, truncation-bounded human message (500 characters).
 
@@ -39,11 +44,14 @@ __all__ = [
     "classify_failure_kind",
     "diagnose_failure",
     "extract_request_id",
+    "extract_server_request_id",
     "failure_detail",
     "failure_fields",
 ]
 
-#: The closed vocabulary the settings UI and API contract agree on.
+#: The closed vocabulary the settings UI and API contract agree on. The first
+#: group is Atlas's original seven-kind taxonomy; the second group adds the
+#: ZCode-compatible phase/entitlement kinds without breaking old consumers.
 FAILURE_KINDS = frozenset(
     {
         "transport",
@@ -53,6 +61,21 @@ FAILURE_KINDS = frozenset(
         "timeout",
         "permission",
         "unknown",
+        "config_invalid",
+        "runtime_unavailable",
+        "process_start_failed",
+        "connection_timeout",
+        "protocol_negotiation_failed",
+        "unexpected_disconnect",
+        "official_origin_untrusted",
+        "not_authenticated",
+        "coding_plan_required",
+        "server_not_found",
+        "server_unavailable",
+        "rate_limited",
+        "server_internal_error",
+        "protocol_error",
+        "status_unavailable",
     }
 )
 
@@ -156,6 +179,100 @@ _TRANSPORT_CODES = frozenset(
     }
 )
 
+#: Explicit server/client codes that are more specific than the legacy
+#: transport/auth buckets. Codes are matched case-insensitively.
+_CODE_KINDS: dict[str, str] = {
+    "config_invalid": "config_invalid",
+    "mcp.config_invalid": "config_invalid",
+    "mcp.invalid_config": "config_invalid",
+    "runtime_unavailable": "runtime_unavailable",
+    "mcp.runtime_unavailable": "runtime_unavailable",
+    "process_start_failed": "process_start_failed",
+    "mcp.process_start_failed": "process_start_failed",
+    "connection_timeout": "connection_timeout",
+    "mcp.connection_timeout": "connection_timeout",
+    "protocol_negotiation_failed": "protocol_negotiation_failed",
+    "mcp.protocol_negotiation_failed": "protocol_negotiation_failed",
+    "unexpected_disconnect": "unexpected_disconnect",
+    "mcp.unexpected_disconnect": "unexpected_disconnect",
+    "official_origin_untrusted": "official_origin_untrusted",
+    "mcp.official_origin_untrusted": "official_origin_untrusted",
+    "not_authenticated": "not_authenticated",
+    "mcp.not_authenticated": "not_authenticated",
+    "coding_plan_required": "coding_plan_required",
+    "mcp.coding_plan_required": "coding_plan_required",
+    "server_not_found": "server_not_found",
+    "mcp.server_not_found": "server_not_found",
+    "server_unavailable": "server_unavailable",
+    "mcp.server_unavailable": "server_unavailable",
+    "rate_limited": "rate_limited",
+    "mcp.rate_limited": "rate_limited",
+    "server_internal_error": "server_internal_error",
+    "mcp.server_internal_error": "server_internal_error",
+    "mcp.protocol_error": "protocol_error",
+    "status_unavailable": "status_unavailable",
+    "mcp.status_unavailable": "status_unavailable",
+}
+
+#: Text markers for kinds that must win over the legacy buckets. ``spawn`` is
+#: deliberately not included on its own: the historical FileNotFoundError shape
+#: (``spawn failed: no such file``) remains a transport/command-not-found case.
+_KIND_MARKERS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        "official_origin_untrusted",
+        ("official_origin_untrusted", "untrusted official origin", "official origin is not trusted",
+         "origin is not trusted", "untrusted origin"),
+    ),
+    (
+        "coding_plan_required",
+        ("coding_plan_required", "coding plan required", "coding-plan required", "需要编码套餐"),
+    ),
+    (
+        "not_authenticated",
+        ("not_authenticated", "not authenticated", "missing authentication", "credential required"),
+    ),
+    (
+        "rate_limited",
+        ("rate_limited", "rate limit exceeded", "too many requests"),
+    ),
+    (
+        "server_not_found",
+        ("server_not_found", "server not found", "unknown server", "no such server"),
+    ),
+    (
+        "server_unavailable",
+        ("server_unavailable", "server unavailable", "service unavailable", "temporarily unavailable"),
+    ),
+    (
+        "unexpected_disconnect",
+        ("unexpected_disconnect", "unexpected disconnect", "unexpectedly disconnected",
+         "connection lost", "connection dropped"),
+    ),
+    (
+        "protocol_negotiation_failed",
+        ("protocol_negotiation_failed", "protocol negotiation failed", "version negotiation failed",
+         "unsupported protocol version", "protocol version mismatch"),
+    ),
+    (
+        "process_start_failed",
+        ("process_start_failed", "process failed to start", "process exited before",
+         "child process exited", "spawn error"),
+    ),
+    (
+        "config_invalid",
+        ("config_invalid", "invalid configuration", "configuration invalid", "invalid config",
+         "missing required configuration"),
+    ),
+    (
+        "runtime_unavailable",
+        ("runtime_unavailable", "runtime unavailable", "runtime not available"),
+    ),
+    (
+        "status_unavailable",
+        ("status_unavailable", "status unavailable"),
+    ),
+)
+
 _ID_ATTRIBUTES = (
     "request_id",
     "requestId",
@@ -166,9 +283,22 @@ _ID_ATTRIBUTES = (
     "jsonRpcId",
 )
 
+_SERVER_REQUEST_ID_ATTRIBUTES = (
+    "server_request_id",
+    "serverRequestId",
+    "x_request_id",
+    "xRequestId",
+    "x-request-id",
+)
+
 #: Conservative prose extraction: the label must say request/jsonrpc/rpc.
 _REQUEST_ID_TEXT = re.compile(
     r"(?i)\b(?:request|jsonrpc|json-rpc|rpc)[ _-]?id\s*[:=#]?\s*[\"']?"
+    r"([A-Za-z0-9][A-Za-z0-9._:/-]{0,127})"
+)
+
+_SERVER_REQUEST_ID_TEXT = re.compile(
+    r"(?i)\b(?:server[ _-]?request[ _-]?id|x-request-id)\s*[:=#]?\s*[\"']?"
     r"([A-Za-z0-9][A-Za-z0-9._:/-]{0,127})"
 )
 
@@ -185,14 +315,23 @@ class McpFailureDiagnostics:
 
     failure_kind: str = "unknown"
     request_id: str | None = None
+    server_request_id: str | None = None
+    plugin_id: str | None = None
     detail: str = ""
 
     def as_dict(self) -> dict[str, Any]:
-        return {
+        result: dict[str, Any] = {
             "failure_kind": self.failure_kind,
             "request_id": self.request_id,
             "detail": self.detail,
         }
+        # Optional fields are omitted while empty so the original three-field
+        # payload stays byte-compatible for older clients and tests.
+        if self.server_request_id:
+            result["server_request_id"] = self.server_request_id
+        if self.plugin_id:
+            result["plugin_id"] = self.plugin_id
+        return result
 
 
 class _Signals:
@@ -464,16 +603,63 @@ def _safe_signals(value: Any) -> _Signals:
     return signals
 
 
+def _codes(signals: _Signals) -> set[str]:
+    return {str(code).strip().casefold() for code in signals.codes if code is not None}
+
+
+def _classify_specific(signals: _Signals, phase: str | None) -> str | None:
+    """Match explicit codes, HTTP statuses and phase/entitlement markers.
+
+    These checks run before the legacy transport bucket so a structured
+    ``mcp.server_unavailable`` code or an official-entitlement message is not
+    flattened into a generic connection failure. The historical FileNotFound
+    spawn shape stays a transport failure: it is a launcher path problem, not
+    a process crash.
+    """
+    codes = _codes(signals)
+    for code in codes:
+        kind = _CODE_KINDS.get(code)
+        if kind is not None:
+            return kind
+    statuses = set(signals.statuses)
+    if 429 in statuses:
+        return "rate_limited"
+    if 404 in statuses:
+        return "server_not_found"
+    if 502 in statuses or 503 in statuses or 504 in statuses:
+        return "server_unavailable"
+    if any(500 <= status <= 599 for status in statuses):
+        return "server_internal_error"
+    corpus = signals.corpus
+    for kind, markers in _KIND_MARKERS:
+        if kind == "process_start_failed" and any(
+            token in name
+            for name in signals.type_names
+            for token in ("filenotfound", "notadirectory", "isdirectory", "permissionerror")
+        ):
+            continue
+        if _contains_any(corpus, markers):
+            return kind
+    if _is_timeout(signals) and str(phase or "").strip().casefold() in {
+        "connect", "connecting", "start", "startup", "transport",
+    }:
+        return "connection_timeout"
+    return None
+
+
 def classify_failure_kind(value: Any, *, phase: str | None = None) -> str:
     """Return the stable failure kind for one exception/payload.
 
-    Priority reflects actionability: authentication and permission refusals
-    first, then timeouts, then the request phase (``tools/list``), then
-    framing/protocol problems, then the transport layer. Anything not
-    recognized fails closed to ``unknown``.
+    Priority reflects actionability: explicit phase/code kinds first, then
+    authentication and permission refusals, then timeouts, then the request
+    phase (``tools/list``), then framing/protocol problems, then the transport
+    layer. Anything not recognized fails closed to ``unknown``.
     """
     signals = _safe_signals(value)
     try:
+        specific = _classify_specific(signals, phase)
+        if specific is not None:
+            return specific
         if _is_auth(signals):
             return "auth"
         if _is_permission(signals):
@@ -590,6 +776,79 @@ def extract_request_id(value: Any) -> str | None:
         return None
 
 
+def _server_request_id_from_mapping(mapping: Mapping[str, Any]) -> str | None:
+    for key in _SERVER_REQUEST_ID_ATTRIBUTES:
+        if key in mapping:
+            found = _valid_request_id(mapping.get(key))
+            if found is not None:
+                return found
+    headers = mapping.get("headers")
+    if isinstance(headers, Mapping):
+        for key, value in headers.items():
+            if str(key).strip().casefold() in {"x-request-id", "server-request-id", "x_request_id"}:
+                found = _valid_request_id(value)
+                if found is not None:
+                    return found
+    return None
+
+
+def _server_request_id_from_value(
+    value: Any, *, depth: int = 0, seen: set[int] | None = None,
+) -> str | None:
+    if value is None or depth > _MAX_CAUSE_DEPTH:
+        return None
+    if seen is None:
+        seen = set()
+    marker = id(value)
+    if marker in seen:
+        return None
+    seen.add(marker)
+    if isinstance(value, Mapping):
+        found = _server_request_id_from_mapping(value)
+        if found is not None:
+            return found
+        for key in ("error", "data"):
+            nested = value.get(key)
+            if isinstance(nested, Mapping):
+                found = _server_request_id_from_value(nested, depth=depth + 1, seen=seen)
+                if found is not None:
+                    return found
+        return None
+    if isinstance(value, BaseException):
+        for attribute in _SERVER_REQUEST_ID_ATTRIBUTES:
+            found = _valid_request_id(getattr(value, attribute, None))
+            if found is not None:
+                return found
+        headers = getattr(value, "headers", None)
+        if isinstance(headers, Mapping):
+            found = _server_request_id_from_mapping({"headers": headers})
+            if found is not None:
+                return found
+        for attribute in ("error", "data"):
+            nested = getattr(value, attribute, None)
+            if isinstance(nested, Mapping):
+                found = _server_request_id_from_value(nested, depth=depth + 1, seen=seen)
+                if found is not None:
+                    return found
+        cause = getattr(value, "__cause__", None)
+        if cause is not None:
+            return _server_request_id_from_value(cause, depth=depth + 1, seen=seen)
+        return None
+    if isinstance(value, str):
+        match = _SERVER_REQUEST_ID_TEXT.search(value)
+        if match is not None:
+            return _valid_request_id(match.group(1))
+    return None
+
+
+def extract_server_request_id(value: Any) -> str | None:
+    """Best-effort HTTP server request id (``x-request-id``); advisory only."""
+    try:
+        return _server_request_id_from_value(value)
+    except Exception:  # noqa: BLE001 - request ids are advisory
+        return None
+
+
 def _message_from(value: Any) -> str:
     if isinstance(value, Mapping):
         message = value.get("message") or value.get("detail") or value.get("reason")
@@ -658,19 +917,29 @@ def failure_detail(value: Any, *, limit: int = DETAIL_LIMIT) -> str:
         return ""
 
 
-def diagnose_failure(value: Any, *, phase: str | None = None) -> McpFailureDiagnostics:
-    """Normalize one failure into the three public fields."""
+def diagnose_failure(
+    value: Any, *, phase: str | None = None, plugin_id: str | None = None,
+) -> McpFailureDiagnostics:
+    """Normalize one failure into the public fields.
+
+    ``plugin_id`` is supplied by the caller when the server was declared by a
+    plugin; it is never inferred from the exception text.
+    """
     kind = classify_failure_kind(value, phase=phase)
     if kind not in FAILURE_KINDS:  # defensive: the classifier only returns members
         kind = "unknown"
     return McpFailureDiagnostics(
         failure_kind=kind,
         request_id=extract_request_id(value),
+        server_request_id=extract_server_request_id(value),
+        plugin_id=str(plugin_id) if plugin_id else None,
         detail=failure_detail(value),
     )
 
 
-def failure_fields(value: Any, *, phase: str | None = None) -> dict[str, Any]:
+def failure_fields(
+    value: Any, *, phase: str | None = None, plugin_id: str | None = None,
+) -> dict[str, Any]:
     """API-ready fields, or ``{}`` when there is no failure to describe.
 
     ``None`` means "no failure record"; any other value means "a failure
@@ -680,6 +949,6 @@ def failure_fields(value: Any, *, phase: str | None = None) -> dict[str, Any]:
     if value is None:
         return {}
     try:
-        return diagnose_failure(value, phase=phase).as_dict()
+        return diagnose_failure(value, phase=phase, plugin_id=plugin_id).as_dict()
     except Exception:  # noqa: BLE001 - fail closed and still render a failure
         return {"failure_kind": "unknown", "request_id": None, "detail": ""}

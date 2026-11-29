@@ -12,14 +12,27 @@ builds keep restoring: the ``git/``-first lookup order below is retained.
 
 from __future__ import annotations
 
+import difflib
+import hashlib
 import json
 import os
+import re
 import shutil
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import Event
 from typing import Any
+
+_CHECKPOINT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+
+
+def _checkpoint_key(checkpoint_id: str) -> str:
+    """Accept only the id shape the HTTP/API layer generates and stores."""
+    value = str(checkpoint_id or "")
+    if not _CHECKPOINT_ID_RE.fullmatch(value):
+        raise ValueError("invalid checkpoint id")
+    return value
 
 
 class ShadowGitCheckpointStore:
@@ -219,3 +232,109 @@ class ShadowGitCheckpointStore:
             shutil.copy2(source, target)
             restored.append(item["path"])
         return {"id": checkpoint_id, "restored": restored, "workspace": str(root)}
+
+    def delete_checkpoint(
+        self, checkpoint_id: str, workspace: str | Path | None = None,
+    ) -> bool:
+        """Remove one checkpoint directory; unknown ids are a no-op.
+
+        A ``workspace`` argument scopes the delete the same way list/restore do,
+        so a caller cannot delete another workspace's snapshot by id alone.
+        """
+        if not _CHECKPOINT_ID_RE.fullmatch(str(checkpoint_id or "")):
+            raise ValueError("invalid checkpoint id")
+        snapshot = self.storage_dir / _checkpoint_key(checkpoint_id)
+        manifest_path = snapshot / "manifest.json"
+        if not manifest_path.is_file():
+            return False
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if workspace is not None:
+            root = Path(workspace).resolve()
+            if Path(manifest["workspace"]).resolve() != root:
+                raise ValueError("checkpoint belongs to a different workspace")
+        shutil.rmtree(snapshot)
+        return True
+
+    def diff_checkpoint(
+        self, checkpoint_id: str, workspace: str | Path | None = None,
+        *, max_diff_bytes: int = 200_000,
+    ) -> dict[str, Any]:
+        """Compare the checkpoint's bytes with the workspace's current files.
+
+        Returns one row per snapshotted file with ``status`` (added/deleted/
+        modified/unchanged), both sha256 values and a bounded unified diff for
+        UTF-8 text. Binary or oversized files keep their hashes but no diff.
+        """
+        if not _CHECKPOINT_ID_RE.fullmatch(str(checkpoint_id or "")):
+            raise ValueError("invalid checkpoint id")
+        snapshot = self.storage_dir / _checkpoint_key(checkpoint_id)
+        manifest_path = snapshot / "manifest.json"
+        if not manifest_path.is_file():
+            raise KeyError(checkpoint_id)
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        root = Path(workspace or manifest["workspace"]).resolve()
+        changes: list[dict[str, Any]] = []
+        counts = {"added": 0, "deleted": 0, "modified": 0, "unchanged": 0}
+        for item in manifest.get("files", []):
+            if item.get("directory"):
+                continue
+            relative = Path(str(item["path"]))
+            target = (root / relative).resolve()
+            if target != root and root not in target.parents:
+                raise ValueError("checkpoint manifest path escapes the workspace")
+            source = snapshot / "git" / relative
+            if not source.is_file():
+                source = snapshot / "files" / relative
+            before: bytes | None = None
+            if item.get("exists") and source.is_file():
+                before = source.read_bytes()
+            after: bytes | None = None
+            if target.is_file():
+                after = target.read_bytes()
+            if before is None and after is None:
+                continue
+            status = (
+                "added" if before is None
+                else "deleted" if after is None
+                else "unchanged" if before == after
+                else "modified"
+            )
+            counts[status] += 1
+            before_sha = hashlib.sha256(before).hexdigest() if before is not None else None
+            after_sha = hashlib.sha256(after).hexdigest() if after is not None else None
+            row: dict[str, Any] = {
+                "path": relative.as_posix(),
+                "status": status,
+                "before_sha256": before_sha,
+                "after_sha256": after_sha,
+                "before_bytes": None if before is None else len(before),
+                "after_bytes": None if after is None else len(after),
+                "binary": False,
+                "diff": "",
+                "truncated": False,
+            }
+            if status != "unchanged":
+                check = before if after is None else after
+                if (check is not None and b"\x00" not in check
+                        and (before is None or b"\x00" not in before)
+                        and len(check) <= 1024 * 1024):
+                    before_text = (before or b"").decode("utf-8", errors="replace")
+                    after_text = (after or b"").decode("utf-8", errors="replace")
+                    patch = "".join(difflib.unified_diff(
+                        before_text.splitlines(keepends=True),
+                        after_text.splitlines(keepends=True),
+                        fromfile=f"a/{relative.as_posix()}" if before is not None else "/dev/null",
+                        tofile=f"b/{relative.as_posix()}" if after is not None else "/dev/null",
+                    ))
+                    row["diff"] = patch[:max_diff_bytes]
+                    row["truncated"] = len(patch) > max_diff_bytes
+                else:
+                    row["binary"] = True
+            changes.append(row)
+        return {
+            "id": checkpoint_id,
+            "workspace": str(root),
+            "created_at": manifest.get("created_at"),
+            "changes": changes,
+            "summary": counts,
+        }

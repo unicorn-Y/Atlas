@@ -48,8 +48,23 @@ function stubFetch(responder: (url: string, method: string) => Result): FetchCal
   return calls;
 }
 
+const HISTORY_TASK: IdleTask = {
+  id: 'h1', prompt: 'done task', workspace: '', position: 5, status: 'completed',
+  run_id: 'run-completed', run_now: false, resident: false, attempt_count: 1, last_error: '',
+  run_started_at: '2026-11-27T01:00:00+00:00', updated_at: '2026-11-27T02:00:00+00:00', resume_pending: false,
+};
+
 function defaultResponder(url: string, method: string): Result {
   if (url.endsWith('/api/idle-tasks') && method === 'GET') return { ok: true, status: 200, body: { tasks: TASKS } };
+  if (url.endsWith('/api/idle-tasks/history') && method === 'GET') return { ok: true, status: 200, body: { tasks: [HISTORY_TASK] } };
+  if (url.endsWith('/api/idle-tasks/history') && method === 'DELETE') return { ok: true, status: 200, body: { deleted: 1 } };
+  if (url.includes('/api/idle-tasks/history/') && method === 'DELETE') return { ok: true, status: 200, body: { deleted: true } };
+  if (url.endsWith('/api/idle-tasks/templates')) {
+    return { ok: true, status: 200, body: { templates: [{ id: 'repo-cleanup', title: '仓库整理', prompt: '整理仓库' }] } };
+  }
+  if (url.endsWith('/api/automations/offpeak/availability')) {
+    return { ok: true, status: 200, body: { take_number: true, available: true, reason: '', max_concurrent: 2, active: 0 } };
+  }
   if (url.endsWith('/api/mail-trigger')) return { ok: true, status: 200, body: { enabled: false, server: '', username: '', interval_seconds: 300, rules: [] } };
   if (url.endsWith('/api/idle-tasks/order')) return { ok: true, status: 200, body: { tasks: TASKS } };
   if (/(\/pause|\/resume|\/retry)$/.test(url)) {
@@ -158,6 +173,77 @@ describe('IdleTasksSection', () => {
     });
     const afterUnmount = calls.filter((call) => call.method === 'GET' && call.url.endsWith('/api/idle-tasks')).length;
     expect(afterUnmount).toBe(2);
+  });
+
+  it('shows off-peak ticket state and routes pause/resume to the ticket ledger', async () => {
+    const calls = stubFetch((url, method) => {
+      if (url.includes('/api/automations/offpeak/tickets') && method === 'GET') {
+        return { ok: true, status: 200, body: { tickets: [{ id: 'tkt-1', task_id: 'r1', state: 'active', queue_position: 1, expires_in: 120, next_poll_in: 3 }] } };
+      }
+      if (url.includes('/api/automations/offpeak/residents') && method === 'GET') {
+        return { ok: true, status: 200, body: { residents: [{ ticket_id: 'tkt-1', task_id: 'r1', state: 'resident' }] } };
+      }
+      return defaultResponder(url, method);
+    });
+    const container = await render(<IdleTasksSection apiBaseUrl="http://atlas" />);
+    const text = container.textContent ?? '';
+    expect(text).toContain('票据 执行中');
+    expect(text).toContain('驻留：resident');
+    expect(container.querySelector('[data-task-id="r1"]')?.getAttribute('data-ticket-state')).toBe('active');
+    expect(container.querySelector('button[aria-label="用户接管"]')).not.toBeNull();
+
+    await click(container, 'r1', '暂停任务');
+    expect(calls).toEqual(expect.arrayContaining([
+      { url: 'http://atlas/api/idle-tasks/r1/pause', method: 'POST' },
+      { url: 'http://atlas/api/automations/offpeak/tickets/tkt-1/pause', method: 'POST' },
+    ]));
+  });
+
+  it('offers per-task title/model/effort/permission and conversation binding', async () => {
+    stubFetch(defaultResponder);
+    const container = await render(<IdleTasksSection apiBaseUrl="http://atlas" />);
+    expect(container.querySelector('input[aria-label="任务标题"]')).not.toBeNull();
+    expect(container.querySelector('select[aria-label="执行模型"]')).not.toBeNull();
+    expect(container.querySelector('select[aria-label="推理强度"]')).not.toBeNull();
+    expect(container.querySelector('select[aria-label="权限预设"]')).not.toBeNull();
+    expect(container.querySelector('input[aria-label="绑定会话"]')).not.toBeNull();
+  });
+
+  it('shows the History tab and deletes a completed task', async () => {
+    const calls = stubFetch(defaultResponder);
+    const container = await render(<IdleTasksSection apiBaseUrl="http://atlas" />);
+    expect(container.textContent).toContain('历史 1');
+    await act(async () => {
+      (container.querySelector('button[aria-label="历史"]') as HTMLButtonElement).click();
+      await flush();
+    });
+    expect(container.textContent).toContain('done task');
+    expect(container.textContent).toContain('已完成 1');
+    await click(container, 'h1', '删除历史');
+    expect(calls).toEqual(expect.arrayContaining([
+      { url: 'http://atlas/api/idle-tasks/history/h1', method: 'DELETE' },
+    ]));
+    await act(async () => {
+      (container.querySelector('button[aria-label="清除历史"]') as HTMLButtonElement).click();
+      await flush();
+    });
+    expect(calls).toEqual(expect.arrayContaining([
+      { url: 'http://atlas/api/idle-tasks/history', method: 'DELETE' },
+    ]));
+  });
+
+  it('gates task creation on ticket availability and fills from templates', async () => {
+    stubFetch((url, method) => {
+      if (url.endsWith('/api/automations/offpeak/availability')) {
+        return { ok: true, status: 200, body: { take_number: false, available: false, reason: 'queue-full' } };
+      }
+      return defaultResponder(url, method);
+    });
+    const container = await render(<IdleTasksSection apiBaseUrl="http://atlas" />);
+    expect(container.textContent).toContain('票据不可用（queue-full）');
+    const submit = container.querySelector('form button.primary') as HTMLButtonElement;
+    expect(submit?.disabled).toBe(true);
+    expect(container.querySelector('select[aria-label="任务模板"]')).not.toBeNull();
   });
 
   it('keeps IMAP trigger settings separate from the idle queue', async () => {

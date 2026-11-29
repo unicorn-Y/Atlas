@@ -40,7 +40,12 @@ MUTABLE_FIELDS: Final[frozenset[str]] = frozenset({"content", "data", "is_error"
 
 @dataclass(frozen=True, slots=True)
 class FinalizeView:
-    """The immutable facts a finalizer may inspect about the call."""
+    """The immutable facts a finalizer may inspect about the call.
+
+    ``provider_executed`` is additive metadata for the SUP-G04 provider round
+    path: a provider-executed builtin result can reuse the same finalizer
+    registry without pretending it was a locally dispatched tool.
+    """
 
     call_id: str
     name: str
@@ -48,6 +53,7 @@ class FinalizeView:
     state: str
     is_error: bool
     duration_ms: int
+    provider_executed: bool = False
 
 
 @dataclass(slots=True)
@@ -149,4 +155,7 @@ def finalize_view(receipt: Any, *, name: str, arguments: dict[str, Any],
         state=str(_get("state", "") or ""),
         is_error=bool(_get("is_error", False)),
         duration_ms=int(_get("duration_ms", 0) or 0),
+        provider_executed=bool(
+            _get("provider_executed", False) or _get("providerExecuted", False)
+        ),
     )

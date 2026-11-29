@@ -7,6 +7,12 @@ the HTTP editor over that journal, never a second store:
 * ``PUT    /api/conversations/{conversation_id}/inbox/{event_id}``
 * ``DELETE /api/conversations/{conversation_id}/inbox/{event_id}?lane=...``
 * ``POST   /api/conversations/{conversation_id}/inbox/{event_id}/reorder``
+* ``GET    /api/conversations/{conversation_id}/inbox/state`` - auto-drain gate
+* ``PUT    /api/conversations/{conversation_id}/inbox/state`` - pause/resume
+* ``POST   /api/conversations/{conversation_id}/inbox/admit`` - guide vs queue
+* ``POST   /api/conversations/{conversation_id}/inbox/promote`` - ordered claim
+* ``POST   /api/conversations/{conversation_id}/inbox/disposition`` - held policy
+* ``POST/DELETE /api/conversations/{conversation_id}/inbox/{event_id}/edit-lock``
 
 Every mutation goes through :class:`~atlas.engine.kernel.inbox.DurableInbox`.
 When an active runtime run owns the conversation its shared inbox is reused, so
@@ -21,7 +27,7 @@ concurrent/stale mutations, 422 for malformed ids/content/lane/anchor shape.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -29,9 +35,11 @@ from pydantic import BaseModel, Field
 from atlas.api.app_services import AppServices
 from atlas.api.dependencies import get_app_services
 from atlas.engine.kernel.inbox import (
+    DEFAULT_EDIT_LOCK_TTL_S,
     INBOX_LANES,
     MAX_INBOX_CONTENT_CHARS,
     DurableInbox,
+    InboxEditLockedError,
     InboxItem,
     InboxItemNotFoundError,
     InboxItemStartedError,
@@ -59,6 +67,44 @@ class InboxReorderBody(BaseModel):
     before: str | None = None
     after: str | None = None
     lane: InboxLane | None = None
+
+
+class InboxAdmitBody(BaseModel):
+    """Guide (steer the running turn) or queue (wait for a new turn)."""
+
+    content: str = Field(max_length=MAX_INBOX_CONTENT_CHARS)
+    mode: Literal["guide", "queue"] = "queue"
+    request_id: str | None = Field(default=None, max_length=256)
+
+
+class InboxQueueStateBody(BaseModel):
+    """Auto-drain gate; a pause reason is required when disabling drain."""
+
+    autoDrain: bool | None = None
+    pauseReason: Literal["manual", "error", "stopped"] | None = None
+
+
+class InboxDispositionBody(BaseModel):
+    """What happens to held queue items when the active task stops."""
+
+    action: Literal["keep", "clear"]
+    pauseReason: Literal["manual", "error", "stopped"] = "stopped"
+
+
+class InboxPromoteBody(BaseModel):
+    """Claim the next ordered batch for one worker run."""
+
+    target: Literal["next-turn", "next-step"] = "next-turn"
+    runId: str = Field(min_length=1, max_length=256)
+    busy: bool = False
+    targetState: str | None = None
+
+
+class InboxEditLockBody(BaseModel):
+    """Advisory edit lease; auto-drain refuses while a lease is live."""
+
+    owner: str = Field(min_length=1, max_length=256)
+    ttlSeconds: float = Field(default=DEFAULT_EDIT_LOCK_TTL_S, gt=0, le=3600)
 
 
 def _engine_home() -> Path:
@@ -134,6 +180,10 @@ def _raise_http(exc: Exception) -> None:
         raise HTTPException(status_code=409, detail={
             "code": "inbox_lane_mismatch", "message": str(exc),
         }) from exc
+    if isinstance(exc, InboxEditLockedError):
+        raise HTTPException(status_code=409, detail={
+            "code": "inbox_edit_locked", "message": str(exc),
+        }) from exc
     if isinstance(exc, InboxMutationConflictError):
         raise HTTPException(status_code=409, detail={
             "code": "inbox_conflict", "message": str(exc),
@@ -150,6 +200,177 @@ def _conversation_key(conversation_id: str) -> str:
     return value
 
 
+async def _inbox_state_payload(
+    services: AppServices, conversation_id: str, inbox: DurableInbox,
+) -> dict[str, Any]:
+    state = await inbox.queue_state()
+    items = await inbox.list_items()
+    busy = any(_run_is_active(run) for run in _conversation_runs(services, conversation_id))
+    decision = await inbox.auto_drain_decision(busy=busy)
+    return {
+        "conversation_id": conversation_id,
+        "state": state.as_dict(),
+        "items": [_item_payload(item) for item in items],
+        "counts": {
+            "total": len(items),
+            "queued": sum(1 for item in items if item.started_run_id is None),
+            "started": sum(1 for item in items if item.started_run_id is not None),
+            "next-turn": sum(1 for item in items if item.lane == "next-turn"),
+            "next-step": sum(1 for item in items if item.lane == "next-step"),
+        },
+        "busy": busy,
+        "gate": {"allowed": decision.allowed, "reason": decision.reason},
+        "editLocks": inbox.edit_locks(),
+    }
+
+
+@router.get("/api/conversations/{conversation_id}/inbox/state")
+async def get_inbox_state(
+    conversation_id: str,
+    services: Annotated[AppServices, Depends(get_app_services)],
+) -> dict[str, Any]:
+    """Auto-drain gate, held queue and edit leases for one conversation."""
+    key = _conversation_key(conversation_id)
+    inbox = await _resolve_inbox(services, key)
+    return await _inbox_state_payload(services, key, inbox)
+
+
+@router.put("/api/conversations/{conversation_id}/inbox/state")
+async def put_inbox_state(
+    conversation_id: str,
+    body: InboxQueueStateBody,
+    services: Annotated[AppServices, Depends(get_app_services)],
+) -> dict[str, Any]:
+    """Pause/resume auto-drain durably (optionally with a display reason)."""
+    key = _conversation_key(conversation_id)
+    inbox = await _resolve_inbox(services, key)
+    try:
+        await inbox.set_queue_state(
+            auto_drain=body.autoDrain, pause_reason=body.pauseReason,
+        )
+    except InboxValidationError as exc:
+        _raise_http(exc)
+    return await _inbox_state_payload(services, key, inbox)
+
+
+@router.post("/api/conversations/{conversation_id}/inbox/admit")
+async def post_inbox_admit(
+    conversation_id: str,
+    body: InboxAdmitBody,
+    services: Annotated[AppServices, Depends(get_app_services)],
+) -> dict[str, Any]:
+    """Admit input as a guide (steer now) or a queued turn."""
+    key = _conversation_key(conversation_id)
+    inbox = await _resolve_inbox(services, key)
+    from atlas.engine.prompt_admission import PromptAdmission, get_reservation_ledger
+
+    busy = any(_run_is_active(run) for run in _conversation_runs(services, key))
+    try:
+        decision = await PromptAdmission(get_reservation_ledger()).admit(
+            inbox, session_id=key, mode=body.mode, content=body.content,
+            request_id=body.request_id, busy=busy, reserve_when_idle=False,
+        )
+    except (InboxValidationError, InboxMutationConflictError) as exc:
+        _raise_http(exc)
+    if decision.action == "reject":
+        raise HTTPException(status_code=422, detail={
+            "code": f"prompt_admission_{decision.reason}",
+            "reason": decision.reason,
+            "message": f"prompt was not admitted: {decision.reason}",
+        })
+    return {
+        "conversation_id": key,
+        "mode": body.mode,
+        "created": decision.created,
+        "item": _item_payload(decision.item),
+        "decision": decision.as_dict(),
+    }
+
+
+@router.post("/api/conversations/{conversation_id}/inbox/promote")
+async def post_inbox_promote(
+    conversation_id: str,
+    body: InboxPromoteBody,
+    services: Annotated[AppServices, Depends(get_app_services)],
+) -> dict[str, Any]:
+    """Claim the ordered next batch for a worker; 409 while the gate is closed."""
+    key = _conversation_key(conversation_id)
+    inbox = await _resolve_inbox(services, key)
+    try:
+        plan = await inbox.promote(
+            target=body.target, run_id=body.runId, busy=body.busy,
+            target_state=body.targetState,
+        )
+    except (InboxValidationError, InboxMutationConflictError) as exc:
+        _raise_http(exc)
+    if not plan.ready:
+        raise HTTPException(status_code=409, detail={
+            "code": "inbox_gate_closed",
+            "reason": plan.reason,
+            "message": f"queue auto-drain is not ready: {plan.reason}",
+        })
+    return {
+        "conversation_id": key,
+        "target": plan.target,
+        "reason": plan.reason,
+        "items": [_item_payload(item) for item in plan.items],
+    }
+
+
+@router.post("/api/conversations/{conversation_id}/inbox/disposition")
+async def post_inbox_disposition(
+    conversation_id: str,
+    body: InboxDispositionBody,
+    services: Annotated[AppServices, Depends(get_app_services)],
+) -> dict[str, Any]:
+    """Keep (paused) or durably clear held queue items when a task stops."""
+    key = _conversation_key(conversation_id)
+    inbox = await _resolve_inbox(services, key)
+    try:
+        result = await inbox.disposition_held(
+            action=body.action, pause_reason=body.pauseReason,
+        )
+    except (InboxValidationError, InboxMutationConflictError) as exc:
+        _raise_http(exc)
+    return {"conversation_id": key, **result}
+
+
+@router.post("/api/conversations/{conversation_id}/inbox/{event_id}/edit-lock")
+async def post_inbox_edit_lock(
+    conversation_id: str,
+    event_id: str,
+    body: InboxEditLockBody,
+    services: Annotated[AppServices, Depends(get_app_services)],
+) -> dict[str, Any]:
+    """Acquire an expiring edit lease; auto-drain is blocked while it lives."""
+    key = _conversation_key(conversation_id)
+    inbox = await _resolve_inbox(services, key)
+    try:
+        lease = await inbox.begin_edit(
+            event_id, owner=body.owner, ttl_seconds=body.ttlSeconds,
+        )
+    except (InboxValidationError, InboxMutationConflictError, InboxItemNotFoundError) as exc:
+        _raise_http(exc)
+    return {"conversation_id": key, "lock": lease}
+
+
+@router.delete("/api/conversations/{conversation_id}/inbox/{event_id}/edit-lock")
+async def delete_inbox_edit_lock(
+    conversation_id: str,
+    event_id: str,
+    services: Annotated[AppServices, Depends(get_app_services)],
+    owner: str = Query(min_length=1, max_length=256),
+) -> dict[str, Any]:
+    """Release an edit lease; only the owner can release it."""
+    key = _conversation_key(conversation_id)
+    inbox = await _resolve_inbox(services, key)
+    try:
+        released = await inbox.end_edit(event_id, owner=owner)
+    except (InboxValidationError, InboxMutationConflictError) as exc:
+        _raise_http(exc)
+    return {"conversation_id": key, "event_id": str(event_id), "released": released}
+
+
 @router.get("/api/conversations/{conversation_id}/inbox")
 async def get_inbox(
     conversation_id: str,
@@ -160,11 +381,18 @@ async def get_inbox(
     key = _conversation_key(conversation_id)
     inbox = await _resolve_inbox(services, key)
     items = await inbox.list_items(lane)
+    state = await inbox.queue_state()
+    busy = any(_run_is_active(run) for run in _conversation_runs(services, key))
+    decision = await inbox.auto_drain_decision(busy=busy)
     return {
         "conversation_id": key,
         "lane": lane,
         "lanes": list(INBOX_LANES),
         "items": [_item_payload(item) for item in items],
+        "state": state.as_dict(),
+        "busy": busy,
+        "gate": {"allowed": decision.allowed, "reason": decision.reason},
+        "editLocks": inbox.edit_locks(),
     }
 
 

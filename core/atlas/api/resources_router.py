@@ -27,6 +27,7 @@ from typing import Annotated, Any
 import psutil
 from fastapi import APIRouter, Depends
 
+from atlas.api.access_log import snapshot_requests
 from atlas.api.app_services import AppServices
 from atlas.api.dependencies import get_optional_app_services
 
@@ -34,7 +35,7 @@ router = APIRouter()
 
 log = logging.getLogger(__name__)
 
-#: Seconds between the two CPU samples. Short enough for a 3 s UI poll.
+#: Seconds between the two CPU samples. Short enough for a 1 s UI poll.
 SAMPLE_SECONDS = 0.1
 
 #: Command lines can be arbitrarily long; the resource list only needs the
@@ -55,6 +56,8 @@ ROLE_ORDER: tuple[str, ...] = (
     "host",
     "electron",
     "renderer",
+    "gpu",
+    "utility",
     "mcp",
     "agent",
     "task",
@@ -65,6 +68,8 @@ ROLE_LABELS: dict[str, str] = {
     "host": "基础服务",
     "electron": "Electron 主进程",
     "renderer": "渲染进程",
+    "gpu": "GPU 进程",
+    "utility": "Utility 进程",
     "mcp": "MCP 服务",
     "agent": "Agent 进程",
     "task": "任务进程",
@@ -77,7 +82,8 @@ _ROLE_INDEX = {role: index for index, role in enumerate(ROLE_ORDER)}
 # ``atlas.engine.agent.runner`` yields the ``agent`` token; compound names that
 # must match exactly are checked on the raw folded text.
 _TOKEN_SPLIT = re.compile(r"[^a-z0-9]+")
-_GPU_HELPER = re.compile(r"--type=(?:gpu-process|utility|crashpad-handler|zygote)\b", re.IGNORECASE)
+_GPU_FLAG = re.compile(r"--type=gpu-process\b", re.IGNORECASE)
+_UTILITY_FLAG = re.compile(r"--type=(?:utility|crashpad-handler|zygote)\b", re.IGNORECASE)
 _RENDERER_FLAG = re.compile(r"--type=renderer\b", re.IGNORECASE)
 _USER_AGENT = re.compile(r"(?:--user-agent[= ]|user-agent[=:]\s*)\S+", re.IGNORECASE)
 
@@ -127,9 +133,15 @@ def classify_process_role(
     tokens = _tokens(name, cmdline)
 
     # Electron/Chromium helpers are recognisable by their --type flag alone.
+    # GPU and utility processes keep their own groups (matching Electron's
+    # app.getAppMetrics roles) instead of being folded into the main process.
     if _RENDERER_FLAG.search(folded) or "renderer" in tokens:
         return "renderer"
-    if "electron" in tokens or _GPU_HELPER.search(folded):
+    if _GPU_FLAG.search(folded):
+        return "gpu"
+    if _UTILITY_FLAG.search(folded):
+        return "utility"
+    if "electron" in tokens:
         return "electron"
 
     if tokens & _MCP_TOKENS or "mcp-server" in folded or "mcp_server" in folded:
@@ -253,6 +265,138 @@ def plugin_mcp_owner_maps(
                 set(keywords.get(owner, [])) | server_names, key=str.casefold
             )
     return owners, keywords
+
+
+def configured_mcp_server_names() -> list[str]:
+    """Names declared by the running configuration (``tools.servers``/``mcp.servers``).
+
+    These are the servers Atlas itself launches, so their process command lines
+    carry the declared name. Reading the config is best-effort: a broken file
+    only leaves the attribution table without these keys.
+    """
+    names: set[str] = set()
+    try:
+        from atlas.config import get_config
+
+        config = get_config()
+    except (ImportError, OSError, ValueError, TypeError, RuntimeError):
+        return []
+    for key in ("tools.servers", "mcp.servers"):
+        try:
+            table = config.get(key, {})
+        except (AttributeError, KeyError, TypeError, ValueError):
+            continue
+        if not isinstance(table, Mapping):
+            continue
+        for raw in table:
+            name = str(raw or "").strip()
+            if name:
+                names.add(name)
+    return sorted(names, key=str.casefold)
+
+
+def mcp_server_name_map(
+    plugin_runtime: Any | None = None,
+    configured_names: list[str] | None = None,
+    *,
+    plugin_keywords: Mapping[str, list[str]] | None = None,
+) -> dict[str, str]:
+    """Folded command-line token -> display server name.
+
+    Sources are the configured ``tools.servers``/``mcp.servers`` tables and the
+    plugin runtime's ``mcp_servers`` contributions. A plugin-namespaced server
+    (``plugin:<plugin>:<server>``) contributes its tail as both key and display
+    name, because the launched process only carries the short name.
+    """
+    table: dict[str, str] = {}
+
+    def add(raw: str) -> None:
+        name = str(raw or "").strip()
+        if not name:
+            return
+        _prefix_owner, tail = _split_plugin_server(name)
+        display = tail or name
+        if len(name) >= 2:
+            table.setdefault(name.casefold(), display)
+        if len(display) >= 2:
+            table.setdefault(display.casefold(), display)
+
+    for name in configured_names if configured_names is not None else configured_mcp_server_names():
+        add(name)
+    if plugin_keywords is not None:
+        for names in plugin_keywords.values():
+            for name in names:
+                add(name)
+        return table
+    contributions = getattr(plugin_runtime, "enabled_contributions", None)
+    if callable(contributions):
+        try:
+            rows = contributions(workspace=None)
+        except Exception:  # noqa: BLE001 - attribution must never break the snapshot
+            rows = ()
+        if isinstance(rows, (list, tuple)):
+            for contribution in rows:
+                if isinstance(contribution, Mapping):
+                    for name in _contribution_server_names(contribution):
+                        add(name)
+    return table
+
+
+def _attribute_mcp_servers(
+    rows: list[dict[str, Any]],
+    server_names: dict[str, str],
+    owners: dict[str, str],
+) -> None:
+    """Attach ``row["mcp_server"]`` by longest case-insensitive name match.
+
+    Every row carries the field (``None`` when unmatched). A match also fills
+    ``plugin`` when the same key is a plugin contribution, so configured servers
+    and plugin servers share one attribution pass.
+    """
+    table = sorted(server_names.items(), key=lambda item: (-len(item[0]), item[0]))
+    for row in rows:
+        server: str | None = None
+        if table:
+            haystack = f"{row.get('name') or ''} {row.get('cmdline') or ''}".casefold()
+            for key, display in table:
+                if key in haystack:
+                    server = display
+                    if row.get("plugin") is None:
+                        row["plugin"] = owners.get(key)
+                    break
+        row["mcp_server"] = server
+
+
+def aggregate_mcp_server_usage(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Sum CPU/memory per named MCP server (with its owning plugin)."""
+    buckets: dict[tuple[str, str], dict[str, Any]] = {}
+    for row in rows:
+        server = row.get("mcp_server")
+        if not isinstance(server, str) or not server:
+            continue
+        plugin = row.get("plugin") if isinstance(row.get("plugin"), str) else ""
+        bucket = buckets.setdefault(
+            (server, plugin),
+            {"server": server, "plugin": plugin, "count": 0,
+             "cpu_percent": 0.0, "memory_rss": 0, "pids": []},
+        )
+        bucket["count"] += 1
+        bucket["cpu_percent"] += float(row.get("cpu_percent") or 0.0)
+        bucket["memory_rss"] += int(row.get("memory_rss") or 0)
+        pid = row.get("pid")
+        if isinstance(pid, int):
+            bucket["pids"].append(pid)
+    return [
+        {
+            "server": bucket["server"],
+            "plugin": bucket["plugin"] or None,
+            "count": bucket["count"],
+            "pids": sorted(bucket["pids"]),
+            "cpu_percent": round(bucket["cpu_percent"], 1),
+            "memory_rss": bucket["memory_rss"],
+        }
+        for _, bucket in sorted(buckets.items(), key=lambda item: (item[0][0].casefold(), item[0][1]))
+    ]
 
 
 def _attribute_plugin_owners(rows: list[dict[str, Any]], owners: dict[str, str]) -> None:
@@ -385,6 +529,9 @@ def _sample_rows() -> tuple[list[dict[str, Any]], list[tuple[dict[str, Any], psu
             # Filled by the plugin-owner pass in build_snapshot; ``None`` means
             # no plugin-contributed MCP server matched this process.
             "plugin": None,
+            # Filled by the MCP-server pass: the configured/declared server name
+            # whose command line token matched, or None.
+            "mcp_server": None,
         }
         rows.append(row)
         sampled.append((row, process))
@@ -405,6 +552,25 @@ def _read_final_samples(
             # Keep the first-pass RSS; an access denial after the fact should
             # not turn a known value into an unknown one.
             pass
+
+
+def _normalize_cpu_percent(rows: list[dict[str, Any]], logical_cpus: int) -> None:
+    """Express psutil's per-core process CPU as a share of the whole machine.
+
+    ``psutil.Process.cpu_percent`` returns 100 for one saturated core, so a
+    four-core helper can report 400%. The system card is ``psutil.cpu_percent``
+    (already 0–100 for the machine), and ZCode's resource manager normalizes
+    the same way. Dividing keeps row/group/total percentages comparable to the
+    system figure and to Electron's machine-level CPU.
+    """
+    divisor = logical_cpus if logical_cpus > 0 else 1
+    if divisor == 1:
+        return
+    for row in rows:
+        value = row.get("cpu_percent")
+        if value is None:
+            continue
+        row["cpu_percent"] = round(max(0.0, float(value)) / divisor, 1)
 
 
 def _group_rows(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
@@ -464,17 +630,24 @@ def build_snapshot(*, plugin_runtime: Any | None = None) -> dict[str, Any]:
         time.sleep(SAMPLE_SECONDS - elapsed)
 
     system_cpu = round(max(0.0, float(psutil.cpu_percent(interval=None))), 1)
+    logical_cpus = psutil.cpu_count(logical=True) or 0
     _read_final_samples(sampled)
+    _normalize_cpu_percent(rows, logical_cpus)
 
-    owners, _keywords = plugin_mcp_owner_maps(plugin_runtime)
+    owners, keywords = plugin_mcp_owner_maps(plugin_runtime)
     _attribute_plugin_owners(rows, owners)
+    _attribute_mcp_servers(
+        rows,
+        mcp_server_name_map(configured_names=None, plugin_keywords=keywords),
+        owners,
+    )
 
     virtual = psutil.virtual_memory()
-    logical_cpus = psutil.cpu_count(logical=True) or 0
 
     rows.sort(key=lambda row: (_ROLE_INDEX.get(str(row["role"]), len(ROLE_ORDER)), int(row["pid"])))
     groups, totals = _group_rows(rows)
     plugins = aggregate_plugin_usage(rows)
+    mcp_servers = aggregate_mcp_server_usage(rows)
 
     self_row = next((row for row in rows if row["pid"] == self_pid), None)
     return {
@@ -483,6 +656,9 @@ def build_snapshot(*, plugin_runtime: Any | None = None) -> dict[str, Any]:
         "sample_seconds": SAMPLE_SECONDS,
         "scope": "local_process_tree",
         "remote_sampled": False,
+        # Process, group and total CPU percentages are normalized to 0–100 for
+        # the whole machine, matching `system.cpu_percent`.
+        "cpu_scale": "whole_machine",
         "system": {
             "cpu_percent": system_cpu,
             "memory_total": int(virtual.total),
@@ -498,6 +674,7 @@ def build_snapshot(*, plugin_runtime: Any | None = None) -> dict[str, Any]:
         "groups": groups,
         "totals": totals,
         "plugins": plugins,
+        "mcp_servers": mcp_servers,
     }
 
 
@@ -690,6 +867,10 @@ def _empty_storage_snapshot() -> dict[str, Any]:
         "categories": [],
         "total": {"bytes": 0, "file_count": 0, "truncated": False},
         "disk": None,
+        # Absolute roots are only returned to the local panel so it can ask the
+        # desktop shell to reveal a category folder. No file contents are read.
+        "locations": {},
+        "clearable": [],
         "limits": {
             "max_files": STORAGE_MAX_FILES,
             "max_depth": STORAGE_MAX_DEPTH,
@@ -753,6 +934,13 @@ def build_storage_snapshot(
     if not roots:
         snapshot["disk"] = _disk_usage(base)
         return snapshot
+
+    snapshot["locations"] = {
+        category: str(paths[0]) for category, paths in roots.items()
+    }
+    # Only the regenerable cache category may be cleared; the panel calls the
+    # existing maintenance clear endpoint, so no new destructive route exists.
+    snapshot["clearable"] = ["cache"] if "cache" in roots else []
 
     claims: dict[str, str] = {}
     for category, paths in roots.items():
@@ -1055,3 +1243,22 @@ def get_resources_network() -> dict[str, Any]:
     except Exception:  # noqa: BLE001 - the panel must render an empty state, not a 500
         log.warning("resources.network_snapshot_failed", exc_info=True)
         return _empty_network_snapshot(reason="unavailable")
+
+
+# ---------------------------------------------------------------------------
+# Requests (live + recently completed HTTP/WS requests)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/api/resources/requests")
+def get_resources_requests(limit: int = 100) -> dict[str, Any]:
+    """Bounded live request list recorded by ``AccessLogMiddleware``.
+
+    Query strings are already redacted at record time and headers are reduced
+    to origin/content-type/user-agent; this endpoint only reads the in-memory
+    ring, so it never touches the process table or the filesystem.
+    """
+    try:
+        return snapshot_requests(limit=min(200, max(1, int(limit))))
+    except (TypeError, ValueError):
+        return snapshot_requests()

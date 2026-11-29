@@ -91,7 +91,11 @@ const mocks = vi.hoisted(() => {
   return { makeWindow, instances, BrowserWindow, screen, displayHandlers };
 });
 
-vi.mock('electron', () => ({ BrowserWindow: mocks.BrowserWindow, screen: mocks.screen }));
+vi.mock('electron', () => ({
+  BrowserWindow: mocks.BrowserWindow,
+  screen: mocks.screen,
+  desktopCapturer: { getSources: vi.fn(async () => []) },
+}));
 
 let overlay: typeof import('./cuaOverlay.js');
 

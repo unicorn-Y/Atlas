@@ -409,6 +409,130 @@ async def stage_action(
     return fresh_current, fresh_records, selected
 
 
+async def ignored_paths(transport: Any, workspace: str) -> list[str]:
+    """List paths ignored by git (``ls-files --others --ignored``) on the host."""
+    target = await resolve_target(transport, workspace)
+    await ensure_repository(transport, target)
+    result = await execute(
+        transport, target,
+        ["-c", "core.quotepath=off", "ls-files", "--others", "--ignored",
+         "--exclude-standard", "-z"],
+        timeout=DEFAULT_TIMEOUT_SECONDS, max_bytes=MAX_STATUS_BYTES,
+    )
+    if result.truncated:
+        raise RemoteGitError("remote ignored-path list exceeded the size limit",
+                             code="output-too-large")
+    _require_success(result, "ls-files")
+    return [item for item in result.stdout.split("\0") if item]
+
+
+def _validated_rev(value: Any, field: str) -> str:
+    """Keep a request-supplied rev from becoming a git option or shell token."""
+    text = str(value or "").strip()
+    if not text or text.startswith("-"):
+        raise RemoteGitError(
+            f"{field} must be a non-empty ref not starting with '-'",
+            code="invalid-path",
+        )
+    if any(char in text for char in ("\x00", "\r", "\n", "\t", " ")):
+        raise RemoteGitError(f"{field} contains invalid characters", code="invalid-path")
+    return text
+
+
+async def branch_comparison(
+    transport: Any, workspace: str, base: Any, head: Any,
+) -> dict[str, Any]:
+    """Return how far ``head`` is ahead/behind ``base`` (ZCode branch comparison)."""
+    base_ref = _validated_rev(base, "base")
+    head_ref = _validated_rev(head or "HEAD", "head")
+    target = await resolve_target(transport, workspace)
+    await ensure_repository(transport, target)
+    result = await execute(
+        transport, target,
+        ["rev-list", "--left-right", "--count", f"{base_ref}...{head_ref}"],
+        timeout=DEFAULT_TIMEOUT_SECONDS, max_bytes=8192,
+    )
+    _require_success(result, "rev-list")
+    fields = result.stdout.split()
+    if len(fields) != 2 or not all(field.isdigit() for field in fields):
+        raise RemoteGitError("rev-list returned an unexpected comparison", code="git-error")
+    behind, ahead = int(fields[0]), int(fields[1])
+    current_result = await execute(
+        transport, target, ["branch", "--show-current"],
+        timeout=PROBE_TIMEOUT_SECONDS, max_bytes=4096,
+    )
+    current = current_result.stdout.strip() if not current_result.exit_code else ""
+    return {
+        "base": base_ref, "head": head_ref,
+        "ahead": ahead, "behind": behind, "current": current,
+    }
+
+
+async def discard_paths(
+    transport: Any, workspace: str, paths: Any, *, staged: bool = False,
+) -> tuple[str, list[dict[str, Any]], list[str]]:
+    """Revert selected worktree changes; optionally unstage them first.
+
+    Tracked files are restored with ``git restore``; untracked files are removed
+    with ``git clean`` scoped to the validated paths. Every path must currently
+    be in the status state the action applies to, so a stale client cannot
+    discard something it did not see.
+    """
+    target = await resolve_target(transport, workspace)
+    await ensure_repository(transport, target)
+    current, records = await status_snapshot(transport, target)
+    partitions = partition_git_status(records)
+    rows = list(partitions["unstaged"])
+    if staged:
+        rows.extend(partitions["staged"])
+    codes: dict[str, str] = {}
+    for row in rows:
+        codes.setdefault(str(row["path"]), str(row["code"]))
+    selected = _select_available(paths, codes, casefold=target.remote_os == "windows")
+
+    def _code(path: str) -> str | None:
+        key = path.casefold() if target.remote_os == "windows" else path
+        if target.remote_os == "windows":
+            for candidate, value in codes.items():
+                if candidate.casefold() == key:
+                    return value
+        return codes.get(key)
+
+    if staged:
+        unstaged_targets = [path for path in selected if _code(path) != "??"]
+        if unstaged_targets:
+            restored_index = await execute(
+                transport, target, ["restore", "--staged", "--", *unstaged_targets],
+                timeout=STAGE_TIMEOUT_SECONDS,
+            )
+            _require_success(restored_index, "restore")
+        # Re-read after unstaging: an added file becomes untracked and must be
+        # removed by clean, while a modified file is restored from HEAD.
+        current, records = await status_snapshot(transport, target)
+        codes = {
+            str(record["path"]): str(record["code"]) for record in records
+        }
+    tracked = [
+        path for path in selected
+        if _code(path) not in {None, "??"}
+    ]
+    untracked = [path for path in selected if _code(path) == "??"]
+    if tracked:
+        restored = await execute(
+            transport, target, ["restore", "--worktree", "--", *tracked],
+            timeout=STAGE_TIMEOUT_SECONDS,
+        )
+        _require_success(restored, "restore")
+    if untracked:
+        cleaned = await execute(
+            transport, target, ["clean", "-f", "-d", "--", *untracked],
+            timeout=STAGE_TIMEOUT_SECONDS,
+        )
+        _require_success(cleaned, "clean")
+    fresh_current, fresh_records = await status_snapshot(transport, target)
+    return fresh_current, fresh_records, selected
+
+
 async def commit_paths(
     transport: Any, workspace: str, message: Any, paths: Any,
 ) -> dict[str, Any]:

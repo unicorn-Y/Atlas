@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from atlas.mcp import tool_result_meta as _tool_result_meta
 from atlas.mcp.oauth import (
     OAuthAuthorizationRequiredError,
     OAuthCredentialManager,
@@ -56,7 +57,24 @@ if TYPE_CHECKING:
 
 log = structlog.get_logger()
 
+#: Protocol Atlas sends when nothing is configured. Older servers that were
+#: written for 2025-03-26 tolerate it; newer ones may answer with their own
+#: generation and the negotiated value is recorded.
+DEFAULT_PROTOCOL_VERSION = "2025-06-18"
+#: Newest first. ``auto`` probes ``server/discover`` and otherwise offers the
+#: newest entry; an older server may still reply with its own version.
+SUPPORTED_PROTOCOL_VERSIONS: tuple[str, ...] = (
+    "2026-07-28",
+    "2025-11-25",
+    DEFAULT_PROTOCOL_VERSION,
+    "2025-03-26",
+)
+AUTO_PROTOCOL_ALIASES = frozenset({"auto", "latest", ""})
+
 __all__ = [
+    "AUTO_PROTOCOL_ALIASES",
+    "DEFAULT_PROTOCOL_VERSION",
+    "SUPPORTED_PROTOCOL_VERSIONS",
     "BreakerState",
     "CircuitBreakerPolicy",
     "MCPClient",
@@ -221,6 +239,8 @@ class MCPClientStatus:
     breaker_opened_at: float | None = None
     healthy: bool = False
     degradation_reason: str | None = None
+    protocol_version: str | None = None
+    negotiated_protocol_version: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -240,6 +260,8 @@ class MCPClientStatus:
             "breaker_opened_at": self.breaker_opened_at,
             "healthy": self.healthy,
             "degradation_reason": self.degradation_reason,
+            "protocol_version": self.protocol_version,
+            "negotiated_protocol_version": self.negotiated_protocol_version,
         }
 
 
@@ -280,6 +302,10 @@ class MCPToolInfo:
     idempotent: bool | None = None
     open_world: bool | None = None
     risk: MCPToolRisk = MCPToolRisk.MEDIUM
+    #: Raw ``tools/list`` ``_meta``. MCP Apps declares its static page in
+    #: ``_meta.ui.resourceUri``; the manager projects it into the tool's
+    #: output contract so it survives into ``tool.completed``.
+    meta: Mapping[str, Any] = field(default_factory=dict)
 
     @property
     def qualified_name(self) -> str:
@@ -326,6 +352,10 @@ class MCPToolCallResult:
     qualified_name: str
     content: tuple[dict[str, Any], ...] = ()
     structured_content: Any = None
+    #: Result-level MCP ``_meta`` (MCP Apps: ``{"ui": {"resourceUri": ...}}``).
+    meta: Any = None
+    #: Non-standard result fields kept verbatim (for example ``outputContract``).
+    extra: dict[str, Any] = field(default_factory=dict)
     is_error: bool = False
     code: str = "ok"
     message: str | None = None
@@ -335,7 +365,7 @@ class MCPToolCallResult:
     duration_ms: int = 0
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload = {
             "server": self.server_name,
             "tool": self.tool_name,
             "qualified_name": self.qualified_name,
@@ -349,6 +379,15 @@ class MCPToolCallResult:
             "approval_outcome": self.approval_outcome,
             "duration_ms": self.duration_ms,
         }
+        if self.structured_content is not None:
+            # MCP wire spelling; consumers accept either this or the historic
+            # snake_case alias above.
+            payload["structuredContent"] = self.structured_content
+        if self.meta is not None:
+            payload["_meta"] = self.meta
+        for key, value in self.extra.items():
+            payload.setdefault(str(key), value)
+        return payload
 
 
 @dataclass(frozen=True, slots=True)
@@ -368,6 +407,7 @@ class MCPServerSpec:
     url: str = ""
     headers: Mapping[str, str] = field(default_factory=dict)
     oauth_scope: str | None = None
+    protocol_version: str | None = None
 
     @classmethod
     def from_mapping(cls, name: str, data: Mapping[str, Any]) -> MCPServerSpec:
@@ -393,6 +433,10 @@ class MCPServerSpec:
             url=str(data.get("url", "") or ""),
             headers={str(key): str(value) for key, value in (data.get("headers") or {}).items()},
             oauth_scope=(str(data.get("oauth_scope") or "").strip() or None),
+            protocol_version=(
+                str(data.get("protocol_version") or data.get("protocolVersion")).strip()
+                if (data.get("protocol_version") or data.get("protocolVersion")) else None
+            ),
         )
 
     @classmethod
@@ -411,6 +455,7 @@ class MCPServerSpec:
                 for key, value in (getattr(config, "headers", {}) or {}).items()
             },
             oauth_scope=getattr(config, "oauth_scope", None),
+            protocol_version=getattr(config, "protocol_version", None),
         )
 
 
@@ -575,6 +620,7 @@ def tool_from_payload(server_name: str, payload: Any) -> MCPToolInfo | None:
     destructive = _annotation(annotations, "destructiveHint", "destructive_hint") is True
     idempotent_raw = _annotation(annotations, "idempotentHint", "idempotent_hint")
     open_world_raw = _annotation(annotations, "openWorldHint", "open_world_hint")
+    meta = _tool_result_meta.normalize_meta(payload.get("_meta", payload.get("meta"))) or {}
     if destructive:
         risk = MCPToolRisk.HIGH
     elif read_only:
@@ -591,6 +637,7 @@ def tool_from_payload(server_name: str, payload: Any) -> MCPToolInfo | None:
         idempotent=idempotent_raw if isinstance(idempotent_raw, bool) else None,
         open_world=open_world_raw if isinstance(open_world_raw, bool) else None,
         risk=risk,
+        meta=meta,
     )
 
 
@@ -640,20 +687,43 @@ def _notification_method(message: Any) -> tuple[str | None, Any]:
     return (method if isinstance(method, str) else None), params
 
 
-def _parse_call_result(payload: Any) -> tuple[tuple[dict[str, Any], ...], Any, bool]:
-    if not isinstance(payload, Mapping):
-        return (), None, False
-    raw_content = payload.get("content")
+def _parse_call_result(
+    payload: Any,
+) -> tuple[
+    tuple[dict[str, Any], ...],
+    Any,
+    bool,
+    dict[str, Any] | None,
+    dict[str, Any],
+]:
+    """Split one ``tools/call`` result into content plus preserved metadata.
+
+    Transport adapters hand back plain ``model_dump(by_alias=True)`` data, so
+    ``_meta``, per-block ``_meta``, ``structuredContent`` and unknown fields
+    are available even though Atlas models only a subset. Result-level
+    ``_meta`` is also promoted onto the content blocks because the timeline
+    exposes content blocks (not the full result object) to the UI.
+    """
+    mapping = _tool_result_meta.object_mapping(payload)
+    if mapping is None:
+        return (), None, False, None, {}
+    raw_content = mapping.get("content")
     content: list[dict[str, Any]] = []
     if isinstance(raw_content, Sequence) and not isinstance(raw_content, (str, bytes, bytearray)):
         for block in raw_content:
-            if isinstance(block, Mapping):
-                content.append(dict(block))
+            block_mapping = _tool_result_meta.object_mapping(block)
+            if block_mapping is not None:
+                content.append(dict(block_mapping))
             else:
                 content.append({"type": "text", "text": str(block)})
-    structured = payload.get("structuredContent", payload.get("structured_content"))
-    is_error = payload.get("isError", payload.get("is_error", False)) is True
-    return tuple(content), structured, is_error
+    structured = _tool_result_meta.result_structured_content(mapping)
+    is_error = mapping.get("isError", mapping.get("is_error", False)) is True
+    meta = _tool_result_meta.result_meta(mapping)
+    extra = _tool_result_meta.result_extra_fields(mapping)
+    content = _tool_result_meta.merge_content_meta(
+        content, meta, fallback=_tool_result_meta.presentation_meta_from_fields(extra),
+    )
+    return tuple(content), structured, is_error, meta, extra
 
 
 # ---------------------------------------------------------------------------
@@ -758,6 +828,7 @@ class MCPClient:
         rng: Callable[[], float] = random.random,
         history_limit: int = 64,
         risk_history_limit: int = 128,
+        schema_cache: Any | None = None,
     ) -> None:
         if not isinstance(server_name, str) or not server_name:
             raise MCPConfigError("MCP client requires a server name")
@@ -775,6 +846,23 @@ class MCPClient:
                 )
         self.server_name = server_name
         self.spec = spec
+        configured_protocol = (
+            spec.get("protocol_version") if isinstance(spec, Mapping)
+            else getattr(spec, "protocol_version", None)
+        )
+        self._protocol_version = (
+            str(configured_protocol).strip()
+            if isinstance(configured_protocol, str) and configured_protocol.strip()
+            else DEFAULT_PROTOCOL_VERSION
+        )
+        #: ``auto``/``latest`` probes ``server/discover`` and otherwise falls
+        #: back to the newest protocol Atlas understands. A concrete value is a
+        #: pin and is sent verbatim.
+        self._protocol_auto = self._protocol_version.casefold() in AUTO_PROTOCOL_ALIASES
+        if self._protocol_auto:
+            self._protocol_version = DEFAULT_PROTOCOL_VERSION
+        self._discovered_protocol_versions: tuple[str, ...] = ()
+        self._negotiated_protocol_version: str | None = None
         self._transport_factory = transport_factory
         self._reconnect = reconnect or ReconnectPolicy()
         self._breaker_policy = breaker or CircuitBreakerPolicy()
@@ -796,6 +884,12 @@ class MCPClient:
         self._connect_lock = asyncio.Lock()
         self._transport: Transport | None = None
         self._tools: tuple[MCPToolInfo, ...] = ()
+        #: Persisted last-known catalog. It is projected while a reconnect is
+        #: in flight so the server's tools do not flap to zero, and written
+        #: after every successful ``tools/list`` off the connect path.
+        self._schema_cache = schema_cache
+        self._cached_tool_rows: list[dict[str, Any]] | None = None
+        self._cache_task: asyncio.Task[Any] | None = None
         self._reconnect_task: asyncio.Task[None] | None = None
         self._closed = False
         self._attempt = 0
@@ -814,6 +908,7 @@ class MCPClient:
         # installs one handler per connection generation and fans the URI out
         # through McpResourceHub / the Atlas event stream.
         self._resource_change_handler: Callable[[str | None], Any] | None = None
+        self._tool_change_handler: Callable[[], Any] | None = None
         self._notification_bridge_installed = False
         self._previous_message_handler: Any | None = None
         self._notification_bridge_tasks: set[asyncio.Task[Any]] = set()
@@ -882,6 +977,8 @@ class MCPClient:
             breaker_opened_at=opened_at,
             healthy=ready and breaker_state == BreakerState.CLOSED.value,
             degradation_reason=degradation,
+            protocol_version=self._protocol_version,
+            negotiated_protocol_version=self._negotiated_protocol_version,
         )
 
     def get_tool(self, name: str) -> MCPToolInfo | None:
@@ -914,6 +1011,91 @@ class MCPClient:
                 for tool in self._tools
             ],
         }
+
+    # -- persistent tool catalog ------------------------------------------
+    @staticmethod
+    def _cache_rows(tools: tuple[MCPToolInfo, ...]) -> list[dict[str, Any]]:
+        return [
+            {
+                "name": tool.name,
+                "description": tool.description,
+                "inputSchema": dict(tool.input_schema),
+                "annotations": {
+                    "readOnlyHint": tool.read_only,
+                    "destructiveHint": tool.destructive,
+                },
+                **({"meta": dict(tool.meta)} if tool.meta else {}),
+            }
+            for tool in tools
+        ]
+
+    def _tool_cache(self) -> Any | None:
+        if self._schema_cache is not None:
+            return self._schema_cache
+        try:
+            from pathlib import Path
+
+            from atlas.config import DATA_ROOT
+            from atlas.mcp.schema_cache import SchemaCache
+
+            self._schema_cache = SchemaCache(
+                Path(DATA_ROOT).expanduser() / "mcp-schema-cache",
+            )
+        except (ImportError, OSError, RuntimeError, ValueError, TypeError):
+            return None
+        return self._schema_cache
+
+    def cached_tools(self) -> list[dict[str, Any]]:
+        """Last persisted ``tools/list`` catalog for this server.
+
+        Empty when no cache exists or the entry expired; never raises, because
+        a broken cache must not make a server look permanently broken.
+        """
+
+        if self._cached_tool_rows is not None:
+            return list(self._cached_tool_rows)
+        cache = self._tool_cache()
+        if cache is None:
+            return []
+        try:
+            entry = cache.latest(self.server_name)
+        except (OSError, ValueError, TypeError, RuntimeError):
+            return []
+        rows = entry.get("tools") if isinstance(entry, Mapping) else None
+        self._cached_tool_rows = [dict(row) for row in rows if isinstance(row, Mapping)] if isinstance(rows, list) else []
+        return list(self._cached_tool_rows)
+
+    def _schedule_cache_write(self, tools: tuple[MCPToolInfo, ...]) -> None:
+        """Persist the catalog without delaying the connection becoming ready."""
+        rows = self._cache_rows(tools)
+        self._cached_tool_rows = rows
+        cache = self._tool_cache()
+        if cache is None:
+            return
+
+        def write() -> None:
+            try:
+                cache.put(self.server_name, rows, endpoint=self.server_name)
+            except (OSError, ValueError, TypeError, RuntimeError):
+                log.debug("mcp.schema_cache_write_failed", server=self.server_name)
+
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            write()
+            return
+        self._cache_task = asyncio.create_task(
+            asyncio.to_thread(write),
+            name=f"mcp-schema-cache:{self.server_name}",
+        )
+
+        def settled(completed: asyncio.Task[Any]) -> None:
+            try:
+                completed.result()
+            except (asyncio.CancelledError, Exception):
+                pass
+
+        self._cache_task.add_done_callback(settled)
 
     async def list_resources(self, cursor: str | None = None) -> Any:
         """``resources/list`` for one server; a per-server client takes no name."""
@@ -978,8 +1160,21 @@ class MCPClient:
     #: Manager-compatible alias (``on_resource_change``).
     on_resource_change = set_resource_change_handler
 
+    def set_tool_change_handler(self, handler: Callable[[], Any] | None) -> None:
+        """Install the ``notifications/tools/list_changed`` callback.
+
+        Binding it also installs the same notification bridge the resource
+        handler uses, so one transport hook serves both announcement kinds.
+        """
+
+        if handler is not None and not callable(handler):
+            raise MCPConfigError("tool change handler must be callable")
+        self._tool_change_handler = handler
+        if handler is not None:
+            self._install_notification_bridge()
+
     def _install_notification_bridge(self, transport: Transport | None = None) -> bool:
-        if self._resource_change_handler is None:
+        if self._resource_change_handler is None and self._tool_change_handler is None:
             return False
         target = self._transport if transport is None else transport
         if target is None:
@@ -1040,11 +1235,43 @@ class MCPClient:
         return None
 
     def _dispatch_server_notification(self, message: Any) -> None:
-        """Extract a resource URI from one MCP server notification."""
+        """Route one MCP server notification to the resource or tool handler."""
+        method, params = _notification_method(message)
+        if method in {"notifications/tools/list_changed", "notifications/tools/changed"}:
+            tool_handler = self._tool_change_handler
+            if tool_handler is None:
+                return
+            try:
+                result = tool_handler()
+            except (
+                OSError,
+                ValueError,
+                TypeError,
+                KeyError,
+                AttributeError,
+                RuntimeError,
+                ImportError,
+                AssertionError,
+            ) as exc:
+                log.warning(
+                    "mcp.tool_notification_handler_failed",
+                    server=self.server_name,
+                    error_type=type(exc).__name__,
+                )
+                return
+            if hasattr(result, "__await__"):
+                try:
+                    task = asyncio.ensure_future(result)
+                except (RuntimeError, TypeError):
+                    closer = getattr(result, "close", None)
+                    if callable(closer):
+                        closer()
+                    return
+                self._track_bridge_task(task)
+            return
         handler = self._resource_change_handler
         if handler is None:
             return
-        method, params = _notification_method(message)
         if method == "notifications/resources/updated":
             uri = params.get("uri") if isinstance(params, Mapping) else getattr(params, "uri", None)
             if not isinstance(uri, str) or not uri.strip():
@@ -1248,14 +1475,20 @@ class MCPClient:
             headers = await self._authorization_headers()
             transport = self._transport_factory(headers)
             await self._start_transport(transport)
-            await self._request_direct(
+            negotiated_candidate = await self._negotiate_protocol(transport)
+            initialize_result = await self._request_direct(
                 transport,
                 "initialize",
-                self._initialize_params(),
+                self._initialize_params(negotiated_candidate),
                 self._connect_timeout,
             )
+            if isinstance(initialize_result, Mapping):
+                negotiated = initialize_result.get("protocolVersion")
+                if isinstance(negotiated, str) and negotiated.strip():
+                    self._negotiated_protocol_version = negotiated.strip()
             listing = await self._request_direct(transport, "tools/list", {}, self._connect_timeout)
             tools = _parse_tools(self.server_name, listing)
+            self._schedule_cache_write(tools)
             if self._closed:
                 await self._close_transport(transport)
                 return False, True, "closed"
@@ -1313,12 +1546,58 @@ class MCPClient:
             )
             return False, permanent, reason
 
-    def _initialize_params(self) -> dict[str, Any]:
+    def _initialize_params(self, protocol_version: str | None = None) -> dict[str, Any]:
         return {
-            "protocolVersion": "2025-06-18",
+            "protocolVersion": protocol_version or self._protocol_version,
             "capabilities": {},
             "clientInfo": {"name": "atlas-mcp-client", "version": "0.1.0"},
         }
+
+    async def _negotiate_protocol(self, transport: Transport) -> str:
+        """Resolve the protocol generation for this connection.
+
+        A pin is returned untouched. ``auto``/``latest`` first probes the
+        optional ``server/discover`` method (ZCode's generation negotiation),
+        then offers the newest protocol Atlas supports; whatever the server
+        answers in ``initialize`` is recorded as the negotiated generation.
+        Probe failures are expected on older servers and never fail the connect.
+        """
+
+        if not self._protocol_auto:
+            return self._protocol_version
+        offered = SUPPORTED_PROTOCOL_VERSIONS[0]
+        try:
+            discovered = await self._request_direct(
+                transport, "server/discover", {}, self._probe_timeout,
+            )
+        except (
+            MCPError,
+            TransportError,
+            OSError,
+            ValueError,
+            TypeError,
+            KeyError,
+            AttributeError,
+            RuntimeError,
+            ImportError,
+        ):
+            return offered
+        if not isinstance(discovered, Mapping):
+            return offered
+        versions = discovered.get("protocolVersions") or discovered.get("protocol_versions")
+        chosen = discovered.get("protocolVersion") or discovered.get("protocol_version")
+        supported = {version.casefold(): version for version in SUPPORTED_PROTOCOL_VERSIONS}
+        ordered: list[str] = []
+        if isinstance(versions, (list, tuple)):
+            ordered.extend(str(item).strip() for item in versions if isinstance(item, str))
+        if isinstance(chosen, str) and chosen.strip():
+            ordered.insert(0, chosen.strip())
+        self._discovered_protocol_versions = tuple(dict.fromkeys(item for item in ordered if item))
+        for version in self._discovered_protocol_versions:
+            known = supported.get(version.casefold())
+            if known:
+                return known
+        return offered
 
     async def _authorization_headers(self) -> dict[str, str]:
         if self._auth is None:
@@ -1800,13 +2079,15 @@ class MCPClient:
             )
 
         self._breaker.record_success()
-        content, structured, is_error = _parse_call_result(response)
+        content, structured, is_error, meta, extra = _parse_call_result(response)
         return MCPToolCallResult(
             server_name=self.server_name,
             tool_name=tool.name,
             qualified_name=tool.qualified_name,
             content=content,
             structured_content=structured,
+            meta=meta,
+            extra=extra,
             is_error=is_error,
             code="tool_error" if is_error else "ok",
             message=None if not is_error else "MCP server reported a tool error",

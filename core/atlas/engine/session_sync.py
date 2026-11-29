@@ -29,6 +29,7 @@ import os
 import re
 import sqlite3
 import tempfile
+import time
 import uuid
 import shutil
 import threading
@@ -348,6 +349,13 @@ def read_session_model_messages(home: str | Path, conversation_id: str) -> list[
         projection = repair_model_history(
             model_history, cause=CAUSE_INTERRUPTED, started_call_ids=started_ids,
         ).messages
+    # SUP-G06: canonically hydrate the restored provider projection — tool part
+    # order (assistant call group -> its results), file parts -> content blocks,
+    # and persisted ToolSearch content validation. The projection cache keeps
+    # the raw canonical rows; hydration is a deterministic read-side layer.
+    from atlas.engine.session_hydration import hydrate_message_history_from_session
+
+    projection = hydrate_message_history_from_session(projection)
     return resolve_session_attachments(home, conversation_id, projection)
 
 
@@ -592,6 +600,20 @@ def _store_attachment_bytes(root: Path, payload: bytes) -> str:
         with suppress(FileNotFoundError):
             os.unlink(temporary)
     return digest
+
+
+def store_session_attachment_bytes(home: str | Path, payload: bytes) -> str:
+    """Persist raw attachment bytes in the durable store and return the SHA-256.
+
+    The edit-composer path needs the original bytes of file attachments, which
+    the transcript only carries as extracted text.  Content addressing keeps
+    repeated sends idempotent and lets the existing read-only
+    ``/api/attachments/{sha256}`` route serve the bytes back.
+    """
+    if not isinstance(payload, bytes):
+        raise ValueError("attachment payload must be bytes")
+    root = Path(home).expanduser().resolve() / "attachments"
+    return _store_attachment_bytes(root, payload)
 
 
 def _attachment_ref(
@@ -928,12 +950,17 @@ def restore_session_snapshot(home: str | Path, conversation_id: str) -> dict[str
             anchor, manifest, legacy = index, None, True
     if anchor is None:
         return None
+    from atlas.engine.session_hydration import read_persisted_token_usage_baseline
+
     return {
         "snapshot": manifest,
         "snapshot_message": dict(messages[anchor]),
         "messages": [dict(item) for item in messages[anchor:]],
         "post_snapshot_count": max(0, len(messages) - anchor - 1),
         "legacy": legacy,
+        # SUP-G06: a compaction snapshot is also a cold-resume boundary; keep
+        # the persisted usage baseline visible before the first model request.
+        "token_usage_baseline": read_persisted_token_usage_baseline(home, conversation_id),
     }
 
 
@@ -982,6 +1009,20 @@ def record_failed_attempt(
         with _open_db(home) as db:
             if db.get_session(conversation_id) is None:
                 db.ensure_session(conversation_id, "api_server")
+            if run_id:
+                # One durable failure fact per run. The run event funnel can be
+                # re-entered by a retry/cleanup path; replay must not show two
+                # "attempt failed" rows for the same attempt.
+                try:
+                    existing = db.list_session_events(conversation_id, after_seq=0, limit=5000)
+                except (sqlite3.Error, OSError, ValueError, TypeError):
+                    existing = []
+                for row in reversed(existing):
+                    if str(row.get("event_type") or "") != "attempt/failed":
+                        continue
+                    payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+                    if str(payload.get("run_id") or "") == str(run_id):
+                        return int(row.get("seq") or 0)
             return db.append_session_event(conversation_id, "attempt/failed", {
                 "category": str(category or ""),
                 "detail": str(detail or "")[:2000],
@@ -1130,6 +1171,195 @@ def read_session_event_page(
         "has_more": has_more,
         "next_cursor": int(page[-1]["seq"]) if has_more and page else None,
     }
+
+
+def replay_session_events(
+    home: str | Path,
+    conversation_id: str,
+    *,
+    after_seq: int = 0,
+    latest_turn_only: bool = True,
+    max_events: int = 10_000,
+) -> dict[str, Any]:
+    """Rebuild the live turn/step/model-stream state from the durable journal.
+
+    This is the cold-replay half of the journal contract: a process that starts
+    after a crash reads the same rows a live client received and reconstructs
+    the active turn, its steps, the latest streamed text (the current turn only
+    by default) and the attempt audits. Reasoning text is never rehydrated —
+    only its character count — matching the read-surface privacy rule.
+
+    ``after_seq`` returns the same reconstruction restricted to rows after that
+    cursor, which an incremental client can merge into its existing state.
+    """
+    if type(after_seq) is not int or after_seq < 0:
+        raise ValueError("after_seq must be a non-negative integer")
+    if type(max_events) is not int or not 1 <= max_events <= 20_000:
+        raise ValueError("max_events must be between 1 and 20000")
+    events = read_session_events(home, conversation_id, limit=max_events)
+    truncated = len(events) >= max_events
+    latest_turn_start = 0
+    latest_turn_id = ""
+    for row in events:
+        if str(row.get("event_type") or "") == "turn/start":
+            payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+            seq = int(row.get("seq") or 0)
+            if seq >= latest_turn_start:
+                latest_turn_start = seq
+                latest_turn_id = str(payload.get("turn_id") or f"turn:{seq}")
+
+    turns: list[dict[str, Any]] = []
+    open_turns: dict[str, dict[str, Any]] = {}
+    stream_text: list[str] = []
+    stream_refusal: list[str] = []
+    reasoning_chars = 0
+    tool_argument_chars = 0
+    stream_turn_id = latest_turn_id
+    stream_last_seq = 0
+    attempts: list[dict[str, Any]] = []
+    steps: dict[str, list[dict[str, Any]]] = {}
+    replayed = 0
+    for row in events:
+        seq = int(row.get("seq") or 0)
+        if seq <= after_seq:
+            continue
+        kind = str(row.get("event_type") or "")
+        payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+        replayed += 1
+        if kind == "turn/start":
+            turn_id = str(payload.get("turn_id") or f"turn:{seq}")
+            turn = {
+                "turnId": turn_id, "turn": payload.get("turn"),
+                "startSeq": seq, "endSeq": None, "endReason": None,
+            }
+            turns.append(turn)
+            open_turns[turn_id] = turn
+            steps[turn_id] = []
+            stream_turn_id = turn_id
+            stream_text.clear()
+            stream_refusal.clear()
+            reasoning_chars = 0
+            tool_argument_chars = 0
+            stream_last_seq = seq
+        elif kind == "turn/end":
+            turn_id = str(payload.get("turn_id") or "")
+            turn = open_turns.pop(turn_id, None)
+            if turn is not None:
+                turn["endSeq"] = seq
+                turn["endReason"] = str(payload.get("reason") or "completed")
+        elif kind == "step/start":
+            turn_id = str(payload.get("turn_id") or stream_turn_id)
+            steps.setdefault(turn_id, []).append({
+                "step": payload.get("step"), "startSeq": seq,
+                "endSeq": None, "endReason": None,
+            })
+        elif kind == "step/end":
+            turn_id = str(payload.get("turn_id") or stream_turn_id)
+            rows = steps.setdefault(turn_id, [])
+            target = payload.get("step")
+            for item in reversed(rows):
+                if item["step"] == target and item["endSeq"] is None:
+                    item["endSeq"] = seq
+                    item["endReason"] = str(payload.get("reason") or "response")
+                    break
+        elif kind == "model/stream":
+            event_type = str(payload.get("type") or "")
+            if latest_turn_only and latest_turn_start and seq < latest_turn_start:
+                continue
+            stream_last_seq = seq
+            stream_turn_id = stream_turn_id or ""
+            if event_type in {"text_delta", "refusal_delta"}:
+                target = stream_refusal if event_type == "refusal_delta" else stream_text
+                value = payload.get("delta")
+                if isinstance(value, str):
+                    target.append(value)
+            elif event_type == "reasoning_delta":
+                reasoning_chars += len(str(payload.get("delta") or ""))
+            elif event_type == "tool_call_delta":
+                tool_argument_chars += len(str(payload.get("arguments") or ""))
+            elif event_type in {"attempt_discarded", "attempt_committed"}:
+                attempts.append({
+                    "seq": seq, "event": event_type,
+                    "attempt": payload.get("attempt"),
+                    "category": payload.get("category"),
+                    "retry": payload.get("retry"),
+                    "partialTextChars": len(str(payload.get("partial_text") or "")),
+                })
+            elif event_type.startswith("StreamRecovery") or event_type in {
+                "RecoveryAnchorSelected", "TailDiscarded", "RetryStarted",
+            }:
+                attempts.append({"seq": seq, "event": event_type,
+                                 "attempt": payload.get("attempt")})
+            elif event_type == "stream_recovery":
+                attempts.append({"seq": seq, "event": event_type,
+                                 "attempt": payload.get("attempt")})
+    active_turn = max(open_turns.values(), key=lambda item: item["startSeq"], default=None)
+    return {
+        "session_id": conversation_id,
+        "high_water": max((int(row.get("seq") or 0) for row in events), default=0),
+        "after_seq": after_seq,
+        "replayed_events": replayed,
+        "truncated": truncated,
+        "latest_turn_only": latest_turn_only,
+        "turns": turns,
+        "steps": steps,
+        "active_turn": active_turn,
+        "model_stream": {
+            "turn_id": stream_turn_id,
+            "text": "".join(stream_text),
+            "refusal": "".join(stream_refusal),
+            "text_chars": sum(len(item) for item in stream_text),
+            "reasoning_chars": reasoning_chars,
+            "tool_argument_chars": tool_argument_chars,
+            "last_seq": stream_last_seq,
+        },
+        "attempts": attempts,
+    }
+
+
+def claim_session_admission(
+    home: str | Path,
+    conversation_id: str,
+    *,
+    request_id: str = "session-lifecycle-ensure",
+    workspace: str | None = None,
+    owner_epoch: int | None = None,
+) -> dict[str, Any]:
+    """Admit and start one lifecycle claim in the durable admissions ledger.
+
+    The session lifecycle registry is an in-process state machine; this is its
+    durable half. A cold activation admits a ``queue`` intent request and claims
+    it against the session's current runtime generation, so two processes that
+    race the same session have a FIFO/fence outcome instead of both reporting
+    ready. Repeated calls with the same request id are idempotent: an already
+    started or terminal row is returned unchanged.
+    """
+    session_id = str(conversation_id or "").strip()
+    if not session_id:
+        raise ValueError("conversation_id must not be empty")
+    request_key = str(request_id or "").strip()
+    if not request_key:
+        raise ValueError("request_id must not be empty")
+    epoch = int(owner_epoch if owner_epoch is not None else time.time())
+    with _open_db(home) as db:
+        if db.get_session(session_id) is None:
+            db.ensure_session(session_id, "api_server")
+        row, created = db.admit(
+            principal_id="session-lifecycle",
+            session_id=session_id,
+            request_id=request_key,
+            payload={"workspace": workspace or "", "kind": "ensure_ready"},
+            owner_epoch=epoch,
+            intent="queue",
+        )
+        if str(row.get("status") or "") == "queued":
+            generation = int(db.runtime_generation(session_id) or 0)
+            try:
+                row = db.claim_admission(row["admission_id"], epoch, generation)
+            except Exception as exc:  # noqa: BLE001 - the row is the honest result
+                return {**row, "created": created, "claimed": False,
+                        "claim_error": type(exc).__name__}
+    return {**row, "created": created, "claimed": True}
 
 
 def read_session_inbox_events(
@@ -1315,6 +1545,22 @@ def append_session_message(
             display_metadata=display_metadata or None,
             message_uid=message_uid, ensure_session=True, **fields,
         )
+    if role == "tool":
+        # SUP-G03: a completed tool result is the authoritative source of stable
+        # session capability tags. Collection is best effort and records only
+        # the closed feature vocabulary — never raw output or metadata values.
+        try:
+            from atlas.engine.session_features import record_features_from_tool_result
+
+            record_features_from_tool_result(
+                home, conversation_id,
+                fields.get("tool_name") or (metadata or {}).get("tool_name"),
+                content,
+                display_metadata,
+                tool_search_mode=(metadata or {}).get("tool_search_mode"),
+            )
+        except Exception:  # noqa: BLE001 - feature accounting must never fail a turn
+            pass
     return message_uid
 
 
@@ -1363,7 +1609,24 @@ def append_session_messages(
             item["display_metadata"].update(dict(item.pop("metadata", {}) or {}))
             rows.append(item)
         db.append_messages_batch(conversation_id, rows, ensure_session=True)
-        return [str(item.get("message_uid") or item.get("_row_id") or "") for item in rows]
+        result = [str(item.get("message_uid") or item.get("_row_id") or "") for item in rows]
+    try:
+        from atlas.engine.session_features import record_features_from_tool_result
+
+        for item in rows:
+            if item.get("role") != "tool":
+                continue
+            metadata = item.get("display_metadata") if isinstance(item.get("display_metadata"), dict) else {}
+            record_features_from_tool_result(
+                home, conversation_id,
+                item.get("tool_name") or metadata.get("tool_name"),
+                item.get("content"),
+                metadata,
+                tool_search_mode=metadata.get("tool_search_mode"),
+            )
+    except Exception:  # noqa: BLE001 - feature accounting must never fail a turn
+        pass
+    return result
 
 
 def list_session_previews(home: str | Path, *, limit: int = 1000) -> dict[str, str]:
@@ -2432,3 +2695,96 @@ def append_branch_summary(
         db.append_message(parent_id, "assistant", content, display_kind="branch_summary",
                           display_metadata={"child_conversation_id": child_id,
                                             "fork_message_id": fork_message_id})
+
+
+def read_session_lifecycle(home: str | Path, conversation_id: str) -> dict[str, Any]:
+    """Durable half of the session lifecycle snapshot (generation + revision).
+
+    The in-process phase lives in :class:`atlas.session_projections.
+    SessionLifecycleRegistry`; this reader supplies the watermarks that survive
+    a restart: the transcript projection revision and the runtime generation
+    recorded by the admission ledger. A missing session still returns zeros so
+    a cold-activation route can decide to create one.
+    """
+    session_id = str(conversation_id or "").strip()
+    if not session_id:
+        raise ValueError("conversation_id must not be empty")
+    with _open_db(home) as db:
+        revision = int(db.projection_revision(session_id) or 0)
+        generation = 0
+        runtime_generation = getattr(db, "runtime_generation", None)
+        if callable(runtime_generation):
+            try:
+                generation = int(runtime_generation(session_id) or 0)
+            except (OSError, ValueError, TypeError, RuntimeError):
+                generation = 0
+        session = db.get_session(session_id)
+        if session is None:
+            return {
+                "session_id": session_id,
+                "exists": False,
+                "durable_revision": revision,
+                "durable_generation": generation,
+                "message_count": 0,
+                "workspace": None,
+                "started_at": None,
+                "ended_at": None,
+                "end_reason": None,
+                "active_turn": _session_turn_is_active(session_id),
+            }
+        return {
+            "session_id": session_id,
+            "exists": True,
+            "durable_revision": revision,
+            "durable_generation": generation,
+            "message_count": int(session.get("message_count") or 0),
+            "workspace": session.get("cwd"),
+            "started_at": session.get("started_at"),
+            "ended_at": session.get("ended_at"),
+            "end_reason": session.get("end_reason"),
+            "active_turn": _session_turn_is_active(session_id),
+        }
+
+
+# ---------------------------------------------------------------------------
+# SUP-G03 / SUP-G06 public surface
+#
+# These names are re-exported here because session_sync is the canonical
+# session-state entry point used by resume/replay code and by the host API.
+# The implementations live in two small modules so the pure functions stay
+# independently testable; both import session_sync only lazily.
+# ---------------------------------------------------------------------------
+
+from atlas.engine.session_features import (  # noqa: E402
+    STABLE_SESSION_FEATURES,
+    activate_session_features,
+    build_session_features_entry,
+    current_session_feature_headers,
+    deactivate_session_features,
+    features_from_persisted_messages,
+    features_from_tool_result,
+    merge_session_features,
+    normalize_session_feature,
+    parse_session_features_entry,
+    read_session_features,
+    record_features_from_tool_result,
+    record_session_features,
+    restore_session_features,
+    session_feature_headers,
+    session_features_header_value,
+)
+from atlas.engine.session_hydration import (  # noqa: E402
+    canonical_tool_part_order,
+    file_part_to_content_block,
+    hydrate_file_parts_in_message,
+    hydrate_message_history_from_session,
+    hydrate_read_file_state_from_session,
+    hydrate_session_history,
+    hydrate_tool_search_content,
+    hydrate_tool_search_state_from_session,
+    persisted_token_usage_baseline,
+    read_file_state_from_messages,
+    read_persisted_token_usage_baseline,
+    select_tool_parts_for_history,
+    tool_search_state_from_messages,
+)

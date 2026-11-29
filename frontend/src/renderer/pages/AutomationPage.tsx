@@ -15,12 +15,10 @@ import DateTimePicker from '../components/DateTimePicker';
 import { IdleTasksSection } from '../components/settings/BackgroundTasksPanel';
 import { describeAutomation, describeTrigger } from './automations/describe';
 import { AUTOMATION_TEMPLATES, AUTOMATION_TEMPLATE_CATALOG_VERSION, materializeAutomationTemplate } from './automations/templateCatalog';
+import { RUN_STATUS, RunHistoryList } from './automations/RunHistoryList';
 import StandingOrdersPanel from './StandingOrdersPanel';
 import { PageState } from '../ui/PageState';
 
-const RUN_STATUS: Record<string, string> = localizeTable({
-  ok: '完成', completed: '完成', failed: '失败', error: '失败', skipped: '跳过', running: '运行中', cancelled: '已停止', queued: '排队中',
-});
 const TRIGGER_KINDS = localizeTable([
   ['cron', '定时（cron）'], ['interval', '固定间隔'], ['date', '某时刻一次'], ['event', '文件变化'], ['webhook', 'Webhook'],
 ] as const);
@@ -33,11 +31,13 @@ interface CreateForm {
   message: string; agent: string; script: string; deliver: 'none' | 'channel'; channel: string; target: string; catchup: boolean;
   model: string; reasoningEffort: string;
   executionMode: 'local' | 'worktree'; baseDirectory: string; cleanupPolicy: 'keep' | 'remove_after_run';
+  targetTaskId: string; maxRuns: string; endAt: string;
 }
 const EMPTY_FORM: CreateForm = {
   name: '', owner: '', kind: 'cron', cron: '0 9 * * *', everyHours: '4', at: '', path: '', glob: '',
   message: '', agent: '', model: '', reasoningEffort: '', script: '', deliver: 'none', channel: 'telegram', target: '', catchup: false,
   executionMode: 'local', baseDirectory: '', cleanupPolicy: 'keep',
+  targetTaskId: '', maxRuns: '', endAt: '',
 };
 
 /** 持续目标仍长在旧调度形状上（/api/goals），这里保留它们的人话渲染。 */
@@ -102,6 +102,7 @@ export default function AutomationPage({ apiBaseUrl, connected, onToast, onOpenC
   const [creating, setCreating] = useState(false);
   const [editorError, setEditorError] = useState('');
   const [templateChoiceOpen, setTemplateChoiceOpen] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'paused'>('all');
   const [selectedTemplateId, setSelectedTemplateId] = useState('');
   const [templateParameters, setTemplateParameters] = useState<Record<string, string>>({});
   const [form, setForm] = useState<CreateForm>(EMPTY_FORM);
@@ -148,6 +149,10 @@ export default function AutomationPage({ apiBaseUrl, connected, onToast, onOpenC
   }, [automations, selected]);
   // 引擎没接线时 run-now/runs 都是 503，只刷列表。
   const current = automations.find((item) => item.id === selected);
+  const visibleAutomations = automations.filter((item) => {
+    const paused = !item.enabled || Boolean(item.paused_reason);
+    return statusFilter === 'all' || (statusFilter === 'paused' ? paused : !paused);
+  });
   const atAutomationLimit = automations.length >= maxAutomationCount;
   useEffect(() => {
     if (!current || !engineStarted) return;
@@ -236,6 +241,10 @@ export default function AutomationPage({ apiBaseUrl, connected, onToast, onOpenC
     const payload = {
       name: form.name.trim() || form.message.trim().slice(0, 24) || '新自动化',
       owner_agent_id: form.owner,
+      target_task_id: form.targetTaskId.trim(),
+      max_runs: Math.max(0, Number(form.maxRuns) || 0),
+      end_at: form.endAt,
+      schedule_edited_by_user: Boolean(editingId),
       trigger: form.kind === 'cron'
         ? { kind: 'cron', cron_expr: form.cron.trim() }
         : form.kind === 'interval'
@@ -290,6 +299,9 @@ export default function AutomationPage({ apiBaseUrl, connected, onToast, onOpenC
           }).catch((error) => onToast(t(`全局控制失败：${error instanceof Error ? error.message : String(error)}`))).finally(() => setEmergencyBusy(false)); }}>
           {emergencyBusy ? <LoaderCircle size={15} className="spin" /> : emergency.paused ? <Play size={15} /> : <Pause size={15} />}{emergency.paused ? t("恢复全部") : t("紧急暂停全部")}
         </button>
+        <select aria-label={t("按状态筛选自动化")} value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as 'all' | 'active' | 'paused')} className="h-8 rounded-lg bg-sunken px-2 text-[12px] text-fg ring-1 ring-line outline-none">
+          <option value="all">{t("全部状态")}</option><option value="active">{t("启用中")}</option><option value="paused">{t("已暂停")}</option>
+        </select>
         <button className="btn ghost h-8" onClick={() => void refresh()} disabled={loading} aria-label={t("刷新自动化")}>{loading ? <LoaderCircle size={15} className="spin" /> : <RefreshCw size={15} />}</button>
         <button className="btn h-8" disabled={importing || !connected} onClick={() => void doImport()} title={t("把旧版 /api/schedules 的调度一次性导入")}>
           {importing ? <LoaderCircle size={15} className="spin" /> : <Upload size={15} />}{t("导入旧调度")}
@@ -329,7 +341,7 @@ export default function AutomationPage({ apiBaseUrl, connected, onToast, onOpenC
         <h2 className="m-0 flex items-center gap-2 text-[15px] font-semibold text-heading"><Timer size={17} className="text-brand" />{t("闲时任务")}</h2>
         <p className="mb-0 mt-1 text-[11.5px] text-fg-3">{t(`和定时任务分开管理：闲时任务只在凌晨窗口或电脑长时间无输入时执行，可暂停、续跑、失败重试；用户重新输入时会先让出前台。`)}</p>
       </div>
-      <IdleTasksSection apiBaseUrl={apiBaseUrl} />
+      <IdleTasksSection apiBaseUrl={apiBaseUrl} onOpenConversation={onOpenConversation} />
     </section>}
     {connected && tab === 'goals' && <GoalsPanel apiBaseUrl={apiBaseUrl} connected={connected} onToast={onToast} />}
     {connected && tab === 'standing' && <StandingOrdersPanel apiBaseUrl={apiBaseUrl} connected={connected} onToast={onToast} />}
@@ -426,6 +438,19 @@ export default function AutomationPage({ apiBaseUrl, connected, onToast, onOpenC
           {form.executionMode === 'worktree' && <p className="m-0 text-[12px] text-fg-3">{t(`每次触发会从所选仓库当前分支创建独立分支和目录；运行记录包含工作树路径、分支和结果。`)}</p>}
         </>}
         <div className="two">
+          <label>{t("绑定会话（task id，可选）")}
+            <input value={form.targetTaskId} onChange={(event) => patchForm({ targetTaskId: event.target.value })} placeholder={t("留空则每次运行创建新的自动化会话")} />
+            <small className="text-[11px] text-fg-3">{t("绑定后每次运行都写入该任务会话，不会另起会话。")}</small>
+          </label>
+          <label>{t("最多运行次数（0 为不限）")}
+            <input type="number" min={0} step={1} value={form.maxRuns} onChange={(event) => patchForm({ maxRuns: event.target.value })} placeholder="0" />
+          </label>
+        </div>
+        <label>{t("结束时间（可选）")}
+          <input type="datetime-local" value={form.endAt ? form.endAt.slice(0, 16) : ''} onChange={(event) => patchForm({ endAt: event.target.value })} />
+          <small className="text-[11px] text-fg-3">{t("到达该时间后不再触发；已安排的运行不受影响。")}</small>
+        </label>
+        <div className="two">
           <label>{t("交给哪个 Agent")}
             <select value={form.agent} onChange={(event) => patchForm({ agent: event.target.value })}>
               <option value="">{t(`默认 Atlas`)}</option>
@@ -473,7 +498,7 @@ export default function AutomationPage({ apiBaseUrl, connected, onToast, onOpenC
 
       <div className="split">
         <div className="list" role="listbox" aria-label={t("自动化任务")}>
-          {automations.map((item) => {
+          {visibleAutomations.map((item) => {
             const heartbeat = item.payload?.kind === 'heartbeat';
             const Icon = heartbeat ? HeartPulse : item.trigger.kind === 'event' ? FileCog : item.trigger.kind === 'interval' ? Timer
               : item.trigger.kind === 'cron' ? Repeat : item.trigger.kind === 'webhook' ? Globe : CalendarClock;
@@ -489,7 +514,7 @@ export default function AutomationPage({ apiBaseUrl, connected, onToast, onOpenC
               </span>
             </button>;
           })}
-          {connected && !error && !automations.length && !loading && <div className="empty"><Repeat size={22} /><b>{t(`还没有自动化`)}</b>{t("比如「每天 9 点总结邮件」，或在 Agent 的 Heartbeat 页打开心跳。")}<div className="mt-3"><button type="button" className="btn secondary h-8" onClick={startCreate}><Plus size={14} />{t("新建自动化")}</button></div></div>}
+          {connected && !error && !visibleAutomations.length && !loading && <div className="empty"><Repeat size={22} /><b>{automations.length ? t(`没有符合筛选条件的自动化`) : t(`还没有自动化`)}</b>{automations.length ? t("切换上方状态筛选查看其他任务。") : t("比如「每天 9 点总结邮件」，或在 Agent 的 Heartbeat 页打开心跳。")}<div className="mt-3"><button type="button" className="btn secondary h-8" onClick={startCreate}><Plus size={14} />{t("新建自动化")}</button></div></div>}
         </div>
 
         {current ? <aside className="detail" aria-label={t("自动化详情")}>
@@ -500,6 +525,9 @@ export default function AutomationPage({ apiBaseUrl, connected, onToast, onOpenC
           <dl>
             <div><dt>{t(`做什么`)}</dt><dd>{describeAutomation(current)}</dd></div>
             <div><dt>{t(`归属`)}</dt><dd>{current.owner_agent_id ? agentsById.get(current.owner_agent_id)?.name ?? current.owner_agent_id : t("系统")}</dd></div>
+            {current.target_task_id && <div><dt>{t(`绑定会话`)}</dt><dd className="[overflow-wrap:anywhere]">{current.target_task_id}</dd></div>}
+            {(current.max_runs ?? 0) > 0 && <div><dt>{t(`运行次数上限`)}</dt><dd>{t(`${current.max_runs} 次`)}</dd></div>}
+            {current.end_at && <div><dt>{t(`结束时间`)}</dt><dd>{new Date(current.end_at).toLocaleString()}</dd></div>}
             {current.payload.kind === 'agent_turn' && <>
               <div><dt>{t(`模型策略`)}</dt><dd>{current.payload.model ? t(`指定：${models.find((item) => item.id === current.payload.model)?.name ?? current.payload.model}`) : t(`默认：${agentsById.get(current.payload.agent_id || current.owner_agent_id || '')?.name ?? 'Atlas 当前配置'}`)}</dd></div>
               <div><dt>{t(`推理强度策略`)}</dt><dd>{current.payload.reasoning_effort ? t(`指定：${current.payload.reasoning_effort}`) : t(`默认：${agentsById.get(current.payload.agent_id || current.owner_agent_id || '')?.reasoning_effort ?? '执行 Agent / Atlas 当前配置'}`)}</dd></div>
@@ -527,21 +555,7 @@ export default function AutomationPage({ apiBaseUrl, connected, onToast, onOpenC
           </section>}
 
           {editable(current) ? <>
-            <h3 className="mb-1.5 mt-3.5 text-[12.5px] font-semibold text-fg-2">{t(`最近运行`)}</h3>
-            <ul className="m-0 grid list-none gap-1 p-0 text-[12px]">
-              {(runs[current.id] ?? []).slice(0, 8).map((run, index) => <li key={run.workflow_run_id ?? index} className="flex flex-wrap gap-2">
-                <span className={run.status === 'failed' || run.status === 'error' ? 'text-danger' : 'text-fg-2'}>{RUN_STATUS[run.status ?? ''] ?? run.status ?? '—'}</span>
-                <span className="tabular-nums text-fg-3">{relativeTime(run.started_at ?? (typeof run.created_at === 'string' ? run.created_at : undefined))}</span>
-                {typeof run.result === 'object' && run.result && <details className="min-w-0 text-fg-3">
-                  <summary className="cursor-pointer">{t(`运行详情${typeof (run.result as Record<string, unknown>).worktree_path === 'string' ? ` · worktree ${String((run.result as Record<string, unknown>).worktree_branch ?? '')}` : ''}`)}</summary>
-                  {typeof (run.result as Record<string, unknown>).worktree_path === 'string' && <p className="m-0 [overflow-wrap:anywhere]">{t(`路径：${String((run.result as Record<string, unknown>).worktree_path)}`)}</p>}
-                  {typeof (run.result as Record<string, unknown>).text === 'string' && <pre className="m-0 max-h-32 overflow-auto scroll-contain whitespace-pre-wrap rounded-md bg-code p-1.5 font-mono text-[11px]">{String((run.result as Record<string, unknown>).text)}</pre>}
-                  {typeof (run.result as Record<string, unknown>).stdout === 'string' && <pre className="m-0 max-h-32 overflow-auto scroll-contain whitespace-pre-wrap rounded-md bg-code p-1.5 font-mono text-[11px]">{String((run.result as Record<string, unknown>).stdout)}</pre>}
-                </details>}
-                {typeof run.error === 'string' && run.error && <details className="min-w-0 text-danger"><summary className="cursor-pointer">{t(`错误详情`)}</summary><p className="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{run.error}</p></details>}
-              </li>)}
-              {!(runs[current.id] ?? []).length && <li className="text-fg-3">{engineStarted ? t("还没有运行记录") : t("引擎未接线，暂无运行记录")}</li>}
-            </ul>
+            <RunHistoryList key={current.id} runs={runs[current.id] ?? []} engineStarted={engineStarted === true} onOpenConversation={onOpenConversation} />
             <div className="btns">
               <button type="button" className="btn h-8" disabled={busy || !engineStarted} onClick={() => void act(() => runAutomationNow(current.id), '已开始运行')}><Play size={14} />{t("立即运行")}</button>
               <button type="button" className="btn ghost h-8" disabled={busy} onClick={() => void act(() => current.enabled && !current.paused_reason ? pauseAutomation(current.id) : resumeAutomation(current.id), current.enabled && !current.paused_reason ? '已暂停' : '已恢复')}>
@@ -557,6 +571,8 @@ export default function AutomationPage({ apiBaseUrl, connected, onToast, onOpenC
                   model: payload.model ?? '', reasoningEffort: payload.reasoning_effort ?? '',
                   executionMode: payload.execution_mode ?? 'local', baseDirectory: payload.base_directory ?? '',
                   cleanupPolicy: payload.cleanup_policy ?? 'keep',
+                  targetTaskId: current.target_task_id ?? '', maxRuns: current.max_runs ? String(current.max_runs) : '',
+                  endAt: current.end_at ?? '',
                 }));
                 setEditorError(''); setEditingId(current.id); setCreating(true);
               }}>{t("编辑")}</button>

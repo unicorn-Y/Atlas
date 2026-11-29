@@ -84,3 +84,19 @@ def test_http_200_business_error_preserves_retry_and_request_metadata():
     assert str(error) == "busy (request id: req-123)"
     assert error.retry_after == "2"
     assert error.request_id == "req-123"
+
+
+def test_http_200_provider_code_business_error_is_detected():
+    error = _business_error({
+        "success": True,
+        "providerCode": "1302",
+        "providerMessage": "quota exhausted for this model",
+    })
+    assert error is not None
+    assert error.provider_code == "1302"
+    assert "quota exhausted" in str(error)
+
+    nested = _business_error({"error": {"code": 0, "providerCode": 1001, "message": "bad key"}})
+    assert nested is not None
+    assert nested.provider_code == "1001"
+    assert str(nested) == "bad key"

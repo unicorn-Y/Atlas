@@ -15,8 +15,19 @@ from atlas.api.dependencies import get_app_services
 from atlas.api.runtime import RunState
 from atlas.api.ws_protocol import validate as validate_frame
 from atlas.approval_policy import grant as grant_approval_permission
+from atlas.remote import delivery as remote_delivery
 
 router = APIRouter()
+
+
+@router.get("/api/runtime/delivery-profiles")
+async def delivery_profiles() -> dict[str, object]:
+    """The two product delivery profiles, for desktop/mobile client policy."""
+
+    return {"profiles": [
+        remote_delivery.delivery_profile(remote_delivery.DESKTOP_CONTINUOUS).as_dict(),
+        remote_delivery.delivery_profile(remote_delivery.MOBILE_REPLAYABLE).as_dict(),
+    ]}
 
 
 async def _protocol_error(ws: WebSocket, error: str) -> None:

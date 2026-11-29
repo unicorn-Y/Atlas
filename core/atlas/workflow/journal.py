@@ -354,6 +354,34 @@ class WorkflowJournal:
         """Ordered observation read: identical to :meth:`events` for the durable stream."""
         return self.events(workflow_id, after_sequence=after_sequence)
 
+    def runs_for_conversation(self, conversation_id: str, *, limit: int = 20) -> list[dict[str, Any]]:
+        """Durable runs bound to one conversation, newest first.
+
+        The TUI's ``/dwf`` list is session-scoped; this is the read it uses.
+        Events are not loaded because the list row only needs the label and
+        the run state.
+        """
+
+        bounded = max(1, min(int(limit), 100))
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT r.workflow_id, r.graph_json, r.status, r.created_at, r.updated_at, r.sequence "
+                "FROM workflow_runs r JOIN workflow_context c ON c.workflow_id = r.workflow_id "
+                "WHERE c.conversation_id = ? ORDER BY r.updated_at DESC LIMIT ?",
+                (conversation_id, bounded),
+            ).fetchall()
+        output: list[dict[str, Any]] = []
+        for row in rows:
+            try:
+                graph = json.loads(row[1])
+            except (TypeError, ValueError):
+                graph = {}
+            output.append({
+                "workflow_id": row[0], "graph": graph, "status": row[2],
+                "created_at": row[3], "updated_at": row[4], "sequence": row[5],
+            })
+        return output
+
     def list_runs(self, *, limit: int = 100) -> list[dict[str, Any]]:
         """Return recent durable workflow snapshots with their complete event streams."""
         bounded = max(1, min(int(limit), 500))

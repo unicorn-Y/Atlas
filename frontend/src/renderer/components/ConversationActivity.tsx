@@ -8,6 +8,7 @@ import { Button } from '../ui/Button';
 import { cn } from '../ui/cn';
 import ToolExecutionCard, { CATEGORY, Detail } from './tool-cards/ToolExecutionCard';
 import { ApprovalPanel, ApprovalWarning, approvalWarningForRisk, type ApprovalPrompt, type ApprovalWarningContent } from './approval';
+import WorkflowConfirmation, { isWorkflowPreview } from './workflow/WorkflowConfirmation';
 import ConversationMessage from './ConversationMessage';
 import ReasoningBlock from './ReasoningBlock';
 import Mark from './Mark';
@@ -18,6 +19,8 @@ import BrowserHandoffCard from './x2/BrowserHandoffCard';
 import { DiagnosticsList } from './diagnostics';
 import ToolFailureDiagnosis from './messages/ToolFailureDiagnosis';
 import { PendingQuestionRow } from './interaction';
+import { PluginUiToolCallSlot } from './plugins/ToolCallBlocks';
+import { groupToolSteps, ToolGroupSection } from './tool-grouping';
 import { buildTimeline, cacheShare, describeTool, duration, isPlanReviewIntent, registerExtensionNodeClaim, tokenCount, type Step, type TimelineItem } from './timeline';
 import { TimelineProjection } from './timelineProjection';
 import type { InspectorTab } from '../shell/Inspector';
@@ -260,29 +263,10 @@ function StepTrack({ steps, live, runId, store, onCancelSubtask }: { steps: Step
   const startedAt = steps[0]?.startedAt;
   const endedAt = steps.reduce<string | undefined>((latest, step) => (step.endedAt && (!latest || step.endedAt > latest) ? step.endedAt : latest), undefined);
   const summary = summarizeSteps(steps, running);
-  const stages: Step[][] = [];
-  for (const step of steps) {
-    const readOnly = !step.subtaskId && ['file-read', 'search', 'web', 'browser'].includes(step.category);
-    const previous = stages.at(-1);
-    const previousReadOnly = previous?.[0] && !previous[0].subtaskId && ['file-read', 'search', 'web', 'browser'].includes(previous[0].category);
-    if (readOnly && previousReadOnly && previous?.[0].category === step.category) previous.push(step);
-    else stages.push([step]);
-  }
-  const renderStage = (stage: Step[]) => {
-    if (stage.length < 2) {
-      const step = stage[0];
-      return step.subtaskId
-        ? <SubtaskRow key={step.id} step={step} live={live} runId={runId} store={store} onCancelSubtask={onCancelSubtask} />
-        : <StepLine key={step.id} step={step} live={live} runId={runId} />;
-    }
-    const label = stage[0].category === 'file-read' ? '读取阶段' : stage[0].category === 'search' ? '搜索阶段' : '网页浏览阶段';
-    return <li key={`stage-${stage[0].id}`} className="my-1 rounded-lg bg-sunken/60 px-1.5 py-1">
-      <details open={running}>
-        <summary className="cursor-pointer px-1 py-0.5 text-[11.5px] text-fg-3">{t(`${label} · ${stage.length} 项${stage.some((step) => step.state === 'running') && live ? ' · 进行中' : ''}`)}</summary>
-        <ol className="m-0 list-none border-l border-line pl-1">{stage.map((step) => <StepLine key={step.id} step={step} live={live} runId={runId} />)}</ol>
-      </details>
-    </li>;
-  };
+  const groups = groupToolSteps(steps);
+  const renderStep = (step: Step) => step.subtaskId
+    ? <SubtaskRow key={step.id} step={step} live={live} runId={runId} store={store} onCancelSubtask={onCancelSubtask} />
+    : <StepLine key={step.id} step={step} live={live} runId={runId} />;
   return <div className="my-2 overflow-hidden rounded-xl bg-card ring-1 ring-line shadow-[inset_0_1px_0_var(--surface-edge)]">
     {foldable && <button type="button" onClick={() => setOpen(!expanded)} aria-expanded={expanded}
       className="pressable flex h-9 min-h-9 w-full max-w-full items-center gap-2 px-3 text-left text-[12.5px] text-fg-2 hover:bg-hover hover:text-fg">
@@ -295,7 +279,7 @@ function StepTrack({ steps, live, runId, store, onCancelSubtask }: { steps: Step
       <ChevronRight size={13} className={cn('shrink-0 text-fg-3 transition-transform duration-150 ease-[var(--ease-out)]', expanded && 'rotate-90')} />
     </button>}
     {expanded && <ol className={cn('m-0 list-none p-0 px-2 py-1.5', foldable && 'border-t border-line bg-sunken/50')} aria-label={t("Atlas 的步骤")}>
-      {stages.map(renderStage)}
+      {groups.map((group) => group.steps.length === 1 ? renderStep(group.steps[0]) : <li key={group.id} className="my-0.5"><ToolGroupSection group={group} defaultOpen={running || group.failed > 0} renderStep={renderStep} /></li>)}
     </ol>}
   </div>;
 }
@@ -351,6 +335,7 @@ function StepLine({ step, live, runId }: { step: Step; live: boolean; runId?: st
         : <code className="[overflow-wrap:anywhere]">{step.fullOutputPath}</code>}</p>}
     </div>}
     {step.state === 'failed' && <div className="ml-[29px]"><ToolFailureDiagnosis step={step} runId={runId} /></div>}
+    <PluginUiToolCallSlot step={step} toolCallId={step.id} />
   </li>;
 }
 
@@ -429,18 +414,22 @@ function approvalPromptFromEvent(event: AgentEvent): ApprovalPrompt {
   const { verb, target } = describeTool(toolName, args);
   const sessionAllowed = data.allow_session_available === true || data.allow_always_available === true;
   const warning = approvalWarningFor(data);
+  const workflow = isWorkflowPreview(data.workflow) ? data.workflow : undefined;
   return {
     requestKey: event.id,
     toolName,
     callId: typeof data.tool_call_id === 'string' ? data.tool_call_id : undefined,
     reason: typeof data.reason === 'string' ? data.reason : undefined,
-    title: t(`需要你确认：${verb}${target ? ` ${target}` : ''}`),
-    description: !warning && typeof data.description === 'string' && data.description ? data.description : undefined,
+    title: workflow
+      ? t(`${workflow.predecessor ? '调整此工作流' : '运行此工作流'}：${workflow.name}`)
+      : t(`需要你确认：${verb}${target ? ` ${target}` : ''}`),
+    description: !warning && !workflow && typeof data.description === 'string' && data.description ? data.description : undefined,
     warning,
+    workflow,
     status: 'pending',
-    allowLabel: '允许一次',
-    rejectLabel: '拒绝并说明',
-    allowAlwaysLabel: '始终允许（本会话）',
+    allowLabel: workflow ? '允许' : '允许一次',
+    rejectLabel: workflow ? '拒绝' : '拒绝并说明',
+    allowAlwaysLabel: workflow ? '本会话内始终允许' : '始终允许（本会话）',
     allowAlwaysAvailable: sessionAllowed,
   };
 }
@@ -517,7 +506,8 @@ export function PendingApprovalDock({ events, store }: { events: AgentEvent[]; s
     <ApprovalPanel approvals={approvals} title={t("待审批操作")}
       onAllow={(key) => respond(key, 'allow_once')}
       onReject={(key) => { setRejectingKey(key); setRejectReason(''); }}
-      onAlways={(key) => respond(key, 'allow_always')} />
+      onAlways={(key) => respond(key, 'allow_always')}
+      onRefine={(key, feedback) => respond(key, 'deny', feedback)} />
     {rejectOpen && <form aria-label={t("拒绝理由")} className="mt-2 rounded-xl bg-card px-4 py-3 ring-1 ring-line shadow-[inset_0_1px_0_var(--surface-edge)]" onSubmit={(submitEvent) => {
       submitEvent.preventDefault();
       if (!rejectingKey || !rejectReason.trim()) return;
@@ -552,6 +542,7 @@ function Approval({ event, store }: { event: AgentEvent; store: ReturnType<typeo
   const toolName = String(data.tool ?? data.name ?? '未知工具');
   const args = data.input ?? data.arguments;
   const warning = approvalWarningFor(data);
+  const workflowPreview = isWorkflowPreview(data.workflow) ? data.workflow : undefined;
   const { verb, target } = describeTool(toolName, args);
   return <div className={cn('my-4 overflow-hidden rounded-2xl bg-card ring-1 shadow-[inset_0_1px_0_var(--surface-edge),0_1px_2px_rgba(0,0,0,.05),0_10px_24px_-18px_rgba(0,0,0,.22)]',
     warning !== undefined && !choice ? 'ring-danger/35' : 'ring-line')} onKeyDown={(keyEvent) => {
@@ -570,6 +561,7 @@ function Approval({ event, store }: { event: AgentEvent; store: ReturnType<typeo
     </div>
     <div className="px-4 pb-3.5 pt-3">
       <div className="min-w-0">
+        {workflowPreview && <div className="mb-3"><WorkflowConfirmation preview={workflowPreview} amend={workflowPreview.predecessor != null} /></div>}
         <p className="m-0 [overflow-wrap:anywhere] text-[14px] font-semibold text-heading">{t(`需要你确认：${verb}${target ? <code className="ml-1.5 rounded-[5px] bg-code px-1.5 font-mono text-[12.5px] font-normal text-fg-2">{target}</code> : null}`)}</p>
         {typeof data.description === 'string' && data.description && <p className="mt-1 mb-0 [overflow-wrap:anywhere] text-[13px] text-fg-2">{data.description}</p>}
         {warning !== undefined && <div className="mt-2"><ApprovalWarning warning={warning} /></div>}

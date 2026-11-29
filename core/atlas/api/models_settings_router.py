@@ -186,6 +186,65 @@ def _model_supports_reasoning(model: dict[str, Any]) -> bool:
         return False
 
 
+@router.get("/api/models/config-rules")
+async def get_model_config_rules(
+    services: Annotated[AppServices, Depends(get_app_services)],
+) -> dict[str, Any]:
+    """User-editable model config rule document plus the built-in rule count."""
+    return _resolved_model_mgr(services).model_config_rules_payload()
+
+
+@router.put("/api/models/config-rules")
+async def update_model_config_rules(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    req: dict[str, Any],
+) -> dict[str, Any]:
+    """Validate and persist personal model config rules (regex/provider-model layers)."""
+    try:
+        return _resolved_model_mgr(services).set_model_config_rules(req)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/api/models/configuration/{model_id}")
+async def get_model_configuration(
+    model_id: str,
+    services: Annotated[AppServices, Depends(get_app_services)],
+) -> dict[str, Any]:
+    """Resolved model properties (modalities, structured output, option specs)."""
+    try:
+        return _resolved_model_mgr(services).model_configuration(model_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+class SelectionValidateRequest(BaseModel):
+    provider_id: str | None = None
+    model_id: str
+    reasoning_level: str | None = None
+
+
+@router.get("/api/providers/registry")
+async def get_provider_registry(
+    services: Annotated[AppServices, Depends(get_app_services)],
+) -> dict[str, Any]:
+    """Revisioned built-in/account/personal provider registry snapshot."""
+    return _resolved_model_mgr(services).provider_registry_snapshot()
+
+
+@router.post("/api/providers/registry/validate-selection")
+async def validate_provider_selection(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    req: SelectionValidateRequest,
+) -> dict[str, Any]:
+    """Check provider/model/reasoning selection without a network request."""
+    return _resolved_model_mgr(services).validate_model_selection(
+        req.model_id,
+        provider_id=req.provider_id,
+        reasoning_level=req.reasoning_level,
+    )
+
+
 @router.post("/api/models/select")
 async def select_model(
     services: Annotated[AppServices, Depends(get_app_services)],

@@ -198,16 +198,48 @@ async def list_idle_tasks() -> dict[str, Any]:
     }
 
 
+@router.get("/api/idle-tasks/templates")
+async def list_idle_templates() -> dict[str, Any]:
+    from atlas.background_tasks import idle_task_templates
+
+    templates = idle_task_templates()
+    return {"templates": templates, "count": len(templates)}
+
+
+@router.get("/api/idle-tasks/history")
+async def list_idle_history(limit: int = Query(default=200, ge=1, le=500)) -> dict[str, Any]:
+    """Terminal idle tasks for the History tab (newest first)."""
+    rows = _idle_queue().history(limit=limit)
+    return {"tasks": rows, "count": len(rows)}
+
+
+@router.delete("/api/idle-tasks/history/{task_id}",
+               dependencies=[Depends(_require_trusted_origin)])
+async def delete_idle_history(task_id: str) -> dict[str, Any]:
+    """Delete one terminal task; active/running work is refused."""
+    return {"deleted": _idle_queue().delete_history(task_id), "id": task_id}
+
+
+@router.delete("/api/idle-tasks/history",
+               dependencies=[Depends(_require_trusted_origin)])
+async def clear_idle_history() -> dict[str, Any]:
+    return {"deleted": _idle_queue().clear_history()}
+
+
 @router.post("/api/idle-tasks", status_code=201,
              dependencies=[Depends(_require_trusted_origin)])
 async def add_idle_task(req: dict[str, Any]) -> dict[str, Any]:
     import uuid
+
     try:
         return _idle_queue().add(
             str(req.get("id") or uuid.uuid4().hex), str(req.get("prompt") or ""),
             str(req.get("workspace") or ""),
             execution_model=str(req.get("execution_model") or ""),
             execution_reasoning_effort=str(req.get("execution_reasoning_effort") or ""),
+            title=str(req.get("title") or ""),
+            permission_preset=str(req.get("permission_preset") or "ask"),
+            conversation_id=str(req.get("conversation_id") or ""),
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

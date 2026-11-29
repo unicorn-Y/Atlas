@@ -243,6 +243,76 @@ def _user_config_defaults(manifest: dict[str, Any] | None) -> dict[str, str]:
     return defaults
 
 
+_CONFIG_TYPES = frozenset({"string", "number", "integer", "boolean", "enum", "password"})
+
+
+def _user_config_schema(manifest: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Project manifest ``userConfig`` into a secret-free settings schema.
+
+    ZCode manifests declare fields as ``{type, title, description, default,
+    sensitive}`` (a bare scalar is a string field). Only the schema is returned;
+    values come from the private options store. A sensitive default is never
+    echoed back even though manifests are local text.
+    """
+    raw = manifest.get("userConfig") if isinstance(manifest, dict) else None
+    if not isinstance(raw, dict):
+        return []
+    fields: list[dict[str, Any]] = []
+    for key, spec in raw.items():
+        if not isinstance(key, str) or not key:
+            continue
+        if isinstance(spec, dict):
+            declared = str(spec.get("type") or "string").strip().lower()
+            field_type = declared if declared in _CONFIG_TYPES else "string"
+            sensitive = bool(spec.get("sensitive", field_type == "password"))
+            field: dict[str, Any] = {
+                "key": key,
+                "type": "password" if field_type == "password" else field_type,
+                "title": str(spec.get("title") or key),
+                "description": str(spec.get("description") or ""),
+                "required": bool(spec.get("required", False)),
+                "sensitive": sensitive,
+            }
+            options = spec.get("options")
+            if isinstance(options, list):
+                field["options"] = [
+                    {"value": str(option.get("value")), "label": str(option.get("label") or option.get("value"))}
+                    if isinstance(option, dict) else {"value": str(option), "label": str(option)}
+                    for option in options
+                ]
+            if not sensitive and isinstance(spec.get("default"), (str, int, float, bool)):
+                field["default"] = spec["default"]
+        else:
+            field = {
+                "key": key, "type": "string", "title": key, "description": "",
+                "required": False, "sensitive": False,
+            }
+            if isinstance(spec, (str, int, float, bool)):
+                field["default"] = spec
+        fields.append(field)
+    return fields
+
+
+def _user_config_values(root: Path, manifest: dict[str, Any] | None) -> dict[str, str]:
+    """Effective ``${user_config.*}`` values: saved options over manifest defaults."""
+    values = _user_config_defaults(manifest)
+    raw_name = manifest.get("name") if isinstance(manifest, dict) else None
+    name = str(raw_name or root.name).strip()
+    if not name:
+        return values
+    try:
+        from atlas.plugins.storage import plugin_config_options
+
+        stored = plugin_config_options(name, scope="user")
+    except Exception:  # noqa: BLE001 - defaults keep a plugin loadable
+        stored = {}
+    if isinstance(stored, dict):
+        for key, value in stored.items():
+            if isinstance(key, str) and isinstance(value, (str, int, float, bool)):
+                values[key] = str(value)
+    return values
+
+
 def _expand_root(value: Any, root: Path, manifest: dict[str, Any] | None = None) -> Any:
     """Expand plugin-root, ZCode-compatible and user-config placeholders.
 
@@ -253,7 +323,9 @@ def _expand_root(value: Any, root: Path, manifest: dict[str, Any] | None = None)
     manifest does not have to be rewritten just to start its MCP server. The
     project directory is the backend process directory (Atlas has no session
     scope at plugin-connect time); it is set explicitly in the environment when
-    the caller knows better.
+    the caller knows better. ``user_config`` values prefer the saved private
+    options over manifest defaults so the settings editor changes what the
+    plugin actually receives.
     """
     if isinstance(value, str):
         expanded = value.replace("${CLAUDE_PLUGIN_ROOT}", str(root))
@@ -268,12 +340,13 @@ def _expand_root(value: Any, root: Path, manifest: dict[str, Any] | None = None)
             except OSError:
                 pass  # the server will report the unusable path instead
             expanded = expanded.replace("${ZCODE_PLUGIN_DATA}", str(data_dir))
-        defaults = _user_config_defaults(manifest)
-        expanded = re.sub(
-            r"\$\{user_config\.([A-Za-z0-9_.-]+)\}",
-            lambda match: defaults.get(match.group(1), ""),
-            expanded,
-        )
+        if "${user_config." in expanded:
+            values = _user_config_values(root, manifest)
+            expanded = re.sub(
+                r"\$\{user_config\.([A-Za-z0-9_.-]+)\}",
+                lambda match: values.get(match.group(1), ""),
+                expanded,
+            )
         return expanded
     if isinstance(value, list):
         return [_expand_root(item, root, manifest) for item in value]
@@ -2221,6 +2294,7 @@ class PluginRuntime:
                     if str(spec.get("point", "")) in HOOK_POINTS
                 ]),
                 "mcp_servers": sorted(self._mcp_configs(root, manifest)),
+                "user_config": _user_config_schema(manifest),
                 "compatibility": self._compatibility_issue(manifest),
                 "enabled": enabled,
                 "user_enabled": user_enabled,
@@ -2249,6 +2323,21 @@ class PluginRuntime:
         to avoid leaking a workspace-disabled plugin into another session.
         """
         return [plugin for plugin in self.discover(workspace) if plugin.get("enabled") is True]
+
+    def user_config_schema(self, name: str) -> dict[str, Any]:
+        """Return one plugin's manifest-declared ``userConfig`` schema.
+
+        The values are deliberately *not* read here; the HTTP layer merges the
+        private options store and scrubs secrets before returning them.
+        """
+        plugin = next((item for item in self.discover() if item.get("name") == name), None)
+        if plugin is None:
+            raise KeyError(name)
+        root = Path(str(plugin.get("path") or ""))
+        _, base_manifest = _manifest(root)
+        source = self._source_for_root(root, base_manifest)
+        manifest = self._effective_manifest(root, base_manifest, source)
+        return {"name": name, "fields": _user_config_schema(manifest)}
 
     def get_active_tools(self, workspace: str | Path | None = None) -> list[dict[str, Any]]:
         """Return loaded runtime contributions visible in the requested workspace.
@@ -3736,6 +3825,31 @@ class PluginRuntime:
 
     def list_marketplaces(self) -> list[dict[str, Any]]:
         return [dict(record) for _name, record in sorted(self._state.get("marketplaces", {}).items())]
+
+    def remove_marketplace(self, name: str, *, uninstall_plugins: bool = False) -> dict[str, Any]:
+        """Remove one registered marketplace source.
+
+        Installed plugins are kept by default because they may still be enabled
+        in other workspaces; callers that explicitly want a clean removal pass
+        ``uninstall_plugins=True``. Other marketplaces and their plugins are
+        untouched.
+        """
+        record = self._state.get("marketplaces", {}).get(name)
+        if not isinstance(record, dict):
+            raise KeyError(name)
+        removed_plugins: list[str] = []
+        if uninstall_plugins:
+            for plugin_name, source in list(self._state.get("sources", {}).items()):
+                if source.get("source") == "marketplace" and source.get("marketplace") == name:
+                    if self.uninstall(plugin_name):
+                        removed_plugins.append(plugin_name)
+        if record.get("type") == "git":
+            checkout = Path(str(record.get("path") or ""))
+            if checkout.exists():
+                PluginRuntime._rmtree(checkout)
+        self._state.get("marketplaces", {}).pop(name, None)
+        self._save_state()
+        return {"name": name, "removed": True, "uninstalled": removed_plugins}
 
     @staticmethod
     def _marketplace_root(path: Path) -> Path | None:
